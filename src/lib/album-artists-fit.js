@@ -24,7 +24,7 @@ export function linesAvailable(maxHeight, statsHeight, gap, lineHeight) {
 }
 
 /**
- * Hysteresis: the first value is taken at once; a different count must be computed on two consecutive runs (and be past the
+ * Hysteresis (increases only): the first value and every decrease are taken at once; a larger count must be computed on two consecutive runs (and be past the
  * boundary by a small margin) before it replaces the current one, so a 1 px scroll wiggle near a threshold cannot flip it.
  */
 export function createLinesHysteresis() {
@@ -35,8 +35,10 @@ export function createLinesHysteresis() {
     next(raw) {
       const want = Math.max(1, Math.floor(raw));
       if (lines === null) { lines = want; return lines; }
-      const pastMargin = want > lines ? raw >= want + HYSTERESIS_MARGIN_LINES : raw < lines - HYSTERESIS_MARGIN_LINES;
-      if (want === lines || !pastMargin) { pending = null; return lines; }
+      // Never show more lines than fit: a decrease applies at once (a fast scroll can drop past a line in one frame, and a
+      // stale larger count would let the summary's overflow clip the last line instead of ending it with the ellipsis).
+      if (want < lines) { lines = want; pending = null; return lines; }
+      if (want === lines || raw < want + HYSTERESIS_MARGIN_LINES) { pending = null; return lines; }
       if (pending === want) { lines = want; pending = null; } else pending = want;
       return lines;
     },

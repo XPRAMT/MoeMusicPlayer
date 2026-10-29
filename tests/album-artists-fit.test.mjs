@@ -24,9 +24,22 @@ test('hysteresis: first value at once, a change needs two consecutive runs, no f
   for (let i = 0; i < 10; i += 1) assert.equal(alternating.next(i % 2 ? 4.5 : 5.5), 4);
   const wiggle = createLinesHysteresis();
   wiggle.next(5.01);
-  for (let i = 0; i < 6; i += 1) assert.equal(wiggle.next(i % 2 ? 4.999 : 5.01), 5);
+  wiggle.next(4.999);
+  for (let i = 0; i < 6; i += 1) assert.equal(wiggle.next(i % 2 ? 4.999 : 5.01), 4);
   h.reset();
   assert.equal(h.next(2.2), 2);
+});
+
+test('hysteresis: a decrease applies at once and never exceeds floor(raw) (fast scroll)', () => {
+  const h = createLinesHysteresis();
+  assert.equal(h.next(5.4), 5);
+  assert.equal(h.next(3.2), 3);
+  assert.equal(h.next(1.9), 1);
+  for (const raw of [5.5, 4.2, 6.1, 2.7, 2.99, 7.3, 1.2]) assert.ok(h.next(raw) <= Math.max(1, Math.floor(raw)));
+  const g = createLinesHysteresis();
+  g.next(3.5);
+  assert.equal(g.next(4.5), 3);
+  assert.equal(g.next(4.5), 4);
 });
 
 // 10 characters per line; the ellipsis counts as a character.
