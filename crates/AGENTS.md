@@ -15,7 +15,7 @@
 
 - schema 遷移需可重入、交易化且保留可恢復資料。來源同步只變更該來源 mapping；部分失敗／離線來源不得刪除舊投影、播放歷史、session 或 unmatched playlist locator。
 - `settings.json` 保存設定和 source registry；SQLite 保存媒體索引投影、穩定 Track ID、playlist、歌詞／候選、統計與播放 session。資料來源更新不能覆寫使用者設定或人工歌詞選擇。
-- Play statistics 僅在 Playing 且自然位置前進時計入；暫停、載入、seek 跳轉不計時。shuffle ratio 為實際累積播放時間／曲目時長，低比值在新 traversal 提升抽中權重，未知時長採中性權重。
+- Play statistics 僅在 Playing 且自然位置前進時計入；暫停、載入、seek 跳轉不計時。shuffle ratio 為實際累積播放時間／曲目時長；新 traversal 依 ratio 由小到大排名次（同分隨機），分數＝名次＋U×k（k＝max(1, floor(佇列數/4))），由小到大排序，未知時長視為 0。隨機＋全部重複時，每輪播到最後一首即以最新統計規劃下一輪（首曲不同於上一輪末曲），上一輪保留供「上一首」（ADR 0005）。
 - Windows 檔案路徑在內部保留 Unicode／長路徑資訊，locator 以明確平台來源保存；Android Content URI 不可轉成假本機路徑。時間持久化使用明確時區或 UTC epoch。
 
 ## 音訊與測試

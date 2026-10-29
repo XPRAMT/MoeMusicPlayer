@@ -35,7 +35,7 @@ pub struct PlaybackQueueEntry {
 }
 
 /// Listening totals used to calculate a track's relative shuffle weight.
-/// Missing or zero duration is treated as neutral by `shuffle_weight`.
+/// Missing or zero duration counts as an unplayed ratio of 0 in `play_ratio`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct QueueTrackListeningStats {
     pub played_ms: u64,
@@ -73,6 +73,12 @@ pub struct PlaybackQueue {
     queue_sort: Option<TrackListSort>,
     repeat: QueueRepeatMode,
     random_state: u64,
+    /// Shuffle + Repeat All: the next round, planned from the latest statistics
+    /// while the last slot plays. Addressed by cursors `len..2*len`.
+    pending_round: Option<Vec<usize>>,
+    /// Shuffle + Repeat All: the round before the active one, so Previous from
+    /// the first slot returns to it. Addressed by cursors `2*len..3*len`.
+    previous_round: Option<Vec<usize>>,
 }
 
 impl PlaybackQueue {
@@ -132,6 +138,8 @@ impl PlaybackQueue {
             queue_sort: None,
             repeat: QueueRepeatMode::Off,
             random_state: random_state.max(1),
+            pending_round: None,
+            previous_round: None,
         })
     }
 
@@ -148,9 +156,70 @@ impl PlaybackQueue {
     }
 
     /// Track at a traversal cursor. `None` when the cursor is outside the queue.
+    /// Cursors `len..2*len` address the planned next round and `2*len..3*len`
+    /// the previous round (Shuffle + Repeat All, see `prepare_next_round`).
     pub fn track_at_cursor(&self, cursor: usize) -> Option<TrackId> {
-        let index = *self.play_order.get(cursor)?;
+        let length = self.play_order.len();
+        let index = if cursor < length {
+            *self.play_order.get(cursor)?
+        } else if cursor < 2 * length {
+            *self.pending_round.as_ref()?.get(cursor - length)?
+        } else {
+            *self
+                .previous_round
+                .as_ref()?
+                .get(cursor.checked_sub(2 * length)?)?
+        };
         self.entries.get(index).map(|entry| entry.track_id)
+    }
+
+    /// Whether Shuffle + Repeat All sits on the last slot without a planned
+    /// next round; the caller then reads the latest statistics and calls
+    /// `prepare_next_round`.
+    pub fn needs_next_round(&self) -> bool {
+        self.shuffle
+            && self.repeat == QueueRepeatMode::All
+            && self.play_order.len() > 1
+            && self.cursor + 1 == self.play_order.len()
+            && self.pending_round.is_none()
+    }
+
+    /// Plan the next Shuffle + Repeat All round with the rank-window order.
+    /// Its first track differs from the current (last) track whenever the
+    /// queue holds another track. The active traversal is unchanged until the
+    /// wrap is committed through `set_cursor`.
+    pub fn prepare_next_round(
+        &mut self,
+        stats_by_track: &HashMap<TrackId, QueueTrackListeningStats>,
+    ) {
+        if !self.needs_next_round() {
+            return;
+        }
+        let last_track = self.current();
+        let mut order =
+            rank_window_order(&self.entries, None, stats_by_track, &mut self.random_state);
+        if let Some(position) = order
+            .iter()
+            .position(|index| self.entries[*index].track_id != last_track)
+        {
+            order.swap(0, position);
+        }
+        self.pending_round = Some(order);
+    }
+
+    /// Map a natural-walk cursor onto the planned next round: positions before
+    /// the current slot are reached by wrapping, so they belong to that round.
+    pub fn wrapped_cursor(&self, cursor: usize) -> usize {
+        if self.pending_round.is_some() && cursor < self.cursor {
+            cursor + self.play_order.len()
+        } else {
+            cursor
+        }
+    }
+
+    fn clear_rounds(&mut self) {
+        self.pending_round = None;
+        self.previous_round = None;
     }
 
     pub fn len(&self) -> usize {
@@ -182,6 +251,9 @@ impl PlaybackQueue {
     }
 
     pub fn set_repeat_mode(&mut self, repeat: QueueRepeatMode) {
+        if self.repeat != repeat {
+            self.clear_rounds();
+        }
         self.repeat = repeat;
     }
 
@@ -189,6 +261,7 @@ impl PlaybackQueue {
         if self.shuffle == enabled {
             return;
         }
+        self.clear_rounds();
         if enabled {
             let current_source_index = self.play_order[self.cursor];
             self.shuffle_restore_order = Some(self.play_order.clone());
@@ -213,11 +286,12 @@ impl PlaybackQueue {
             return;
         }
 
+        self.clear_rounds();
         let current_source_index = self.play_order[self.cursor];
         self.shuffle_restore_order = Some(self.play_order.clone());
-        self.play_order = weighted_order(
+        self.play_order = rank_window_order(
             &self.entries,
-            current_source_index,
+            Some(current_source_index),
             stats_by_track,
             &mut self.random_state,
         );
@@ -244,6 +318,10 @@ impl PlaybackQueue {
         }
 
         if self.repeat == QueueRepeatMode::All {
+            if let Some(round) = &self.pending_round {
+                let length = self.play_order.len();
+                return Some((self.entries[round[0]].track_id, length));
+            }
             return Some((self.entries[self.play_order[0]].track_id, 0));
         }
 
@@ -260,6 +338,11 @@ impl PlaybackQueue {
         if self.cursor > 0 {
             let cursor = self.cursor - 1;
             return Some((self.entries[self.play_order[cursor]].track_id, cursor));
+        }
+        if let Some(round) = &self.previous_round {
+            let length = self.play_order.len();
+            let last = length - 1;
+            return Some((self.entries[round[last]].track_id, 2 * length + last));
         }
         if self.repeat == QueueRepeatMode::All {
             let cursor = self.play_order.len() - 1;
@@ -342,15 +425,43 @@ impl PlaybackQueue {
             queue_sort: snapshot.queue_sort,
             repeat: snapshot.repeat,
             random_state: snapshot.random_state,
+            pending_round: None,
+            previous_round: None,
         })
     }
 
+    /// Move the cursor. A cursor from `preview_next` / `wrapped_cursor` in
+    /// `len..2*len` commits the planned round (the finished one becomes the
+    /// previous round); one from `preview_previous` in `2*len..3*len` goes
+    /// back to the previous round.
     pub fn set_cursor(&mut self, cursor: usize) -> Result<(), &'static str> {
-        if cursor >= self.play_order.len() {
-            return Err("queue cursor is out of range");
+        let length = self.play_order.len();
+        if cursor < length {
+            self.cursor = cursor;
+            if cursor + 1 != length {
+                self.pending_round = None;
+            }
+            return Ok(());
         }
-        self.cursor = cursor;
-        Ok(())
+        if cursor < 2 * length {
+            let round = self
+                .pending_round
+                .take()
+                .ok_or("queue cursor is out of range")?;
+            self.previous_round = Some(std::mem::replace(&mut self.play_order, round));
+            self.cursor = cursor - length;
+            return Ok(());
+        }
+        if cursor < 3 * length {
+            let round = self
+                .previous_round
+                .take()
+                .ok_or("queue cursor is out of range")?;
+            self.pending_round = Some(std::mem::replace(&mut self.play_order, round));
+            self.cursor = cursor - 2 * length;
+            return Ok(());
+        }
+        Err("queue cursor is out of range")
     }
 
     /// Move one item in the active traversal so it ends at `to`.
@@ -363,6 +474,7 @@ impl PlaybackQueue {
         if from == to {
             return Ok(());
         }
+        self.clear_rounds();
         let moved = self.play_order.remove(from);
         self.play_order.insert(to, moved);
         if self.cursor == from {
@@ -405,6 +517,7 @@ impl PlaybackQueue {
             .iter()
             .position(|index| *index == current_entry)
             .ok_or("queue traversal order omitted the current entry")?;
+        self.clear_rounds();
         self.play_order = order;
         self.shuffle = false;
         self.shuffle_restore_order = None;
@@ -464,51 +577,59 @@ fn is_permutation(order: &[usize], length: usize) -> bool {
     true
 }
 
-fn weighted_order(
+/// Window size `k` of the rank-window shuffle: a quarter of the queue's
+/// entries (the current one included), at least 1.
+fn shuffle_window(queue_length: usize) -> usize {
+    (queue_length / 4).max(1)
+}
+
+/// Rank-window shuffle (ADR 0005). Slots are ranked 0.. by ascending play
+/// ratio, ties in random order; each slot scores `rank + U * k` with
+/// `U ~ Uniform(0, 1)` and `k = shuffle_window(entries.len())`, and ascending
+/// scores form the traversal. `pinned` (the current entry) stays first.
+fn rank_window_order(
     entries: &[PlaybackQueueEntry],
-    current_source_index: usize,
+    pinned: Option<usize>,
     stats_by_track: &HashMap<TrackId, QueueTrackListeningStats>,
     random_state: &mut u64,
 ) -> Vec<usize> {
-    let mut order = Vec::with_capacity(entries.len());
-    order.push(current_source_index);
     let mut random = QueueRandom(random_state);
-    let mut keyed_slots = Vec::with_capacity(entries.len().saturating_sub(1));
-    for (source_index, entry) in entries.iter().enumerate() {
-        if source_index == current_source_index {
-            continue;
-        }
-        let weight = stats_by_track
-            .get(&entry.track_id)
-            .copied()
-            .unwrap_or_default()
-            .shuffle_weight();
-        // score = weight + U; larger scores appear earlier in the traversal.
-        let score = weight + random.next_unit();
-        keyed_slots.push((score, source_index));
-    }
-    keyed_slots.sort_by(|left, right| {
-        right
-            .0
-            .total_cmp(&left.0)
-            .then_with(|| left.1.cmp(&right.1))
-    });
-    order.extend(
-        keyed_slots
-            .into_iter()
-            .map(|(_, source_index)| source_index),
-    );
+    let mut ranked = entries
+        .iter()
+        .enumerate()
+        .filter(|(source_index, _)| Some(*source_index) != pinned)
+        .map(|(source_index, entry)| {
+            let ratio = stats_by_track
+                .get(&entry.track_id)
+                .copied()
+                .unwrap_or_default()
+                .play_ratio();
+            (ratio, random.next_random(), source_index)
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by(|left, right| left.0.total_cmp(&right.0).then(left.1.cmp(&right.1)));
+    let window = shuffle_window(entries.len()) as f64;
+    let mut scored = ranked
+        .into_iter()
+        .enumerate()
+        .map(|(rank, (_, _, source_index))| {
+            (rank as f64 + random.next_unit() * window, source_index)
+        })
+        .collect::<Vec<_>>();
+    scored.sort_by(|left, right| left.0.total_cmp(&right.0).then(left.1.cmp(&right.1)));
+    let mut order = Vec::with_capacity(entries.len());
+    order.extend(pinned);
+    order.extend(scored.into_iter().map(|(_, source_index)| source_index));
     order
 }
 
 impl QueueTrackListeningStats {
-    fn shuffle_weight(self) -> f64 {
-        let Some(duration_ms) = self.duration_ms.filter(|duration_ms| *duration_ms > 0) else {
-            return 1.0;
-        };
-        let played_ms = self.played_ms as f64;
-        let duration_ms = duration_ms as f64;
-        duration_ms / (duration_ms + played_ms)
+    /// Listening time relative to duration. Missing or zero duration counts as 0.
+    fn play_ratio(self) -> f64 {
+        match self.duration_ms.filter(|duration_ms| *duration_ms > 0) {
+            Some(duration_ms) => self.played_ms as f64 / duration_ms as f64,
+            None => 0.0,
+        }
     }
 }
 
@@ -848,8 +969,8 @@ mod tests {
                 },
             ),
         ]);
-        let extreme_weight = stats[&extreme].shuffle_weight();
-        assert!(extreme_weight.is_finite() && extreme_weight > 0.0);
+        let extreme_ratio = stats[&extreme].play_ratio();
+        assert!(extreme_ratio.is_finite() && extreme_ratio > 0.0);
 
         for seed in 1..=64 {
             let mut queue = PlaybackQueue::with_entries_and_seed(
@@ -880,31 +1001,220 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_zero_duration_has_neutral_weight() {
-        assert_eq!(
+    fn missing_or_zero_duration_counts_as_unplayed_ratio() {
+        let ratio = |played_ms, duration_ms| {
             QueueTrackListeningStats {
-                played_ms: 50_000,
-                duration_ms: None,
+                played_ms,
+                duration_ms,
             }
-            .shuffle_weight(),
-            1.0
+            .play_ratio()
+        };
+        assert_eq!(ratio(50_000, None), 0.0);
+        assert_eq!(ratio(50_000, Some(0)), 0.0);
+        assert_eq!(ratio(400, Some(100)), 4.0);
+    }
+
+    #[test]
+    fn shuffle_window_is_a_quarter_of_the_queue_and_at_least_one() {
+        assert_eq!(shuffle_window(1), 1);
+        assert_eq!(shuffle_window(3), 1);
+        assert_eq!(shuffle_window(4), 1);
+        assert_eq!(shuffle_window(7), 1);
+        assert_eq!(shuffle_window(8), 2);
+        assert_eq!(shuffle_window(200), 50);
+        assert_eq!(shuffle_window(201), 50);
+    }
+
+    fn ratio_stats(
+        tracks: &[TrackId],
+        plays: impl Fn(usize) -> u64,
+    ) -> HashMap<TrackId, QueueTrackListeningStats> {
+        tracks
+            .iter()
+            .enumerate()
+            .map(|(index, track_id)| {
+                (
+                    *track_id,
+                    QueueTrackListeningStats {
+                        played_ms: plays(index) * 1_000,
+                        duration_ms: Some(1_000),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Mean traversal position (0 = right after the pinned track, 1 = last)
+    /// of the tracks selected by `group`, over `trials` seeds.
+    fn mean_position(
+        tracks: &[TrackId],
+        stats: &HashMap<TrackId, QueueTrackListeningStats>,
+        group: impl Fn(usize) -> bool,
+        trials: u64,
+    ) -> f64 {
+        let span = (tracks.len() - 2) as f64;
+        let mut total = 0.0;
+        let mut count = 0.0;
+        for seed in 1..=trials {
+            let mut queue = PlaybackQueue::with_seed(tracks.to_vec(), 0, seed * 7_919).unwrap();
+            queue.set_shuffle_with_stats(true, stats);
+            assert_eq!(queue.play_order[0], 0, "current entry stays first");
+            for (position, index) in queue.play_order.iter().enumerate().skip(1) {
+                if group(*index) {
+                    total += (position - 1) as f64 / span;
+                    count += 1.0;
+                }
+            }
+        }
+        total / count
+    }
+
+    #[test]
+    fn rank_window_shuffle_puts_less_played_tracks_earlier() {
+        let tracks = ids(201);
+        let plays = |index: usize| [0, 1, 5, 30][index % 4];
+        let stats = ratio_stats(&tracks, plays);
+        let means = [0, 1, 5, 30].map(|target| {
+            mean_position(
+                &tracks,
+                &stats,
+                |index| index != 0 && plays(index) == target,
+                300,
+            )
+        });
+        assert!(
+            means[0] < means[1] && means[1] < means[2] && means[2] < means[3],
+            "{means:?}"
         );
-        assert_eq!(
+        assert!(means[0] < 0.25 && means[3] > 0.75, "{means:?}");
+    }
+
+    #[test]
+    fn rank_window_shuffle_separates_ten_and_eleven_plays() {
+        let tracks = ids(201);
+        let plays = |index: usize| if index % 2 == 0 { 10 } else { 11 };
+        let stats = ratio_stats(&tracks, plays);
+        let ten = mean_position(
+            &tracks,
+            &stats,
+            |index| index != 0 && plays(index) == 10,
+            300,
+        );
+        let eleven = mean_position(&tracks, &stats, |index| plays(index) == 11, 300);
+        assert!(
+            eleven - ten > 0.3,
+            "10 plays {ten:.3}, 11 plays {eleven:.3}"
+        );
+    }
+
+    #[test]
+    fn rank_window_shuffle_orders_equal_ratios_randomly() {
+        let tracks = ids(9);
+        let stats = ratio_stats(&tracks, |_| 2);
+        let mut first_after_current = std::collections::HashSet::new();
+        let mut orders = std::collections::HashSet::new();
+        for seed in 1..=200 {
+            let mut queue = PlaybackQueue::with_seed(tracks.clone(), 4, seed).unwrap();
+            queue.set_shuffle_with_stats(true, &stats);
+            assert_eq!(queue.play_order[0], 4);
+            first_after_current.insert(queue.play_order[1]);
+            orders.insert(queue.play_order.clone());
+        }
+        assert_eq!(first_after_current.len(), 8, "every tied track can follow");
+        assert!(orders.len() > 150, "{} distinct orders", orders.len());
+    }
+
+    #[test]
+    fn repeat_all_shuffle_replans_each_round_and_previous_returns_to_the_last_round() {
+        let tracks = ids(8);
+        let mut queue = PlaybackQueue::with_seed(tracks.clone(), 3, 0xabc).unwrap();
+        queue.set_repeat_mode(QueueRepeatMode::All);
+        queue.set_shuffle_with_stats(true, &HashMap::new());
+        let first_round = queue.play_order.clone();
+        for _ in 0..7 {
+            let (_, cursor) = queue.preview_next(true).unwrap();
+            queue.set_cursor(cursor).unwrap();
+        }
+        assert!(queue.needs_next_round());
+        // The round just heard is now the most played; it moves back.
+        let heard = ratio_stats(&tracks, |_| 1);
+        let mut stats = heard.clone();
+        stats.insert(
+            tracks[first_round[7]],
             QueueTrackListeningStats {
-                played_ms: 50_000,
-                duration_ms: Some(0),
-            }
-            .shuffle_weight(),
-            1.0
+                played_ms: 0,
+                duration_ms: Some(1_000),
+            },
         );
+        queue.prepare_next_round(&stats);
+        assert!(!queue.needs_next_round());
+        let last = queue.current();
+        let (next_track, wrap_cursor) = queue.preview_next(true).unwrap();
+        assert_ne!(
+            next_track, last,
+            "a new round never repeats the last track first"
+        );
+        assert_eq!(queue.track_at_cursor(wrap_cursor), Some(next_track));
         assert_eq!(
-            QueueTrackListeningStats {
-                played_ms: 400,
-                duration_ms: Some(100),
-            }
-            .shuffle_weight(),
-            0.2
+            queue.play_order, first_round,
+            "display order is unchanged before the wrap"
         );
+        queue.set_cursor(wrap_cursor).unwrap();
+        assert_eq!(queue.cursor(), 0);
+        assert_eq!(queue.current(), next_track);
+        let mut visited = queue.play_order.clone();
+        visited.sort_unstable();
+        assert_eq!(visited, (0..8).collect::<Vec<_>>());
+
+        let (previous, back_cursor) = queue.preview_previous().unwrap();
+        assert_eq!(previous, last);
+        queue.set_cursor(back_cursor).unwrap();
+        assert_eq!(queue.play_order, first_round);
+        assert_eq!(queue.cursor(), 7);
+        let (forward, forward_cursor) = queue.preview_next(true).unwrap();
+        assert_eq!(
+            forward, next_track,
+            "going forward again reuses the planned round"
+        );
+        queue.set_cursor(forward_cursor).unwrap();
+        assert_eq!(queue.current(), next_track);
+    }
+
+    #[test]
+    fn next_round_avoids_the_last_track_and_walk_cursors_wrap_into_it() {
+        for seed in 1..=200 {
+            let tracks = ids(2);
+            let mut queue = PlaybackQueue::with_seed(tracks.clone(), 0, seed).unwrap();
+            queue.set_repeat_mode(QueueRepeatMode::All);
+            queue.set_shuffle_with_stats(true, &HashMap::new());
+            queue.set_cursor(1).unwrap();
+            let last = queue.current();
+            queue.prepare_next_round(&HashMap::new());
+            assert_eq!(queue.wrapped_cursor(0), 2);
+            assert_eq!(queue.wrapped_cursor(1), 1);
+            assert_ne!(queue.track_at_cursor(2), Some(last));
+            queue.set_cursor(queue.wrapped_cursor(0)).unwrap();
+            assert_ne!(queue.current(), last);
+        }
+        let mut single = PlaybackQueue::with_seed(ids(1), 0, 9).unwrap();
+        single.set_repeat_mode(QueueRepeatMode::All);
+        single.set_shuffle(true);
+        assert!(!single.needs_next_round());
+    }
+
+    #[test]
+    fn rounds_are_not_planned_without_repeat_all_and_clear_on_mode_change() {
+        let tracks = ids(4);
+        let mut queue = PlaybackQueue::with_seed(tracks, 0, 5).unwrap();
+        queue.set_shuffle_with_stats(true, &HashMap::new());
+        queue.set_cursor(3).unwrap();
+        assert!(!queue.needs_next_round());
+        queue.set_repeat_mode(QueueRepeatMode::All);
+        queue.prepare_next_round(&HashMap::new());
+        assert_eq!(queue.preview_next(true).unwrap().1, 4);
+        queue.set_repeat_mode(QueueRepeatMode::Off);
+        assert_eq!(queue.track_at_cursor(4), None);
+        assert_eq!(queue.preview_next(true), None);
     }
 
     #[test]

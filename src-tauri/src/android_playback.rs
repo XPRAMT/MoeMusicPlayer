@@ -1023,6 +1023,9 @@ impl AndroidActor {
         if next && natural {
             return self.start_after_natural_end(request_id);
         }
+        if next {
+            self.prepare_next_round()?;
+        }
         let Some(queue) = self.queue.as_ref() else {
             return Ok(self.publish_snapshot());
         };
@@ -1043,6 +1046,23 @@ impl AndroidActor {
     /// and a server that could not be reached is skipped without trying its other entries). The cursor and the current
     /// track change only for the entry that starts. When none starts, the player rests at the end of the track and the
     /// last failure is noted. A choice of the user ends the walk.
+    /// Shuffle + Repeat All on the last slot: plan the next round from the latest statistics (ADR 0005). Pending
+    /// listening time is written first so the round just heard counts.
+    fn prepare_next_round(&mut self) -> Result<(), String> {
+        if !self
+            .queue
+            .as_ref()
+            .is_some_and(|queue| queue.needs_next_round())
+        {
+            return Ok(());
+        }
+        self.flush_statistics()?;
+        if let Some(queue) = self.queue.as_mut() {
+            super::prepare_queue_next_round(&self.database, None, queue)?;
+        }
+        Ok(())
+    }
+
     fn start_after_natural_end(&mut self, request_id: &str) -> Result<PlaybackSnapshot, String> {
         self.walk_after_end(request_id, true)
     }
@@ -1050,6 +1070,8 @@ impl AndroidActor {
     /// The natural-end walk; `play` is false after a seek to the end while paused, so the entry that starts is
     /// loaded paused at its start (ADR 0036).
     fn walk_after_end(&mut self, request_id: &str, play: bool) -> Result<PlaybackSnapshot, String> {
+        // A failed statistics read leaves the round unplanned: the walk then wraps to the current round's start.
+        let _ = self.prepare_next_round();
         let Some(queue) = self.queue.as_ref() else {
             return Ok(self.publish_snapshot());
         };
@@ -1060,13 +1082,21 @@ impl AndroidActor {
             }
             let candidate = {
                 let queue = self.queue.as_ref();
+                // Wrapped positions belong to the planned next round (Shuffle + Repeat All).
                 walk.next_candidate(|cursor| {
                     queue
-                        .and_then(|queue| queue.track_at_cursor(cursor))
+                        .and_then(|queue| queue.track_at_cursor(queue.wrapped_cursor(cursor)))
                         .and_then(|track_id| self.server_key_of_track(track_id))
                 })
             };
             let Some(cursor) = candidate else {
+                break;
+            };
+            let Some(cursor) = self
+                .queue
+                .as_ref()
+                .map(|queue| queue.wrapped_cursor(cursor))
+            else {
                 break;
             };
             let Some(track_id) = self

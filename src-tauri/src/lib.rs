@@ -11558,42 +11558,19 @@ fn set_queue_shuffle_with_latest_stats(
         queue.set_shuffle(enabled);
         return Ok(());
     }
-    let snapshot = queue.snapshot();
-    let track_ids = snapshot
-        .entries
-        .iter()
-        .map(|entry| entry.track_id)
-        .collect::<Vec<_>>();
-    let stored = database
-        .playback_statistics_for(&track_ids)
-        .map_err(|error| format!("讀取曲目播放時長失敗：{error}"))?;
-    let stats_by_track = stored
-        .into_iter()
-        .map(|(track_id, stats)| {
-            (
-                track_id,
-                QueueTrackListeningStats {
-                    played_ms: stats.played_ms,
-                    duration_ms: stats.duration_ms,
-                },
-            )
-        })
-        .collect();
+    let stats_by_track = queue_listening_stats(database, None, queue)?;
     queue.set_shuffle_with_stats(true, &stats_by_track);
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
-fn set_queue_shuffle_with_mixed_stats(
+/// Listening statistics of every queue entry for the shuffle order, read from
+/// each track's owning catalog (the temporary Explorer-open catalog when the
+/// track lives there, the library otherwise).
+fn queue_listening_stats(
     database: &Database,
     temporary_database: Option<&Database>,
-    queue: &mut PlaybackQueue,
-    enabled: bool,
-) -> Result<(), String> {
-    if !enabled || queue.shuffle() {
-        queue.set_shuffle(enabled);
-        return Ok(());
-    }
+    queue: &PlaybackQueue,
+) -> Result<HashMap<TrackId, QueueTrackListeningStats>, String> {
     let track_ids = queue
         .snapshot()
         .entries
@@ -11620,7 +11597,7 @@ fn set_queue_shuffle_with_mixed_stats(
         statistics.extend(
             database
                 .playback_statistics_for(&library_ids)
-                .map_err(|error| format!("讀取正式曲庫播放時長失敗：{error}"))?,
+                .map_err(|error| format!("讀取曲庫播放統計失敗：{error}"))?,
         );
     }
     if let Some(temporary_database) = temporary_database {
@@ -11628,11 +11605,11 @@ fn set_queue_shuffle_with_mixed_stats(
             statistics.extend(
                 temporary_database
                     .playback_statistics_for(&temporary_ids)
-                    .map_err(|error| format!("讀取暫存曲庫播放時長失敗：{error}"))?,
+                    .map_err(|error| format!("讀取暫存曲庫播放統計失敗：{error}"))?,
             );
         }
     }
-    let stats_by_track = statistics
+    Ok(statistics
         .into_iter()
         .map(|(track_id, stats)| {
             (
@@ -11643,7 +11620,36 @@ fn set_queue_shuffle_with_mixed_stats(
                 },
             )
         })
-        .collect();
+        .collect())
+}
+
+/// Shuffle + Repeat All on the last slot: plan the next round from the latest
+/// statistics (ADR 0005) before the next entry is chosen.
+fn prepare_queue_next_round(
+    database: &Database,
+    temporary_database: Option<&Database>,
+    queue: &mut PlaybackQueue,
+) -> Result<(), String> {
+    if !queue.needs_next_round() {
+        return Ok(());
+    }
+    let stats_by_track = queue_listening_stats(database, temporary_database, queue)?;
+    queue.prepare_next_round(&stats_by_track);
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn set_queue_shuffle_with_mixed_stats(
+    database: &Database,
+    temporary_database: Option<&Database>,
+    queue: &mut PlaybackQueue,
+    enabled: bool,
+) -> Result<(), String> {
+    if !enabled || queue.shuffle() {
+        queue.set_shuffle(enabled);
+        return Ok(());
+    }
+    let stats_by_track = queue_listening_stats(database, temporary_database, queue)?;
     queue.set_shuffle_with_stats(true, &stats_by_track);
     Ok(())
 }
@@ -12313,15 +12319,21 @@ fn navigate_queue(
         .command_gate
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temporary_database = service
+        .temporary_catalog
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
     let target = {
-        let queue = service
+        let mut queue = service
             .queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(queue) = queue.as_ref() else {
+        let Some(queue) = queue.as_mut() else {
             return Ok(None);
         };
         if next {
+            prepare_queue_next_round(database, temporary_database.as_deref(), queue)?;
             queue.preview_next(true)
         } else {
             queue.preview_previous()
@@ -12350,7 +12362,7 @@ async fn advance_ended_queue(
     database: &Database,
     service: &WindowsPlaybackService,
 ) -> Result<(), String> {
-    let Some(mut walk) = begin_ended_walk(service) else {
+    let Some(mut walk) = begin_ended_walk(database, service) else {
         return Ok(());
     };
     // A track ended by a seek while paused: the next one is loaded paused at its start (ADR 0036).
@@ -12377,14 +12389,16 @@ async fn advance_ended_queue(
             let Some(queue) = queue.as_ref() else {
                 return Ok(());
             };
+            // Wrapped positions belong to the planned next round (Shuffle + Repeat All).
             let server_of = |cursor: usize| {
                 queue
-                    .track_at_cursor(cursor)
+                    .track_at_cursor(queue.wrapped_cursor(cursor))
                     .and_then(|track_id| ended_walk_server_key(database, service, track_id))
             };
             let Some(cursor) = walk.next_candidate(server_of) else {
                 break;
             };
+            let cursor = queue.wrapped_cursor(cursor);
             let Some(track_id) = queue.track_at_cursor(cursor) else {
                 break;
             };
@@ -12440,7 +12454,10 @@ fn reset_queue_advance_pending(service: &WindowsPlaybackService) {
 
 /// Start a walk over the queue when the player has just reached the end of a track (and none is under way).
 #[cfg(target_os = "windows")]
-fn begin_ended_walk(service: &WindowsPlaybackService) -> Option<player_core::NaturalWalk> {
+fn begin_ended_walk(
+    database: &Database,
+    service: &WindowsPlaybackService,
+) -> Option<player_core::NaturalWalk> {
     let _gate = service
         .command_gate
         .lock()
@@ -12460,12 +12477,20 @@ fn begin_ended_walk(service: &WindowsPlaybackService) -> Option<player_core::Nat
     if *pending {
         return None;
     }
+    let temporary_database = service
+        .temporary_catalog
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
     let walk = service
         .queue
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
+        .as_mut()
         .map(|queue| {
+            // A failed statistics read leaves the round unplanned: the walk then
+            // wraps to the current round's start as before.
+            let _ = prepare_queue_next_round(database, temporary_database.as_deref(), queue);
             player_core::NaturalWalk::new(queue.len(), queue.cursor(), queue.repeat_mode())
         })?;
     // Stays set while the player rests at the end (every attempt failed), so the walk is not started again every
