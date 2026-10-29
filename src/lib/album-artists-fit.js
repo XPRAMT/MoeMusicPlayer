@@ -75,3 +75,33 @@ export function cutToLines(full, lines, countLines) {
 export function summaryCentered(full, shown) {
   return shown === full;
 }
+
+/**
+ * Small LRU cache of fit results. The cut text depends only on (content width, whole lines, font, full text), so while the
+ * album detail collapses (width, font and text unchanged, only the line count moves) a hit skips the write-then-measure
+ * binary search entirely. Clear it when the font set loads, the line height is re-measured or the full text changes.
+ * @param {number} [capacity]
+ */
+export function createFitCache(capacity = 8) {
+  /** @type {Map<string, string>} */ const entries = new Map();
+  /** @param {number} width @param {number} lines @param {string} font @param {string} full */
+  const keyOf = (width, lines, font, full) => `${width}|${lines}|${font}|${full}`;
+  return {
+    /** @param {number} width @param {number} lines @param {string} font @param {string} full @returns {string | undefined} */
+    get(width, lines, font, full) {
+      const key = keyOf(width, lines, font, full);
+      const value = entries.get(key);
+      if (value !== undefined) { entries.delete(key); entries.set(key, value); }
+      return value;
+    },
+    /** @param {number} width @param {number} lines @param {string} font @param {string} full @param {string} shown */
+    set(width, lines, font, full, shown) {
+      const key = keyOf(width, lines, font, full);
+      entries.delete(key);
+      entries.set(key, shown);
+      while (entries.size > capacity) entries.delete(/** @type {string} */ (entries.keys().next().value));
+    },
+    clear() { entries.clear(); },
+    get size() { return entries.size; },
+  };
+}

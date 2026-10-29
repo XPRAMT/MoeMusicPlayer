@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { cutToLines, createLinesHysteresis, linesAvailable, rawLinesAvailable, summaryCentered } from '../src/lib/album-artists-fit.js';
+import { createFitCache, cutToLines, createLinesHysteresis, linesAvailable, rawLinesAvailable, summaryCentered } from '../src/lib/album-artists-fit.js';
 
 const source = readFileSync(new URL('../src/lib/AlbumDetail.svelte', import.meta.url), 'latin1');
 const css = source.slice(source.indexOf('<style>'));
@@ -77,4 +77,22 @@ test('summary is centred only while the artist list is shown whole, tied to the 
   assert.match(script, /const shown = cutToLines\([^)]*\);[\s\S]*toggleAttribute\('data-centered', summaryCentered\(artistsFull, shown\)\)/);
   assert.equal((script.match(/requestAnimationFrame/g) ?? []).length, 1);
   assert.ok(!/addEventListener\('scroll'/.test(script));
+});
+
+test('fit cache: keyed by width, lines, font and text; LRU eviction; clear', () => {
+  const cache = createFitCache(2);
+  cache.set(300, 2, 'f', 'abc', 'a…');
+  assert.equal(cache.get(300, 2, 'f', 'abc'), 'a…');
+  assert.equal(cache.get(301, 2, 'f', 'abc'), undefined);
+  assert.equal(cache.get(300, 3, 'f', 'abc'), undefined);
+  assert.equal(cache.get(300, 2, 'g', 'abc'), undefined);
+  assert.equal(cache.get(300, 2, 'f', 'abd'), undefined);
+  cache.set(300, 3, 'f', 'abc', 'abc');
+  cache.get(300, 2, 'f', 'abc');
+  cache.set(300, 4, 'f', 'abc', 'abc');
+  assert.equal(cache.size, 2);
+  assert.equal(cache.get(300, 3, 'f', 'abc'), undefined);
+  assert.equal(cache.get(300, 2, 'f', 'abc'), 'a…');
+  cache.clear();
+  assert.equal(cache.size, 0);
 });

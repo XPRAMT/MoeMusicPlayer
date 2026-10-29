@@ -14,7 +14,7 @@
   import { DEFAULT_ALBUM_DETAIL_SORT, normalizeAlbumDetailSort, toggleAlbumDetailSort } from './album-detail-sort.js';
   import { albumReflowProbeEnabled, startAlbumReflowProbe } from './album-reflow-debug.js';
   import { DESKTOP_ALBUM_DETAIL_COVER_SIZE_PX, MIN_ALBUM_DETAIL_COVER_SIZE_PX, NARROW_ALBUM_DETAIL_COVER_SIZE_PX, getAlbumDetailCollapseRange, getAlbumDetailCollapseProgress, createCollapseProgressWriter } from './album-detail-collapse.js';
-  import { createLinesHysteresis, cutToLines, rawLinesAvailable, summaryCentered } from './album-artists-fit.js';
+  import { createFitCache, createLinesHysteresis, cutToLines, rawLinesAvailable, summaryCentered } from './album-artists-fit.js';
 
   interface Props {
     album: AlbumEntry;
@@ -98,12 +98,17 @@
   const artistLines = createLinesHysteresis();
   let measuredFontKey = '';
   let lineHeightPx = 0;
+  const artistFits = createFitCache(8);
+  let fitFull = '';
   function fitArtists(reset = false): void {
     const span = artistsElement;
     const box = span?.parentElement;
     const stats = box?.nextElementSibling as HTMLElement | null | undefined;
     if (!span || !box || !stats || !summaryElement) return;
     if (reset) artistLines.reset();
+    if (fitFull !== artistsFull) { artistFits.clear(); fitFull = artistsFull; }
+    // Read before any write this run: the cut depends on this width (the box spans the content width).
+    const width = box.clientWidth;
     const summaryStyle = getComputedStyle(summaryElement);
     const fontKey = canvasFontKey(getComputedStyle(span));
     if (!lineHeightPx || fontKey !== measuredFontKey) {
@@ -113,6 +118,7 @@
       range.setEnd(span.firstChild as Text, 1);
       lineHeightPx = range.getBoundingClientRect().height;
       measuredFontKey = fontKey;
+      artistFits.clear();
       if (!(lineHeightPx > 0)) { lineHeightPx = 0; return; }
       artistLines.reset();
     }
@@ -120,10 +126,18 @@
     const raw = rawLinesAvailable(parseFloat(summaryStyle.maxHeight), stats.getBoundingClientRect().height, gap, lineHeightPx);
     if (!Number.isFinite(raw)) return;
     const lines = artistLines.next(raw);
+    const cached = artistFits.get(width, lines, fontKey, artistsFull);
+    if (cached !== undefined) {
+      if (span.textContent !== cached) span.textContent = cached;
+      summaryElement.toggleAttribute('data-centered', summaryCentered(artistsFull, cached));
+      box.style.maxHeight = `${lines * lineHeightPx}px`;
+      return;
+    }
     box.style.maxHeight = 'none';
     const countLines = (text: string): number => { span.textContent = text; return Math.round(span.getBoundingClientRect().height / lineHeightPx); };
     const shown = cutToLines(artistsFull, lines, countLines);
     span.textContent = shown;
+    artistFits.set(width, lines, fontKey, artistsFull, shown);
     summaryElement.toggleAttribute('data-centered', summaryCentered(artistsFull, shown));
     box.style.maxHeight = `${lines * lineHeightPx}px`;
   }
@@ -140,7 +154,7 @@
   });
   $effect(() => {
     if (!document.fonts) return;
-    const refit = () => { lineHeightPx = 0; fitArtists(true); };
+    const refit = () => { lineHeightPx = 0; artistFits.clear(); fitArtists(true); };
     document.fonts.addEventListener('loadingdone', refit);
     return () => document.fonts.removeEventListener('loadingdone', refit);
   });
