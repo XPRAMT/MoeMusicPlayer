@@ -106,7 +106,7 @@ MoeMusicPlayer 是以本機音樂庫為核心的 Windows／Android 播放器。�
 - 不得強制終止使用中的播放器；Windows 新版按既定背景替換程序與備份規則更新，絕不觸碰 `UserData/`。
 - 工作結束時必須提供完整結案報告：實際修改內容、執行的建置命令與版本、安裝／啟動在哪些裝置、無法安裝或未實測項目及原因；不得把建置成功說成已安裝，也不得把單元測試說成實機驗收。
 - 不以 Python sqlite3 讀寫使用中的正式 SQLite；先確認播放器關閉，或使用已驗證的唯讀／備份流程。
-- 依變更範圍執行 `npm run check`、`node --test`、相關 Rust tests、workspace Clippy 與 rustfmt；完成工作後依「本文件維護規則」就地更新對應的 `docs/status/` 檔（必要時更新「功能索引」）。
+- 依變更範圍執行 `npm run check`、`node --test`、相關 Rust tests、workspace Clippy 與 rustfmt（只做格式化的大量 commit 要記進 `.git-blame-ignore-revs`，`git blame` 可用 `git config blame.ignoreRevsFile .git-blame-ignore-revs` 略過）；完成工作後依「本文件維護規則」就地更新對應的 `docs/status/` 檔（必要時更新「功能索引」）。
 - 發布（使用者說「上傳 github」）：依 [`docs/RELEASE.md`](docs/RELEASE.md) 執行（版本與命名、發布說明 `docs/release-notes/v<版本>.md` 的撰寫規則與先給使用者看過、發布前整理本文件並通過 `node --test tests/agents-md-size.test.mjs`、建置、上傳與 digest 確認、回報）。
 
 ## 按需閱讀的領域規則
