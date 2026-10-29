@@ -463,6 +463,8 @@ struct AndroidActor {
     deferred_events: VecDeque<NativeEvent>,
     meter: ListeningMeter,
     last_flush: Instant,
+    /// Queue layout last written in full (see `super::persist_playback_checkpoint`).
+    persisted_queue_layout: std::cell::RefCell<Option<player_core::PlaybackQueueSnapshot>>,
     stats_status: Option<String>,
     last_capabilities: Option<(bool, bool)>,
     resume_on_restore: bool,
@@ -506,6 +508,7 @@ impl AndroidActor {
             deferred_events: VecDeque::new(),
             meter: ListeningMeter::default(),
             last_flush: Instant::now(),
+            persisted_queue_layout: std::cell::RefCell::new(None),
             stats_status: None,
             last_capabilities: None,
             resume_on_restore: false,
@@ -1864,12 +1867,14 @@ impl AndroidActor {
         if self.queue_has_external_tracks() {
             return Ok(());
         }
-        self.database
-            .save_playback_session(&PlaybackSessionCheckpoint {
-                queue: queue.snapshot(),
-                position_ms: self.logical_position_ms(),
-            })
-            .map_err(|error| format!("保存播放狀態失敗：{error}"))
+        super::persist_playback_checkpoint(
+            &self.database,
+            &mut self.persisted_queue_layout.borrow_mut(),
+            queue.snapshot(),
+            self.logical_position_ms(),
+            true,
+        )
+        .map_err(|error| format!("保存播放狀態失敗：{error}"))
     }
 
     fn logical_position_ms(&self) -> u64 {
@@ -1891,9 +1896,14 @@ impl AndroidActor {
             .as_ref()
             .filter(|_| !self.queue_has_external_tracks())
         {
-            self.database
-                .checkpoint_playback_position(&queue.snapshot(), self.logical_position_ms())
-                .map_err(|error| format!("保存播放狀態失敗：{error}"))?;
+            super::persist_playback_checkpoint(
+                &self.database,
+                &mut self.persisted_queue_layout.borrow_mut(),
+                queue.snapshot(),
+                self.logical_position_ms(),
+                false,
+            )
+            .map_err(|error| format!("保存播放狀態失敗：{error}"))?;
         }
         self.flush_statistics()?;
         self.last_flush = Instant::now();

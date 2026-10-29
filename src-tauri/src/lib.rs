@@ -772,6 +772,8 @@ struct WindowsPlaybackService {
     shuffle: Mutex<bool>,
     queue_advance_pending: Mutex<bool>,
     last_position_checkpoint: Mutex<Instant>,
+    /// Queue layout last written in full (see `persist_playback_checkpoint`).
+    persisted_queue_layout: Mutex<Option<player_core::PlaybackQueueSnapshot>>,
     restore_warning: Mutex<Option<String>>,
     /// How many starts of a track failed so far, and why the last one did (`StartFailureNotice`).
     start_failures: Mutex<(u64, Option<player_core::StartFailure>)>,
@@ -1541,6 +1543,7 @@ impl WindowsPlaybackService {
             shuffle: Mutex::new(shuffle),
             queue_advance_pending: Mutex::new(false),
             last_position_checkpoint: Mutex::new(Instant::now()),
+            persisted_queue_layout: Mutex::new(None),
             restore_warning: Mutex::new(None),
             start_failures: Mutex::new((0, None)),
         }
@@ -12795,18 +12798,7 @@ fn checkpoint_playback_position(
         }
         *last = Instant::now();
     }
-    let queue = service
-        .queue
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(PlaybackQueue::snapshot);
-    let Some(queue) = queue else {
-        return Ok(());
-    };
-    let position_ms = duration_millis(service.player.snapshot().position);
-    database
-        .checkpoint_playback_position(&queue, position_ms)
+    persist_windows_playback_session(database, service, false)
         .map_err(|error| format!("保存播放狀態失敗：{error}"))?;
     *service
         .last_position_checkpoint
@@ -13145,6 +13137,63 @@ fn resume_playback_if_marked(settings: &SettingsStore, service: &WindowsPlayback
     }
 }
 
+/// The one way the saved session is written (ADR 0005 shuffle rounds, ADR for the
+/// session checkpoint): a position-only checkpoint when the in-memory layout is
+/// the one last written in full, otherwise the whole session. No caller has to
+/// know whether its queue mutation changed the layout, so no mutation path can
+/// leave a position checkpoint aimed at a stale traversal.
+fn persist_playback_checkpoint(
+    database: &Database,
+    persisted_layout: &mut Option<player_core::PlaybackQueueSnapshot>,
+    queue: player_core::PlaybackQueueSnapshot,
+    position_ms: u64,
+    full: bool,
+) -> Result<(), player_db::DatabaseError> {
+    if !full
+        && persisted_layout
+            .as_ref()
+            .is_some_and(|layout| layout.same_layout(&queue))
+    {
+        match database.checkpoint_playback_position(&queue, position_ms) {
+            Ok(()) => return Ok(()),
+            // The saved rows are not the layout this process wrote last (another
+            // writer, or a failed earlier write): rewrite them from memory.
+            Err(player_db::DatabaseError::CorruptData(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    *persisted_layout = None;
+    database.save_playback_session(&PlaybackSessionCheckpoint {
+        queue: queue.clone(),
+        position_ms,
+    })?;
+    *persisted_layout = Some(queue);
+    Ok(())
+}
+
+/// Snapshot and write under the queue lock, so writes land in mutation order and
+/// an older snapshot can never overwrite a newer one.
+#[cfg(target_os = "windows")]
+fn persist_windows_playback_session(
+    database: &Database,
+    service: &WindowsPlaybackService,
+    full: bool,
+) -> Result<(), player_db::DatabaseError> {
+    let position_ms = duration_millis(service.player.snapshot().position);
+    let queue = service
+        .queue
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(snapshot) = queue.as_ref().map(PlaybackQueue::snapshot) else {
+        return Ok(());
+    };
+    let mut layout = service
+        .persisted_queue_layout
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    persist_playback_checkpoint(database, &mut layout, snapshot, position_ms, full)
+}
+
 #[cfg(target_os = "windows")]
 fn save_playback_session(
     database: &Database,
@@ -13153,18 +13202,7 @@ fn save_playback_session(
     if service.external_queue_active.load(Ordering::Acquire) {
         return Ok(());
     }
-    let queue = service
-        .queue
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(PlaybackQueue::snapshot);
-    let Some(queue) = queue else {
-        return Ok(());
-    };
-    let position_ms = duration_millis(service.player.snapshot().position);
-    database
-        .save_playback_session(&PlaybackSessionCheckpoint { queue, position_ms })
+    persist_windows_playback_session(database, service, true)
         .map_err(|error| format!("保存播放佇列失敗：{error}"))?;
     *service
         .last_position_checkpoint
@@ -14301,6 +14339,129 @@ mod windows_library_integration_tests {
         checkpoint_playback_position(&database, &service, true).unwrap();
 
         assert!(database.load_playback_session().unwrap().is_none());
+    }
+
+    /// Every kind of queue mutation followed by a plain progress checkpoint must
+    /// leave the saved session equal to the queue in memory (the "playback queue
+    /// changed before progress checkpoint" error came from a shuffle round wrap
+    /// that only a position checkpoint followed).
+    #[test]
+    fn progress_checkpoint_after_any_queue_mutation_saves_the_queue_in_memory() {
+        let database = Database::open_in_memory().unwrap();
+        let player = PlayerHandle::with_backend_factory(|| {
+            Ok(Box::new(CapturingAudioBackend {
+                loaded_path: Arc::new(Mutex::new(None)),
+                position: Duration::ZERO,
+            }) as Box<dyn AudioBackend>)
+        })
+        .unwrap();
+        let service = WindowsPlaybackService::new(player);
+        let entries = (0..6)
+            .map(|_| PlaybackQueueEntry {
+                track_id: TrackId::new(),
+                source_position: None,
+            })
+            .collect::<Vec<_>>();
+        let queue = PlaybackQueue::with_entries(
+            entries,
+            PlaybackQueueContext::Library {
+                query: None,
+                field_filter: None,
+                sort: Default::default(),
+            },
+            0,
+        )
+        .unwrap();
+        *service.queue.lock().unwrap() = Some(queue);
+        save_playback_session(&database, &service).unwrap();
+
+        let saved_equals_memory = |label: &str| {
+            checkpoint_playback_position(&database, &service, true)
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            let saved = database.load_playback_session().unwrap().unwrap().queue;
+            let memory = service.queue.lock().unwrap().as_ref().unwrap().snapshot();
+            assert_eq!(saved, memory, "{label}");
+        };
+        let mutate = |change: &dyn Fn(&mut PlaybackQueue)| {
+            change(service.queue.lock().unwrap().as_mut().unwrap());
+        };
+
+        mutate(&|queue| queue.set_cursor(2).unwrap());
+        saved_equals_memory("cursor move");
+        mutate(&|queue| queue.set_shuffle(true));
+        saved_equals_memory("shuffle on");
+        mutate(&|queue| queue.move_traversal(1, 4).unwrap());
+        saved_equals_memory("drag in the queue");
+        mutate(&|queue| queue.set_repeat_mode(QueueRepeatMode::All));
+        saved_equals_memory("repeat all");
+        // Shuffle + Repeat All: plan the next round on the last slot and wrap into it.
+        mutate(&|queue| {
+            let last = queue.len() - 1;
+            queue.set_cursor(last).unwrap();
+            assert!(queue.needs_next_round());
+            queue.prepare_next_round(&HashMap::new());
+            let (_, cursor) = queue.preview_next(true).unwrap();
+            queue.set_cursor(cursor).unwrap();
+        });
+        saved_equals_memory("shuffle round wrap");
+        // Back to the previous round from its first slot.
+        mutate(&|queue| {
+            let (_, cursor) = queue.preview_previous().unwrap();
+            queue.set_cursor(cursor).unwrap();
+        });
+        saved_equals_memory("back into the previous round");
+        mutate(&|queue| queue.set_shuffle(false));
+        saved_equals_memory("shuffle off");
+    }
+
+    /// The guard against a stale checkpoint stays: rows changed behind this
+    /// writer's back are rewritten from memory, not patched with a cursor.
+    #[test]
+    fn progress_checkpoint_rewrites_a_session_changed_by_another_writer() {
+        let database = Database::open_in_memory().unwrap();
+        let player = PlayerHandle::with_backend_factory(|| {
+            Ok(Box::new(CapturingAudioBackend {
+                loaded_path: Arc::new(Mutex::new(None)),
+                position: Duration::ZERO,
+            }) as Box<dyn AudioBackend>)
+        })
+        .unwrap();
+        let service = WindowsPlaybackService::new(player);
+        let context = PlaybackQueueContext::Library {
+            query: None,
+            field_filter: None,
+            sort: Default::default(),
+        };
+        let entries = (0..3)
+            .map(|_| PlaybackQueueEntry {
+                track_id: TrackId::new(),
+                source_position: None,
+            })
+            .collect::<Vec<_>>();
+        let queue = PlaybackQueue::with_entries(entries, context.clone(), 1).unwrap();
+        *service.queue.lock().unwrap() = Some(queue);
+        save_playback_session(&database, &service).unwrap();
+        let other = PlaybackQueue::with_entries(
+            vec![PlaybackQueueEntry {
+                track_id: TrackId::new(),
+                source_position: None,
+            }],
+            context,
+            0,
+        )
+        .unwrap();
+        database
+            .save_playback_session(&PlaybackSessionCheckpoint {
+                queue: other.snapshot(),
+                position_ms: 0,
+            })
+            .unwrap();
+
+        checkpoint_playback_position(&database, &service, true).unwrap();
+        assert_eq!(
+            database.load_playback_session().unwrap().unwrap().queue,
+            service.queue.lock().unwrap().as_ref().unwrap().snapshot()
+        );
     }
 
     #[test]

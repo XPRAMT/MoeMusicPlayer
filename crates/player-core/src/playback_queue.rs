@@ -60,6 +60,22 @@ pub struct PlaybackQueueSnapshot {
     pub random_state: u64,
 }
 
+impl PlaybackQueueSnapshot {
+    /// Whether both snapshots persist the same queue layout: every field but
+    /// the cursor. A position-only checkpoint is valid only for the layout
+    /// that was last written in full.
+    pub fn same_layout(&self, other: &Self) -> bool {
+        self.context == other.context
+            && self.entries == other.entries
+            && self.play_order == other.play_order
+            && self.shuffle_restore_order == other.shuffle_restore_order
+            && self.shuffle == other.shuffle
+            && self.queue_sort == other.queue_sort
+            && self.repeat == other.repeat
+            && self.random_state == other.random_state
+    }
+}
+
 /// A stable, session-local traversal over entries. `entries` retain source
 /// order; `play_order` stores the active shuffled or natural traversal.
 #[derive(Clone, Debug)]

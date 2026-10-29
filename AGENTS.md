@@ -33,6 +33,7 @@ MoeMusicPlayer 是以本機音樂庫為核心的 Windows／Android 播放器。�
 - **機密與使用者資料**：SMB 測試帳密（使用者的 `Downloads\smb.txt`）不得寫進程式、文件或日誌；不得觸碰 `UserData/`；`待辦清單.md` 除使用者明確要求外不得編輯。
 - **動畫設計規則**（使用者定案，所有動畫適用；細節 `docs/status/lyrics-windows.md`）：（1）歌詞動畫必須跑滿螢幕更新率（120 Hz＝120 fps、60 Hz＝60 fps），所有歌詞視窗與主視窗同時動畫時也一樣，這是驗收標準，不得改成 60 fps 滑動；（2）CSS 連續位置動畫只在移動至少 1 個實體像素時才更新（落後不到 1 px、每個目標精確到達）；例外：Windows 原生歌詞與 Android 浮動歌詞（GL 渲染）以 1/8 px 次像素位移（靜止時取整數像素）；播放進度條與底欄／聲道矩陣跑馬燈（`dock-marquee.ts`）以 `linear` 次像素移動（`tests/linear-position-animations.test.mjs`）；透明度淡化不受此限；另一例外是緩衝中進度條圓點每秒一週期的亮度脈動；（3）每幀 CPU 越低越好，每幀只依時鐘算位置並提交有變的值，不在每幀點陣化、排版或模糊，能快取就快取，閒置時睡眠。連續歌詞捲動條不可把整首歌放進去（只繪製會出現的行）。
 - **列表佇列**（ADR 0037，`docs/status/ui.md`）：從任何列表建立的播放佇列必須正好是該列表頁面顯示的列與順序（範圍、搜尋、篩選、遺失檔案、停用來源都相同），佇列共用頁面查詢、不另寫 SQL；唯一例外是點的那首一定播放。
+- **播放狀態寫入**：`playback_session` 只經 `persist_playback_checkpoint`（`src-tauri/src/lib.rs`，Windows 與 Android 共用）寫入；記憶體佇列除游標外的版面與上次整筆寫入相同才只更新游標／位置，否則整筆重寫。Windows 在佇列鎖內取快照並寫入。呼叫端不必判斷自己的佇列變更是否改了版面，不要繞過它直接呼叫 `Database::checkpoint_playback_position`。
 - **播放與 seek**（ADR 0036，`docs/status/now-playing-and-lyrics.md`）：前端所有 `playback_seek` 只能經 `src/lib/ipc.ts` 的 `seekPlayback`；換曲先備妥再切換、失敗不改目前播放；跳到結尾一律當曲目自然結束，絕不變成錯誤或停止；點擊不留焦點是全 App 規則（`installPointerFocusRelease`），新控制項不需另外處理。
 - **封面縮放圖層**（ADR 0036）：`.cover-stage` 永久 `z-index: 1`＋`will-change: transform`，手勢或動畫開始／結束不得切換合成／堆疊屬性。
 - **使用者決定（不得違反）**：前端不得再引入任何簡繁轉換，簡體「只」一律不轉「隻」（ADR 0030）；Rust 後端訊息維持繁體；取樣率轉換一律 rubato FFT、不提供選項；左滑＝下一首、右滑＝上一首，勿對調；WavPack 短名 `WVLL`／`WVL`／`WVDSD` 為定案；Android 輸出路徑不得稱 bit-perfect、藍牙編碼不得用隱藏 API；SMB 根目錄＝整台伺服器先不做；連續模式透明度為實驗性，可整筆還原（ADR 0041 D10）。
