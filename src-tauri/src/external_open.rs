@@ -197,9 +197,9 @@ pub(crate) fn plan_open(
 #[cfg(target_os = "android")]
 mod android {
     use super::*;
-    use crate::{AppState, android_playback, enter_database_work};
+    use crate::{android_playback, enter_database_work, AppState};
     use player_core::{
-        FileFingerprint, MediaLocator, MediaTrackRecord, SourceId, TrackIdentity, unix_path_key,
+        unix_path_key, FileFingerprint, MediaLocator, MediaTrackRecord, SourceId, TrackIdentity,
     };
     use tauri::{AppHandle, Manager as _, State};
     use tauri_plugin_media_index::MediaIndexExt as _;
@@ -474,11 +474,10 @@ mod tests {
         assert_eq!(plan.selected_index, 1);
         assert_eq!(plan.entries[1].track_id, library);
         assert_eq!(plan.externals.len(), 2);
-        assert!(
-            plan.externals
-                .iter()
-                .all(|track| track.summary.id != library)
-        );
+        assert!(plan
+            .externals
+            .iter()
+            .all(|track| track.summary.id != library));
         assert_eq!(plan.entries[0].track_id, plan.externals[0].summary.id);
         assert_eq!(plan.entries[2].track_id, plan.externals[1].summary.id);
         // The tags are read for the file that starts only.

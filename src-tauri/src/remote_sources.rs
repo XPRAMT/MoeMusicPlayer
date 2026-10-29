@@ -93,7 +93,10 @@ pub(crate) async fn remote_account_test(
 /// before a self-signed certificate is pinned (ADR 0026). Only asked for when the form's own connection failed on
 /// the certificate; a pinned account whose certificate changed is not offered this (it reports the change).
 #[tauri::command]
-pub(crate) async fn remote_certificate_probe(host: String, port: Option<u16>) -> Result<String, String> {
+pub(crate) async fn remote_certificate_probe(
+    host: String,
+    port: Option<u16>,
+) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let host = host.trim().to_owned();
         if host.is_empty() {
@@ -173,7 +176,10 @@ pub(crate) struct RemoteCacheView {
 }
 
 fn cache_view(state: &AppState) -> Result<RemoteCacheView, String> {
-    let settings = state.settings.snapshot().map_err(|error| error.to_string())?;
+    let settings = state
+        .settings
+        .snapshot()
+        .map_err(|error| error.to_string())?;
     Ok(RemoteCacheView {
         limit_mb: settings.remote_cache_limit_mb,
         used_bytes: state.remote_cache.as_ref().map_or(0, |cache| cache.used()),
@@ -181,7 +187,9 @@ fn cache_view(state: &AppState) -> Result<RemoteCacheView, String> {
 }
 
 #[tauri::command]
-pub(crate) fn remote_cache_get(state: tauri::State<'_, AppState>) -> Result<RemoteCacheView, String> {
+pub(crate) fn remote_cache_get(
+    state: tauri::State<'_, AppState>,
+) -> Result<RemoteCacheView, String> {
     cache_view(&state)
 }
 
@@ -207,7 +215,9 @@ pub(crate) fn remote_cache_set_limit(
 }
 
 #[tauri::command]
-pub(crate) fn remote_cache_clear(state: tauri::State<'_, AppState>) -> Result<RemoteCacheView, String> {
+pub(crate) fn remote_cache_clear(
+    state: tauri::State<'_, AppState>,
+) -> Result<RemoteCacheView, String> {
     if let Some(cache) = state.remote_cache.as_ref() {
         cache.clear();
     }
@@ -242,8 +252,13 @@ fn excluded_views(settings: &crate::settings::AppSettings) -> Vec<RemoteExcluded
 }
 
 #[tauri::command]
-pub(crate) fn remote_excluded_list(state: tauri::State<'_, AppState>) -> Result<Vec<RemoteExcludedView>, String> {
-    let settings = state.settings.snapshot().map_err(|error| error.to_string())?;
+pub(crate) fn remote_excluded_list(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<RemoteExcludedView>, String> {
+    let settings = state
+        .settings
+        .snapshot()
+        .map_err(|error| error.to_string())?;
     Ok(excluded_views(&settings))
 }
 
@@ -270,13 +285,18 @@ pub(crate) fn remote_excluded_add(
                 // A folder that contains earlier exclusions replaces them.
                 settings.remote_excluded_folders.retain(|folder| {
                     folder.account_id != account.id
-                        || !player_remote::index::is_excluded(&folder.path, std::slice::from_ref(&path))
+                        || !player_remote::index::is_excluded(
+                            &folder.path,
+                            std::slice::from_ref(&path),
+                        )
                 });
-                settings.remote_excluded_folders.push(crate::settings::RemoteExcludedFolder {
-                    id: player_remote::account::new_account_id(),
-                    account_id: account.id.clone(),
-                    path: path.clone(),
-                });
+                settings
+                    .remote_excluded_folders
+                    .push(crate::settings::RemoteExcludedFolder {
+                        id: player_remote::account::new_account_id(),
+                        account_id: account.id.clone(),
+                        path: path.clone(),
+                    });
             }
             Ok(())
         })
@@ -292,7 +312,9 @@ pub(crate) fn remote_excluded_remove(
     let settings = state
         .settings
         .update(|settings| {
-            settings.remote_excluded_folders.retain(|folder| folder.id != id);
+            settings
+                .remote_excluded_folders
+                .retain(|folder| folder.id != id);
             Ok(())
         })
         .map_err(|error| error.to_string())?;
@@ -433,7 +455,9 @@ fn playlists_of(
             files.push(view);
         }
     }
-    let by_name = |left: &RemoteFolderView, right: &RemoteFolderView| natural_title_cmp(&left.name, &right.name);
+    let by_name = |left: &RemoteFolderView, right: &RemoteFolderView| {
+        natural_title_cmp(&left.name, &right.name)
+    };
     folders.sort_by(by_name);
     files.sort_by(by_name);
     Ok(RemotePlaylistBrowseView { folders, files })

@@ -33,7 +33,10 @@ impl PageHeader {
     }
 
     pub(crate) fn body_len(&self) -> usize {
-        self.segments.iter().map(|segment| usize::from(*segment)).sum()
+        self.segments
+            .iter()
+            .map(|segment| usize::from(*segment))
+            .sum()
     }
 }
 
@@ -53,7 +56,9 @@ pub(crate) fn read_page_header<R: Read>(reader: &mut R) -> Result<Option<PageHea
         filled += read;
     }
     if &fixed[..4] != b"OggS" {
-        return Err(OpusError::InvalidFormat("不是 Ogg 頁面（缺少 OggS）".into()));
+        return Err(OpusError::InvalidFormat(
+            "不是 Ogg 頁面（缺少 OggS）".into(),
+        ));
     }
     if fixed[4] != 0 {
         return Err(OpusError::InvalidFormat("不支援的 Ogg 版本".into()));
@@ -176,7 +181,8 @@ impl<R: Read + Seek> PacketReader<R> {
         let mut cursor = 0;
         for &segment in &header.segments {
             let length = usize::from(segment);
-            self.pending.extend_from_slice(&body[cursor..cursor + length]);
+            self.pending
+                .extend_from_slice(&body[cursor..cursor + length]);
             cursor += length;
             if self.pending.len() > MAX_PACKET_BYTES {
                 return Err(OpusError::InvalidFormat("Ogg 封包過大".into()));

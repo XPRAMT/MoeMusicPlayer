@@ -217,15 +217,20 @@ pub fn sync_playlist_file_source_with(
     let reader = std::cell::RefCell::new(reader);
     let source_id = source.id;
     let mut index = crate::playlist_scan_index::PlaylistScanIndex::new(
-        Box::new(|report| reader.borrow_mut().scan_paths(source_id, &media_paths, report)),
+        Box::new(|report| {
+            reader
+                .borrow_mut()
+                .scan_paths(source_id, &media_paths, report)
+        }),
         Box::new(lyric_sidecars_beside),
         Box::new(|track| reader.borrow_mut().read_metadata(track)),
         None,
     );
-    let report = SyncEngine::sync_with_progress(&root, &mut index, database, synced_at_utc_ms, |update| {
-        progress(update)
-    })
-    .map_err(|error| error.to_string())?;
+    let report =
+        SyncEngine::sync_with_progress(&root, &mut index, database, synced_at_utc_ms, |update| {
+            progress(update)
+        })
+        .map_err(|error| error.to_string())?;
     drop(index);
 
     // Canonical paths are used only to attach the shared TrackId. Keep imported locators intact
@@ -297,7 +302,10 @@ fn lyric_sidecars_beside(tracks: &[MediaTrackRecord]) -> Vec<player_core::LyricS
     for track in tracks {
         if let MediaLocator::FileSystem(path) = &track.locator {
             if let Some(folder) = path.parent() {
-                by_folder.entry(folder.to_path_buf()).or_default().push(track);
+                by_folder
+                    .entry(folder.to_path_buf())
+                    .or_default()
+                    .push(track);
             }
         }
     }
@@ -316,20 +324,28 @@ fn lyric_sidecars_beside(tracks: &[MediaTrackRecord]) -> Vec<player_core::LyricS
             else {
                 continue;
             };
-            let Some(stem) = path.file_stem().map(|stem| stem.to_string_lossy().to_lowercase()) else {
+            let Some(stem) = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().to_lowercase())
+            else {
                 continue;
             };
             if lyrics.get(&stem).is_none_or(|(kept, _)| *kept > rank) {
                 lyrics.insert(stem, (rank, path));
             }
         }
-        let lyrics: std::collections::HashMap<String, PathBuf> =
-            lyrics.into_iter().map(|(stem, (_, path))| (stem, path)).collect();
+        let lyrics: std::collections::HashMap<String, PathBuf> = lyrics
+            .into_iter()
+            .map(|(stem, (_, path))| (stem, path))
+            .collect();
         for track in songs {
             let MediaLocator::FileSystem(path) = &track.locator else {
                 continue;
             };
-            let Some(stem) = path.file_stem().map(|stem| stem.to_string_lossy().to_lowercase()) else {
+            let Some(stem) = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().to_lowercase())
+            else {
                 continue;
             };
             let Some(lyric_path) = lyrics.get(&stem) else {
@@ -470,9 +486,10 @@ mod tests {
         let source = playlist_source(&playlist_path, source_id, playlist_id);
         let mut database = Database::open_in_memory().expect("database");
 
-        let first = sync_playlist_file_source(&mut database, &source, &[], 1_800_000_000_000, &mut |_| {})
-            .expect("initial sync")
-            .expect("playlist is readable");
+        let first =
+            sync_playlist_file_source(&mut database, &source, &[], 1_800_000_000_000, &mut |_| {})
+                .expect("initial sync")
+                .expect("playlist is readable");
         assert_eq!(
             first.observed, 1,
             "duplicate positions share one source mapping: {first:#?}"
@@ -560,9 +577,10 @@ mod tests {
             .expect("seed stale MP4 playlist link");
 
         write_tagged_mp3(&song, "第二版・中繼資料已更新");
-        let second = sync_playlist_file_source(&mut database, &source, &[], 1_800_000_000_001, &mut |_| {})
-            .expect("unchanged playlist media check")
-            .expect("playlist remains readable");
+        let second =
+            sync_playlist_file_source(&mut database, &source, &[], 1_800_000_000_001, &mut |_| {})
+                .expect("unchanged playlist media check")
+                .expect("playlist remains readable");
         assert_eq!(second.metadata_reads, 1, "changed audio tags are refreshed");
         assert_eq!(
             database
@@ -612,11 +630,15 @@ mod tests {
         assert_eq!(after_page_reconciliation.entries[3].locator, video_locator);
 
         fs::remove_file(&playlist_path).expect("take playlist source offline");
-        assert!(
-            sync_playlist_file_source(&mut database, &source, &[], 1_800_000_000_002, &mut |_| {})
-                .expect("offline source is recoverable")
-                .is_none()
-        );
+        assert!(sync_playlist_file_source(
+            &mut database,
+            &source,
+            &[],
+            1_800_000_000_002,
+            &mut |_| {}
+        )
+        .expect("offline source is recoverable")
+        .is_none());
         assert_eq!(
             database
                 .count_tracks(player_db::LibrarySourceScope::All, None)
@@ -626,9 +648,10 @@ mod tests {
 
         fs::write(&playlist_path, "#EXTM3U\n../夜の音樂 東京/暫時缺席.mp3\n")
             .expect("write changed playlist without previous song");
-        let changed = sync_playlist_file_source(&mut database, &source, &[], 1_800_000_000_003, &mut |_| {})
-            .expect("reconcile changed playlist")
-            .expect("changed playlist is readable");
+        let changed =
+            sync_playlist_file_source(&mut database, &source, &[], 1_800_000_000_003, &mut |_| {})
+                .expect("reconcile changed playlist")
+                .expect("changed playlist is readable");
         assert_eq!(changed.observed, 0);
         assert_eq!(
             database
@@ -648,9 +671,10 @@ mod tests {
 
         let recovered = music.join("暫時缺席.mp3");
         write_tagged_mp3(&recovered, "恢復的曲目");
-        let recovery = sync_playlist_file_source(&mut database, &source, &[], 1_800_000_000_004, &mut |_| {})
-            .expect("rescan restored entry")
-            .expect("playlist readable");
+        let recovery =
+            sync_playlist_file_source(&mut database, &source, &[], 1_800_000_000_004, &mut |_| {})
+                .expect("rescan restored entry")
+                .expect("playlist readable");
         assert_eq!(recovery.observed, 1);
         assert_eq!(
             database
@@ -716,9 +740,10 @@ mod tests {
             .set_times(std::fs::FileTimes::new().set_modified(original_modified))
             .expect("restore original mtime");
 
-        let report = sync_playlist_file_source(&mut database, &source, &[], 1_800_000_000_001, &mut |_| {})
-            .expect("digest check")
-            .expect("valid changed M3U8");
+        let report =
+            sync_playlist_file_source(&mut database, &source, &[], 1_800_000_000_001, &mut |_| {})
+                .expect("digest check")
+                .expect("valid changed M3U8");
         assert_eq!(report.observed, 0);
         let saved = database
             .get_playlist(match source.kind {

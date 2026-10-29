@@ -145,7 +145,10 @@ fn looking_songs_up_by_path_reports_how_far_it_got_and_ends_complete() {
     // Only the audio files are looked up; the count never goes backwards and finishes at the total.
     assert_eq!(reports.first(), Some(&(0, 4)), "{reports:?}");
     assert_eq!(reports.last(), Some(&(4, 4)), "{reports:?}");
-    assert!(reports.windows(2).all(|pair| pair[0].0 <= pair[1].0), "{reports:?}");
+    assert!(
+        reports.windows(2).all(|pair| pair[0].0 <= pair[1].0),
+        "{reports:?}"
+    );
     assert!(reports.iter().all(|(_, total)| *total == 4), "{reports:?}");
     let _ = fs::remove_dir_all(tree);
 }
@@ -155,19 +158,32 @@ fn a_song_gone_from_a_reachable_server_is_missing_but_an_unreachable_top_folder_
     use player_core::MediaSourceErrorKind;
     let tree = make_tree("missing-vs-offline");
     let index = index_over(Arc::new(DirFs::new(&tree)), "");
-    let wanted: Vec<String> = ["Other/f32.wv", "Gone/away.wv"].iter().map(|path| (*path).to_owned()).collect();
+    let wanted: Vec<String> = ["Other/f32.wv", "Gone/away.wv"]
+        .iter()
+        .map(|path| (*path).to_owned())
+        .collect();
     let scan = index.scan_paths(SourceId::new(), &wanted);
     assert_eq!(scan.tracks.len(), 1);
     assert_eq!(scan.errors.len(), 1);
     assert_eq!(scan.errors[0].kind, MediaSourceErrorKind::MissingFile);
-    assert_eq!(scan.state, SourceScanState::Complete, "only missing files: the playlist scan is complete");
+    assert_eq!(
+        scan.state,
+        SourceScanState::Complete,
+        "only missing files: the playlist scan is complete"
+    );
 
     // The whole share is gone (or unplugged): the same not-found answers say nothing about the songs.
     let _ = fs::remove_dir_all(&tree);
     let scan = index.scan_paths(SourceId::new(), &wanted);
     assert!(scan.tracks.is_empty());
     assert!(!scan.errors.is_empty());
-    assert!(scan.errors.iter().all(|error| error.kind == MediaSourceErrorKind::Other), "{:?}", scan.errors);
+    assert!(
+        scan.errors
+            .iter()
+            .all(|error| error.kind == MediaSourceErrorKind::Other),
+        "{:?}",
+        scan.errors
+    );
     assert!(matches!(scan.state, SourceScanState::Incomplete { .. }));
 }
 
@@ -396,7 +412,11 @@ fn the_sync_stores_only_where_the_lrc_beside_a_song_is_and_follows_changes() {
     use player_db::LyricSidecarLookup;
 
     let tree = make_tree("lrc");
-    fs::write(tree.join("Artist/Album One/01 s16.lrc"), "\u{feff}[00:01.00]hello\n").unwrap();
+    fs::write(
+        tree.join("Artist/Album One/01 s16.lrc"),
+        "\u{feff}[00:01.00]hello\n",
+    )
+    .unwrap();
     // The name matches whatever the case of the extension and the name.
     fs::write(tree.join("Other/F32.LRC"), "[00:02.00]loud\n").unwrap();
     let fs_tree: Arc<dyn RemoteFs> = Arc::new(DirFs::new(&tree));
@@ -430,7 +450,10 @@ fn the_sync_stores_only_where_the_lrc_beside_a_song_is_and_follows_changes() {
         Some("Other/F32.LRC")
     );
     // A song of a source that was scanned and has no `.lrc` is known to have none.
-    assert_eq!(lookup(&db, "Artist/Album One/02 s24.wv"), LyricSidecarLookup::Absent);
+    assert_eq!(
+        lookup(&db, "Artist/Album One/02 s24.wv"),
+        LyricSidecarLookup::Absent
+    );
 
     // A sidecar of another kind replacing it is followed by the next sync.
     fs::remove_file(tree.join("Artist/Album One/01 s16.lrc")).unwrap();
@@ -448,7 +471,10 @@ fn the_sync_stores_only_where_the_lrc_beside_a_song_is_and_follows_changes() {
     // A removed sidecar is forgotten at the next complete scan.
     fs::remove_file(tree.join("Artist/Album One/01 s16.srt")).unwrap();
     SyncEngine::sync(&root, &mut index, &mut db, 1_800_000_200_000).expect("sync a third time");
-    assert_eq!(lookup(&db, "Artist/Album One/01 s16.wv"), LyricSidecarLookup::Absent);
+    assert_eq!(
+        lookup(&db, "Artist/Album One/01 s16.wv"),
+        LyricSidecarLookup::Absent
+    );
     let _ = fs::remove_dir_all(tree);
 }
 /// A server that reports creation times (SMB does, in its directory listing and in `stat`), or holds them back like

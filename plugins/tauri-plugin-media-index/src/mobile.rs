@@ -51,10 +51,12 @@ impl<R: Runtime> PlatformMediaIndex<R> {
                     ),
                 }
             }
-            (MediaSourceKind::AndroidMediaStore | MediaSourceKind::AndroidSaf, _) => unavailable_scan(
-                root,
-                "legacy MediaStore/SAF source must be migrated to a folder path first (ADR 0014)",
-            ),
+            (MediaSourceKind::AndroidMediaStore | MediaSourceKind::AndroidSaf, _) => {
+                unavailable_scan(
+                    root,
+                    "legacy MediaStore/SAF source must be migrated to a folder path first (ADR 0014)",
+                )
+            }
             _ => unavailable_scan(root, "source kind is not supported by Android"),
         }
     }
@@ -70,7 +72,7 @@ impl<R: Runtime> PlatformMediaIndex<R> {
             MediaLocator::Remote { .. } => {
                 return Err(TrackMetadataError {
                     message: "a remote track is read through its remote source".to_owned(),
-                })
+                });
             }
         };
         let uri = &uri;
@@ -80,7 +82,10 @@ impl<R: Runtime> PlatformMediaIndex<R> {
                 message: format!("could not read authorized Android audio content: {error}"),
             })?;
         // The lease is a private copy named after nothing; the document's MIME type names the format.
-        let name = match lease.mime_type().and_then(player_formats::extension_for_mime) {
+        let name = match lease
+            .mime_type()
+            .and_then(player_formats::extension_for_mime)
+        {
             Some(extension) => format!("content.{extension}"),
             None => "content".to_owned(),
         };
@@ -127,9 +132,10 @@ impl<R: Runtime> PlatformMediaIndex<R> {
                         return Ok(metadata);
                     }
                 }
-                let uri = player_core::file_uri_for_path(path).ok_or_else(|| TrackMetadataError {
-                    message: format!("{}; path is not absolute", shared_error.message),
-                })?;
+                let uri =
+                    player_core::file_uri_for_path(path).ok_or_else(|| TrackMetadataError {
+                        message: format!("{}; path is not absolute", shared_error.message),
+                    })?;
                 self.read_metadata_with_android(&uri)
                     .ok()
                     .filter(has_useful_metadata)
@@ -158,32 +164,49 @@ impl<R: Runtime> PlatformMediaIndex<R> {
     }
 
     pub(crate) fn external_open_pending(&self) -> Result<bool> {
-        let value = self.0.run_mobile_plugin::<serde_json::Value>("externalOpenPending", json!({}))?;
-        Ok(value.get("pending").and_then(serde_json::Value::as_bool).unwrap_or(false))
+        let value = self
+            .0
+            .run_mobile_plugin::<serde_json::Value>("externalOpenPending", json!({}))?;
+        Ok(value
+            .get("pending")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false))
     }
 
     pub(crate) fn external_open_take(&self) -> Result<crate::ExternalOpen> {
-        Ok(self.0.run_mobile_plugin::<crate::ExternalOpen>("externalOpenTake", json!({}))?)
+        Ok(self
+            .0
+            .run_mobile_plugin::<crate::ExternalOpen>("externalOpenTake", json!({}))?)
     }
 
     pub(crate) fn all_files_access_status(&self) -> Result<crate::AllFilesAccessStatus> {
-        Ok(self.0.run_mobile_plugin::<crate::AllFilesAccessStatus>("allFilesAccessStatus", json!({}))?)
+        Ok(self
+            .0
+            .run_mobile_plugin::<crate::AllFilesAccessStatus>("allFilesAccessStatus", json!({}))?)
     }
 
     pub(crate) fn media_images_permission_status(&self) -> Result<crate::MediaImagesPermission> {
-        Ok(self
-            .0
-            .run_mobile_plugin::<crate::MediaImagesPermission>("mediaImagesPermissionStatus", json!({}))?)
+        Ok(self.0.run_mobile_plugin::<crate::MediaImagesPermission>(
+            "mediaImagesPermissionStatus",
+            json!({}),
+        )?)
     }
 
     pub(crate) fn request_media_images_permission(&self) -> Result<crate::MediaImagesPermission> {
-        Ok(self
-            .0
-            .run_mobile_plugin::<crate::MediaImagesPermission>("requestMediaImagesPermission", json!({}))?)
+        Ok(self.0.run_mobile_plugin::<crate::MediaImagesPermission>(
+            "requestMediaImagesPermission",
+            json!({}),
+        )?)
     }
 
-    pub(crate) fn floating_lyrics(&self, command: &str, payload: serde_json::Value) -> Result<serde_json::Value> {
-        Ok(self.0.run_mobile_plugin::<serde_json::Value>(command, payload)?)
+    pub(crate) fn floating_lyrics(
+        &self,
+        command: &str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        Ok(self
+            .0
+            .run_mobile_plugin::<serde_json::Value>(command, payload)?)
     }
 
     pub(crate) fn audio_output(
@@ -197,11 +220,14 @@ impl<R: Runtime> PlatformMediaIndex<R> {
     }
 
     pub(crate) fn system_fonts(&self) -> Result<crate::SystemFonts> {
-        Ok(self.0.run_mobile_plugin::<crate::SystemFonts>("listSystemFonts", json!({}))?)
+        Ok(self
+            .0
+            .run_mobile_plugin::<crate::SystemFonts>("listSystemFonts", json!({}))?)
     }
 
     pub(crate) fn request_all_files_access(&self) -> Result<()> {
-        self.0.run_mobile_plugin::<serde_json::Value>("requestAllFilesAccess", json!({}))?;
+        self.0
+            .run_mobile_plugin::<serde_json::Value>("requestAllFilesAccess", json!({}))?;
         Ok(())
     }
 
@@ -212,14 +238,22 @@ impl<R: Runtime> PlatformMediaIndex<R> {
         }
         Ok(self
             .0
-            .run_mobile_plugin::<DirectPathResponse>("resolveDirectPath", json!({ "contentUri": uri }))?
+            .run_mobile_plugin::<DirectPathResponse>(
+                "resolveDirectPath",
+                json!({ "contentUri": uri }),
+            )?
             .path)
     }
 
     /// Folder picker that only yields a real path; no persisted SAF grant is kept (ADR 0014).
     pub(crate) fn clipboard_has_image(&self) -> Result<bool> {
-        let value: serde_json::Value = self.0.run_mobile_plugin("clipboardImageStatus", json!({}))?;
-        Ok(value.get("hasImage").and_then(serde_json::Value::as_bool).unwrap_or(false))
+        let value: serde_json::Value = self
+            .0
+            .run_mobile_plugin("clipboardImageStatus", json!({}))?;
+        Ok(value
+            .get("hasImage")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false))
     }
 
     pub(crate) fn read_clipboard_image(&self) -> Result<std::result::Result<String, String>> {
@@ -256,11 +290,16 @@ impl<R: Runtime> PlatformMediaIndex<R> {
         let value: serde_json::Value = self
             .0
             .run_mobile_plugin("openFolderInFileManager", json!({ "path": path }))?;
-        Ok(value.get("opened").and_then(serde_json::Value::as_bool).unwrap_or(false))
+        Ok(value
+            .get("opened")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false))
     }
 
     pub(crate) fn update_download_directory(&self) -> Result<PathBuf> {
-        let value: serde_json::Value = self.0.run_mobile_plugin("updateDownloadDirectory", json!({}))?;
+        let value: serde_json::Value = self
+            .0
+            .run_mobile_plugin("updateDownloadDirectory", json!({}))?;
         value
             .get("path")
             .and_then(|path| path.as_str())
@@ -269,13 +308,22 @@ impl<R: Runtime> PlatformMediaIndex<R> {
     }
 
     pub(crate) fn install_apk(&self, path: &str) -> Result<String> {
-        let value: serde_json::Value = self.0.run_mobile_plugin("installApk", json!({ "path": path }))?;
-        Ok(value.get("status").and_then(|status| status.as_str()).unwrap_or("started").to_owned())
+        let value: serde_json::Value = self
+            .0
+            .run_mobile_plugin("installApk", json!({ "path": path }))?;
+        Ok(value
+            .get("status")
+            .and_then(|status| status.as_str())
+            .unwrap_or("started")
+            .to_owned())
     }
 
     pub(crate) fn pick_directory_path(&self) -> Result<Option<String>> {
         let value: serde_json::Value = self.0.run_mobile_plugin("pickDirectoryPath", json!({}))?;
-        Ok(value.get("path").and_then(|path| path.as_str()).map(str::to_owned))
+        Ok(value
+            .get("path")
+            .and_then(|path| path.as_str())
+            .map(str::to_owned))
     }
 
     /// Document picker that only yields a real file path (no persisted grant).
@@ -283,7 +331,10 @@ impl<R: Runtime> PlatformMediaIndex<R> {
         let value: serde_json::Value = self
             .0
             .run_mobile_plugin("pickDocumentPath", json!({ "mimeTypes": mime_types }))?;
-        Ok(value.get("path").and_then(|path| path.as_str()).map(str::to_owned))
+        Ok(value
+            .get("path")
+            .and_then(|path| path.as_str())
+            .map(str::to_owned))
     }
 
     /// "Save as" picker that only yields the real path of the created file (no persisted grant).
@@ -296,19 +347,29 @@ impl<R: Runtime> PlatformMediaIndex<R> {
             "pickCreateDocumentPath",
             json!({ "suggestedName": suggested_name, "mimeType": mime_type }),
         )?;
-        Ok(value.get("path").and_then(|path| path.as_str()).map(str::to_owned))
+        Ok(value
+            .get("path")
+            .and_then(|path| path.as_str())
+            .map(str::to_owned))
     }
 
     pub(crate) fn scan_file(&self, path: &str) -> Result<()> {
-        self.0.run_mobile_plugin::<serde_json::Value>("scanFile", json!({ "path": path }))?;
+        self.0
+            .run_mobile_plugin::<serde_json::Value>("scanFile", json!({ "path": path }))?;
         Ok(())
     }
 
     pub(crate) fn read_system_wallpaper(&self) -> Result<crate::SystemWallpaperRead> {
-        Ok(self.0.run_mobile_plugin::<crate::SystemWallpaperRead>("readSystemWallpaper", json!({}))?)
+        Ok(self
+            .0
+            .run_mobile_plugin::<crate::SystemWallpaperRead>("readSystemWallpaper", json!({}))?)
     }
 
-    pub(crate) fn set_wallpaper_backdrop(&self, enabled: bool, blur_px: u32) -> Result<crate::WallpaperBackdropStatus> {
+    pub(crate) fn set_wallpaper_backdrop(
+        &self,
+        enabled: bool,
+        blur_px: u32,
+    ) -> Result<crate::WallpaperBackdropStatus> {
         Ok(self.0.run_mobile_plugin::<crate::WallpaperBackdropStatus>(
             "setWallpaperBackdrop",
             json!({ "enabled": enabled, "blurPx": blur_px }),
@@ -375,7 +436,11 @@ impl<R: Runtime> PlatformMediaIndex<R> {
     }
 
     /// Streams a file of the app cache folder into a document the user picked (no size cap).
-    pub(crate) fn copy_file_to_uri(&self, source: &std::path::Path, destination_uri: &str) -> Result<()> {
+    pub(crate) fn copy_file_to_uri(
+        &self,
+        source: &std::path::Path,
+        destination_uri: &str,
+    ) -> Result<()> {
         let _: serde_json::Value = self.0.run_mobile_plugin(
             "copyFileToUri",
             json!({ "sourcePath": source.to_string_lossy(), "destinationUri": destination_uri }),
@@ -398,7 +463,10 @@ impl<R: Runtime> PlatformMediaIndex<R> {
                 "maxBytes": max_bytes,
             }),
         )?;
-        Ok(response.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0))
+        Ok(response
+            .get("size")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0))
     }
 
     pub(crate) fn write_content_cache_lease(
@@ -435,7 +503,10 @@ impl<R: Runtime> PlatformMediaIndex<R> {
             .map(str::to_owned);
         let response: ContentCacheLeaseResponse = serde_json::from_value(value)
             .map_err(|error| crate::Error::Response(error.to_string()))?;
-        Ok((self.content_cache_lease(response, MAX_EDIT_BYTES)?, display_name))
+        Ok((
+            self.content_cache_lease(response, MAX_EDIT_BYTES)?,
+            display_name,
+        ))
     }
 
     /// System document picker (ACTION_OPEN_DOCUMENT). Returns (uri, display name).
@@ -444,7 +515,10 @@ impl<R: Runtime> PlatformMediaIndex<R> {
         let value: serde_json::Value = self
             .0
             .run_mobile_plugin("pickVisualImage", json!({ "mimeTypes": mime_types }))?;
-        Ok(value.get("uri").and_then(|uri| uri.as_str()).map(str::to_owned))
+        Ok(value
+            .get("uri")
+            .and_then(|uri| uri.as_str())
+            .map(str::to_owned))
     }
 
     pub(crate) fn pick_open_document(
@@ -454,7 +528,10 @@ impl<R: Runtime> PlatformMediaIndex<R> {
         let value: serde_json::Value = self
             .0
             .run_mobile_plugin("pickOpenDocument", json!({ "mimeTypes": mime_types }))?;
-        let uri = value.get("uri").and_then(|uri| uri.as_str()).map(str::to_owned);
+        let uri = value
+            .get("uri")
+            .and_then(|uri| uri.as_str())
+            .map(str::to_owned);
         let name = value
             .get("displayName")
             .and_then(|name| name.as_str())

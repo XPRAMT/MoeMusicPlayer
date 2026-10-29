@@ -32,9 +32,15 @@ impl RemoteFile for CountingFile {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, RemoteError> {
         let read = self.inner.read_at(offset, buf)?;
         if std::env::var_os("MOE_SCAN_TRACE").is_some() {
-            println!("  request: offset {offset:>10}  asked {:>6}  got {read:>6}  (file {} bytes)", buf.len(), self.inner.len());
+            println!(
+                "  request: offset {offset:>10}  asked {:>6}  got {read:>6}  (file {} bytes)",
+                buf.len(),
+                self.inner.len()
+            );
         }
-        self.counters.bytes.fetch_add(read as u64, Ordering::Relaxed);
+        self.counters
+            .bytes
+            .fetch_add(read as u64, Ordering::Relaxed);
         self.counters.requests.fetch_add(1, Ordering::Relaxed);
         Ok(read)
     }
@@ -84,11 +90,18 @@ fn collect(fs: &dyn RemoteFs, dir: &str, out: &mut Vec<(String, u64)>, limit: us
         if out.len() >= limit {
             return;
         }
-        let path = if dir.is_empty() { entry.name.clone() } else { format!("{dir}/{}", entry.name) };
+        let path = if dir.is_empty() {
+            entry.name.clone()
+        } else {
+            format!("{dir}/{}", entry.name)
+        };
         if entry.is_dir {
             collect(fs, &path, out, limit);
         } else if matches!(
-            path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref(),
+            path.rsplit('.')
+                .next()
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
             Some("flac" | "mp3" | "m4a" | "wv" | "opus" | "ogg" | "wav" | "dsf")
         ) {
             out.push((path, entry.size));
@@ -102,9 +115,15 @@ fn a_scan_does_not_pull_whole_files_or_their_covers() {
     let Ok(dir) = std::env::var("MOE_SCAN_DIR") else {
         return;
     };
-    let limit = std::env::var("MOE_SCAN_FILES").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    let limit = std::env::var("MOE_SCAN_FILES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
     let counters = Arc::new(Counters::default());
-    let fs = Arc::new(CountingFs { inner: DirFs::new(PathBuf::from(&dir)), counters: Arc::clone(&counters) });
+    let fs = Arc::new(CountingFs {
+        inner: DirFs::new(PathBuf::from(&dir)),
+        counters: Arc::clone(&counters),
+    });
     let mut files = Vec::new();
     collect(fs.as_ref(), "", &mut files, limit);
     let index = RemoteMediaIndex::new(Arc::new(Fixed(fs.clone() as Arc<dyn RemoteFs>)));
@@ -112,11 +131,26 @@ fn a_scan_does_not_pull_whole_files_or_their_covers() {
     let mut per_kind: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
     let mut failures = 0;
     for (path, size) in &files {
-        let before = (counters.bytes.load(Ordering::Relaxed), counters.requests.load(Ordering::Relaxed), counters.opens.load(Ordering::Relaxed));
+        let before = (
+            counters.bytes.load(Ordering::Relaxed),
+            counters.requests.load(Ordering::Relaxed),
+            counters.opens.load(Ordering::Relaxed),
+        );
         let track = MediaTrackRecord {
-            identity: TrackIdentity { source_id, source_item_id: path.clone(), locator_key: None },
-            locator: MediaLocator::Remote { source_id, path: path.clone() },
-            fingerprint: player_core::FileFingerprint { size_bytes: *size, modified_at_utc_ms: None, created_at_utc_ms: None },
+            identity: TrackIdentity {
+                source_id,
+                source_item_id: path.clone(),
+                locator_key: None,
+            },
+            locator: MediaLocator::Remote {
+                source_id,
+                path: path.clone(),
+            },
+            fingerprint: player_core::FileFingerprint {
+                size_bytes: *size,
+                modified_at_utc_ms: None,
+                created_at_utc_ms: None,
+            },
             metadata: None,
         };
         if index.read(&track).is_err() {
@@ -141,5 +175,9 @@ fn a_scan_does_not_pull_whole_files_or_their_covers() {
         total_bytes += bytes;
         total_files += count;
     }
-    println!("all: {:.1} KiB per file, {} opens", total_bytes as f64 / total_files.max(1) as f64 / 1024.0, counters.opens.load(Ordering::Relaxed));
+    println!(
+        "all: {:.1} KiB per file, {} opens",
+        total_bytes as f64 / total_files.max(1) as f64 / 1024.0,
+        counters.opens.load(Ordering::Relaxed)
+    );
 }

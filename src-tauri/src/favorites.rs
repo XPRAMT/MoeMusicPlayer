@@ -65,7 +65,8 @@ pub(crate) fn write_keeping_backup(
     let exists = path.exists();
     match (exists, previous) {
         (true, Some(previous)) => {
-            let current = std::fs::read(path).map_err(|error| format!("無法重新讀取播放清單：{error}"))?;
+            let current =
+                std::fs::read(path).map_err(|error| format!("無法重新讀取播放清單：{error}"))?;
             if current != previous {
                 return Err(CHANGED.to_owned());
             }
@@ -88,7 +89,8 @@ pub(crate) fn write_keeping_backup(
         let _ = std::fs::remove_file(&temp);
         error
     };
-    std::fs::write(&temp, bytes).map_err(|error| drop_temp(format!("無法寫入播放清單暫存檔：{error}")))?;
+    std::fs::write(&temp, bytes)
+        .map_err(|error| drop_temp(format!("無法寫入播放清單暫存檔：{error}")))?;
     let written = std::fs::metadata(&temp).map(|meta| meta.len()).unwrap_or(0);
     if written != bytes.len() as u64 {
         return Err(drop_temp("播放清單暫存檔的大小不符，尚未寫入。".to_owned()));
@@ -96,9 +98,11 @@ pub(crate) fn write_keeping_backup(
     if exists {
         // Windows refuses to rename over a file, so the older backup is deleted first.
         if backup.exists() {
-            std::fs::remove_file(&backup).map_err(|error| drop_temp(format!("無法刪除舊的備份檔：{error}")))?;
+            std::fs::remove_file(&backup)
+                .map_err(|error| drop_temp(format!("無法刪除舊的備份檔：{error}")))?;
         }
-        std::fs::rename(path, &backup).map_err(|error| drop_temp(format!("無法備份原播放清單：{error}")))?;
+        std::fs::rename(path, &backup)
+            .map_err(|error| drop_temp(format!("無法備份原播放清單：{error}")))?;
         if let Err(error) = std::fs::rename(&temp, path) {
             let _ = std::fs::rename(&backup, path);
             return Err(drop_temp(format!("無法原子更新播放清單：{error}")));
@@ -523,10 +527,16 @@ mod tests {
             std::fs::write(&file, b"v1").unwrap();
             super::write_keeping_backup(&file, Some(b"v1"), b"v2").unwrap();
             assert_eq!(std::fs::read(&file).unwrap(), b"v2");
-            assert_eq!(std::fs::read(dir.join(format!("{name}.bak"))).unwrap(), b"v1");
+            assert_eq!(
+                std::fs::read(dir.join(format!("{name}.bak"))).unwrap(),
+                b"v1"
+            );
             super::write_keeping_backup(&file, Some(b"v2"), b"v3").unwrap();
             assert_eq!(std::fs::read(&file).unwrap(), b"v3");
-            assert_eq!(std::fs::read(dir.join(format!("{name}.bak"))).unwrap(), b"v2");
+            assert_eq!(
+                std::fs::read(dir.join(format!("{name}.bak"))).unwrap(),
+                b"v2"
+            );
             assert_eq!(files_in(&dir), vec![name.to_owned(), format!("{name}.bak")]);
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -567,7 +577,10 @@ mod tests {
         std::fs::create_dir_all(dir.join("mix.m3u8.bak").join("inside")).unwrap();
         assert!(super::write_keeping_backup(&file, Some(b"now"), b"next").is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"now");
-        assert_eq!(files_in(&dir), vec!["mix.m3u8".to_owned(), "mix.m3u8.bak".to_owned()]);
+        assert_eq!(
+            files_in(&dir),
+            vec!["mix.m3u8".to_owned(), "mix.m3u8.bak".to_owned()]
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

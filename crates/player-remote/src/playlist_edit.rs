@@ -306,8 +306,12 @@ fn edit_text(
                     // Before the first entry (and before the `#EXTINF` line that belongs to it).
                     let first = entry_lines[0];
                     let owns_extinf = first > 0
-                        && text[all[first - 1].start..all[first - 1].content_end].starts_with("#EXTINF:");
-                    (all[if owns_extinf { first - 1 } else { first }].start, false)
+                        && text[all[first - 1].start..all[first - 1].content_end]
+                            .starts_with("#EXTINF:");
+                    (
+                        all[if owns_extinf { first - 1 } else { first }].start,
+                        false,
+                    )
                 } else {
                     // Directly after the path line of the entry it follows.
                     let anchor = all[entry_lines[index - 1]];
@@ -421,8 +425,14 @@ pub fn edit_playlist_file(
         return Ok(false);
     };
     let len = edited.len() as u64;
-    fs.replace_file_keeping_backup(file_rel, &mut Cursor::new(edited), len, Some(stamp), &backup_path(file_rel))
-        .map_err(map)?;
+    fs.replace_file_keeping_backup(
+        file_rel,
+        &mut Cursor::new(edited),
+        len,
+        Some(stamp),
+        &backup_path(file_rel),
+    )
+    .map_err(map)?;
     Ok(true)
 }
 
@@ -678,7 +688,13 @@ mod tests {
     fn a_song_goes_after_the_last_entry_of_its_folder_and_other_lines_stay() {
         let root = tree(&["Music/A/new.flac"]);
         let original = "#EXTM3U\n#EXTINF:1,x\n../A/one.flac\n; note\n#EXTINF:2,y\n../B/one.flac\n\n../A/two.flac\n; tail\n";
-        let out = run(&root, "Music/Playlists/p.m3u8", original.as_bytes(), add("Music/A/new.flac")).unwrap();
+        let out = run(
+            &root,
+            "Music/Playlists/p.m3u8",
+            original.as_bytes(),
+            add("Music/A/new.flac"),
+        )
+        .unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "#EXTM3U\n#EXTINF:1,x\n../A/one.flac\n; note\n#EXTINF:2,y\n../B/one.flac\n\n../A/two.flac\n#EXTINF:215.5,Artist - Song\n../A/new.flac\n; tail\n"
@@ -690,15 +706,33 @@ mod tests {
         let root = tree(&[]);
         let original = "../A/x/one.flac\n../B/one.flac\n../A/two.flac\n";
         // `A/y/` has no entry yet: the nearest group is `A/`, whose last entry is `two.flac`.
-        let out = run(&root, "Music/Playlists/p.m3u8", original.as_bytes(), add("Music/A/y/new.flac")).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), "../A/x/one.flac\n../B/one.flac\n../A/two.flac\n../A/y/new.flac\n");
+        let out = run(
+            &root,
+            "Music/Playlists/p.m3u8",
+            original.as_bytes(),
+            add("Music/A/y/new.flac"),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "../A/x/one.flac\n../B/one.flac\n../A/two.flac\n../A/y/new.flac\n"
+        );
     }
 
     #[test]
     fn a_song_in_no_known_group_goes_to_the_end() {
         let root = tree(&[]);
-        let out = run(&root, "Music/Playlists/p.m3u8", b"../A/one.flac\n../B/one.flac\n", add("Other/new.flac")).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), "../A/one.flac\n../B/one.flac\n../../Other/new.flac\n");
+        let out = run(
+            &root,
+            "Music/Playlists/p.m3u8",
+            b"../A/one.flac\n../B/one.flac\n",
+            add("Other/new.flac"),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "../A/one.flac\n../B/one.flac\n../../Other/new.flac\n"
+        );
     }
 
     #[test]
@@ -706,7 +740,13 @@ mod tests {
         let root = tree(&[]);
         // The web address and the path that leaves the server are skipped; `A/` is the only group.
         let original = "../A/one.flac\nhttp://example.com/x.mp3\n../../../../up.flac\n";
-        let out = run(&root, "Music/Playlists/p.m3u8", original.as_bytes(), add("Music/A/new.flac")).unwrap();
+        let out = run(
+            &root,
+            "Music/Playlists/p.m3u8",
+            original.as_bytes(),
+            add("Music/A/new.flac"),
+        )
+        .unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "../A/one.flac\n../A/new.flac\nhttp://example.com/x.mp3\n../../../../up.flac\n"
@@ -717,42 +757,112 @@ mod tests {
     fn index_zero_goes_before_the_first_entry_and_its_extinf() {
         // `Music/A/x` has no entry; the nearest group is the root of the account, which is found at `/a.flac`.
         let keys = [Some("/Z/a.flac".to_owned()), Some("/Z/b.flac".to_owned())];
-        assert_eq!(player_core::playlist::favorite_insertion_index(&keys, "/Z/c.flac", &natural), 2);
+        assert_eq!(
+            player_core::playlist::favorite_insertion_index(&keys, "/Z/c.flac", &natural),
+            2
+        );
         // No group at all: the end.
-        assert_eq!(player_core::playlist::favorite_insertion_index(&keys, "/Y/c.flac", &natural), 2);
+        assert_eq!(
+            player_core::playlist::favorite_insertion_index(&keys, "/Y/c.flac", &natural),
+            2
+        );
         // Index 0 comes only from an empty list of anchors in front: a group whose entry is the first one.
         let keys = [None, Some("/Z/a.flac".to_owned())];
-        assert_eq!(player_core::playlist::favorite_insertion_index(&keys, "/Z/c.flac", &natural), 2);
+        assert_eq!(
+            player_core::playlist::favorite_insertion_index(&keys, "/Z/c.flac", &natural),
+            2
+        );
     }
 
     #[test]
     fn a_crlf_bom_file_with_extinf_is_extended_byte_for_byte() {
         let root = tree(&[]);
-        let original = "\u{feff}#EXTM3U" .to_owned() + "\r\n#EXTINF:1,x\r\nD:" + B + "Music" + B + "A" + B + "one.flac\r\n; c\r\nD:" + B + "Music" + B + "B" + B + "one.flac\r\n";
+        let original = "\u{feff}#EXTM3U".to_owned()
+            + "\r\n#EXTINF:1,x\r\nD:"
+            + B
+            + "Music"
+            + B
+            + "A"
+            + B
+            + "one.flac\r\n; c\r\nD:"
+            + B
+            + "Music"
+            + B
+            + "B"
+            + B
+            + "one.flac\r\n";
         let files = ["Music/A/one.flac", "Music/B/one.flac"];
         for f in files {
             std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
             std::fs::write(root.join(f), b"x").unwrap();
         }
-        let out = run(&root, "Music/Playlists/p.m3u8", original.as_bytes(), add("Music/A/new.flac")).unwrap();
-        let expected = "\u{feff}#EXTM3U".to_owned() + "\r\n#EXTINF:1,x\r\nD:" + B + "Music" + B + "A" + B + "one.flac\r\n#EXTINF:215.5,Artist - Song\r\nD:" + B + "Music" + B + "A" + B + "new.flac\r\n; c\r\nD:" + B + "Music" + B + "B" + B + "one.flac\r\n";
+        let out = run(
+            &root,
+            "Music/Playlists/p.m3u8",
+            original.as_bytes(),
+            add("Music/A/new.flac"),
+        )
+        .unwrap();
+        let expected = "\u{feff}#EXTM3U".to_owned()
+            + "\r\n#EXTINF:1,x\r\nD:"
+            + B
+            + "Music"
+            + B
+            + "A"
+            + B
+            + "one.flac\r\n#EXTINF:215.5,Artist - Song\r\nD:"
+            + B
+            + "Music"
+            + B
+            + "A"
+            + B
+            + "new.flac\r\n; c\r\nD:"
+            + B
+            + "Music"
+            + B
+            + "B"
+            + B
+            + "one.flac\r\n";
         assert_eq!(String::from_utf8(out).unwrap(), expected);
     }
 
     #[test]
     fn a_song_whose_folder_group_starts_the_list_still_follows_the_group() {
         let root = tree(&[]);
-        let out = run(&root, "Music/Playlists/p.m3u8", b"../A/one.flac\n../B/one.flac\n", add("Music/A/new.flac")).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), "../A/one.flac\n../A/new.flac\n../B/one.flac\n");
+        let out = run(
+            &root,
+            "Music/Playlists/p.m3u8",
+            b"../A/one.flac\n../B/one.flac\n",
+            add("Music/A/new.flac"),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "../A/one.flac\n../A/new.flac\n../B/one.flac\n"
+        );
     }
 
     #[test]
     fn local_and_remote_decide_the_same_index_for_the_same_paths() {
-        let paths = ["D:/Music/A/one.flac", "D:/Music/B/one.flac", "D:/Music/A/two.flac", "D:/Other/x.flac"];
+        let paths = [
+            "D:/Music/A/one.flac",
+            "D:/Music/B/one.flac",
+            "D:/Music/A/two.flac",
+            "D:/Other/x.flac",
+        ];
         let keys: Vec<Option<String>> = paths.iter().map(|p| Some((*p).to_owned())).collect();
         // The remote side feeds the same paths with a leading slash instead of the drive.
-        let remote: Vec<Option<String>> = paths.iter().map(|p| Some(format!("/{}", &p[3..]))).collect();
-        for new in ["D:/Music/A/n.flac", "D:/Music/C/n.flac", "D:/Music/A/sub/n.flac", "D:/Other/n.flac", "D:/Else/n.flac"] {
+        let remote: Vec<Option<String>> = paths
+            .iter()
+            .map(|p| Some(format!("/{}", &p[3..])))
+            .collect();
+        for new in [
+            "D:/Music/A/n.flac",
+            "D:/Music/C/n.flac",
+            "D:/Music/A/sub/n.flac",
+            "D:/Other/n.flac",
+            "D:/Else/n.flac",
+        ] {
             let remote_new = format!("/{}", &new[3..]);
             assert_eq!(
                 player_core::playlist::favorite_insertion_index(&keys, new, &natural),
@@ -787,9 +897,17 @@ mod tests {
         // A second edit: the backup is the version right before it, and there is only one.
         edit_playlist_file(&DirFs::new(&root), file, &add("Music/A/three.flac")).unwrap();
         assert_eq!(bytes_of(&root, "Music/Playlists/p.m3u8.bak"), v2);
-        assert_eq!(bytes_of(&root, file), b"../A/one.flac\n../A/two.flac\n../A/three.flac\n");
+        assert_eq!(
+            bytes_of(&root, file),
+            b"../A/one.flac\n../A/two.flac\n../A/three.flac\n"
+        );
         assert!(strays(&root, "Music/Playlists").is_empty());
-        assert_eq!(std::fs::read_dir(root.join("Music/Playlists")).unwrap().count(), 2);
+        assert_eq!(
+            std::fs::read_dir(root.join("Music/Playlists"))
+                .unwrap()
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -808,7 +926,13 @@ mod tests {
         run(&root, "Music/p.m3u8", b"a.flac\n", add("Music/a.flac")).unwrap();
         assert!(!root.join("Music/p.m3u8.bak").exists());
         // A non-UTF-8 file is refused.
-        run(&root, "Music/q.m3u8", &[b'a', 0xE9, b'\n'], add("Music/a.flac")).unwrap_err();
+        run(
+            &root,
+            "Music/q.m3u8",
+            &[b'a', 0xE9, b'\n'],
+            add("Music/a.flac"),
+        )
+        .unwrap_err();
         assert!(!root.join("Music/q.m3u8.bak").exists());
     }
 
@@ -819,12 +943,25 @@ mod tests {
         std::fs::write(root.join("Music/p.m3u8"), b"a.flac\n").unwrap();
         let stamp = FileStamp::of(&fs.stat("Music/p.m3u8").unwrap());
         std::fs::write(root.join("Music/p.m3u8"), b"someone else wrote this\n").unwrap();
-        let refused = fs.replace_file_keeping_backup("Music/p.m3u8", &mut &b"new"[..], 3, Some(stamp), "Music/p.m3u8.bak");
+        let refused = fs.replace_file_keeping_backup(
+            "Music/p.m3u8",
+            &mut &b"new"[..],
+            3,
+            Some(stamp),
+            "Music/p.m3u8.bak",
+        );
         assert_eq!(refused, Err(RemoteError::Changed));
         assert!(!root.join("Music/p.m3u8.bak").exists());
         assert!(strays(&root, "Music").is_empty());
         // A file that does not exist yet.
-        fs.replace_file_keeping_backup("Music/new.m3u8", &mut &b"fresh"[..], 5, None, "Music/new.m3u8.bak").unwrap();
+        fs.replace_file_keeping_backup(
+            "Music/new.m3u8",
+            &mut &b"fresh"[..],
+            5,
+            None,
+            "Music/new.m3u8.bak",
+        )
+        .unwrap();
         assert_eq!(bytes_of(&root, "Music/new.m3u8"), b"fresh");
         assert!(!root.join("Music/new.m3u8.bak").exists());
     }
@@ -867,11 +1004,21 @@ mod tests {
         let file = "Music/Playlists/p.m3u8";
         std::fs::create_dir_all(root.join("Music/Playlists")).unwrap();
         std::fs::write(root.join(file), b"../a.flac\n").unwrap();
-        let before = std::fs::metadata(root.join(file)).unwrap().modified().unwrap();
-        let error = edit_playlist_file(&Failing(DirFs::new(&root)), file, &add("Music/b.flac")).unwrap_err();
+        let before = std::fs::metadata(root.join(file))
+            .unwrap()
+            .modified()
+            .unwrap();
+        let error = edit_playlist_file(&Failing(DirFs::new(&root)), file, &add("Music/b.flac"))
+            .unwrap_err();
         assert!(matches!(error, EditError::Failed(_)));
         assert_eq!(bytes_of(&root, file), b"../a.flac\n");
-        assert_eq!(std::fs::metadata(root.join(file)).unwrap().modified().unwrap(), before);
+        assert_eq!(
+            std::fs::metadata(root.join(file))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            before
+        );
         assert!(strays(&root, "Music/Playlists").is_empty());
         assert!(!root.join("Music/Playlists/p.m3u8.bak").exists());
     }

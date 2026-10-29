@@ -100,7 +100,10 @@ fn network(error: reqwest::Error) -> RemoteError {
             break;
         }
         if let Some(io) = current.downcast_ref::<std::io::Error>() {
-            if let Some(rustls_error) = io.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
+            if let Some(rustls_error) = io
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+            {
                 tls_error = Some(rustls_error.to_string());
                 break;
             }
@@ -420,7 +423,9 @@ impl WebDavClient {
             404 => return Err(RemoteError::NotFound),
             401 | 403 => return Err(RemoteError::Auth),
             // A server restarting or a proxy in front of one that is down: worth retrying.
-            status @ 500..=599 => return Err(RemoteError::Network(format!("PROPFIND 回應 {status}"))),
+            status @ 500..=599 => {
+                return Err(RemoteError::Network(format!("PROPFIND 回應 {status}")))
+            }
             status => return Err(RemoteError::Protocol(format!("PROPFIND 回應 {status}"))),
         }
         let text = response.text().map_err(network)?;
@@ -556,15 +561,19 @@ impl RemoteFs for WebDavFs {
             }
         }
         if len > LARGEST {
-            return Err(RemoteError::Unsupported("檔案太大，WebDAV 目前一次最多傳 512 MiB".to_owned()));
+            return Err(RemoteError::Unsupported(
+                "檔案太大，WebDAV 目前一次最多傳 512 MiB".to_owned(),
+            ));
         }
         let mut data = Vec::with_capacity(len as usize);
-        source
-            .take(len)
-            .read_to_end(&mut data)
-            .map_err(|error| RemoteError::Protocol(format!("could not read the file to send: {error}")))?;
+        source.take(len).read_to_end(&mut data).map_err(|error| {
+            RemoteError::Protocol(format!("could not read the file to send: {error}"))
+        })?;
         if data.len() as u64 != len {
-            return Err(RemoteError::Protocol(format!("only {} of {len} bytes were sent", data.len())));
+            return Err(RemoteError::Protocol(format!(
+                "only {} of {len} bytes were sent",
+                data.len()
+            )));
         }
         let temp = replacement_temp_path(path);
         let result = (|| {
@@ -584,7 +593,10 @@ impl RemoteFs for WebDavFs {
             // All of it must have arrived before it takes the place of the original.
             let held = self.stat(&temp)?;
             if held.size != len {
-                return Err(RemoteError::Protocol(format!("the server holds {} of {len} bytes", held.size)));
+                return Err(RemoteError::Protocol(format!(
+                    "the server holds {} of {len} bytes",
+                    held.size
+                )));
             }
             let method = Method::from_bytes(b"MOVE").expect("a valid method");
             let moved = self.client.send(
@@ -612,7 +624,13 @@ impl RemoteFs for WebDavFs {
     }
 
     fn remove_file(&self, path: &str) -> Result<(), RemoteError> {
-        let response = self.client.send(Method::DELETE, path.trim_matches('/'), &[], None, REQUEST_TIMEOUT)?;
+        let response = self.client.send(
+            Method::DELETE,
+            path.trim_matches('/'),
+            &[],
+            None,
+            REQUEST_TIMEOUT,
+        )?;
         match response.status().as_u16() {
             200 | 204 => Ok(()),
             404 => Err(RemoteError::NotFound),
@@ -853,7 +871,13 @@ mod tests {
     #[test]
     fn a_file_is_replaced_through_a_temporary_file_with_digest_authentication() {
         let dir = music_folder("replace");
-        let server = TestWebDav::serve(&dir, Auth::Digest { user: "me".into(), password: "s3cret".into() });
+        let server = TestWebDav::serve(
+            &dir,
+            Auth::Digest {
+                user: "me".into(),
+                password: "s3cret".into(),
+            },
+        );
         let fs = fs_for(&server, Some("s3cret"));
         let path = "專輯 A/01 歌 (live) & more.flac";
         let before = FileStamp::of(&fs.stat(path).unwrap());
@@ -862,10 +886,19 @@ mod tests {
             .replace_file(path, &mut new.as_slice(), new.len() as u64, Some(before))
             .unwrap();
         assert_eq!(entry.size, new.len() as u64);
-        assert_eq!(std::fs::read(dir.join("專輯 A").join("01 歌 (live) & more.flac")).unwrap(), new);
+        assert_eq!(
+            std::fs::read(dir.join("專輯 A").join("01 歌 (live) & more.flac")).unwrap(),
+            new
+        );
         let leftovers = std::fs::read_dir(dir.join("專輯 A"))
             .unwrap()
-            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".moetmp-"))
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".moetmp-")
+            })
             .count();
         assert_eq!(leftovers, 0);
         // The file changed since it was read: it is not overwritten.
@@ -877,22 +910,43 @@ mod tests {
     #[test]
     fn a_replaced_file_is_kept_as_the_single_bak_backup_on_webdav() {
         let dir = music_folder("backup");
-        let server = TestWebDav::serve(&dir, Auth::Digest { user: "me".into(), password: "s3cret".into() });
+        let server = TestWebDav::serve(
+            &dir,
+            Auth::Digest {
+                user: "me".into(),
+                password: "s3cret".into(),
+            },
+        );
         let fs = fs_for(&server, Some("s3cret"));
         let path = "專輯 A/list.m3u8";
         let folder = dir.join("專輯 A");
         std::fs::write(folder.join("list.m3u8"), b"one\n").unwrap();
         std::fs::write(folder.join("list.m3u8.bak"), b"stale").unwrap();
-        for (new, kept) in [(&b"two\n"[..], &b"one\n"[..]), (&b"three\n"[..], &b"two\n"[..])] {
+        for (new, kept) in [
+            (&b"two\n"[..], &b"one\n"[..]),
+            (&b"three\n"[..], &b"two\n"[..]),
+        ] {
             let before = FileStamp::of(&fs.stat(path).unwrap());
-            fs.replace_file_keeping_backup(path, &mut &new[..], new.len() as u64, Some(before), "專輯 A/list.m3u8.bak")
-                .unwrap();
+            fs.replace_file_keeping_backup(
+                path,
+                &mut &new[..],
+                new.len() as u64,
+                Some(before),
+                "專輯 A/list.m3u8.bak",
+            )
+            .unwrap();
             assert_eq!(std::fs::read(folder.join("list.m3u8")).unwrap(), new);
             assert_eq!(std::fs::read(folder.join("list.m3u8.bak")).unwrap(), kept);
         }
         let strays = std::fs::read_dir(&folder)
             .unwrap()
-            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".moetmp-"))
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".moetmp-")
+            })
             .count();
         assert_eq!(strays, 0);
         let _ = std::fs::remove_dir_all(dir);
@@ -995,7 +1049,10 @@ mod tests {
     #[test]
     fn requests_are_bounded_by_their_size() {
         assert_eq!(request_timeout(0), REQUEST_TIMEOUT);
-        assert_eq!(request_timeout(1024 * 1024), REQUEST_TIMEOUT + Duration::from_secs(16));
+        assert_eq!(
+            request_timeout(1024 * 1024),
+            REQUEST_TIMEOUT + Duration::from_secs(16)
+        );
         assert_eq!(request_timeout(u64::MAX), LONGEST_REQUEST);
     }
 

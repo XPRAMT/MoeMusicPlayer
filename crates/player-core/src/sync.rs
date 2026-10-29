@@ -354,7 +354,10 @@ impl SyncEngine {
                     crate::profile::field("tracks", scan.tracks.len()),
                     crate::profile::field(
                         "bytes",
-                        scan.tracks.iter().map(|t| t.fingerprint.size_bytes).sum::<u64>(),
+                        scan.tracks
+                            .iter()
+                            .map(|t| t.fingerprint.size_bytes)
+                            .sum::<u64>(),
                     ),
                     crate::profile::field("errors", scan.errors.len()),
                 ],
@@ -508,7 +511,11 @@ impl SyncEngine {
         let mut results: Vec<Option<Result<TrackMetadata, TrackMetadataError>>> =
             (0..todo.len()).map(|_| None).collect();
         // Per-file parse time in microseconds, only filled while profiling.
-        let mut read_us: Vec<u64> = if profiling { vec![0; todo.len()] } else { Vec::new() };
+        let mut read_us: Vec<u64> = if profiling {
+            vec![0; todo.len()]
+        } else {
+            Vec::new()
+        };
         let mut read_threads = 0usize;
         let tags_started = std::time::Instant::now();
         if !todo.is_empty() && !cancellation.is_cancelled() {
@@ -588,7 +595,14 @@ impl SyncEngine {
             }
         }
         if profiling {
-            profile_tag_reads(&entries, &todo, &results, &read_us, read_threads, tags_started.elapsed());
+            profile_tag_reads(
+                &entries,
+                &todo,
+                &results,
+                &read_us,
+                read_threads,
+                tags_started.elapsed(),
+            );
         }
         for (slot, &entry_index) in todo.iter().enumerate() {
             entries[entry_index].read = results[slot].take();
@@ -861,7 +875,10 @@ fn profile_tag_reads(
         field("bytes", bytes),
         field(
             "effective_parallelism",
-            format!("{:.2}", sum_us as f64 / 1000.0 / (wall.as_secs_f64() * 1000.0).max(0.001)),
+            format!(
+                "{:.2}",
+                sum_us as f64 / 1000.0 / (wall.as_secs_f64() * 1000.0).max(0.001)
+            ),
         ),
     ];
     fields.extend(crate::profile::distribution_fields("file", &mut durations));

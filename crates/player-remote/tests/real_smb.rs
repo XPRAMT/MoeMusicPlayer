@@ -337,7 +337,12 @@ fn a_scratch_file_is_replaced_through_a_temporary_file_and_removed() {
     // Replaced by a different, shorter content when nothing changed meanwhile.
     let second: Vec<u8> = (0..1_000_000u32).map(|i| (i % 7) as u8).collect();
     let replaced = fs
-        .replace_file(&name, &mut second.as_slice(), second.len() as u64, Some(stamp))
+        .replace_file(
+            &name,
+            &mut second.as_slice(),
+            second.len() as u64,
+            Some(stamp),
+        )
         .expect("replace");
     assert_eq!(replaced.size, second.len() as u64);
     assert_eq!(
@@ -355,7 +360,12 @@ fn a_scratch_file_is_replaced_through_a_temporary_file_and_removed() {
     assert_eq!(fs.stat(&name).unwrap().size, second.len() as u64);
 
     // Nothing is left behind.
-    let leftovers = fs.list("").unwrap().into_iter().filter(|e| e.name == temp).count();
+    let leftovers = fs
+        .list("")
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.name == temp)
+        .count();
     assert_eq!(leftovers, 0);
     fs.remove_file(&name).expect("remove");
     assert!(matches!(fs.stat(&name), Err(RemoteError::NotFound)));

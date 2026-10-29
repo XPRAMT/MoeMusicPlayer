@@ -535,7 +535,10 @@ fn playlist_write_back_edits_the_file_on_the_server() {
     let b = text.find("b.flac").unwrap();
     let c = text.find("c.flac").unwrap();
     // As with local favorites: after the last entry of the same folder.
-    assert!(a < c && c < b, "added after the folder's last entry: {text:?}");
+    assert!(
+        a < c && c < b,
+        "added after the folder's last entry: {text:?}"
+    );
     let _ = fs.remove_file(&name);
     let _ = fs.remove_file(&format!("{name}.bak"));
 }
@@ -585,7 +588,9 @@ fn a_restarted_server_is_reconnected_and_a_frozen_one_is_found_within_seconds() 
         struct Thaw(String);
         impl Drop for Thaw {
             fn drop(&mut self) {
-                let _ = std::process::Command::new("cmd").args(["/C", &self.0]).status();
+                let _ = std::process::Command::new("cmd")
+                    .args(["/C", &self.0])
+                    .status();
             }
         }
         let thaw = Thaw(resume);

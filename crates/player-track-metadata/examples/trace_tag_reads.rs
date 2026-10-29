@@ -1,4 +1,4 @@
-﻿//! Trace the byte ranges the library scan's tag parser reads from local files (ADR 0027).
+//! Trace the byte ranges the library scan's tag parser reads from local files (ADR 0027).
 //!
 //! cargo run --release -p player-track-metadata --example trace_tag_reads -- <music-root> [files-per-extension]
 //!
@@ -69,7 +69,11 @@ impl<S: ByteSource> ByteSource for Traced<S> {
     fn open(&self) -> io::Result<Box<dyn ReadSeek>> {
         self.trace.lock().unwrap().opens += 1;
         let _ = &self.path;
-        Ok(Box::new(Counting { inner: self.inner.open()?, position: 0, trace: Arc::clone(&self.trace) }))
+        Ok(Box::new(Counting {
+            inner: self.inner.open()?,
+            position: 0,
+            trace: Arc::clone(&self.trace),
+        }))
     }
     fn open_correction(&self) -> Option<Box<dyn ReadSeek>> {
         self.inner.open_correction()
@@ -92,7 +96,9 @@ fn regions(ranges: &mut Vec<(u64, u64)>, gap: u64) -> (usize, u64, u64) {
 }
 
 fn walk(root: &Path, out: &mut BTreeMap<String, Vec<PathBuf>>, per_ext: usize) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
     let mut entries: Vec<_> = entries.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -101,7 +107,21 @@ fn walk(root: &Path, out: &mut BTreeMap<String, Vec<PathBuf>>, per_ext: usize) {
             walk(&path, out, per_ext);
         } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             let ext = ext.to_ascii_lowercase();
-            if matches!(ext.as_str(), "flac" | "mp3" | "m4a" | "dsf" | "opus" | "wav" | "wv" | "ogg" | "mka" | "aac" | "ape" | "dff") {
+            if matches!(
+                ext.as_str(),
+                "flac"
+                    | "mp3"
+                    | "m4a"
+                    | "dsf"
+                    | "opus"
+                    | "wav"
+                    | "wv"
+                    | "ogg"
+                    | "mka"
+                    | "aac"
+                    | "ape"
+                    | "dff"
+            ) {
                 let list = out.entry(ext).or_default();
                 if list.len() < per_ext {
                     list.push(path);
@@ -119,15 +139,43 @@ fn main() {
     let mut files = BTreeMap::new();
     walk(&root, &mut files, per_ext);
     for (ext, paths) in &files {
-        let (mut n, mut opens, mut reads, mut seeks, mut bytes, mut regs, mut regs64, mut unique, mut errors) =
-            (0u64, 0, 0, 0, 0, 0usize, 0usize, 0, 0);
+        let (
+            mut n,
+            mut opens,
+            mut reads,
+            mut seeks,
+            mut bytes,
+            mut regs,
+            mut regs64,
+            mut unique,
+            mut errors,
+        ) = (0u64, 0, 0, 0, 0, 0usize, 0usize, 0, 0);
         let mut bytes_list = Vec::new();
         for path in paths {
             let trace = Arc::new(Mutex::new(Trace::default()));
-            let result = read_track_metadata(&Traced { inner: PathSource(path), path: path.clone(), trace: Arc::clone(&trace) });
+            let result = read_track_metadata(&Traced {
+                inner: PathSource(path),
+                path: path.clone(),
+                trace: Arc::clone(&trace),
+            });
             let mut t = trace.lock().unwrap();
             let (r0, u, max_end) = regions(&mut t.ranges.clone(), 0);
-            if std::env::var_os("TRACE_RANGES").is_some() { let mut m = t.ranges.clone(); m.sort_unstable(); let mut g: Vec<(u64,u64)> = Vec::new(); for (s,e) in m { match g.last_mut() { Some(l) if s <= l.1 => l.1 = l.1.max(e), _ => g.push((s,e)) } } println!("RANGES {ext} len={} {:?}", std::fs::metadata(path).map(|m| m.len()).unwrap_or(0), g); }
+            if std::env::var_os("TRACE_RANGES").is_some() {
+                let mut m = t.ranges.clone();
+                m.sort_unstable();
+                let mut g: Vec<(u64, u64)> = Vec::new();
+                for (s, e) in m {
+                    match g.last_mut() {
+                        Some(l) if s <= l.1 => l.1 = l.1.max(e),
+                        _ => g.push((s, e)),
+                    }
+                }
+                println!(
+                    "RANGES {ext} len={} {:?}",
+                    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+                    g
+                );
+            }
             let (r64, _, _) = regions(&mut t.ranges, 64 * 1024);
             n += 1;
             opens += t.opens;

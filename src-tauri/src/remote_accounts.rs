@@ -6,7 +6,9 @@
 
 use std::path::Path;
 
-use player_remote::account::{new_account_id, CredentialVault, RemoteAccount, RemoteProtocol, TlsMode};
+use player_remote::account::{
+    new_account_id, CredentialVault, RemoteAccount, RemoteProtocol, TlsMode,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::settings::SettingsStore;
@@ -139,7 +141,10 @@ pub(crate) fn account_from_input(
     input: &RemoteAccountInput,
 ) -> Result<RemoteAccount, String> {
     let (name, host, username, path) = normalize_input(input)?;
-    let current = settings.snapshot().map_err(|error| error.to_string())?.remote_accounts;
+    let current = settings
+        .snapshot()
+        .map_err(|error| error.to_string())?
+        .remote_accounts;
     let existing = match input.id.as_deref() {
         Some(id) => Some(
             current
@@ -153,7 +158,9 @@ pub(crate) fn account_from_input(
     let password = match (&input.password, existing) {
         (None, Some(account)) => account.password.clone(),
         (None, None) => None,
-        (Some(plaintext), _) => vault.seal_password(&id, plaintext).map_err(|error| error.to_string())?,
+        (Some(plaintext), _) => vault
+            .seal_password(&id, plaintext)
+            .map_err(|error| error.to_string())?,
     };
     Ok(RemoteAccount {
         id,
@@ -179,7 +186,11 @@ pub(crate) fn save_account(
     let view = RemoteAccountView::from(&account);
     settings
         .update(|settings| {
-            match settings.remote_accounts.iter().position(|existing| existing.id == account.id) {
+            match settings
+                .remote_accounts
+                .iter()
+                .position(|existing| existing.id == account.id)
+            {
                 Some(index) => settings.remote_accounts[index] = account.clone(),
                 None => settings.remote_accounts.push(account.clone()),
             }
@@ -209,7 +220,9 @@ pub(crate) fn delete_account(settings: &SettingsStore, id: &str) -> Result<bool,
         .update(|settings| {
             let before = settings.remote_accounts.len();
             settings.remote_accounts.retain(|account| account.id != id);
-            settings.remote_excluded_folders.retain(|folder| folder.account_id != id);
+            settings
+                .remote_excluded_folders
+                .retain(|folder| folder.account_id != id);
             removed = settings.remote_accounts.len() != before;
             Ok(())
         })
@@ -223,11 +236,16 @@ pub(crate) fn export_text(
     vault: &CredentialVault,
     passphrase: &str,
 ) -> Result<String, String> {
-    let accounts = settings.snapshot().map_err(|error| error.to_string())?.remote_accounts;
+    let accounts = settings
+        .snapshot()
+        .map_err(|error| error.to_string())?
+        .remote_accounts;
     if accounts.is_empty() {
         return Err("沒有可匯出的遠端帳號。".to_owned());
     }
-    vault.export(&accounts, passphrase).map_err(|error| error.to_string())
+    vault
+        .export(&accounts, passphrase)
+        .map_err(|error| error.to_string())
 }
 
 /// Add the accounts of an export file (same id: replaced). Passwords are re-sealed with this device's key.
@@ -237,12 +255,18 @@ pub(crate) fn import_text(
     text: &str,
     passphrase: &str,
 ) -> Result<RemoteAccountsImportResult, String> {
-    let imported = vault.import(text, passphrase).map_err(|error| error.to_string())?;
+    let imported = vault
+        .import(text, passphrase)
+        .map_err(|error| error.to_string())?;
     let (mut added, mut updated) = (0, 0);
     settings
         .update(|settings| {
             for account in &imported {
-                match settings.remote_accounts.iter().position(|existing| existing.id == account.id) {
+                match settings
+                    .remote_accounts
+                    .iter()
+                    .position(|existing| existing.id == account.id)
+                {
                     Some(index) => {
                         settings.remote_accounts[index] = account.clone();
                         updated += 1;
@@ -260,7 +284,9 @@ pub(crate) fn import_text(
 }
 
 #[tauri::command]
-pub(crate) fn remote_accounts_list(state: tauri::State<'_, crate::AppState>) -> Result<Vec<RemoteAccountView>, String> {
+pub(crate) fn remote_accounts_list(
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<RemoteAccountView>, String> {
     Ok(state
         .settings
         .snapshot()
@@ -288,7 +314,10 @@ pub(crate) fn remote_account_save(
 }
 
 #[tauri::command]
-pub(crate) fn remote_account_delete(state: tauri::State<'_, crate::AppState>, id: String) -> Result<bool, String> {
+pub(crate) fn remote_account_delete(
+    state: tauri::State<'_, crate::AppState>,
+    id: String,
+) -> Result<bool, String> {
     let removed = delete_account(&state.settings, &id)?;
     state.remote_connections.forget(&id);
     Ok(removed)
@@ -298,14 +327,18 @@ pub(crate) fn remote_account_delete(state: tauri::State<'_, crate::AppState>, id
 mod tests {
     use super::*;
     use crate::settings::AppSettings;
-    use std::path::PathBuf;
     use player_remote::secret::DeviceKey;
+    use std::path::PathBuf;
 
     fn store(name: &str) -> (SettingsStore, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("moe-remote-accounts-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("moe-remote-accounts-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        (SettingsStore::open(dir.join("settings.json"), AppSettings::default()).unwrap(), dir)
+        (
+            SettingsStore::open(dir.join("settings.json"), AppSettings::default()).unwrap(),
+            dir,
+        )
     }
 
     fn input(name: &str, password: Option<&str>) -> RemoteAccountInput {
@@ -329,12 +362,21 @@ mod tests {
         let vault = CredentialVault::new(DeviceKey::generate());
         let view = save_account(&settings, &vault, input("NAS", Some("hunter2-密碼"))).unwrap();
         assert!(view.has_password);
-        assert_eq!(view.path, "/dav/music", "a WebDAV path is normalised to a leading slash and no trailing one");
+        assert_eq!(
+            view.path, "/dav/music",
+            "a WebDAV path is normalised to a leading slash and no trailing one"
+        );
         let text = std::fs::read_to_string(dir.join("settings.json")).unwrap();
-        assert!(!text.contains("hunter2") && !text.contains("密碼"), "plaintext reached settings.json");
+        assert!(
+            !text.contains("hunter2") && !text.contains("密碼"),
+            "plaintext reached settings.json"
+        );
         assert!(text.contains("\"password\": \"v1."), "{text}");
         let stored = settings.snapshot().unwrap().remote_accounts;
-        assert_eq!(&*vault.password_of(&stored[0]).unwrap().unwrap(), "hunter2-密碼");
+        assert_eq!(
+            &*vault.password_of(&stored[0]).unwrap().unwrap(),
+            "hunter2-密碼"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -342,7 +384,9 @@ mod tests {
     fn editing_keeps_or_replaces_or_clears_the_password() {
         let (settings, dir) = store("edit");
         let vault = CredentialVault::new(DeviceKey::generate());
-        let id = save_account(&settings, &vault, input("NAS", Some("one"))).unwrap().id;
+        let id = save_account(&settings, &vault, input("NAS", Some("one")))
+            .unwrap()
+            .id;
         let edit = |password: Option<&str>| {
             let mut changed = input("NAS 改名", password);
             changed.id = Some(id.clone());
@@ -356,7 +400,15 @@ mod tests {
         assert_eq!(&*vault.password_of(&stored[0]).unwrap().unwrap(), "two");
         assert!(!edit(Some("")).has_password, "an empty password removes it");
         assert_eq!(settings.snapshot().unwrap().remote_accounts.len(), 1);
-        assert!(save_account(&settings, &vault, RemoteAccountInput { id: Some("nope".into()), ..input("x", None) }).is_err());
+        assert!(save_account(
+            &settings,
+            &vault,
+            RemoteAccountInput {
+                id: Some("nope".into()),
+                ..input("x", None)
+            }
+        )
+        .is_err());
         assert!(delete_account(&settings, &id).unwrap());
         assert!(!delete_account(&settings, &id).unwrap());
         let _ = std::fs::remove_dir_all(dir);
@@ -375,11 +427,20 @@ mod tests {
         smb.protocol = RemoteProtocol::Smb;
         // The path of an SMB account is `share` or `share/folder`; it may not leave the share or be empty.
         smb.path = "share/../x".to_owned();
-        assert!(save_account(&settings, &vault, smb.clone()).is_err(), "no way out of the share");
+        assert!(
+            save_account(&settings, &vault, smb.clone()).is_err(),
+            "no way out of the share"
+        );
         smb.path = "/".to_owned();
-        assert!(save_account(&settings, &vault, smb.clone()).is_err(), "a share is required");
+        assert!(
+            save_account(&settings, &vault, smb.clone()).is_err(),
+            "a share is required"
+        );
         smb.path = "share//sub/".to_owned();
-        assert_eq!(save_account(&settings, &vault, smb.clone()).unwrap().path, "share/sub");
+        assert_eq!(
+            save_account(&settings, &vault, smb.clone()).unwrap().path,
+            "share/sub"
+        );
         smb.path = "\\music\\".to_owned();
         assert_eq!(save_account(&settings, &vault, smb).unwrap().path, "music");
         let mut port = input("p", None);
@@ -397,22 +458,39 @@ mod tests {
         let vault_b = CredentialVault::new(DeviceKey::generate());
         save_account(&here, &vault_a, input("NAS 一", Some("pw-1"))).unwrap();
         save_account(&here, &vault_a, input("NAS 二", Some("pw-2"))).unwrap();
-        assert!(export_text(&there, &vault_b, "passphrase 1").is_err(), "nothing to export");
+        assert!(
+            export_text(&there, &vault_b, "passphrase 1").is_err(),
+            "nothing to export"
+        );
         let text = export_text(&here, &vault_a, "passphrase 1").unwrap();
         assert_eq!(
             import_text(&there, &vault_b, &text, "wrong").unwrap_err(),
             "無法解密：密碼錯誤，或資料已被更動"
         );
         let result = import_text(&there, &vault_b, &text, "passphrase 1").unwrap();
-        assert_eq!(result, RemoteAccountsImportResult { added: 2, updated: 0 });
+        assert_eq!(
+            result,
+            RemoteAccountsImportResult {
+                added: 2,
+                updated: 0
+            }
+        );
         let accounts = there.snapshot().unwrap().remote_accounts;
         assert_eq!(accounts.len(), 2);
-        assert_eq!(&*vault_b.password_of(&accounts[1]).unwrap().unwrap(), "pw-2");
-        assert!(!std::fs::read_to_string(dir_b.join("settings.json")).unwrap().contains("pw-"));
+        assert_eq!(
+            &*vault_b.password_of(&accounts[1]).unwrap().unwrap(),
+            "pw-2"
+        );
+        assert!(!std::fs::read_to_string(dir_b.join("settings.json"))
+            .unwrap()
+            .contains("pw-"));
         // Importing again updates instead of duplicating.
         assert_eq!(
             import_text(&there, &vault_b, &text, "passphrase 1").unwrap(),
-            RemoteAccountsImportResult { added: 0, updated: 2 }
+            RemoteAccountsImportResult {
+                added: 0,
+                updated: 2
+            }
         );
         assert_eq!(there.snapshot().unwrap().remote_accounts.len(), 2);
         let _ = std::fs::remove_dir_all(dir_a);
@@ -423,7 +501,8 @@ mod tests {
     fn a_hand_edited_plaintext_password_is_dropped_on_load() {
         let (settings, dir) = store("plain");
         let path = dir.join("settings.json");
-        let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         json["remoteAccounts"] = serde_json::json!([
             {"id": "a", "name": "n", "protocol": "webdav", "host": "h", "password": "plaintext!"},
             {"id": "a", "name": "dup", "protocol": "smb", "host": "h"},
@@ -433,7 +512,11 @@ mod tests {
         drop(settings);
         let reopened = SettingsStore::open(path, AppSettings::default()).unwrap();
         let accounts = reopened.snapshot().unwrap().remote_accounts;
-        assert_eq!(accounts.len(), 1, "the duplicate id and the broken entry are skipped");
+        assert_eq!(
+            accounts.len(),
+            1,
+            "the duplicate id and the broken entry are skipped"
+        );
         assert!(accounts[0].password.is_none(), "plaintext is never kept");
         let _ = std::fs::remove_dir_all(dir);
     }

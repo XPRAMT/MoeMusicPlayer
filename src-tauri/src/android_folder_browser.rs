@@ -47,7 +47,10 @@ pub(crate) struct DirectoryListing {
 /// The storage volumes a folder may be chosen in: the internal storage and every other volume under `/storage`.
 #[cfg(target_os = "android")]
 pub(crate) fn android_roots() -> Vec<(String, PathBuf)> {
-    let mut roots = vec![("內部儲存空間".to_owned(), PathBuf::from("/storage/emulated/0"))];
+    let mut roots = vec![(
+        "內部儲存空間".to_owned(),
+        PathBuf::from("/storage/emulated/0"),
+    )];
     if let Ok(entries) = std::fs::read_dir("/storage") {
         let mut volumes: Vec<PathBuf> = entries
             .flatten()
@@ -112,10 +115,13 @@ pub(crate) fn list_directory(
             }
             let path = entry.path();
             // A symbolic link to a folder counts as a folder.
-            std::fs::metadata(&path).ok()?.is_dir().then(|| DirectoryEntry {
-                name,
-                path: path_text(&path),
-            })
+            std::fs::metadata(&path)
+                .ok()?
+                .is_dir()
+                .then(|| DirectoryEntry {
+                    name,
+                    path: path_text(&path),
+                })
         })
         .collect();
     entries.sort_by_key(|entry| entry.name.to_lowercase());
@@ -208,7 +214,9 @@ pub(crate) fn pick_directory(app: &tauri::AppHandle) -> Result<Option<String>, S
 
 /// The sub-folders of a folder, for the folder dialog (Android).
 #[tauri::command]
-pub(crate) async fn android_list_directories(path: Option<String>) -> Result<DirectoryListing, String> {
+pub(crate) async fn android_list_directories(
+    path: Option<String>,
+) -> Result<DirectoryListing, String> {
     #[cfg(target_os = "android")]
     {
         return tauri::async_runtime::spawn_blocking(move || {
@@ -235,7 +243,8 @@ mod tests {
     use super::*;
 
     fn temp_root(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("moe-folder-browser-{name}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("moe-folder-browser-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         root
@@ -290,7 +299,10 @@ mod tests {
     fn a_request_is_answered_once_with_the_chosen_path_or_nothing() {
         let (id, receiver) = open_request();
         assert!(answer_request(id, Some("/storage/emulated/0".to_owned())));
-        assert_eq!(receiver.recv_timeout(Duration::from_secs(1)).unwrap(), Some("/storage/emulated/0".to_owned()));
+        assert_eq!(
+            receiver.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Some("/storage/emulated/0".to_owned())
+        );
         assert!(!answer_request(id, None), "already answered");
         let (id, receiver) = open_request();
         assert!(answer_request(id, None));

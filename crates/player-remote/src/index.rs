@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use player_core::{
     FileFingerprint, LibraryRoot, LyricSidecar, MediaIndex, MediaLocator, MediaScanProgress,
-    MediaScanProgressUnit, MediaSourceError, MediaSourceErrorKind, MediaTrackRecord, MetadataReader, SourceId,
-    SourceScan, SourceScanState, SyncCancellation, TrackIdentity, TrackMetadata,
-    TrackMetadataError,
+    MediaScanProgressUnit, MediaSourceError, MediaSourceErrorKind, MediaTrackRecord,
+    MetadataReader, SourceId, SourceScan, SourceScanState, SyncCancellation, TrackIdentity,
+    TrackMetadata, TrackMetadataError,
 };
 use player_track_metadata::{ByteSource, ReadSeek};
 
@@ -161,9 +161,7 @@ impl RemoteMediaIndex {
                         let Some(path) = wanted.get(index) else {
                             return;
                         };
-                        let outcome = resolved
-                            .fs
-                            .stat(&join_path(&resolved.base_path, path));
+                        let outcome = resolved.fs.stat(&join_path(&resolved.base_path, path));
                         results.lock().unwrap_or_else(PoisonError::into_inner)[index] =
                             Some(outcome);
                         finished.fetch_add(1, Ordering::SeqCst);
@@ -276,19 +274,28 @@ impl RemoteMediaIndex {
                 let Some(rank) = player_core::lyric_sidecar_rank(&entry.name) else {
                     continue;
                 };
-                let stem = entry.name.rsplit_once('.').map_or("", |(stem, _)| stem).to_lowercase();
+                let stem = entry
+                    .name
+                    .rsplit_once('.')
+                    .map_or("", |(stem, _)| stem)
+                    .to_lowercase();
                 if lyrics.get(&stem).is_none_or(|(kept, _)| *kept > rank) {
                     lyrics.insert(stem, (rank, entry));
                 }
             }
-            let lyrics: std::collections::HashMap<String, &crate::fs::RemoteEntry> =
-                lyrics.into_iter().map(|(stem, (_, entry))| (stem, entry)).collect();
+            let lyrics: std::collections::HashMap<String, &crate::fs::RemoteEntry> = lyrics
+                .into_iter()
+                .map(|(stem, (_, entry))| (stem, entry))
+                .collect();
             for track in songs {
                 let MediaLocator::Remote { path, .. } = &track.locator else {
                     continue;
                 };
                 let name = path.rsplit('/').next().unwrap_or(path);
-                let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_lowercase();
+                let stem = name
+                    .rsplit_once('.')
+                    .map_or(name, |(stem, _)| stem)
+                    .to_lowercase();
                 let Some(entry) = lyrics.get(&stem) else {
                     continue;
                 };
@@ -327,7 +334,12 @@ impl ByteSource for RemoteByteSource {
             let file = self.fs.open(&self.path)?;
             *shared = Some(SharedRangeReader::new(crate::fs::metadata_reader(file)));
         }
-        Ok(Box::new(shared.as_ref().map(SharedRangeReader::handle).expect("opened above")))
+        Ok(Box::new(
+            shared
+                .as_ref()
+                .map(SharedRangeReader::handle)
+                .expect("opened above"),
+        ))
     }
 
     fn open_correction(&self) -> Option<Box<dyn ReadSeek>> {
@@ -469,7 +481,15 @@ impl MediaIndex for RemoteMediaIndex {
             seen: AtomicU64::new(0),
             sidecars: Mutex::new(Vec::new()),
         };
-        handle_entries(&walk, root.id, "", first, &base, &account, &resolved.excluded);
+        handle_entries(
+            &walk,
+            root.id,
+            "",
+            first,
+            &base,
+            &account,
+            &resolved.excluded,
+        );
 
         std::thread::scope(|scope| {
             let workers: Vec<_> = (0..LIST_WORKERS)
@@ -582,7 +602,9 @@ fn list_worker(
             continue;
         };
         match fs.list(&join_path(base, &directory)) {
-            Ok(entries) => handle_entries(walk, source_id, &directory, entries, base, account, excluded),
+            Ok(entries) => handle_entries(
+                walk, source_id, &directory, entries, base, account, excluded,
+            ),
             Err(error) => {
                 walk.incomplete.store(true, Ordering::Relaxed);
                 walk.errors
@@ -632,7 +654,11 @@ fn handle_entries(
             }
         } else if let Some(rank) = player_core::lyric_sidecar_rank(&entry.name) {
             // One sidecar per song: `.lrc` over `.ass` over `.srt` (ADR 0041).
-            let stem = entry.name.rsplit_once('.').map_or("", |(stem, _)| stem).to_lowercase();
+            let stem = entry
+                .name
+                .rsplit_once('.')
+                .map_or("", |(stem, _)| stem)
+                .to_lowercase();
             let better = sidecar_ranks.get(&stem).is_none_or(|kept| *kept > rank);
             if better {
                 sidecar_ranks.insert(stem.clone(), rank);

@@ -1,4 +1,4 @@
-﻿//! Opt-in in-process profiling of library builds (ADR 0027).
+//! Opt-in in-process profiling of library builds (ADR 0027).
 //!
 //! Off by default. When `MOE_LIBRARY_PROFILE=<file.jsonl>` is set (or [`init`] is called), phase events are appended to that
 //! file as JSON Lines: every line carries a UTC RFC 3339 timestamp, the same instant in the local offset (taken from
@@ -31,7 +31,11 @@ fn open(path: &Path) -> Option<Profiler> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         let _ = std::fs::create_dir_all(parent);
     }
-    let file = OpenOptions::new().create(true).append(true).open(path).ok()?;
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()?;
     let offset_minutes = std::env::var("MOE_LIBRARY_PROFILE_UTC_OFFSET_MINUTES")
         .ok()
         .and_then(|value| value.trim().parse::<i32>().ok())
@@ -70,7 +74,11 @@ pub fn init(path: impl AsRef<Path>) -> bool {
         profiler
     });
     STATE.store(
-        if PROFILER.get().is_some_and(Option::is_some) { 2 } else { 1 },
+        if PROFILER.get().is_some_and(Option::is_some) {
+            2
+        } else {
+            1
+        },
         Ordering::Relaxed,
     );
     opened
@@ -172,7 +180,10 @@ pub fn distribution_fields(prefix: &str, durations_us: &mut [u64]) -> Vec<String
     let sum: u64 = durations_us.iter().sum();
     vec![
         field(&format!("{prefix}_count"), durations_us.len()),
-        field(&format!("{prefix}_sum_ms"), format!("{:.3}", sum as f64 / 1000.0)),
+        field(
+            &format!("{prefix}_sum_ms"),
+            format!("{:.3}", sum as f64 / 1000.0),
+        ),
         field(&format!("{prefix}_p50_ms"), format!("{:.3}", pick(0.5))),
         field(&format!("{prefix}_p90_ms"), format!("{:.3}", pick(0.9))),
         field(&format!("{prefix}_p99_ms"), format!("{:.3}", pick(0.99))),

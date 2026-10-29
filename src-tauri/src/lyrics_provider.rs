@@ -1022,7 +1022,10 @@ mod tests {
         let requests = transport.requests.lock().unwrap();
         assert!(requests
             .iter()
-            .all(|request| request.url.contains("/api/song/lyric/v1?") && request.url.contains("lv=-1&kv=-1&tv=-1&rv=-1&yv=-1&ytv=-1&yrv=-1")));
+            .all(|request| request.url.contains("/api/song/lyric/v1?")
+                && request
+                    .url
+                    .contains("lv=-1&kv=-1&tv=-1&rv=-1&yv=-1&ytv=-1&yrv=-1")));
         assert!(requests.iter().all(|request| request
             .headers
             .iter()
@@ -1039,7 +1042,10 @@ mod tests {
         )]);
         let client = LyricsProviderClient::new(transport.clone());
         let lyrics = client
-            .fetch_lyrics(&candidate(LyricProvider::NetEase), &CancellationToken::new())
+            .fetch_lyrics(
+                &candidate(LyricProvider::NetEase),
+                &CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert_eq!(lyrics.synced_lyrics.as_deref(), Some("[00:00.000]v1 line"));
@@ -1048,8 +1054,14 @@ mod tests {
         let url = &requests[0].url;
         assert!(url.starts_with(NETEASE_LYRIC_URL));
         for key in ["lv", "kv", "tv", "yv", "rv"] {
-            assert!(url.contains(&format!("&{key}=-1")), "{key} must be -1 in {url}");
-            assert!(!url.contains(&format!("&{key}=1")), "{key}=1 drops version-1 lyrics: {url}");
+            assert!(
+                url.contains(&format!("&{key}=-1")),
+                "{key} must be -1 in {url}"
+            );
+            assert!(
+                !url.contains(&format!("&{key}=1")),
+                "{key}=1 drops version-1 lyrics: {url}"
+            );
         }
     }
     #[test]

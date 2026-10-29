@@ -67,8 +67,10 @@ impl VolumeSync {
         }
         self.scales.insert(key, ratio);
         // The same pair seen from the other side (a device at 0 cannot be divided by, so it falls back to 1).
-        self.scales
-            .insert(format!("{id}>{reference}"), if ratio > 0.0 { 1.0 / ratio } else { 1.0 });
+        self.scales.insert(
+            format!("{id}>{reference}"),
+            if ratio > 0.0 { 1.0 / ratio } else { 1.0 },
+        );
         ratio
     }
 
@@ -82,9 +84,9 @@ impl VolumeSync {
     /// Whether a reported `percent` for `id` is the echo of one of the player's own recent writes.
     fn is_echo(&self, id: &str, percent: u8, now: Instant) -> bool {
         self.written.get(id).is_some_and(|writes| {
-            writes
-                .iter()
-                .any(|(at, value)| *value == percent && now.saturating_duration_since(*at) < ECHO_HOLD)
+            writes.iter().any(|(at, value)| {
+                *value == percent && now.saturating_duration_since(*at) < ECHO_HOLD
+            })
         })
     }
 
@@ -188,7 +190,9 @@ pub(crate) mod service {
     static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
 
     fn with_sync<T>(action: impl FnOnce(&mut VolumeSync) -> T) -> T {
-        let mut guard = SYNC.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = SYNC
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         action(guard.get_or_insert_with(|| VolumeSync::new(false)))
     }
 
@@ -258,7 +262,8 @@ pub(crate) mod service {
                 for job in queue {
                     match job {
                         Job::Refresh => {
-                            let devices = player_audio_windows::output_devices::list_output_devices();
+                            let devices =
+                                player_audio_windows::output_devices::list_output_devices();
                             watcher.watch(devices.iter().map(|device| device.id.clone()).collect());
                             let volumes = devices.iter().filter_map(|device| {
                                 let volume = read_endpoint_volume(Some(&device.id)).ok()?;
@@ -284,7 +289,8 @@ pub(crate) mod service {
     /// that follow it.
     fn handle(settings: &SettingsStore, id: &str, percent: u8, local: bool) -> Result<(), String> {
         let participants = participants(settings);
-        let writes = with_sync(|sync| sync.changed(id, percent, local, Instant::now(), &participants));
+        let writes =
+            with_sync(|sync| sync.changed(id, percent, local, Instant::now(), &participants));
         let own = if local { write(id, percent) } else { Ok(()) };
         for (other, value) in writes {
             if let Err(error) = write(&other, value) {
@@ -330,7 +336,11 @@ mod tests {
 
     fn sync_with(volumes: &[(&str, u8)]) -> VolumeSync {
         let mut sync = VolumeSync::new(true);
-        sync.learn(volumes.iter().map(|(id, percent)| ((*id).to_owned(), *percent)));
+        sync.learn(
+            volumes
+                .iter()
+                .map(|(id, percent)| ((*id).to_owned(), *percent)),
+        );
         sync
     }
 
@@ -338,7 +348,11 @@ mod tests {
     fn other_devices_keep_their_ratio_to_the_one_that_moved() {
         let mut sync = sync_with(&[("a", 50), ("b", 25), ("c", 100)]);
         let updates = sync.changed("a", 80, true, Instant::now(), &ids(&["a", "b", "c"]));
-        assert_eq!(updates, [("b".to_owned(), 40)], "b stays half of a; c, clamped to 100, is already there");
+        assert_eq!(
+            updates,
+            [("b".to_owned(), 40)],
+            "b stays half of a; c, clamped to 100, is already there"
+        );
     }
 
     #[test]
@@ -346,8 +360,15 @@ mod tests {
         let mut sync = sync_with(&[("a", 50), ("b", 53)]);
         let both = ids(&["a", "b"]);
         let now = Instant::now();
-        assert_eq!(sync.changed("a", 30, true, now, &both), [("b".to_owned(), 30)], "about equal snaps to the same level");
-        assert_eq!(sync.changed("a", 0, true, now, &both), [("b".to_owned(), 0)]);
+        assert_eq!(
+            sync.changed("a", 30, true, now, &both),
+            [("b".to_owned(), 30)],
+            "about equal snaps to the same level"
+        );
+        assert_eq!(
+            sync.changed("a", 0, true, now, &both),
+            [("b".to_owned(), 0)]
+        );
         assert_eq!(
             sync.changed("a", 60, true, now, &both),
             [("b".to_owned(), 60)],
@@ -360,15 +381,26 @@ mod tests {
         let mut sync = sync_with(&[("a", 40), ("b", 20)]);
         let both = ids(&["a", "b"]);
         let now = Instant::now();
-        assert_eq!(sync.changed("a", 80, true, now, &both), [("b".to_owned(), 40)]);
-        assert_eq!(sync.changed("b", 10, true, now, &both), [("a".to_owned(), 20)], "b is half of a");
+        assert_eq!(
+            sync.changed("a", 80, true, now, &both),
+            [("b".to_owned(), 40)]
+        );
+        assert_eq!(
+            sync.changed("b", 10, true, now, &both),
+            [("a".to_owned(), 20)],
+            "b is half of a"
+        );
     }
 
     #[test]
     fn devices_outside_the_sync_or_without_a_known_volume_are_left_alone() {
         let mut sync = sync_with(&[("a", 100), ("b", 100), ("d", 40)]);
         let updates = sync.changed("a", 50, true, Instant::now(), &ids(&["a", "b", "c"]));
-        assert_eq!(updates, [("b".to_owned(), 50)], "c is unknown, d does not take part");
+        assert_eq!(
+            updates,
+            [("b".to_owned(), 50)],
+            "c is unknown, d does not take part"
+        );
         assert!(sync
             .changed("d", 10, true, Instant::now(), &ids(&["a", "b", "c"]))
             .is_empty());
@@ -378,7 +410,9 @@ mod tests {
     fn nothing_happens_while_the_sync_is_off_but_the_volumes_are_still_tracked() {
         let mut sync = sync_with(&[("a", 50), ("b", 25)]);
         sync.set_enabled(false);
-        assert!(sync.changed("a", 80, true, Instant::now(), &ids(&["a", "b"])).is_empty());
+        assert!(sync
+            .changed("a", 80, true, Instant::now(), &ids(&["a", "b"]))
+            .is_empty());
         sync.set_enabled(true);
         // The ratio is taken from the volumes at the first change after switching on: a=80, b=25.
         let updates = sync.changed("a", 40, true, Instant::now(), &ids(&["a", "b"]));
@@ -393,11 +427,18 @@ mod tests {
         let updates = sync.changed("a", 60, true, start, &both);
         assert_eq!(updates, [("b".to_owned(), 60)]);
         // Windows reports both writes back a moment later: they are echoes.
-        assert!(sync.changed("a", 60, false, start + Duration::from_millis(30), &both).is_empty());
-        assert!(sync.changed("b", 60, false, start + Duration::from_millis(40), &both).is_empty());
+        assert!(sync
+            .changed("a", 60, false, start + Duration::from_millis(30), &both)
+            .is_empty());
+        assert!(sync
+            .changed("b", 60, false, start + Duration::from_millis(40), &both)
+            .is_empty());
         // A change from outside after the hold moves the other device.
         let later = start + ECHO_HOLD + Duration::from_millis(10);
-        assert_eq!(sync.changed("b", 30, false, later, &both), [("a".to_owned(), 30)]);
+        assert_eq!(
+            sync.changed("b", 30, false, later, &both),
+            [("a".to_owned(), 30)]
+        );
     }
 
     #[test]
@@ -406,14 +447,23 @@ mod tests {
         let both = ids(&["a", "b"]);
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        assert_eq!(sync.changed("a", 52, true, at(0), &both), [("b".to_owned(), 26)]);
+        assert_eq!(
+            sync.changed("a", 52, true, at(0), &both),
+            [("b".to_owned(), 26)]
+        );
         // Windows reports the writes back (the dragged device and the follower) between the steps.
         assert!(sync.changed("a", 52, false, at(20), &both).is_empty());
         assert!(sync.changed("b", 26, false, at(25), &both).is_empty());
-        assert_eq!(sync.changed("a", 56, true, at(60), &both), [("b".to_owned(), 28)]);
+        assert_eq!(
+            sync.changed("a", 56, true, at(60), &both),
+            [("b".to_owned(), 28)]
+        );
         // An echo of an older step arriving late is still an echo, and does not undo the newer value.
         assert!(sync.changed("a", 52, false, at(80), &both).is_empty());
-        assert_eq!(sync.changed("a", 60, true, at(120), &both), [("b".to_owned(), 30)]);
+        assert_eq!(
+            sync.changed("a", 60, true, at(120), &both),
+            [("b".to_owned(), 30)]
+        );
         assert_eq!(sync.known.get("a"), Some(&60));
     }
 
@@ -435,7 +485,10 @@ mod tests {
         let now = Instant::now();
         sync.changed("a", 60, true, now, &both);
         // A headset button moved a within the hold: not the value written, so it is followed.
-        assert_eq!(sync.changed("a", 40, false, now + Duration::from_millis(100), &both), [("b".to_owned(), 40)]);
+        assert_eq!(
+            sync.changed("a", 40, false, now + Duration::from_millis(100), &both),
+            [("b".to_owned(), 40)]
+        );
     }
 
     #[test]
@@ -449,12 +502,21 @@ mod tests {
         for round in 1..5 {
             let echoes = std::mem::take(&mut pending);
             for (id, percent) in echoes.iter().chain([("a".to_owned(), 80)].iter()) {
-                let more = sync.changed(id, *percent, false, start + Duration::from_millis(10 * round), &all);
+                let more = sync.changed(
+                    id,
+                    *percent,
+                    false,
+                    start + Duration::from_millis(10 * round),
+                    &all,
+                );
                 writes += more.len();
                 pending.extend(more);
             }
         }
-        assert_eq!(writes, 1, "only b moves (c is already at 100); the echoes start nothing");
+        assert_eq!(
+            writes, 1,
+            "only b moves (c is already at 100); the echoes start nothing"
+        );
         assert_eq!(sync.known.get("b"), Some(&40));
         assert_eq!(sync.known.get("c"), Some(&100));
     }
@@ -464,18 +526,29 @@ mod tests {
         let mut sync = sync_with(&[("a", 50), ("b", 50)]);
         let both = ids(&["a", "b"]);
         let now = Instant::now();
-        assert_eq!(sync.changed("a", 60, true, now, &both), [("b".to_owned(), 60)]);
+        assert_eq!(
+            sync.changed("a", 60, true, now, &both),
+            [("b".to_owned(), 60)]
+        );
         // b is moved to 60 from outside; a then follows to 60 — and b, already at a's level, is left alone.
         let later = now + ECHO_HOLD * 2;
-        assert_eq!(sync.changed("b", 61, false, later, &both), [("a".to_owned(), 61)]);
-        assert!(sync.changed("a", 61, true, later + ECHO_HOLD * 2, &both).is_empty());
+        assert_eq!(
+            sync.changed("b", 61, false, later, &both),
+            [("a".to_owned(), 61)]
+        );
+        assert!(sync
+            .changed("a", 61, true, later + ECHO_HOLD * 2, &both)
+            .is_empty());
     }
 
     #[test]
     fn a_change_from_outside_moves_the_others_and_a_new_set_of_devices_forgets_old_ratios() {
         let mut sync = sync_with(&[("a", 50), ("b", 25), ("c", 50)]);
         let now = Instant::now();
-        assert_eq!(sync.changed("a", 100, false, now, &ids(&["a", "b"])), [("b".to_owned(), 50)]);
+        assert_eq!(
+            sync.changed("a", 100, false, now, &ids(&["a", "b"])),
+            [("b".to_owned(), 50)]
+        );
         // c joins: the pair ratios are learned again from the current volumes.
         let later = now + ECHO_HOLD * 2;
         let updates = sync.changed("a", 50, false, later, &ids(&["a", "b", "c"]));

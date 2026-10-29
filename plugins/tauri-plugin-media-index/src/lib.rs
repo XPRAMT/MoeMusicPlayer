@@ -198,7 +198,10 @@ impl<R: Runtime> MediaIndex<R> {
         excluded: &[std::path::PathBuf],
         operation: impl FnOnce(&mut dyn CoreMediaIndex) -> T,
     ) -> T {
-        operation(&mut Adapter { index: self, excluded })
+        operation(&mut Adapter {
+            index: self,
+            excluded,
+        })
     }
 
     /// Whether another app opened a file with this one and nobody has taken it yet (ADR 0054).
@@ -234,7 +237,11 @@ impl<R: Runtime> MediaIndex<R> {
     /// Floating lyrics overlay (ADR 0032): `floatingLyricsUpdate`, `floatingLyricsStatus` or
     /// `openOverlayPermissionSettings`, answered by the Kotlin plugin.
     #[cfg(target_os = "android")]
-    pub fn floating_lyrics(&self, command: &str, payload: serde_json::Value) -> Result<serde_json::Value> {
+    pub fn floating_lyrics(
+        &self,
+        command: &str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value> {
         self.platform.floating_lyrics(command, payload)
     }
 
@@ -329,8 +336,13 @@ impl<R: Runtime> MediaIndex<R> {
 
     /// "Save as" picker yielding the created file's real path; the grant is not persisted.
     #[cfg(target_os = "android")]
-    pub fn pick_create_document_path(&self, suggested_name: &str, mime_type: &str) -> Result<Option<String>> {
-        self.platform.pick_create_document_path(suggested_name, mime_type)
+    pub fn pick_create_document_path(
+        &self,
+        suggested_name: &str,
+        mime_type: &str,
+    ) -> Result<Option<String>> {
+        self.platform
+            .pick_create_document_path(suggested_name, mime_type)
     }
 
     /// Ask MediaStore to rescan a file changed through its direct path.
@@ -347,7 +359,11 @@ impl<R: Runtime> MediaIndex<R> {
 
     /// Composite the system wallpaper behind the transparent WebView (FLAG_SHOW_WALLPAPER).
     #[cfg(target_os = "android")]
-    pub fn set_wallpaper_backdrop(&self, enabled: bool, blur_px: u32) -> Result<WallpaperBackdropStatus> {
+    pub fn set_wallpaper_backdrop(
+        &self,
+        enabled: bool,
+        blur_px: u32,
+    ) -> Result<WallpaperBackdropStatus> {
         self.platform.set_wallpaper_backdrop(enabled, blur_px)
     }
 
@@ -393,7 +409,8 @@ impl<R: Runtime> MediaIndex<R> {
         destination: &std::path::Path,
         max_bytes: u64,
     ) -> Result<u64> {
-        self.platform.copy_uri_to_file(source_uri, destination, max_bytes)
+        self.platform
+            .copy_uri_to_file(source_uri, destination, max_bytes)
     }
 
     /// Stream a Rust-generated cache lease into a user-selected SAF document.
@@ -420,16 +437,23 @@ impl<R: Runtime> MediaIndex<R> {
 
     /// System document picker; returns (uri, display name).
     #[cfg(target_os = "android")]
-    pub fn pick_open_document(&self, mime_types: &[&str]) -> Result<Option<(String, Option<String>)>> {
+    pub fn pick_open_document(
+        &self,
+        mime_types: &[&str],
+    ) -> Result<Option<(String, Option<String>)>> {
         self.platform.pick_open_document(mime_types)
     }
 
     /// System "save as" document picker; returns the created document URI.
     #[cfg(target_os = "android")]
-    pub fn pick_create_document(&self, suggested_name: &str, mime_type: &str) -> Result<Option<String>> {
-        self.platform.pick_create_document(suggested_name, mime_type)
+    pub fn pick_create_document(
+        &self,
+        suggested_name: &str,
+        mime_type: &str,
+    ) -> Result<Option<String>> {
+        self.platform
+            .pick_create_document(suggested_name, mime_type)
     }
-
 }
 
 struct Adapter<'a, R: Runtime> {

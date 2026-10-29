@@ -294,20 +294,32 @@ pub struct ReopeningFile {
 impl ReopeningFile {
     pub fn new(fs: std::sync::Arc<dyn RemoteFs>, path: String, file: Box<dyn RemoteFile>) -> Self {
         let len = file.len();
-        Self { fs, path, file: Some(file), len }
+        Self {
+            fs,
+            path,
+            file: Some(file),
+            len,
+        }
     }
 
     /// A file whose size is already known and which is not opened until a read needs the server: a song whose chunks are
     /// all in the disk cache never touches the network.
     pub fn lazy(fs: std::sync::Arc<dyn RemoteFs>, path: String, len: u64) -> Self {
-        Self { fs, path, file: None, len }
+        Self {
+            fs,
+            path,
+            file: None,
+            len,
+        }
     }
 
     fn open_now(&mut self) -> Result<&mut Box<dyn RemoteFile>, RemoteError> {
         if self.file.is_none() {
             let fresh = self.fs.open(&self.path)?;
             if fresh.len() != self.len {
-                return Err(RemoteError::Protocol("the file changed on the server".to_owned()));
+                return Err(RemoteError::Protocol(
+                    "the file changed on the server".to_owned(),
+                ));
             }
             self.file = Some(fresh);
         }
@@ -466,7 +478,11 @@ impl RangeReader {
         player_core::check_read_cancel()?;
         let last_block = self.len.saturating_sub(1) / self.block_size as u64;
         let sequential = block * self.block_size as u64 == self.next_sequential && block > 0;
-        self.sequential_run = if sequential { self.sequential_run.saturating_add(1) } else { 0 };
+        self.sequential_run = if sequential {
+            self.sequential_run.saturating_add(1)
+        } else {
+            0
+        };
         let mut count = if sequential { self.read_ahead } else { 1 };
         if self.growth_limit > 0 && self.sequential_run > 1 {
             let doublings = (self.sequential_run - 1).min(16);
@@ -475,7 +491,9 @@ impl RangeReader {
         let mut count = count.min(last_block + 1 - block);
         if self.growth_limit > 0 {
             // Do not fetch again what is already in the cache.
-            if let Some(cached) = (1..count).find(|index| self.blocks.contains_key(&(block + index))) {
+            if let Some(cached) =
+                (1..count).find(|index| self.blocks.contains_key(&(block + index)))
+            {
                 count = cached;
             }
         }
@@ -623,7 +641,9 @@ mod tests {
         let error = io::Error::from(RemoteError::Network("No route to host".to_owned()));
         assert!(player_core::is_remote_network_error(&error));
         assert!(player_core::is_remote_unreachable(&error.to_string()));
-        assert!(!player_core::is_remote_unreachable(&RemoteError::NotFound.to_string()));
+        assert!(!player_core::is_remote_unreachable(
+            &RemoteError::NotFound.to_string()
+        ));
     }
 
     use super::testing::*;
@@ -652,7 +672,9 @@ mod tests {
     fn handles_of_a_shared_reader_have_their_own_position_and_fetch_a_block_only_once() {
         let data = pattern(200_000);
         let (file, requests) = MemoryFile::new(data.clone());
-        let shared = SharedRangeReader::new(RangeReader::with_geometry(Box::new(file), 16 * 1024, 64).with_read_ahead(1));
+        let shared = SharedRangeReader::new(
+            RangeReader::with_geometry(Box::new(file), 16 * 1024, 64).with_read_ahead(1),
+        );
         let mut first = shared.handle();
         let mut second = shared.handle();
         let mut head = [0u8; 100];
@@ -913,7 +935,10 @@ mod reopening_tests {
 
     #[test]
     fn a_broken_link_is_healed_by_opening_the_file_again() {
-        let server = Arc::new(Server { opens: AtomicUsize::new(0), len: 100 });
+        let server = Arc::new(Server {
+            opens: AtomicUsize::new(0),
+            len: 100,
+        });
         let dead = Box::new(Bytes {
             data: (0..100).map(|n| n as u8).collect(),
             failures: Arc::new(AtomicUsize::new(1)),
@@ -930,7 +955,10 @@ mod reopening_tests {
 
     #[test]
     fn a_lazy_file_opens_only_when_a_read_needs_the_server() {
-        let server = Arc::new(Server { opens: AtomicUsize::new(0), len: 100 });
+        let server = Arc::new(Server {
+            opens: AtomicUsize::new(0),
+            len: 100,
+        });
         let mut file = ReopeningFile::lazy(server.clone(), "a".to_owned(), 100);
         assert_eq!(file.len(), 100);
         assert_eq!(server.opens.load(Ordering::SeqCst), 0);
@@ -942,7 +970,10 @@ mod reopening_tests {
 
     #[test]
     fn a_file_that_changed_meanwhile_is_not_spliced() {
-        let server = Arc::new(Server { opens: AtomicUsize::new(0), len: 50 });
+        let server = Arc::new(Server {
+            opens: AtomicUsize::new(0),
+            len: 50,
+        });
         let dead = Box::new(Bytes {
             data: vec![0; 100],
             failures: Arc::new(AtomicUsize::new(1)),
@@ -961,7 +992,10 @@ mod reopening_tests {
         assert!(!release.is_finished());
         release.release();
         assert!(release.is_finished());
-        assert!(matches!(file.read_at(0, &mut buffer), Err(RemoteError::Protocol(_))));
+        assert!(matches!(
+            file.read_at(0, &mut buffer),
+            Err(RemoteError::Protocol(_))
+        ));
         // Releasing twice is harmless.
         release.release();
     }
@@ -1006,7 +1040,10 @@ impl SharedRangeReader {
 
 impl Read for SharedRangeReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let mut reader = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut reader = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         reader.seek(SeekFrom::Start(self.position))?;
         let read = reader.read(buf)?;
         self.position += read as u64;
@@ -1016,7 +1053,10 @@ impl Read for SharedRangeReader {
 
 impl Seek for SharedRangeReader {
     fn seek(&mut self, target: SeekFrom) -> std::io::Result<u64> {
-        let mut reader = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut reader = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         reader.seek(SeekFrom::Start(self.position))?;
         self.position = reader.seek(target)?;
         Ok(self.position)

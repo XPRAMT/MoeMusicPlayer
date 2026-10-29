@@ -84,7 +84,11 @@ impl<R: Runtime> PlatformMediaIndex<R> {
         Err(Error::Unsupported("Android SAF playlist export"))
     }
 
-    pub(crate) fn copy_file_to_uri(&self, _source: &std::path::Path, _destination_uri: &str) -> Result<()> {
+    pub(crate) fn copy_file_to_uri(
+        &self,
+        _source: &std::path::Path,
+        _destination_uri: &str,
+    ) -> Result<()> {
         Err(Error::Unsupported("Android document export"))
     }
 
@@ -96,5 +100,4 @@ impl<R: Runtime> PlatformMediaIndex<R> {
     ) -> Result<u64> {
         Err(Error::Unsupported("Android document import"))
     }
-
 }

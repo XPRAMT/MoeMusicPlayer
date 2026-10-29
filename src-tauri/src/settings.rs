@@ -3516,7 +3516,10 @@ fn read_settings(path: &Path) -> Result<(AppSettings, bool), SettingsError> {
         android_bluetooth_codec_order: normalize_bluetooth_codec_order(
             raw.android_bluetooth_codec_order,
         ),
-        android_root_opt_in: raw.android_root_opt_in.as_ref().and_then(serde_json::Value::as_bool),
+        android_root_opt_in: raw
+            .android_root_opt_in
+            .as_ref()
+            .and_then(serde_json::Value::as_bool),
         ui_preferences: lenient_ui_preferences(raw.ui_preferences),
     };
     // Former max was 64; clamp so older saved values still load.
@@ -4277,7 +4280,9 @@ mod tests {
         assert_eq!(lenient_last_page(None), default);
         assert_eq!(lenient_last_page(Some(serde_json::json!("x"))), default);
         assert_eq!(
-            lenient_last_page(Some(serde_json::json!({"view": "from-the-future", "nowPlaying": true}))),
+            lenient_last_page(Some(
+                serde_json::json!({"view": "from-the-future", "nowPlaying": true})
+            )),
             default
         );
         assert_eq!(
@@ -4286,7 +4291,9 @@ mod tests {
             "a playlist page without a playlist is the library"
         );
         assert_eq!(
-            lenient_last_page(Some(serde_json::json!({"view": "album-detail", "albumKey": 3}))),
+            lenient_last_page(Some(
+                serde_json::json!({"view": "album-detail", "albumKey": 3})
+            )),
             default
         );
         // Only what the view needs survives; the settings tab must be a known id.
@@ -4296,11 +4303,15 @@ mod tests {
         assert_eq!(settings.settings_section.as_deref(), Some("lyrics"));
         assert!(settings.playlist_id.is_none() && !settings.now_playing);
         assert_eq!(
-            lenient_last_page(Some(serde_json::json!({"view": "settings", "settingsSection": "nope"})))
-                .settings_section,
+            lenient_last_page(Some(
+                serde_json::json!({"view": "settings", "settingsSection": "nope"})
+            ))
+            .settings_section,
             None
         );
-        let queue = lenient_last_page(Some(serde_json::json!({"view": "queue", "nowPlaying": true})));
+        let queue = lenient_last_page(Some(
+            serde_json::json!({"view": "queue", "nowPlaying": true}),
+        ));
         assert!(queue.now_playing);
     }
 
@@ -5997,7 +6008,10 @@ mod tests {
     fn the_hidden_real_mixer_rate_switch_defaults_on_and_a_hand_edit_turns_it_off() {
         assert!(AppSettings::default().android_real_mixer_rate);
         let mut value = serde_json::to_value(AppSettings::default()).unwrap();
-        value.as_object_mut().unwrap().remove("androidRealMixerRate");
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("androidRealMixerRate");
         let missing: AppSettings = serde_json::from_value(value.clone()).unwrap();
         assert!(missing.android_real_mixer_rate);
         value["androidRealMixerRate"] = serde_json::json!(false);

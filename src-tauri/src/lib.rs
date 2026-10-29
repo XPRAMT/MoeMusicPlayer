@@ -55,15 +55,15 @@ use playlist_exchange::{export_playlist_file, PlaylistExportResult, PlaylistImpo
 use playlist_exchange::{import_playlist_file_with_id, read_playlist_file};
 mod background_fallback;
 mod backup;
-mod settings;
-mod sleep_timer;
-#[cfg(target_os = "windows")]
-mod taskbar_lyrics;
 #[cfg(target_os = "windows")]
 mod floating_lyrics;
 mod fonts;
 #[cfg(target_os = "windows")]
 mod native_lyrics;
+mod settings;
+mod sleep_timer;
+#[cfg(target_os = "windows")]
+mod taskbar_lyrics;
 mod track_details;
 mod track_freshness;
 pub mod updater;
@@ -85,7 +85,6 @@ mod android_dsd;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod android_floating;
-mod android_root;
 mod android_folder_browser;
 #[cfg(any(target_os = "android", test))]
 mod android_legacy_backup_cleanup;
@@ -95,6 +94,7 @@ mod android_output;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod android_playback;
+mod android_root;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod android_usb_output;
@@ -102,8 +102,8 @@ mod external_open;
 mod favorites;
 mod lyrics_provider;
 mod lyrics_service;
-mod main_background;
 mod lyrics_timing_offset;
+mod main_background;
 #[cfg(any(target_os = "windows", target_os = "android", test))]
 mod playlist_scan_index;
 mod playlist_source_sync;
@@ -5327,11 +5327,20 @@ async fn favorites_set_membership(
                 .get_track_summary(track_id)
                 .map_err(|error| error.to_string())?;
             let title = summary.as_ref().and_then(|summary| {
-                let title = summary.title.clone().or_else(|| summary.file_name.clone())?;
-                Some(match summary.artist.as_deref().filter(|artist| !artist.is_empty()) {
-                    Some(artist) => format!("{artist} - {title}"),
-                    None => title,
-                })
+                let title = summary
+                    .title
+                    .clone()
+                    .or_else(|| summary.file_name.clone())?;
+                Some(
+                    match summary
+                        .artist
+                        .as_deref()
+                        .filter(|artist| !artist.is_empty())
+                    {
+                        Some(artist) => format!("{artist} - {title}"),
+                        None => title,
+                    },
+                )
             });
             let job = remote_favorites::Job {
                 database_path: state.database_path.clone().ok_or_else(|| {
@@ -5383,7 +5392,8 @@ fn rewrite_local_playlist_membership(
     track_id: TrackId,
     target_locators: &[MediaLocator],
     selected: bool,
-) -> Result<bool, String> {    let target_locator = target_locators
+) -> Result<bool, String> {
+    let target_locator = target_locators
         .first()
         .cloned()
         .ok_or_else(|| "此曲目沒有可用的原生路徑。".to_owned())?;
@@ -5617,10 +5627,10 @@ async fn remove_missing_remote_playlist_entry(
             .resolver
             .resolve(job.source.id)
             .map_err(|error| format!("無法連上伺服器，未移除：{error}"))?;
-        match resolved
-            .fs
-            .stat(&player_remote::index::join_path(&resolved.base_path, &job.server_path))
-        {
+        match resolved.fs.stat(&player_remote::index::join_path(
+            &resolved.base_path,
+            &job.server_path,
+        )) {
             Ok(_) => return Err("這個檔案又找得到了，不需要移除；請重新同步。".to_owned()),
             Err(player_remote::fs::RemoteError::NotFound) => {}
             Err(error) => return Err(format!("無法確認伺服器上的檔案，未移除：{error}")),
@@ -6806,7 +6816,10 @@ fn main_background_bytes(app: &AppHandle, state: &AppState) -> Result<Vec<u8>, S
         MainBackgroundMode::Solid | MainBackgroundMode::AlbumCover => None,
         MainBackgroundMode::SingleImage => {
             // A restored settings file may name an image this device lacks: the background stays plain, no error.
-            match background_fallback::single_image_path(&user_data_directory(state)?, MAIN_BACKGROUND_FILE_NAME) {
+            match background_fallback::single_image_path(
+                &user_data_directory(state)?,
+                MAIN_BACKGROUND_FILE_NAME,
+            ) {
                 Some(path) => Some(path),
                 None => return Ok(Vec::new()),
             }
@@ -6829,7 +6842,8 @@ fn main_background_bytes(app: &AppHandle, state: &AppState) -> Result<Vec<u8>, S
                     Ok(read) => {
                         *LAST_WALLPAPER_REASON
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = read.reason.clone();
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            read.reason.clone();
                         match read.path {
                             Some(path) => Some(std::path::PathBuf::from(path)),
                             None => return Ok(Vec::new()),
@@ -8102,7 +8116,10 @@ async fn push_bluetooth_codec_prefs(app: AppHandle, enabled: bool, order: &[Stri
     android_output::set_bluetooth_codec_prefs(enabled, order);
     let pushed = tauri::async_runtime::spawn_blocking(move || {
         app.media_index()
-            .audio_output("setBluetoothCodecPrefs", serde_json::json!({ "enabled": enabled }))
+            .audio_output(
+                "setBluetoothCodecPrefs",
+                serde_json::json!({ "enabled": enabled }),
+            )
             .map_err(|error| error.to_string())
     })
     .await;
@@ -8182,7 +8199,10 @@ async fn android_mixer_rate_source_status(
     {
         tauri::async_runtime::spawn_blocking(move || {
             app.media_index()
-                .audio_output("mixerRateSourceStatus", serde_json::json!({ "enabled": enabled }))
+                .audio_output(
+                    "mixerRateSourceStatus",
+                    serde_json::json!({ "enabled": enabled }),
+                )
                 .map_err(|error| error.to_string())
         })
         .await
@@ -8525,9 +8545,10 @@ async fn settings_set_dsd(
         output_rate_hz,
         dop: dop.unwrap_or(current.dop),
         native_passthrough: native_passthrough.unwrap_or(current.native_passthrough),
-        native_byte_order: native_byte_order
-            .as_deref()
-            .map_or(current.native_byte_order, settings::DsdNativeByteOrder::from_text),
+        native_byte_order: native_byte_order.as_deref().map_or(
+            current.native_byte_order,
+            settings::DsdNativeByteOrder::from_text,
+        ),
     }
     .normalized();
     let saved = state
@@ -9236,7 +9257,10 @@ async fn library_sync(app: AppHandle) -> Result<LibrarySyncResult, String> {
     let profile_started = std::time::Instant::now();
     player_core::profile::event(
         "app_library_sync_start",
-        &[player_core::profile::field("sources", source_settings.sources.len())],
+        &[player_core::profile::field(
+            "sources",
+            source_settings.sources.len(),
+        )],
     );
     let result = tauri::async_runtime::spawn_blocking(move || {
         let _database_work = database_work;
@@ -11464,8 +11488,8 @@ fn build_playback_queue_page(
                 .play_order
                 .get(position)
                 .ok_or_else(|| "播放佇列 traversal 指向無效項目。".to_owned())?;
-            let traversal_position = u64::try_from(position)
-                .map_err(|_| "播放佇列分頁位置超出支援範圍。".to_owned())?;
+            let traversal_position =
+                u64::try_from(position).map_err(|_| "播放佇列分頁位置超出支援範圍。".to_owned())?;
             let entry_position = u64::try_from(*entry_index)
                 .map_err(|_| "播放佇列項目位置超出支援範圍。".to_owned())?;
             let entry = queue
@@ -14823,9 +14847,7 @@ mod windows_library_integration_tests {
         );
     }
 
-    fn album_queue_fixture(
-        tracks: &[(&str, &str, Option<u32>, Option<u32>)],
-    ) -> Database {
+    fn album_queue_fixture(tracks: &[(&str, &str, Option<u32>, Option<u32>)]) -> Database {
         let mut database = Database::open_in_memory().expect("isolated database");
         let root = database
             .add_library_root(
@@ -14942,7 +14964,11 @@ mod windows_library_integration_tests {
                     }),
                 )
                 .expect("album queue");
-                assert_eq!(queue_ids(&queue), page, "sort {sort:?} index {index_sort:?}");
+                assert_eq!(
+                    queue_ids(&queue),
+                    page,
+                    "sort {sort:?} index {index_sort:?}"
+                );
                 assert_eq!(queue.current(), *selected);
             }
         }
@@ -15219,7 +15245,11 @@ mod windows_library_integration_tests {
         ];
         let remote_songs = vec![song(&nas, "n1", "Needle Cloud")];
         let off_songs = vec![song(&off, "d1", "Needle Off")];
-        for (root, songs) in [(&local, &local_songs), (&nas, &remote_songs), (&off, &off_songs)] {
+        for (root, songs) in [
+            (&local, &local_songs),
+            (&nas, &remote_songs),
+            (&off, &off_songs),
+        ] {
             database
                 .apply_source_scan(root, &SourceScanState::Complete, songs, songs, &[], 1)
                 .expect("persist fixture songs");
@@ -15251,7 +15281,9 @@ mod windows_library_integration_tests {
             .expect("rescan without the missing file");
         let mut off_state = off.clone();
         off_state.enabled = false;
-        database.save_library_root(&off_state).expect("disable source");
+        database
+            .save_library_root(&off_state)
+            .expect("disable source");
         // The lists show local songs only: every page and every queue below gets that scope as its argument.
         let scope = player_db::LibrarySourceScope::Local;
 

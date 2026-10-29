@@ -102,7 +102,13 @@ impl ExportSelection {
         if !(self.library || self.settings || self.accounts || self.favourites) {
             return Err("請至少選擇一項要匯出的內容。".to_owned());
         }
-        if self.accounts && self.passphrase.as_deref().map_or(0, |text| text.chars().count()) < 8 {
+        if self.accounts
+            && self
+                .passphrase
+                .as_deref()
+                .map_or(0, |text| text.chars().count())
+                < 8
+        {
             return Err("匯出密碼至少需要 8 個字元。".to_owned());
         }
         Ok(())
@@ -198,9 +204,12 @@ fn iso_stamp(epoch_seconds: u64) -> String {
 /// `settings.json` with the stored remote-account passwords removed (the accounts stay, as "needs a password").
 fn settings_without_passwords(settings: &Path) -> Result<Vec<u8>, String> {
     let bytes = fs::read(settings).map_err(|error| format!("無法讀取 settings.json：{error}"))?;
-    let mut json: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|error| format!("settings.json 無法讀取：{error}"))?;
-    if let Some(accounts) = json.get_mut("remoteAccounts").and_then(serde_json::Value::as_array_mut) {
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("settings.json 無法讀取：{error}"))?;
+    if let Some(accounts) = json
+        .get_mut("remoteAccounts")
+        .and_then(serde_json::Value::as_array_mut)
+    {
         for account in accounts {
             if let Some(object) = account.as_object_mut() {
                 object.remove("password");
@@ -252,12 +261,15 @@ pub fn write_backup_zip(
     let mut zip = zip::ZipWriter::new(file);
     let deflated = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
-    let add = |zip: &mut zip::ZipWriter<fs::File>, name: &str, source: &Path| -> Result<(), String> {
-        zip.start_file(name, deflated).map_err(|error| error.to_string())?;
-        let mut input = fs::File::open(source).map_err(|error| format!("無法讀取 {name}：{error}"))?;
-        std::io::copy(&mut input, zip).map_err(|error| format!("寫入 {name} 失敗：{error}"))?;
-        Ok(())
-    };
+    let add =
+        |zip: &mut zip::ZipWriter<fs::File>, name: &str, source: &Path| -> Result<(), String> {
+            zip.start_file(name, deflated)
+                .map_err(|error| error.to_string())?;
+            let mut input =
+                fs::File::open(source).map_err(|error| format!("無法讀取 {name}：{error}"))?;
+            std::io::copy(&mut input, zip).map_err(|error| format!("寫入 {name} 失敗：{error}"))?;
+            Ok(())
+        };
 
     let manifest = Manifest {
         app: APP_NAME.to_owned(),
@@ -272,12 +284,14 @@ pub fn write_backup_zip(
     zip.write_all(&serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
     if let Some(bytes) = settings_bytes {
-        zip.start_file(SETTINGS_NAME, deflated).map_err(|error| error.to_string())?;
+        zip.start_file(SETTINGS_NAME, deflated)
+            .map_err(|error| error.to_string())?;
         zip.write_all(&bytes)
             .map_err(|error| format!("寫入 {SETTINGS_NAME} 失敗：{error}"))?;
     }
     if let Some(remote) = contents.remote_export {
-        zip.start_file(REMOTE_NAME, deflated).map_err(|error| error.to_string())?;
+        zip.start_file(REMOTE_NAME, deflated)
+            .map_err(|error| error.to_string())?;
         zip.write_all(remote.as_bytes())
             .map_err(|error| format!("寫入 {REMOTE_NAME} 失敗：{error}"))?;
     }
@@ -321,8 +335,11 @@ fn mark_pending(data_dir: &Path, added: &[Part]) -> Result<Vec<String>, String> 
     }
     let directory = pending_directory(data_dir);
     let temporary = directory.join(format!("{READY_NAME}.tmp"));
-    fs::write(&temporary, serde_json::to_vec(&pending).map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())?;
+    fs::write(
+        &temporary,
+        serde_json::to_vec(&pending).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
     fs::rename(&temporary, directory.join(READY_NAME)).map_err(|error| error.to_string())?;
     Ok(pending.parts)
 }
@@ -330,7 +347,8 @@ fn mark_pending(data_dir: &Path, added: &[Part]) -> Result<Vec<String>, String> 
 /// Copies at most `limit` bytes; more than that is an error.
 fn copy_limited(input: &mut impl Read, output: &Path, limit: u64) -> Result<u64, String> {
     let mut file = fs::File::create(output).map_err(|error| error.to_string())?;
-    let copied = std::io::copy(&mut input.take(limit + 1), &mut file).map_err(|error| error.to_string())?;
+    let copied =
+        std::io::copy(&mut input.take(limit + 1), &mut file).map_err(|error| error.to_string())?;
     if copied > limit {
         drop(file);
         let _ = fs::remove_file(output);
@@ -405,7 +423,8 @@ fn is_legacy_background_entry(entry: &str) -> bool {
 /// Stages a backup zip. Returns the parts it held.
 fn stage_zip(data_dir: &Path, archive: &Path, platform: &str) -> Result<(Vec<Part>, bool), String> {
     let file = fs::File::open(archive).map_err(|error| error.to_string())?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|error| format!("不是有效的備份壓縮檔：{error}"))?;
+    let mut zip =
+        zip::ZipArchive::new(file).map_err(|error| format!("不是有效的備份壓縮檔：{error}"))?;
     // Read the manifest first.
     let manifest: Manifest = {
         let mut entry = zip
@@ -415,8 +434,11 @@ fn stage_zip(data_dir: &Path, archive: &Path, platform: &str) -> Result<(Vec<Par
             return Err("manifest.json 過大。".to_owned());
         }
         let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).map_err(|error| error.to_string())?;
-        serde_json::from_slice(&bytes).map_err(|error| format!("manifest.json 無法讀取：{error}"))?
+        entry
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        serde_json::from_slice(&bytes)
+            .map_err(|error| format!("manifest.json 無法讀取：{error}"))?
     };
     if manifest.app != APP_NAME || manifest.format_version != FORMAT_VERSION {
         return Err("這不是此版本 MoeMusicPlayer 的備份檔。".to_owned());
@@ -487,7 +509,11 @@ fn stage_zip(data_dir: &Path, archive: &Path, platform: &str) -> Result<(Vec<Par
 }
 
 /// Stages one file the user picked: a backup zip, or `settings.json`, the library database or `MyLove.m3u8`.
-pub fn stage_import(data_dir: &Path, source: &Path, platform: &str) -> Result<ImportResult, String> {
+pub fn stage_import(
+    data_dir: &Path,
+    source: &Path,
+    platform: &str,
+) -> Result<ImportResult, String> {
     let size = fs::metadata(source)
         .map_err(|error| format!("無法讀取檔案：{error}"))?
         .len();
@@ -536,7 +562,12 @@ pub fn stage_import(data_dir: &Path, source: &Path, platform: &str) -> Result<Im
 
 // ------------------------------------------------------------------------------------------------ apply at start
 
-fn move_aside(data_dir: &Path, backup: &Path, name: &str, moved: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
+fn move_aside(
+    data_dir: &Path,
+    backup: &Path,
+    name: &str,
+    moved: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<(), String> {
     let current = data_dir.join(name);
     if !current.exists() {
         return Ok(());
@@ -570,7 +601,11 @@ pub fn apply_pending_import(data_dir: &Path) -> Result<Vec<String>, String> {
                     place(&staging, data_dir, SETTINGS_NAME, &mut placed)?;
                 }
                 "library" => {
-                    for name in [LIBRARY_NAME, "moemusicplayer.sqlite3-wal", "moemusicplayer.sqlite3-shm"] {
+                    for name in [
+                        LIBRARY_NAME,
+                        "moemusicplayer.sqlite3-wal",
+                        "moemusicplayer.sqlite3-shm",
+                    ] {
                         move_aside(data_dir, &backup, name, &mut moved)?;
                     }
                     place(&staging, data_dir, LIBRARY_NAME, &mut placed)?;
@@ -602,7 +637,12 @@ pub fn apply_pending_import(data_dir: &Path) -> Result<Vec<String>, String> {
     Ok(pending.parts)
 }
 
-fn place(staging: &Path, data_dir: &Path, name: &str, placed: &mut Vec<PathBuf>) -> Result<(), String> {
+fn place(
+    staging: &Path,
+    data_dir: &Path,
+    name: &str,
+    placed: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     let staged = staging.join(name);
     if !staged.exists() {
         return Ok(());
@@ -626,7 +666,9 @@ async fn blocking<T: Send + 'static>(
 fn work_directory(app: &AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
     let base = if cfg!(target_os = "android") {
-        app.path().app_cache_dir().map_err(|error| error.to_string())?
+        app.path()
+            .app_cache_dir()
+            .map_err(|error| error.to_string())?
     } else {
         std::env::temp_dir()
     };
@@ -636,7 +678,11 @@ fn work_directory(app: &AppHandle) -> Result<PathBuf, String> {
     if let Ok(entries) = fs::read_dir(&directory) {
         let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         for entry in entries.flatten() {
-            if entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|modified| modified < cutoff) {
+            if entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| modified < cutoff)
+            {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -723,7 +769,10 @@ pub async fn backup_export(
     };
     let saved = deliver_export(&app, &window, &archive, &file_name).await;
     let _ = fs::remove_file(&archive);
-    Ok(saved?.then_some(ExportResult { file_name, size_bytes: size }))
+    Ok(saved?.then_some(ExportResult {
+        file_name,
+        size_bytes: size,
+    }))
 }
 
 #[cfg(target_os = "windows")]
@@ -819,7 +868,11 @@ pub async fn backup_import(
             pending = result.pending;
             remote_accounts = remote_accounts.or(result.remote_accounts);
         }
-        Ok(Some(ImportResult { imported, pending, remote_accounts }))
+        Ok(Some(ImportResult {
+            imported,
+            pending,
+            remote_accounts,
+        }))
     })
     .await
 }
@@ -843,11 +896,19 @@ pub async fn backup_remote_accounts_import(
     let settings = state.settings.clone();
     blocking(move || {
         let waiting = pending_directory(&data_dir).join(REMOTE_NAME);
-        let text = fs::read_to_string(&waiting).map_err(|_| "沒有等待輸入密碼的遠端帳號。".to_owned())?;
-        let vault = player_remote::account::CredentialVault::open(&data_dir.join(crate::remote_accounts::KEY_FILE_NAME))
-            .map_err(|error| error.to_string())?;
+        let text =
+            fs::read_to_string(&waiting).map_err(|_| "沒有等待輸入密碼的遠端帳號。".to_owned())?;
+        let vault = player_remote::account::CredentialVault::open(
+            &data_dir.join(crate::remote_accounts::KEY_FILE_NAME),
+        )
+        .map_err(|error| error.to_string())?;
         let staged_settings = pending_directory(&data_dir).join(SETTINGS_NAME);
-        let result = if read_pending(&data_dir).parts.iter().any(|part| part == "settings") && staged_settings.is_file() {
+        let result = if read_pending(&data_dir)
+            .parts
+            .iter()
+            .any(|part| part == "settings")
+            && staged_settings.is_file()
+        {
             merge_into_staged_settings(&staged_settings, &vault, &text, &passphrase)?
         } else {
             crate::remote_accounts::import_text(&settings, &vault, &text, &passphrase)?
@@ -860,7 +921,9 @@ pub async fn backup_remote_accounts_import(
 
 /// Forgets remote accounts that were waiting for a passphrase.
 #[tauri::command]
-pub fn backup_remote_accounts_discard(state: tauri::State<'_, crate::AppState>) -> Result<(), String> {
+pub fn backup_remote_accounts_discard(
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<(), String> {
     let data_dir = crate::user_data_directory(&state)?;
     let _ = fs::remove_file(pending_directory(&data_dir).join(REMOTE_NAME));
     Ok(())
@@ -873,7 +936,9 @@ fn merge_into_staged_settings(
     text: &str,
     passphrase: &str,
 ) -> Result<crate::remote_accounts::RemoteAccountsImportResult, String> {
-    let accounts = vault.import(text, passphrase).map_err(|error| error.to_string())?;
+    let accounts = vault
+        .import(text, passphrase)
+        .map_err(|error| error.to_string())?;
     let mut json: serde_json::Value =
         serde_json::from_slice(&fs::read(staged).map_err(|error| error.to_string())?)
             .map_err(|error| format!("settings.json 無法讀取：{error}"))?;
@@ -889,7 +954,9 @@ fn merge_into_staged_settings(
     let (mut added, mut updated) = (0, 0);
     for account in &accounts {
         let value = serde_json::to_value(account).map_err(|error| error.to_string())?;
-        match list.iter().position(|item| item.get("id").and_then(serde_json::Value::as_str) == Some(account.id.as_str())) {
+        match list.iter().position(|item| {
+            item.get("id").and_then(serde_json::Value::as_str) == Some(account.id.as_str())
+        }) {
             Some(index) => {
                 list[index] = value;
                 updated += 1;
@@ -901,8 +968,11 @@ fn merge_into_staged_settings(
         }
     }
     let temporary = staged.with_extension("json.merge");
-    fs::write(&temporary, serde_json::to_vec_pretty(&json).map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())?;
+    fs::write(
+        &temporary,
+        serde_json::to_vec_pretty(&json).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
     validate(Part::Settings, &temporary).inspect_err(|_| {
         let _ = fs::remove_file(&temporary);
     })?;
@@ -923,12 +993,16 @@ async fn pick_import_files(
         .file()
         .set_parent(window)
         .set_title("匯入備份")
-        .add_filter("備份壓縮檔或其中的檔案", &["zip", "json", "sqlite3", "m3u8"])
+        .add_filter(
+            "備份壓縮檔或其中的檔案",
+            &["zip", "json", "sqlite3", "m3u8"],
+        )
         .blocking_pick_files();
     let mut files = Vec::new();
     for item in selected.unwrap_or_default() {
         files.push((
-            item.into_path().map_err(|error| format!("無法取得檔案路徑：{error}"))?,
+            item.into_path()
+                .map_err(|error| format!("無法取得檔案路徑：{error}"))?,
             false,
         ));
     }
@@ -956,7 +1030,9 @@ async fn pick_import_files(
             .as_deref()
             .and_then(|name| Path::new(name).extension())
             .and_then(|extension| extension.to_str())
-            .filter(|extension| extension.len() <= 8 && extension.chars().all(|c| c.is_ascii_alphanumeric()))
+            .filter(|extension| {
+                extension.len() <= 8 && extension.chars().all(|c| c.is_ascii_alphanumeric())
+            })
             .unwrap_or("zip")
             .to_owned();
         let destination = work.join(format!("{}.{extension}", uuid::Uuid::new_v4().simple()));
@@ -993,7 +1069,10 @@ mod tests {
     struct Scratch(PathBuf);
     impl Scratch {
         fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("moe-backup-test-{name}-{}", uuid::Uuid::new_v4().simple()));
+            let path = std::env::temp_dir().join(format!(
+                "moe-backup-test-{name}-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }
@@ -1020,13 +1099,22 @@ mod tests {
         drop(store);
         drop(player_db::Database::open(data.join(LIBRARY_NAME)).unwrap());
         fs::write(data.join(FAVOURITES_NAME), format!("#EXTM3U\n#{marker}\n")).unwrap();
-        fs::write(data.join("background").join("wall.jpg"), format!("jpg-{marker}")).unwrap();
+        fs::write(
+            data.join("background").join("wall.jpg"),
+            format!("jpg-{marker}"),
+        )
+        .unwrap();
         fs::write(data.join("album-cover").join("abc.jpg"), b"cover").unwrap();
         fs::write(data.join("diagnostics").join("panic.jsonl"), b"log").unwrap();
         data
     }
 
-    fn selection(library: bool, settings: bool, accounts: bool, favourites: bool) -> ExportSelection {
+    fn selection(
+        library: bool,
+        settings: bool,
+        accounts: bool,
+        favourites: bool,
+    ) -> ExportSelection {
         ExportSelection {
             library,
             settings,
@@ -1051,8 +1139,13 @@ mod tests {
             database.snapshot_to(&snapshot).unwrap();
         }
         let remote = if selection.accounts {
-            let settings = SettingsStore::open(data.join(SETTINGS_NAME), AppSettings::default()).unwrap();
-            Some(crate::remote_accounts::export_text(&settings, vault.unwrap(), selection.passphrase.as_deref().unwrap())?)
+            let settings =
+                SettingsStore::open(data.join(SETTINGS_NAME), AppSettings::default()).unwrap();
+            Some(crate::remote_accounts::export_text(
+                &settings,
+                vault.unwrap(),
+                selection.passphrase.as_deref().unwrap(),
+            )?)
         } else {
             None
         };
@@ -1079,7 +1172,9 @@ mod tests {
 
     fn zip_names(archive: &Path) -> Vec<String> {
         let mut zip = zip::ZipArchive::new(fs::File::open(archive).unwrap()).unwrap();
-        let mut names: Vec<String> = (0..zip.len()).map(|index| zip.by_index(index).unwrap().name().to_owned()).collect();
+        let mut names: Vec<String> = (0..zip.len())
+            .map(|index| zip.by_index(index).unwrap().name().to_owned())
+            .collect();
         names.sort();
         names
     }
@@ -1087,12 +1182,17 @@ mod tests {
     fn zip_text(archive: &Path, name: &str) -> String {
         let mut zip = zip::ZipArchive::new(fs::File::open(archive).unwrap()).unwrap();
         let mut text = String::new();
-        zip.by_name(name).unwrap().read_to_string(&mut text).unwrap();
+        zip.by_name(name)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
         text
     }
 
     fn manifest_parts(archive: &Path) -> Vec<String> {
-        serde_json::from_str::<Manifest>(&zip_text(archive, MANIFEST_NAME)).unwrap().parts
+        serde_json::from_str::<Manifest>(&zip_text(archive, MANIFEST_NAME))
+            .unwrap()
+            .parts
     }
 
     /// Every entry of the zip, decompressed.
@@ -1109,7 +1209,9 @@ mod tests {
     }
 
     fn contains(haystack: &[u8], needle: &str) -> bool {
-        haystack.windows(needle.len()).any(|window| window == needle.as_bytes())
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
     }
 
     #[test]
@@ -1119,29 +1221,55 @@ mod tests {
         let all = export(&scratch, &data);
         assert_eq!(
             zip_names(&all),
-            ["MyLove.m3u8", "manifest.json", "moemusicplayer.sqlite3", "settings.json"],
+            [
+                "MyLove.m3u8",
+                "manifest.json",
+                "moemusicplayer.sqlite3",
+                "settings.json"
+            ],
             "no covers, logs or background image"
         );
         assert_eq!(manifest_parts(&all), ["settings", "library", "favourites"]);
-        assert_eq!(backup_file_name(1_792_400_000), "MoeMusicPlayer-backup-20261019-085320.zip");
+        assert_eq!(
+            backup_file_name(1_792_400_000),
+            "MoeMusicPlayer-backup-20261019-085320.zip"
+        );
 
-        let only_library = export_selected(&scratch, &data, &selection(true, false, false, false), None).unwrap();
-        assert_eq!(zip_names(&only_library), ["manifest.json", "moemusicplayer.sqlite3"]);
+        let only_library =
+            export_selected(&scratch, &data, &selection(true, false, false, false), None).unwrap();
+        assert_eq!(
+            zip_names(&only_library),
+            ["manifest.json", "moemusicplayer.sqlite3"]
+        );
         assert_eq!(manifest_parts(&only_library), ["library"]);
 
-        let only_settings = export_selected(&scratch, &data, &selection(false, true, false, false), None).unwrap();
-        assert_eq!(zip_names(&only_settings), ["manifest.json", "settings.json"]);
+        let only_settings =
+            export_selected(&scratch, &data, &selection(false, true, false, false), None).unwrap();
+        assert_eq!(
+            zip_names(&only_settings),
+            ["manifest.json", "settings.json"]
+        );
         assert_eq!(manifest_parts(&only_settings), ["settings"]);
 
-        let only_favourites = export_selected(&scratch, &data, &selection(false, false, false, true), None).unwrap();
-        assert_eq!(zip_names(&only_favourites), ["MyLove.m3u8", "manifest.json"]);
+        let only_favourites =
+            export_selected(&scratch, &data, &selection(false, false, false, true), None).unwrap();
+        assert_eq!(
+            zip_names(&only_favourites),
+            ["MyLove.m3u8", "manifest.json"]
+        );
     }
 
     #[test]
     fn nothing_ticked_or_a_short_passphrase_is_refused() {
         let scratch = Scratch::new("refused");
         let data = data_folder(&scratch, "a");
-        assert!(export_selected(&scratch, &data, &selection(false, false, false, false), None).is_err());
+        assert!(export_selected(
+            &scratch,
+            &data,
+            &selection(false, false, false, false),
+            None
+        )
+        .is_err());
         let mut short = selection(false, true, true, false);
         short.passphrase = Some("1234567".to_owned());
         assert!(short.validate().unwrap_err().contains('8'));
@@ -1149,7 +1277,9 @@ mod tests {
         assert!(short.validate().is_err());
         // A missing favourites file leaves nothing to export.
         fs::remove_file(data.join(FAVOURITES_NAME)).unwrap();
-        assert!(export_selected(&scratch, &data, &selection(false, false, false, true), None).is_err());
+        assert!(
+            export_selected(&scratch, &data, &selection(false, false, false, true), None).is_err()
+        );
     }
 
     #[test]
@@ -1161,31 +1291,62 @@ mod tests {
         let result = stage_import(&target, &archive, platform_name()).unwrap();
         assert_eq!(result.imported, ["settings", "library", "favourites"]);
         // Nothing is touched while the player runs.
-        assert!(fs::read_to_string(target.join(FAVOURITES_NAME)).unwrap().contains("target"));
+        assert!(fs::read_to_string(target.join(FAVOURITES_NAME))
+            .unwrap()
+            .contains("target"));
         assert_eq!(pending_parts(&target), result.pending);
         let applied = apply_pending_import(&target).unwrap();
         assert_eq!(applied.len(), 3);
-        assert!(fs::read_to_string(target.join(FAVOURITES_NAME)).unwrap().contains("source"));
-        assert_eq!(fs::read_to_string(target.join("background").join("wall.jpg")).unwrap(), "jpg-target", "the background is never touched");
-        assert!(fs::read_to_string(target.join(BEFORE_IMPORT_DIRECTORY).join(FAVOURITES_NAME)).unwrap().contains("target"));
-        assert!(target.join("album-cover").join("abc.jpg").is_file(), "covers are never replaced");
+        assert!(fs::read_to_string(target.join(FAVOURITES_NAME))
+            .unwrap()
+            .contains("source"));
+        assert_eq!(
+            fs::read_to_string(target.join("background").join("wall.jpg")).unwrap(),
+            "jpg-target",
+            "the background is never touched"
+        );
+        assert!(
+            fs::read_to_string(target.join(BEFORE_IMPORT_DIRECTORY).join(FAVOURITES_NAME))
+                .unwrap()
+                .contains("target")
+        );
+        assert!(
+            target.join("album-cover").join("abc.jpg").is_file(),
+            "covers are never replaced"
+        );
         assert!(!target.join(IMPORT_DIRECTORY).exists());
-        player_db::Database::open_checked(target.join(LIBRARY_NAME)).expect("the imported library opens");
-        assert!(apply_pending_import(&target).unwrap().is_empty(), "nothing is applied twice");
+        player_db::Database::open_checked(target.join(LIBRARY_NAME))
+            .expect("the imported library opens");
+        assert!(
+            apply_pending_import(&target).unwrap().is_empty(),
+            "nothing is applied twice"
+        );
     }
 
     #[test]
     fn a_zip_with_only_one_part_replaces_only_that_part() {
         let scratch = Scratch::new("partial");
         let source = data_folder(&scratch, "source");
-        let archive = export_selected(&scratch, &source, &selection(false, false, false, true), None).unwrap();
+        let archive = export_selected(
+            &scratch,
+            &source,
+            &selection(false, false, false, true),
+            None,
+        )
+        .unwrap();
         let target = data_folder(&scratch, "target");
         let target_settings = fs::read(target.join(SETTINGS_NAME)).unwrap();
         let result = stage_import(&target, &archive, platform_name()).unwrap();
         assert_eq!(result.imported, ["favourites"]);
         apply_pending_import(&target).unwrap();
-        assert!(fs::read_to_string(target.join(FAVOURITES_NAME)).unwrap().contains("source"));
-        assert_eq!(fs::read(target.join(SETTINGS_NAME)).unwrap(), target_settings, "the settings stay");
+        assert!(fs::read_to_string(target.join(FAVOURITES_NAME))
+            .unwrap()
+            .contains("source"));
+        assert_eq!(
+            fs::read(target.join(SETTINGS_NAME)).unwrap(),
+            target_settings,
+            "the settings stay"
+        );
     }
 
     #[test]
@@ -1199,8 +1360,13 @@ mod tests {
         let second = stage_import(&target, &source.join(SETTINGS_NAME), platform_name()).unwrap();
         assert_eq!(second.pending, ["favourites", "settings"]);
         apply_pending_import(&target).unwrap();
-        assert!(fs::read_to_string(target.join(FAVOURITES_NAME)).unwrap().contains("source"));
-        assert!(target.join(BEFORE_IMPORT_DIRECTORY).join(SETTINGS_NAME).is_file());
+        assert!(fs::read_to_string(target.join(FAVOURITES_NAME))
+            .unwrap()
+            .contains("source"));
+        assert!(target
+            .join(BEFORE_IMPORT_DIRECTORY)
+            .join(SETTINGS_NAME)
+            .is_file());
     }
 
     #[test]
@@ -1266,7 +1432,9 @@ mod tests {
         assert!(pending_parts(&target).is_empty());
         assert!(!pending_directory(&target).join(REMOTE_NAME).exists());
         assert!(apply_pending_import(&target).unwrap().is_empty());
-        assert!(fs::read_to_string(target.join(FAVOURITES_NAME)).unwrap().contains("target"));
+        assert!(fs::read_to_string(target.join(FAVOURITES_NAME))
+            .unwrap()
+            .contains("target"));
     }
 
     fn manifest_json(parts: Vec<String>) -> String {
@@ -1287,8 +1455,14 @@ mod tests {
         let source = data_folder(&scratch, "source");
         let archive = export(&scratch, &source);
         let target = data_folder(&scratch, "target");
-        let other = if platform_name() == "windows" { "android" } else { "windows" };
-        assert!(stage_import(&target, &archive, other).unwrap_err().contains("無法匯入"));
+        let other = if platform_name() == "windows" {
+            "android"
+        } else {
+            "windows"
+        };
+        assert!(stage_import(&target, &archive, other)
+            .unwrap_err()
+            .contains("無法匯入"));
         // A zip with an entry that tries to leave the folder, and one with an unknown entry.
         for entry in ["../evil.txt", "unknown.bin", "background/../../x.jpg"] {
             let path = scratch.0.join("odd.zip");
@@ -1301,13 +1475,17 @@ mod tests {
                 zip.write_all(b"x").unwrap();
                 zip.finish().unwrap();
             }
-            assert!(stage_import(&target, &path, platform_name()).is_err(), "{entry}");
+            assert!(
+                stage_import(&target, &path, platform_name()).is_err(),
+                "{entry}"
+            );
         }
         // A zip with a manifest and nothing else has nothing to import.
         let empty = scratch.0.join("empty.zip");
         {
             let mut zip = zip::ZipWriter::new(fs::File::create(&empty).unwrap());
-            zip.start_file(MANIFEST_NAME, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.start_file(MANIFEST_NAME, zip::write::SimpleFileOptions::default())
+                .unwrap();
             zip.write_all(manifest_json(Vec::new()).as_bytes()).unwrap();
             zip.finish().unwrap();
         }
@@ -1336,16 +1514,23 @@ mod tests {
         let result = stage_import(&target, &old, platform_name()).unwrap();
         assert_eq!(result.imported, ["settings", "library", "favourites"]);
         apply_pending_import(&target).unwrap();
-        assert_eq!(fs::read_to_string(target.join("background").join("wall.jpg")).unwrap(), "jpg-target");
+        assert_eq!(
+            fs::read_to_string(target.join("background").join("wall.jpg")).unwrap(),
+            "jpg-target"
+        );
     }
 
     /// A data folder with two remote accounts (`pw-one`, `pw-two`) sealed under this machine's key; returns the vault.
-    fn data_with_accounts(scratch: &Scratch, marker: &str) -> (PathBuf, player_remote::account::CredentialVault) {
+    fn data_with_accounts(
+        scratch: &Scratch,
+        marker: &str,
+    ) -> (PathBuf, player_remote::account::CredentialVault) {
         use crate::remote_accounts::{save_account, RemoteAccountInput};
         use player_remote::account::{CredentialVault, RemoteProtocol, TlsMode};
         let data = data_folder(scratch, marker);
         let store = SettingsStore::open(data.join(SETTINGS_NAME), AppSettings::default()).unwrap();
-        let vault = CredentialVault::open(&data.join(crate::remote_accounts::KEY_FILE_NAME)).unwrap();
+        let vault =
+            CredentialVault::open(&data.join(crate::remote_accounts::KEY_FILE_NAME)).unwrap();
         for (name, password) in [("NAS 一", "pw-one"), ("NAS 二", "pw-two")] {
             save_account(
                 &store,
@@ -1372,21 +1557,53 @@ mod tests {
     fn no_password_is_readable_in_any_entry_and_the_accounts_only_travel_under_a_passphrase() {
         let scratch = Scratch::new("remote-export");
         let (data, vault) = data_with_accounts(&scratch, "a");
-        let without = export_selected(&scratch, &data, &selection(true, true, false, true), Some(&vault)).unwrap();
-        assert!(!zip_names(&without).contains(&REMOTE_NAME.to_owned()), "accounts not ticked, no account entry");
-        assert_eq!(manifest_parts(&without), ["settings", "library", "favourites"]);
+        let without = export_selected(
+            &scratch,
+            &data,
+            &selection(true, true, false, true),
+            Some(&vault),
+        )
+        .unwrap();
+        assert!(
+            !zip_names(&without).contains(&REMOTE_NAME.to_owned()),
+            "accounts not ticked, no account entry"
+        );
+        assert_eq!(
+            manifest_parts(&without),
+            ["settings", "library", "favourites"]
+        );
         let settings = zip_text(&without, SETTINGS_NAME);
-        assert!(settings.contains("nas.local"), "the accounts themselves stay in settings.json");
-        assert!(!settings.contains("\"password\""), "but never a password, not even a sealed one: {settings}");
+        assert!(
+            settings.contains("nas.local"),
+            "the accounts themselves stay in settings.json"
+        );
+        assert!(
+            !settings.contains("\"password\""),
+            "but never a password, not even a sealed one: {settings}"
+        );
         // The live settings.json still has its sealed passwords.
-        assert!(fs::read_to_string(data.join(SETTINGS_NAME)).unwrap().contains("\"password\": \"v1."));
+        assert!(fs::read_to_string(data.join(SETTINGS_NAME))
+            .unwrap()
+            .contains("\"password\": \"v1."));
 
-        let with = export_selected(&scratch, &data, &selection(true, true, true, true), Some(&vault)).unwrap();
+        let with = export_selected(
+            &scratch,
+            &data,
+            &selection(true, true, true, true),
+            Some(&vault),
+        )
+        .unwrap();
         assert!(zip_names(&with).contains(&REMOTE_NAME.to_owned()));
-        assert_eq!(manifest_parts(&with), ["settings", "library", "accounts", "favourites"]);
+        assert_eq!(
+            manifest_parts(&with),
+            ["settings", "library", "accounts", "favourites"]
+        );
         let sealed = zip_text(&with, REMOTE_NAME);
         for secret in ["pw-one", "pw-two", "nas.local", "NAS 一"] {
-            assert!(!sealed.contains(secret), "{secret} is readable in the account entry");
+            assert!(
+                !sealed.contains(secret),
+                "{secret} is readable in the account entry"
+            );
         }
         assert!(!zip_text(&with, SETTINGS_NAME).contains("\"password\""));
         // Neither the entries nor the raw zip bytes show a password.
@@ -1405,7 +1622,13 @@ mod tests {
     fn the_accounts_alone_can_be_exported_and_come_back_into_the_current_settings() {
         let scratch = Scratch::new("accounts-only");
         let (data_a, vault_a) = data_with_accounts(&scratch, "a");
-        let archive = export_selected(&scratch, &data_a, &selection(false, false, true, false), Some(&vault_a)).unwrap();
+        let archive = export_selected(
+            &scratch,
+            &data_a,
+            &selection(false, false, true, false),
+            Some(&vault_a),
+        )
+        .unwrap();
         assert_eq!(zip_names(&archive), ["manifest.json", REMOTE_NAME]);
         assert_eq!(manifest_parts(&archive), ["accounts"]);
 
@@ -1414,26 +1637,53 @@ mod tests {
         assert!(result.imported.is_empty());
         assert_eq!(result.remote_accounts.as_deref(), Some("needsPassphrase"));
         // No settings wait for the next start, so the accounts go straight into the current settings.
-        let settings_b = SettingsStore::open(data_b.join(SETTINGS_NAME), AppSettings::default()).unwrap();
-        let vault_b = player_remote::account::CredentialVault::open(&data_b.join(crate::remote_accounts::KEY_FILE_NAME)).unwrap();
+        let settings_b =
+            SettingsStore::open(data_b.join(SETTINGS_NAME), AppSettings::default()).unwrap();
+        let vault_b = player_remote::account::CredentialVault::open(
+            &data_b.join(crate::remote_accounts::KEY_FILE_NAME),
+        )
+        .unwrap();
         let text = fs::read_to_string(pending_directory(&data_b).join(REMOTE_NAME)).unwrap();
-        assert!(crate::remote_accounts::import_text(&settings_b, &vault_b, &text, "wrong passphrase").is_err());
-        assert!(pending_directory(&data_b).join(REMOTE_NAME).is_file(), "a wrong passphrase leaves them waiting");
-        let added = crate::remote_accounts::import_text(&settings_b, &vault_b, &text, "backup passphrase").unwrap();
+        assert!(crate::remote_accounts::import_text(
+            &settings_b,
+            &vault_b,
+            &text,
+            "wrong passphrase"
+        )
+        .is_err());
+        assert!(
+            pending_directory(&data_b).join(REMOTE_NAME).is_file(),
+            "a wrong passphrase leaves them waiting"
+        );
+        let added =
+            crate::remote_accounts::import_text(&settings_b, &vault_b, &text, "backup passphrase")
+                .unwrap();
         assert_eq!(added.added, 2);
         let accounts = settings_b.snapshot().unwrap().remote_accounts;
-        assert_eq!(&*vault_b.password_of(&accounts[0]).unwrap().unwrap(), "pw-one");
+        assert_eq!(
+            &*vault_b.password_of(&accounts[0]).unwrap().unwrap(),
+            "pw-one"
+        );
     }
 
     #[test]
     fn restoring_on_another_device_brings_the_accounts_back_after_the_passphrase() {
         let scratch = Scratch::new("remote-restore");
         let (data_a, vault_a) = data_with_accounts(&scratch, "a");
-        let archive = export_selected(&scratch, &data_a, &selection(true, true, true, true), Some(&vault_a)).unwrap();
+        let archive = export_selected(
+            &scratch,
+            &data_a,
+            &selection(true, true, true, true),
+            Some(&vault_a),
+        )
+        .unwrap();
 
         // Another device: its own data folder and its own device key.
         let data_b = data_folder(&scratch, "b");
-        let vault_b = player_remote::account::CredentialVault::open(&data_b.join(crate::remote_accounts::KEY_FILE_NAME)).unwrap();
+        let vault_b = player_remote::account::CredentialVault::open(
+            &data_b.join(crate::remote_accounts::KEY_FILE_NAME),
+        )
+        .unwrap();
         let result = stage_import(&data_b, &archive, platform_name()).unwrap();
         assert_eq!(result.remote_accounts.as_deref(), Some("needsPassphrase"));
         let waiting = pending_directory(&data_b).join(REMOTE_NAME);
@@ -1445,20 +1695,45 @@ mod tests {
         assert!(staged_text.contains("nas.local") && !staged_text.contains("\"password\""));
 
         let text = fs::read_to_string(&waiting).unwrap();
-        let wrong = merge_into_staged_settings(&staged, &vault_b, &text, "wrong passphrase").unwrap_err();
+        let wrong =
+            merge_into_staged_settings(&staged, &vault_b, &text, "wrong passphrase").unwrap_err();
         assert!(wrong.contains("密碼錯誤"), "{wrong}");
-        assert!(!fs::read_to_string(&staged).unwrap().contains("\"password\""), "a wrong passphrase changes nothing");
-        let merged = merge_into_staged_settings(&staged, &vault_b, &text, "backup passphrase").unwrap();
-        assert_eq!(merged, crate::remote_accounts::RemoteAccountsImportResult { added: 0, updated: 2 });
+        assert!(
+            !fs::read_to_string(&staged)
+                .unwrap()
+                .contains("\"password\""),
+            "a wrong passphrase changes nothing"
+        );
+        let merged =
+            merge_into_staged_settings(&staged, &vault_b, &text, "backup passphrase").unwrap();
+        assert_eq!(
+            merged,
+            crate::remote_accounts::RemoteAccountsImportResult {
+                added: 0,
+                updated: 2
+            }
+        );
 
         // At the next start the staged settings are put in place; the passwords open with the new device's key only.
         apply_pending_import(&data_b).unwrap();
-        let settings = SettingsStore::open(data_b.join(SETTINGS_NAME), AppSettings::default()).unwrap();
+        let settings =
+            SettingsStore::open(data_b.join(SETTINGS_NAME), AppSettings::default()).unwrap();
         let accounts = settings.snapshot().unwrap().remote_accounts;
         assert_eq!(accounts.len(), 2);
-        assert_eq!(&*vault_b.password_of(&accounts[0]).unwrap().unwrap(), "pw-one");
-        assert_eq!(&*vault_b.password_of(&accounts[1]).unwrap().unwrap(), "pw-two");
-        assert!(vault_a.password_of(&accounts[0]).is_err(), "sealed for the new device, not the old one");
-        assert!(!fs::read_to_string(data_b.join(SETTINGS_NAME)).unwrap().contains("pw-"));
+        assert_eq!(
+            &*vault_b.password_of(&accounts[0]).unwrap().unwrap(),
+            "pw-one"
+        );
+        assert_eq!(
+            &*vault_b.password_of(&accounts[1]).unwrap().unwrap(),
+            "pw-two"
+        );
+        assert!(
+            vault_a.password_of(&accounts[0]).is_err(),
+            "sealed for the new device, not the old one"
+        );
+        assert!(!fs::read_to_string(data_b.join(SETTINGS_NAME))
+            .unwrap()
+            .contains("pw-"));
     }
 }

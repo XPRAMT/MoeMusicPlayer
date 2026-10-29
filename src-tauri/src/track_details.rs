@@ -222,7 +222,11 @@ fn fetch_remote(
         })
         .collect();
     let scratch = RemoteScratch {
-        file: directory.join(if name.is_empty() { "track".to_owned() } else { name }),
+        file: directory.join(if name.is_empty() {
+            "track".to_owned()
+        } else {
+            name
+        }),
         directory,
     };
     let io_error = |error: std::io::Error| format!("讀取遠端檔案失敗：{error}");
@@ -520,7 +524,10 @@ mod android_io {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or_default();
-        format!("{nanos:x}-{}.{extension}", COUNTER.fetch_add(1, Ordering::Relaxed))
+        format!(
+            "{nanos:x}-{}.{extension}",
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        )
     }
 
     /// File extension so lofty / symphonia detect the format: display name first, MIME second.
@@ -573,7 +580,9 @@ mod android_io {
     fn files_equal(left: &Path, right: &Path) -> Result<bool, String> {
         let open = |path: &Path| std::fs::File::open(path).map_err(|error| error.to_string());
         let (mut a, mut b) = (open(left)?, open(right)?);
-        if a.metadata().map_err(|e| e.to_string())?.len() != b.metadata().map_err(|e| e.to_string())?.len() {
+        if a.metadata().map_err(|e| e.to_string())?.len()
+            != b.metadata().map_err(|e| e.to_string())?.len()
+        {
             return Ok(false);
         }
         let (mut buf_a, mut buf_b) = (vec![0u8; 256 * 1024], vec![0u8; 256 * 1024]);
@@ -582,7 +591,8 @@ mod android_io {
             if read == 0 {
                 return Ok(true);
             }
-            b.read_exact(&mut buf_b[..read]).map_err(|error| error.to_string())?;
+            b.read_exact(&mut buf_b[..read])
+                .map_err(|error| error.to_string())?;
             if buf_a[..read] != buf_b[..read] {
                 return Ok(false);
             }
@@ -623,7 +633,12 @@ mod android_io {
 
     /// Write the edited work file back through the ContentResolver, then re-read and compare
     /// bytes. On a write/verify failure the original bytes are pushed back.
-    pub fn write_back(app: &AppHandle, edited: &Path, original: &Path, uri: &str) -> Result<(), String> {
+    pub fn write_back(
+        app: &AppHandle,
+        edited: &Path,
+        original: &Path,
+        uri: &str,
+    ) -> Result<(), String> {
         if let Err(error) = push(app, edited, uri) {
             if error.contains("NO_DIRECT_PATH") {
                 return Err(
@@ -633,7 +648,11 @@ mod android_io {
             let restored = push(app, original, uri).is_ok();
             return Err(format!(
                 "寫回檔案失敗：{error}{}",
-                if restored { "（已還原原檔）" } else { "（還原原檔也失敗，請檢查檔案）" }
+                if restored {
+                    "（已還原原檔）"
+                } else {
+                    "（還原原檔也失敗，請檢查檔案）"
+                }
             ));
         }
         let check = materialize(app, uri)?;
@@ -643,7 +662,11 @@ mod android_io {
             rescan(app, uri);
             return Err(format!(
                 "寫回後驗證不一致{}",
-                if restored { "，已還原原檔" } else { "，還原原檔也失敗，請檢查檔案" }
+                if restored {
+                    "，已還原原檔"
+                } else {
+                    "，還原原檔也失敗，請檢查檔案"
+                }
             ));
         }
         rescan(app, uri);
@@ -659,7 +682,11 @@ mod android_io {
     }
 
     /// Small document (picked cover image) into memory.
-    pub fn read_small_document(app: &AppHandle, uri: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+    pub fn read_small_document(
+        app: &AppHandle,
+        uri: &str,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, String> {
         let lease = app
             .media_index()
             .cache_content_uri(uri, max_bytes)
@@ -670,7 +697,9 @@ mod android_io {
     /// Write small bytes (exported cover) into a document created by the save picker.
     pub fn write_small_document(app: &AppHandle, uri: &str, bytes: &[u8]) -> Result<(), String> {
         let index = app.media_index();
-        let lease = index.create_cache_lease().map_err(|error| error.to_string())?;
+        let lease = index
+            .create_cache_lease()
+            .map_err(|error| error.to_string())?;
         std::fs::write(lease.path(), bytes).map_err(|error| error.to_string())?;
         index
             .write_content_cache_lease(&lease, uri)
@@ -777,7 +806,12 @@ pub async fn track_details_save(
                 let original = android_io::duplicate(&app, &work)?;
                 let details = player_tags::write_edit(&work.path, &edit)?;
                 android_io::write_back(&app, &work.path, &original.path, uri)?;
-                Ok(present_details(&app, details, work.display_name(), uri.clone()))
+                Ok(present_details(
+                    &app,
+                    details,
+                    work.display_name(),
+                    uri.clone(),
+                ))
             }
         }
     })
@@ -788,9 +822,18 @@ pub async fn track_details_save(
     reread_saved_track(&app_for_reread, &state, &track_id, id).await?;
     if lyrics_changed {
         let database = super::lyrics_database_for_track(&state, id)?;
-        crate::lyrics_service::link_embedded_lyrics(database.as_database(), id, super::now_utc_epoch_ms()?)?;
+        crate::lyrics_service::link_embedded_lyrics(
+            database.as_database(),
+            id,
+            super::now_utc_epoch_ms()?,
+        )?;
     }
-    forget_saved_album_covers(&app_for_reread, &state, album_before, album_index_key(&state, id));
+    forget_saved_album_covers(
+        &app_for_reread,
+        &state,
+        album_before,
+        album_index_key(&state, id),
+    );
     Ok(details)
 }
 
@@ -819,7 +862,10 @@ pub(crate) fn forget_saved_album_covers(
     use tauri::Emitter;
     let mut albums = Vec::new();
     for album in [before, after].into_iter().flatten() {
-        if !albums.iter().any(|(key, _): &(String, u64)| *key == album.0) {
+        if !albums
+            .iter()
+            .any(|(key, _): &(String, u64)| *key == album.0)
+        {
             albums.push(album);
         }
     }
@@ -1083,7 +1129,11 @@ pub async fn track_details_export_cover(
             "image/bmp" => "bmp",
             _ => "jpg",
         };
-        let mime = if extension == "jpg" { "image/jpeg".to_owned() } else { mime };
+        let mime = if extension == "jpg" {
+            "image/jpeg".to_owned()
+        } else {
+            mime
+        };
         return blocking(move || {
             let Some(uri) = app
                 .media_index()
@@ -1163,8 +1213,12 @@ pub async fn track_details_clipboard_has_image(app: AppHandle) -> Result<bool, S
     #[cfg(target_os = "android")]
     {
         use tauri_plugin_media_index::MediaIndexExt;
-        blocking(move || app.media_index().clipboard_has_image().map_err(|error| error.to_string()))
-            .await
+        blocking(move || {
+            app.media_index()
+                .clipboard_has_image()
+                .map_err(|error| error.to_string())
+        })
+        .await
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -1271,9 +1325,9 @@ fn image_extension(bytes: &[u8]) -> Option<&'static str> {
 
 #[cfg(target_os = "windows")]
 fn reveal_in_explorer(path: &std::path::Path) -> Result<(), String> {
+    use windows::core::HSTRING;
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
-    use windows::core::HSTRING;
 
     let wide = HSTRING::from(path.as_os_str());
     // SAFETY: COM is initialized for this blocking worker thread and balanced below; the
@@ -1322,7 +1376,10 @@ mod tests {
             strip_verbatim(PathBuf::from(r"\\?\UNC\nas\share\x y.mp3")),
             PathBuf::from(r"\\nas\share\x y.mp3")
         );
-        assert_eq!(strip_verbatim(PathBuf::from(r"C:\x.mp3")), PathBuf::from(r"C:\x.mp3"));
+        assert_eq!(
+            strip_verbatim(PathBuf::from(r"C:\x.mp3")),
+            PathBuf::from(r"C:\x.mp3")
+        );
         assert_eq!(
             strip_verbatim(PathBuf::from(r"\\?\Volume{abc}\x")),
             PathBuf::from(r"\\?\Volume{abc}\x")
@@ -1457,10 +1514,7 @@ pub async fn spectrogram_pick_file(
             .file()
             .set_parent(&window)
             .set_title("開啟音訊檔")
-            .add_filter(
-                "音訊",
-                &player_formats::open_dialog_extensions(),
-            )
+            .add_filter("音訊", &player_formats::open_dialog_extensions())
             .add_filter("所有檔案", &["*"])
             .blocking_pick_file();
         let Some(selected) = selected else {
@@ -1477,7 +1531,13 @@ pub async fn spectrogram_pick_file(
         use tauri_plugin_media_index::MediaIndexExt;
         return blocking(move || {
             app.media_index()
-                .pick_open_document(&["audio/*", "application/ogg", "video/mp4", "video/x-matroska", "video/webm"])
+                .pick_open_document(&[
+                    "audio/*",
+                    "application/ogg",
+                    "video/mp4",
+                    "video/x-matroska",
+                    "video/webm",
+                ])
                 .map(|picked| picked.map(|(uri, _)| uri))
                 .map_err(|error| error.to_string())
         })
@@ -1514,13 +1574,13 @@ pub async fn spectrogram_window_open(app: AppHandle, track_id: String) -> Result
     return Err("spectrogram window is desktop-only".into());
     #[cfg(desktop)]
     {
-    let url = format!("index.html?view=spectrogram&track={track_id}");
-    WebviewWindowBuilder::new(&app, SPECTROGRAM_WINDOW_LABEL, WebviewUrl::App(url.into()))
-        .title("頻譜圖")
-        .inner_size(1100.0, 600.0)
-        .min_inner_size(480.0, 300.0)
-        .build()
-        .map_err(|error| format!("無法開啟頻譜圖視窗：{error}"))?;
-    Ok(())
+        let url = format!("index.html?view=spectrogram&track={track_id}");
+        WebviewWindowBuilder::new(&app, SPECTROGRAM_WINDOW_LABEL, WebviewUrl::App(url.into()))
+            .title("頻譜圖")
+            .inner_size(1100.0, 600.0)
+            .min_inner_size(480.0, 300.0)
+            .build()
+            .map_err(|error| format!("無法開啟頻譜圖視窗：{error}"))?;
+        Ok(())
     }
 }

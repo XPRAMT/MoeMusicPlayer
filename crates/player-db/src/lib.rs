@@ -1,9 +1,11 @@
 mod database;
 mod locator;
 
-pub use database::{CachedFontFace, FontFileStamp, FontSubsetRecord, slow_lock_events, LibrarySourceScope, SlowLockEvent, 
-    format_group_label, natural_title_cmp, year_group_label, AlbumDetailFacets, AlbumDiscCount,
-    AlbumIndexEntry, ArtistIndexEntry, ArtistNameCount, Database, DatabaseError, IndexSnapshotInfo,
-    LibrarySyncState, PlaybackSessionCheckpoint, PlaybackStatisticsRuntime, PlaylistFileSyncState, LyricSidecarLookup,
-    QueueSortCandidate, QuickIndexGroup, QuickIndexKind, QuickIndexSnapshot, ThemePreferences,
+pub use database::{
+    format_group_label, natural_title_cmp, slow_lock_events, year_group_label, AlbumDetailFacets,
+    AlbumDiscCount, AlbumIndexEntry, ArtistIndexEntry, ArtistNameCount, CachedFontFace, Database,
+    DatabaseError, FontFileStamp, FontSubsetRecord, IndexSnapshotInfo, LibrarySourceScope,
+    LibrarySyncState, LyricSidecarLookup, PlaybackSessionCheckpoint, PlaybackStatisticsRuntime,
+    PlaylistFileSyncState, QueueSortCandidate, QuickIndexGroup, QuickIndexKind, QuickIndexSnapshot,
+    SlowLockEvent, ThemePreferences,
 };

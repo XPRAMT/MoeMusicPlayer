@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use player_core::{
-    FileFingerprint, LibraryRoot, MediaIndex, MediaLocator, MetadataReader, Playlist, SourceId, SyncEngine,
-    SyncProgress, SyncReport,
+    FileFingerprint, LibraryRoot, MediaIndex, MediaLocator, MetadataReader, Playlist, SourceId,
+    SyncEngine, SyncProgress, SyncReport,
 };
 use player_db::{Database, PlaylistFileSyncState};
 use player_remote::fs::RemoteFs;
@@ -81,10 +81,7 @@ pub(crate) fn sync_remote_playlist_source(
         return Ok(None);
     };
     let file_locator = path.to_media_locator().map_err(|error| error.to_string())?;
-    let MediaLocator::Remote {
-        path: file_rel, ..
-    } = &file_locator
-    else {
+    let MediaLocator::Remote { path: file_rel, .. } = &file_locator else {
         return Ok(None);
     };
     let Ok(resolved) = resolver.resolve(source.id) else {
@@ -122,10 +119,9 @@ pub(crate) fn sync_remote_playlist_source(
             .get_playlist(*playlist_id)
             .map_err(|error| error.to_string())?;
         if saved.as_ref().is_some_and(|saved| {
-            saved
-                .entries
-                .iter()
-                .any(|entry| entry.track_id.is_none() && matches!(entry.locator, MediaLocator::FileSystem(_)))
+            saved.entries.iter().any(|entry| {
+                entry.track_id.is_none() && matches!(entry.locator, MediaLocator::FileSystem(_))
+            })
         }) {
             changed = true;
         }
@@ -141,11 +137,9 @@ pub(crate) fn sync_remote_playlist_source(
     }
     let mut playlist = if changed {
         let fs = Arc::clone(&resolved.fs);
-        let Ok(mut playlist) =
-            read_remote_playlist(&bytes, file_rel, source.id, &|path| {
-                fs.stat(path).is_ok_and(|entry| !entry.is_dir)
-            })
-        else {
+        let Ok(mut playlist) = read_remote_playlist(&bytes, file_rel, source.id, &|path| {
+            fs.stat(path).is_ok_and(|entry| !entry.is_dir)
+        }) else {
             return Ok(None);
         };
         playlist.id = *playlist_id;
@@ -210,9 +204,7 @@ pub(crate) fn sync_remote_playlist_source(
         let MediaLocator::Remote { source_id, path } = &entry.locator else {
             continue;
         };
-        if *source_id == source.id
-            && is_excluded(path, &resolved.excluded)
-        {
+        if *source_id == source.id && is_excluded(path, &resolved.excluded) {
             continue;
         }
         let track_id = database
@@ -258,13 +250,21 @@ mod tests {
     #[test]
     fn relative_entries_become_paths_under_the_account_root() {
         let own = SourceId::new();
-        let text = "#EXTM3U\n#EXTINF:10,A\nsong a.flac\n../Other/b.flac\nsub/./c.flac\nsub\\d.flac\n";
+        let text =
+            "#EXTM3U\n#EXTINF:10,A\nsong a.flac\n../Other/b.flac\nsub/./c.flac\nsub\\d.flac\n";
         let playlist =
-            read_remote_playlist(text.as_bytes(), "Music/Lists/best.m3u8", own, &|_| false).unwrap();
+            read_remote_playlist(text.as_bytes(), "Music/Lists/best.m3u8", own, &|_| false)
+                .unwrap();
         assert_eq!(playlist.name, "best");
-        assert_eq!(remote(&playlist, 0), (own, "Music/Lists/song a.flac".to_owned()));
+        assert_eq!(
+            remote(&playlist, 0),
+            (own, "Music/Lists/song a.flac".to_owned())
+        );
         assert_eq!(remote(&playlist, 1), (own, "Music/Other/b.flac".to_owned()));
-        assert_eq!(remote(&playlist, 2), (own, "Music/Lists/sub/c.flac".to_owned()));
+        assert_eq!(
+            remote(&playlist, 2),
+            (own, "Music/Lists/sub/c.flac".to_owned())
+        );
         assert_eq!(playlist.entries[0].title.as_deref(), Some("A"));
     }
 
@@ -274,30 +274,35 @@ mod tests {
         let text = "#EXTM3U\nD:\\Music\\Loss\\[a]\\x (1).flac\nD:\\Music\\Loss\\[a]\\y.flac\nD:\\Elsewhere\\z.flac\nrtsp://cam/stream\n";
         // The server shows the drive's `Music` folder as `Music` at its top.
         let files = ["Music/Loss/[a]/x (1).flac", "Music/Loss/[a]/y.flac"];
-        let playlist = read_remote_playlist(
-            text.as_bytes(),
-            "Music/Playlists/p.m3u8",
-            own,
-            &|path| files.contains(&path),
-        )
-        .unwrap();
-        assert_eq!(remote(&playlist, 0), (own, "Music/Loss/[a]/x (1).flac".to_owned()));
-        assert_eq!(remote(&playlist, 1), (own, "Music/Loss/[a]/y.flac".to_owned()));
+        let playlist =
+            read_remote_playlist(text.as_bytes(), "Music/Playlists/p.m3u8", own, &|path| {
+                files.contains(&path)
+            })
+            .unwrap();
+        assert_eq!(
+            remote(&playlist, 0),
+            (own, "Music/Loss/[a]/x (1).flac".to_owned())
+        );
+        assert_eq!(
+            remote(&playlist, 1),
+            (own, "Music/Loss/[a]/y.flac".to_owned())
+        );
         // The same rule is applied to the rest (the scan reports the ones that are missing); a web address is left alone.
         assert_eq!(remote(&playlist, 2), (own, "Elsewhere/z.flac".to_owned()));
-        assert!(matches!(playlist.entries[3].locator, MediaLocator::ContentUri(_)));
+        assert!(matches!(
+            playlist.entries[3].locator,
+            MediaLocator::ContentUri(_)
+        ));
     }
 
     #[test]
     fn a_drive_that_is_a_folder_above_the_playlist_is_found() {
         let own = SourceId::new();
-        let playlist = read_remote_playlist(
-            b"E:\\Songs\\a.flac\n",
-            "Share/Lists/p.m3u8",
-            own,
-            &|path| path == "Share/Songs/a.flac",
-        )
-        .unwrap();
+        let playlist =
+            read_remote_playlist(b"E:\\Songs\\a.flac\n", "Share/Lists/p.m3u8", own, &|path| {
+                path == "Share/Songs/a.flac"
+            })
+            .unwrap();
         assert_eq!(remote(&playlist, 0), (own, "Share/Songs/a.flac".to_owned()));
     }
 
@@ -307,8 +312,14 @@ mod tests {
         let text = "../../../up.flac\nhttp://example.com/x.mp3\n";
         let playlist =
             read_remote_playlist(text.as_bytes(), "a/list.m3u8", own, &|_| false).unwrap();
-        assert!(matches!(playlist.entries[0].locator, MediaLocator::FileSystem(_)));
-        assert!(matches!(playlist.entries[1].locator, MediaLocator::ContentUri(_)));
+        assert!(matches!(
+            playlist.entries[0].locator,
+            MediaLocator::FileSystem(_)
+        ));
+        assert!(matches!(
+            playlist.entries[1].locator,
+            MediaLocator::ContentUri(_)
+        ));
     }
 
     mod sync {
@@ -424,23 +435,47 @@ mod tests {
             let source = playlist_source(id, "Lists/mix.m3u8");
             let mut database = Database::open_in_memory().unwrap();
 
-            let report = sync_remote_playlist_source(&mut database, &source, &[], Arc::clone(&resolver), 1_000, &mut |_| {})
-                .unwrap()
-                .expect("the playlist is reachable");
+            let report = sync_remote_playlist_source(
+                &mut database,
+                &source,
+                &[],
+                Arc::clone(&resolver),
+                1_000,
+                &mut |_| {},
+            )
+            .unwrap()
+            .expect("the playlist is reachable");
             assert_eq!(report.observed, 2);
             assert_eq!(track_count(&database), 2);
             let SourceEntryKind::PlaylistFile { playlist_id, .. } = &source.kind else {
                 unreachable!()
             };
-            let saved = database.get_playlist(*playlist_id).unwrap().expect("playlist");
+            let saved = database
+                .get_playlist(*playlist_id)
+                .unwrap()
+                .expect("playlist");
             assert_eq!(saved.name, "Mix");
             assert_eq!(saved.entries.len(), 3);
-            assert_eq!(saved.entries.iter().filter(|entry| entry.track_id.is_some()).count(), 2);
+            assert_eq!(
+                saved
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.track_id.is_some())
+                    .count(),
+                2
+            );
 
             // The same file again changes nothing.
-            sync_remote_playlist_source(&mut database, &source, &[], Arc::clone(&resolver), 2_000, &mut |_| {})
-                .unwrap()
-                .expect("second sync");
+            sync_remote_playlist_source(
+                &mut database,
+                &source,
+                &[],
+                Arc::clone(&resolver),
+                2_000,
+                &mut |_| {},
+            )
+            .unwrap()
+            .expect("second sync");
             assert_eq!(track_count(&database), 2);
 
             // A shorter list drops the song that is no longer named.
@@ -448,7 +483,10 @@ mod tests {
             sync_remote_playlist_source(&mut database, &source, &[], resolver, 3_000, &mut |_| {})
                 .unwrap()
                 .expect("third sync");
-            let saved = database.get_playlist(*playlist_id).unwrap().expect("playlist");
+            let saved = database
+                .get_playlist(*playlist_id)
+                .unwrap()
+                .expect("playlist");
             assert_eq!(saved.entries.len(), 1);
             let _ = fs::remove_dir_all(root);
         }
@@ -561,9 +599,16 @@ mod tests {
             source: &SourceEntry,
             at: i64,
         ) {
-            sync_remote_playlist_source(database, source, &[], Arc::clone(resolver), at, &mut |_| {})
-                .unwrap()
-                .expect("the playlist is reachable");
+            sync_remote_playlist_source(
+                database,
+                source,
+                &[],
+                Arc::clone(resolver),
+                at,
+                &mut |_| {},
+            )
+            .unwrap()
+            .expect("the playlist is reachable");
         }
 
         fn all_ids(database: &Database) -> Vec<player_core::TrackId> {
@@ -602,15 +647,23 @@ mod tests {
                 "../Lists/../Artist/Album/01 s16.wv\n../Artist/Album/02 s24.wv\n../Other/f32.wv\n",
             ];
             // Which sources there are: folder bases, and how many playlist sources.
-            let folder_sets: [&[&str]; 4] = [&["Artist"], &["Artist", "Artist/Album"], &["", "Artist"], &["Artist", "Other"]];
+            let folder_sets: [&[&str]; 4] = [
+                &["Artist"],
+                &["Artist", "Artist/Album"],
+                &["", "Artist"],
+                &["Artist", "Other"],
+            ];
             for text in lists {
                 for folders in folder_sets {
                     for playlists_first in [false, true] {
                         for two_lists in [false, true] {
                             let root = tree("matrix");
-                            fs::write(root.join("Lists/mix.m3u8"), format!("#EXTM3U\n{text}")).unwrap();
-                            fs::write(root.join("Lists/other.m3u8"), format!("#EXTM3U\n{text}")).unwrap();
-                            let folder_ids: Vec<SourceId> = folders.iter().map(|_| SourceId::new()).collect();
+                            fs::write(root.join("Lists/mix.m3u8"), format!("#EXTM3U\n{text}"))
+                                .unwrap();
+                            fs::write(root.join("Lists/other.m3u8"), format!("#EXTM3U\n{text}"))
+                                .unwrap();
+                            let folder_ids: Vec<SourceId> =
+                                folders.iter().map(|_| SourceId::new()).collect();
                             let list_a = SourceId::new();
                             let list_b = SourceId::new();
                             let mut bases: HashMap<SourceId, String> = folder_ids
@@ -642,14 +695,24 @@ mod tests {
                                         sync_list(database, resolver_ref(&resolver), source, at);
                                     }
                                     for folder in &roots {
-                                        sync_folder(database, resolver_ref(&resolver), folder, at + 1);
+                                        sync_folder(
+                                            database,
+                                            resolver_ref(&resolver),
+                                            folder,
+                                            at + 1,
+                                        );
                                     }
                                 } else {
                                     for folder in &roots {
                                         sync_folder(database, resolver_ref(&resolver), folder, at);
                                     }
                                     for source in &sources {
-                                        sync_list(database, resolver_ref(&resolver), source, at + 1);
+                                        sync_list(
+                                            database,
+                                            resolver_ref(&resolver),
+                                            source,
+                                            at + 1,
+                                        );
                                     }
                                 }
                             };
@@ -662,13 +725,20 @@ mod tests {
                             assert_eq!(all_ids(&database), ids, "{label}");
                             // Every list entry resolves, and to one of those tracks.
                             for source in &sources {
-                                let SourceEntryKind::PlaylistFile { playlist_id, .. } = &source.kind else {
+                                let SourceEntryKind::PlaylistFile { playlist_id, .. } =
+                                    &source.kind
+                                else {
                                     unreachable!()
                                 };
-                                let saved = database.get_playlist(*playlist_id).unwrap().expect("playlist");
+                                let saved = database
+                                    .get_playlist(*playlist_id)
+                                    .unwrap()
+                                    .expect("playlist");
                                 assert_eq!(saved.entries.len(), 3, "{label}");
                                 assert!(
-                                    saved.entries.iter().all(|entry| entry.track_id.is_some_and(|id| ids.contains(&id))),
+                                    saved.entries.iter().all(|entry| entry
+                                        .track_id
+                                        .is_some_and(|id| ids.contains(&id))),
                                     "{label}"
                                 );
                             }
@@ -714,9 +784,7 @@ mod tests {
             assert!(first.iter().all(|id| both.contains(id)));
 
             // The folder source is removed: its mappings go, the list keeps the songs it names.
-            database
-                .remove_playlist_file_source(folder)
-                .unwrap();
+            database.remove_playlist_file_source(folder).unwrap();
             sync_list(&mut database, &resolver, &source, 4_000);
             let after = all_ids(&database);
             assert!(first.iter().all(|id| after.contains(id)));
@@ -741,7 +809,9 @@ mod tests {
         let mut lines = text.lines();
         let fs = player_remote::smb::SmbFs::connect(player_remote::smb::SmbSettings {
             host,
-            port: std::env::var("MOE_SMB_PORT").ok().and_then(|port| port.parse().ok()),
+            port: std::env::var("MOE_SMB_PORT")
+                .ok()
+                .and_then(|port| port.parse().ok()),
             share,
             base_path: String::new(),
             user: lines.next().unwrap().trim().to_owned(),
@@ -759,7 +829,9 @@ mod tests {
         let text = player_remote::playlist_edit::decode_text(&bytes, false).unwrap();
         let raws = player_remote::playlist_edit::entry_texts(&text);
         let folder = player_remote::playlist_edit::folder_of(&playlist_path);
-        let style = PlaylistStyle::detect(&raws, folder, &|path| fs.stat(path).is_ok_and(|entry| !entry.is_dir));
+        let style = PlaylistStyle::detect(&raws, folder, &|path| {
+            fs.stat(path).is_ok_and(|entry| !entry.is_dir)
+        });
         println!("style: {style:?}");
         let mut round_tripped = 0;
         for raw in &raws {
@@ -777,8 +849,16 @@ mod tests {
                 _ => None,
             })
             .collect();
-        println!("{} of {total} entries mapped; first: {:?}", mapped.len(), mapped.first());
-        let found = mapped.iter().take(10).filter(|path| fs.stat(path).is_ok()).count();
+        println!(
+            "{} of {total} entries mapped; first: {:?}",
+            mapped.len(),
+            mapped.first()
+        );
+        let found = mapped
+            .iter()
+            .take(10)
+            .filter(|path| fs.stat(path).is_ok())
+            .count();
         println!("{found} of the first 10 exist");
         assert!(!mapped.is_empty());
         assert_eq!(found, mapped.len().min(10));

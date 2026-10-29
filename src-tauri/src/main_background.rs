@@ -229,10 +229,16 @@ mod tests {
     #[test]
     fn injected_scanner_drives_uri_keyed_slideshow_and_rescans_only_on_source_change() {
         let runtime = MainBackgroundRuntime::default();
-        let tree = PathBuf::from("content://com.android.externalstorage.documents/tree/primary%3APictures");
+        let tree = PathBuf::from(
+            "content://com.android.externalstorage.documents/tree/primary%3APictures",
+        );
         let uris = vec![
-            PathBuf::from("content://docs/tree/primary%3APictures/document/primary%3APictures%2Fa.png"),
-            PathBuf::from("content://docs/tree/primary%3APictures/document/primary%3APictures%2Fb.jpg"),
+            PathBuf::from(
+                "content://docs/tree/primary%3APictures/document/primary%3APictures%2Fa.png",
+            ),
+            PathBuf::from(
+                "content://docs/tree/primary%3APictures/document/primary%3APictures%2Fb.jpg",
+            ),
         ];
         let scans = std::cell::Cell::new(0);
         let scan = |_: &std::path::Path| {

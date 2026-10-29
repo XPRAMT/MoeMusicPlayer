@@ -256,7 +256,9 @@ impl MediaSourceErrorKind {
             return Self::Other;
         }
         match volume_root(path) {
-            Some(root) if std::fs::metadata(&root).is_ok_and(|metadata| metadata.is_dir()) => Self::MissingFile,
+            Some(root) if std::fs::metadata(&root).is_ok_and(|metadata| metadata.is_dir()) => {
+                Self::MissingFile
+            }
             _ => Self::Other,
         }
     }
@@ -307,7 +309,10 @@ mod volume_root_tests {
     #[cfg(windows)]
     #[test]
     fn windows_paths_use_the_drive_or_share() {
-        assert_eq!(super::volume_root(Path::new(r"D:\Music\a.flac")), Some(PathBuf::from(r"D:\")));
+        assert_eq!(
+            super::volume_root(Path::new(r"D:\Music\a.flac")),
+            Some(PathBuf::from(r"D:\"))
+        );
         assert_eq!(
             super::volume_root(Path::new(r"\\nas\music\a\b.flac")),
             Some(PathBuf::from(r"\\nas\music\"))
@@ -326,7 +331,10 @@ mod volume_root_tests {
             super::volume_root(Path::new("/storage/1234-ABCD/Music/a.flac")),
             Some(PathBuf::from("/storage/1234-ABCD"))
         );
-        assert_eq!(super::volume_root(Path::new("/data/a.flac")), Some(PathBuf::from("/")));
+        assert_eq!(
+            super::volume_root(Path::new("/data/a.flac")),
+            Some(PathBuf::from("/"))
+        );
     }
 }
 

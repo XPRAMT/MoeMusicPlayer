@@ -343,9 +343,10 @@ impl RemoteResolver for SourceResolver {
     }
 
     fn account_id(&self, source_id: SourceId) -> String {
-        self.sources
-            .get(&source_id)
-            .map_or_else(|| source_id.to_string(), |(account, _, _)| account.id.clone())
+        self.sources.get(&source_id).map_or_else(
+            || source_id.to_string(),
+            |(account, _, _)| account.id.clone(),
+        )
     }
 }
 
@@ -364,8 +365,17 @@ pub(crate) fn connect_account(
             host: account.host.clone(),
             port: account.port,
             // The account's path is `share` or `share/folder/...`.
-            share: account.path.split('/').next().unwrap_or_default().to_owned(),
-            base_path: account.path.split_once('/').map(|(_, rest)| rest.to_owned()).unwrap_or_default(),
+            share: account
+                .path
+                .split('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+            base_path: account
+                .path
+                .split_once('/')
+                .map(|(_, rest)| rest.to_owned())
+                .unwrap_or_default(),
             user: account.username.clone(),
             password: password.unwrap_or_default(),
         })?)),
@@ -409,7 +419,12 @@ pub(crate) struct OpenStream {
 
 impl RemoteFiles {
     /// Remember a stream that was opened (and forget the ones that are finished).
-    fn track_stream(&self, source_id: SourceId, full_path: &str, release: player_remote::fs::FileRelease) {
+    fn track_stream(
+        &self,
+        source_id: SourceId,
+        full_path: &str,
+        release: player_remote::fs::FileRelease,
+    ) {
         let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
         streams.retain(|stream| !stream.release.is_finished());
         streams.push(OpenStream {
@@ -496,7 +511,9 @@ impl RemoteFiles {
         path: &str,
     ) -> std::io::Result<(std::sync::Arc<dyn player_remote::fs::RemoteFs>, String)> {
         let located = self.plan(source_id, path)?;
-        let fs = self.connections.connect(&located.data_dir, &located.account)?;
+        let fs = self
+            .connections
+            .connect(&located.data_dir, &located.account)?;
         Ok((fs, located.full))
     }
 
@@ -512,7 +529,12 @@ impl RemoteFiles {
         let cache = self.cache.as_ref()?;
         let account_key = source_id.to_string();
         let meta = cache.complete_meta(&account_key, &located.full)?;
-        let key = player_remote::cache::cache_key(&account_key, &located.full, meta.len, meta.modified_ms);
+        let key = player_remote::cache::cache_key(
+            &account_key,
+            &located.full,
+            meta.len,
+            meta.modified_ms,
+        );
         let deferred: Arc<dyn RemoteFs> = Arc::new(DeferredFs {
             connections: Arc::clone(&self.connections),
             data_dir: located.data_dir.clone(),
@@ -542,7 +564,12 @@ impl RemoteFiles {
     /// cache remembers. When its size or time differ the remembered ones are replaced, so the next play uses (and
     /// fetches) the new version; what plays now keeps reading its cached bytes. A server that cannot be reached is not
     /// reported to anyone (the connection's own backoff notes it, as it does for any failed connect).
-    fn validate_in_background(&self, source_id: SourceId, located: &Located, known: player_remote::cache::FileMeta) {
+    fn validate_in_background(
+        &self,
+        source_id: SourceId,
+        located: &Located,
+        known: player_remote::cache::FileMeta,
+    ) {
         let Some(cache) = self.cache.as_ref().map(Arc::clone) else {
             return;
         };
@@ -555,7 +582,11 @@ impl RemoteFiles {
             return;
         }
         let connections = Arc::clone(&self.connections);
-        let (data_dir, account, full) = (located.data_dir.clone(), located.account.clone(), located.full.clone());
+        let (data_dir, account, full) = (
+            located.data_dir.clone(),
+            located.account.clone(),
+            located.full.clone(),
+        );
         let account_key = source_id.to_string();
         let started = std::thread::Builder::new()
             .name("moe-remote-validate".to_owned())
@@ -603,7 +634,8 @@ impl player_core::RemoteContent for RemoteFiles {
         if let Some(cache) = self.cache.as_ref() {
             let located = self.plan(source_id, path)?;
             if cache.meta(&source_id.to_string(), &located.full).is_some() {
-                let reader = player_remote::fs::metadata_reader(self.cached_file(source_id, path, false)?);
+                let reader =
+                    player_remote::fs::metadata_reader(self.cached_file(source_id, path, false)?);
                 let len = reader.len();
                 return Ok(player_core::RemoteFileHandle {
                     reader: Box::new(reader),
@@ -702,8 +734,11 @@ impl player_core::RemoteContent for RemoteFiles {
         let Some(cache) = self.cache.as_ref() else {
             return false;
         };
-        self.plan(source_id, path)
-            .is_ok_and(|located| cache.complete_meta(&source_id.to_string(), &located.full).is_some())
+        self.plan(source_id, path).is_ok_and(|located| {
+            cache
+                .complete_meta(&source_id.to_string(), &located.full)
+                .is_some()
+        })
     }
 
     fn server_key(&self, source_id: SourceId) -> String {
@@ -776,9 +811,12 @@ impl RemoteFiles {
                 }
             }
             (Some(cache), None) => {
-                let (opened, release) = player_remote::fs::releasable(Box::new(
-                    player_remote::fs::ReopeningFile::new(Arc::clone(&fs), full.clone(), fs.open(&full)?),
-                ));
+                let (opened, release) =
+                    player_remote::fs::releasable(Box::new(player_remote::fs::ReopeningFile::new(
+                        Arc::clone(&fs),
+                        full.clone(),
+                        fs.open(&full)?,
+                    )));
                 self.track_stream(source_id, &full, release);
                 let opened: Box<dyn player_remote::fs::RemoteFile> = Box::new(opened);
                 // The key includes the size and modified time, so an edited file is not served stale.
@@ -788,7 +826,12 @@ impl RemoteFiles {
                     modified_ms: modified,
                 };
                 cache.put_meta(&account_key, &full, meta);
-                let key = player_remote::cache::cache_key(&account_key, &full, meta.len, meta.modified_ms);
+                let key = player_remote::cache::cache_key(
+                    &account_key,
+                    &full,
+                    meta.len,
+                    meta.modified_ms,
+                );
                 Box::new(player_remote::cache::CachedFile::new(
                     opened,
                     Arc::clone(cache),
@@ -796,9 +839,12 @@ impl RemoteFiles {
                 ))
             }
             (None, _) => {
-                let (opened, release) = player_remote::fs::releasable(Box::new(
-                    player_remote::fs::ReopeningFile::new(Arc::clone(&fs), full.clone(), fs.open(&full)?),
-                ));
+                let (opened, release) =
+                    player_remote::fs::releasable(Box::new(player_remote::fs::ReopeningFile::new(
+                        Arc::clone(&fs),
+                        full.clone(),
+                        fs.open(&full)?,
+                    )));
                 self.track_stream(source_id, &full, release);
                 Box::new(opened)
             }
@@ -866,7 +912,9 @@ mod real_server_tests {
     use std::sync::Arc;
 
     use player_core::RemoteContent;
-    use player_core::{LibraryRoot, ListTracksQuery, MediaLocator, MediaSourceKind, SourceId, SyncEngine};
+    use player_core::{
+        LibraryRoot, ListTracksQuery, MediaLocator, MediaSourceKind, SourceId, SyncEngine,
+    };
     use player_db::Database;
     use player_remote::account::{RemoteProtocol, TlsMode};
     use player_remote::index::RemoteMediaIndex;
@@ -908,7 +956,9 @@ mod real_server_tests {
                 name: "test server".to_owned(),
                 protocol: RemoteProtocol::Smb,
                 host,
-                port: std::env::var("MOE_SMB_PORT").ok().and_then(|port| port.parse().ok()),
+                port: std::env::var("MOE_SMB_PORT")
+                    .ok()
+                    .and_then(|port| port.parse().ok()),
                 path: share,
                 username: user,
                 password: Some(password.clone()),
@@ -919,7 +969,10 @@ mod real_server_tests {
         .unwrap();
         assert!(view.has_password);
         let saved = std::fs::read_to_string(data_dir.join("settings.json")).unwrap();
-        assert!(!saved.contains(&password), "the password is in settings.json in the clear");
+        assert!(
+            !saved.contains(&password),
+            "the password is in settings.json in the clear"
+        );
 
         // 2. The source under it.
         let id = SourceId::new();
@@ -927,7 +980,10 @@ mod real_server_tests {
             id,
             kind: MediaSourceKind::Remote,
             display_name: "remote".to_owned(),
-            locator: MediaLocator::Remote { source_id: id, path: base.clone() },
+            locator: MediaLocator::Remote {
+                source_id: id,
+                path: base.clone(),
+            },
             enabled: true,
         };
         settings
@@ -951,9 +1007,16 @@ mod real_server_tests {
         let mut database = Database::open_in_memory().unwrap();
         database.save_library_root(&root).unwrap();
         let report = SyncEngine::sync(&root, &mut index, &mut database, 1_800_000_000_000).unwrap();
-        println!("observed {} tracks, state {:?}", report.observed, report.state);
+        println!(
+            "observed {} tracks, state {:?}",
+            report.observed, report.state
+        );
         assert!(report.observed > 0);
-        assert!(report.metadata_errors.is_empty(), "{:?}", report.metadata_errors);
+        assert!(
+            report.metadata_errors.is_empty(),
+            "{:?}",
+            report.metadata_errors
+        );
 
         // 4. The playback path of a track, and the reader the engine gets for it.
         let page = database
@@ -969,16 +1032,30 @@ mod real_server_tests {
             )
             .unwrap();
         let track = &page.items[0];
-        let path = database.resolve_playable_filesystem_locator(track.id).unwrap();
+        let path = database
+            .resolve_playable_filesystem_locator(track.id)
+            .unwrap();
         let text = path.to_string_lossy().into_owned();
         assert!(text.starts_with("moeremote://"), "{text}");
-        let opener = RemoteFiles { connections: Arc::clone(&connections), settings: Arc::clone(&settings), cache: Some(Arc::new(player_remote::cache::DiskCache::open(data_dir.join("remote-cache"), 200_000_000).unwrap())), streams: Default::default() };
-        let Some(MediaLocator::Remote { source_id, path: relative }) =
-            player_core::parse_remote_locator_uri(&text)
+        let opener = RemoteFiles {
+            connections: Arc::clone(&connections),
+            settings: Arc::clone(&settings),
+            cache: Some(Arc::new(
+                player_remote::cache::DiskCache::open(data_dir.join("remote-cache"), 200_000_000)
+                    .unwrap(),
+            )),
+            streams: Default::default(),
+        };
+        let Some(MediaLocator::Remote {
+            source_id,
+            path: relative,
+        }) = player_core::parse_remote_locator_uri(&text)
         else {
             panic!("a remote pseudo path");
         };
-        let mut input = opener.open(source_id, &relative).expect("the shared opener");
+        let mut input = opener
+            .open(source_id, &relative)
+            .expect("the shared opener");
         assert!(input.len > 0);
         let mut head = [0u8; 4];
         input.reader.read_exact(&mut head).unwrap();
@@ -1011,7 +1088,10 @@ mod real_server_tests {
             started.elapsed().as_secs_f64(),
             worst
         );
-        assert!(worst < std::time::Duration::from_millis(100), "a read waited {worst:?}");
+        assert!(
+            worst < std::time::Duration::from_millis(100),
+            "a read waited {worst:?}"
+        );
         drop(stream);
 
         // 6. The disk cache: what was streamed is on disk now, and the same song played again is read from there.
@@ -1071,7 +1151,9 @@ mod real_server_tests {
                 name: "test server".to_owned(),
                 protocol: RemoteProtocol::Smb,
                 host,
-                port: std::env::var("MOE_SMB_PORT").ok().and_then(|port| port.parse().ok()),
+                port: std::env::var("MOE_SMB_PORT")
+                    .ok()
+                    .and_then(|port| port.parse().ok()),
                 path: share,
                 username: user,
                 password: Some(password),
@@ -1081,7 +1163,10 @@ mod real_server_tests {
         )
         .unwrap();
         let id = SourceId::new();
-        let locator = MediaLocator::Remote { source_id: id, path: base };
+        let locator = MediaLocator::Remote {
+            source_id: id,
+            path: base,
+        };
         settings
             .upsert_source(SourceEntry {
                 id,
@@ -1099,7 +1184,8 @@ mod real_server_tests {
             connections,
             settings,
             cache: Some(Arc::new(
-                player_remote::cache::DiskCache::open(data_dir.join("remote-cache"), 200_000_000).unwrap(),
+                player_remote::cache::DiskCache::open(data_dir.join("remote-cache"), 200_000_000)
+                    .unwrap(),
             )),
             streams: Default::default(),
         });
@@ -1116,7 +1202,9 @@ mod real_server_tests {
         };
         cleanup();
         let result = std::panic::catch_unwind(|| {
-            opener.replace_file(id, &name, &local, None).expect("upload the scratch song");
+            opener
+                .replace_file(id, &name, &local, None)
+                .expect("upload the scratch song");
 
             // A stream of it is open, as playback would hold it, and has read-ahead running.
             let mut playing = opener.open_streaming(id, &name).expect("open for playback");
@@ -1124,7 +1212,8 @@ mod real_server_tests {
             playing.reader.read_exact(&mut head).unwrap();
 
             // The title is changed the way the panel changes it.
-            let before = crate::track_details::read_remote_details(id, &name).expect("read the details");
+            let before =
+                crate::track_details::read_remote_details(id, &name).expect("read the details");
             assert_eq!(before.file_size, original_size);
             assert!(before.remote);
             assert!(!before.read_only);
@@ -1137,7 +1226,8 @@ mod real_server_tests {
                 remove_cover: false,
                 cover_options: Default::default(),
             };
-            let saved = crate::track_details::save_remote(id, &name, &edit).expect("save on the server");
+            let saved =
+                crate::track_details::save_remote(id, &name, &edit).expect("save on the server");
             assert_eq!(saved.fields.title, new_title);
 
             // The handle of the stream that was open was closed (what it had already buffered is still its own).
@@ -1215,21 +1305,36 @@ mod unreachable_server_tests {
         // Another account connects while the first one hangs: it does not wait for it.
         let started = Instant::now();
         let dir = std::env::temp_dir();
-        let fs = connections.connect_with(&up, || Ok(Arc::new(DirFs::new(dir)) as Arc<dyn RemoteFs>));
+        let fs =
+            connections.connect_with(&up, || Ok(Arc::new(DirFs::new(dir)) as Arc<dyn RemoteFs>));
         assert!(fs.is_ok());
-        assert!(started.elapsed() < Duration::from_millis(200), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            started.elapsed()
+        );
 
-        assert!(matches!(hanging.join().unwrap(), Err(RemoteError::Network(_))));
+        assert!(matches!(
+            hanging.join().unwrap(),
+            Err(RemoteError::Network(_))
+        ));
 
         // The server that just failed is not tried again for a while: callers are told at once.
         let started = Instant::now();
-        let again = connections.connect_with(&down, || panic!("must not reconnect while the server is known down"));
+        let again = connections.connect_with(&down, || {
+            panic!("must not reconnect while the server is known down")
+        });
         assert!(matches!(again, Err(RemoteError::Network(_))));
-        assert!(started.elapsed() < Duration::from_millis(50), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(50),
+            "{:?}",
+            started.elapsed()
+        );
 
         // Forgetting the account (it was edited) lets the next use try again.
         connections.forget("down");
-        let retried = connections.connect_with(&down, || Err(RemoteError::Network("still down".to_owned())));
+        let retried =
+            connections.connect_with(&down, || Err(RemoteError::Network("still down".to_owned())));
         assert!(matches!(retried, Err(RemoteError::Network(message)) if message == "still down"));
     }
 
@@ -1274,7 +1379,9 @@ mod unreachable_server_tests {
     ) -> Arc<dyn RemoteFs> {
         let switch = Arc::clone(switch);
         connections
-            .connect_with(account, move || Ok(Arc::new(SwitchFs(switch)) as Arc<dyn RemoteFs>))
+            .connect_with(account, move || {
+                Ok(Arc::new(SwitchFs(switch)) as Arc<dyn RemoteFs>)
+            })
             .unwrap()
     }
 
@@ -1282,7 +1389,10 @@ mod unreachable_server_tests {
     fn a_network_error_of_an_operation_starts_the_backoff_for_every_later_use() {
         let connections = RemoteConnections::default();
         let account = account("cached", "192.0.2.1");
-        let switch = Arc::new(Switch { up: AtomicBool::new(true), calls: AtomicUsize::new(0) });
+        let switch = Arc::new(Switch {
+            up: AtomicBool::new(true),
+            calls: AtomicUsize::new(0),
+        });
         let fs = connected(&connections, &account, &switch);
         assert!(fs.list("").is_ok());
         let before = switch.calls.load(Ordering::SeqCst);
@@ -1297,16 +1407,24 @@ mod unreachable_server_tests {
         // for the account, without asking the server.
         assert!(matches!(fs.stat("a"), Err(RemoteError::Network(m)) if m == "No route to host"));
         assert!(matches!(fs.open("a"), Err(RemoteError::Network(_))));
-        let again = connections.connect_with(&account, || panic!("no new connection while the server is known down"));
+        let again = connections.connect_with(&account, || {
+            panic!("no new connection while the server is known down")
+        });
         assert!(matches!(again, Err(RemoteError::Network(_))));
         assert_eq!(switch.calls.load(Ordering::SeqCst), after_first);
     }
 
     #[test]
     fn a_connection_is_replaced_and_the_backoff_cleared_once_it_is_over() {
-        let connections = RemoteConnections { backoff: Some(Duration::from_millis(80)), ..Default::default() };
+        let connections = RemoteConnections {
+            backoff: Some(Duration::from_millis(80)),
+            ..Default::default()
+        };
         let account = account("recovering", "192.0.2.2");
-        let switch = Arc::new(Switch { up: AtomicBool::new(true), calls: AtomicUsize::new(0) });
+        let switch = Arc::new(Switch {
+            up: AtomicBool::new(true),
+            calls: AtomicUsize::new(0),
+        });
         let fs = connected(&connections, &account, &switch);
         switch.up.store(false, Ordering::SeqCst);
         assert!(fs.list("").is_err());
@@ -1331,7 +1449,10 @@ mod unreachable_server_tests {
     fn errors_that_are_not_the_network_do_not_start_the_backoff() {
         let connections = RemoteConnections::default();
         let account = account("plain", "192.0.2.3");
-        let switch = Arc::new(Switch { up: AtomicBool::new(true), calls: AtomicUsize::new(0) });
+        let switch = Arc::new(Switch {
+            up: AtomicBool::new(true),
+            calls: AtomicUsize::new(0),
+        });
         let fs = connected(&connections, &account, &switch);
         assert!(matches!(fs.stat("missing"), Err(RemoteError::NotFound)));
         assert!(matches!(fs.stat("missing"), Err(RemoteError::NotFound)));
@@ -1359,11 +1480,21 @@ mod unreachable_server_tests {
                     .and_then(|fs| fs.list("").map(|_| ()))
             };
             let first = attempt(&connections);
-            assert!(matches!(first, Err(RemoteError::Network(_))), "{protocol:?}: {first:?}");
+            assert!(
+                matches!(first, Err(RemoteError::Network(_))),
+                "{protocol:?}: {first:?}"
+            );
             let started = Instant::now();
             let second = connections.connect_with(&down, || panic!("must not connect again"));
-            assert!(matches!(second, Err(RemoteError::Network(_))), "{protocol:?}");
-            assert!(started.elapsed() < Duration::from_millis(50), "{protocol:?}: {:?}", started.elapsed());
+            assert!(
+                matches!(second, Err(RemoteError::Network(_))),
+                "{protocol:?}"
+            );
+            assert!(
+                started.elapsed() < Duration::from_millis(50),
+                "{protocol:?}: {:?}",
+                started.elapsed()
+            );
         }
         let _ = std::fs::remove_dir_all(&data_dir);
     }
@@ -1478,8 +1609,9 @@ mod offline_cache_tests {
     /// takes. `dir` keeps the disk cache and the settings between fixtures, as a restart of the player would.
     fn fixture(dir: &std::path::Path, server: &Arc<Server>, connect_delay: Duration) -> Fixture {
         std::fs::create_dir_all(dir).unwrap();
-        let settings =
-            Arc::new(SettingsStore::open(dir.join("settings.json"), AppSettings::default()).unwrap());
+        let settings = Arc::new(
+            SettingsStore::open(dir.join("settings.json"), AppSettings::default()).unwrap(),
+        );
         settings
             .update(|settings| {
                 if settings.remote_accounts.is_empty() {
@@ -1499,10 +1631,18 @@ mod offline_cache_tests {
                 Ok(())
             })
             .unwrap();
-        let existing = settings.snapshot().unwrap().sources.first().map(|source| source.id);
+        let existing = settings
+            .snapshot()
+            .unwrap()
+            .sources
+            .first()
+            .map(|source| source.id);
         let source = existing.unwrap_or_else(|| {
             let id = SourceId::new();
-            let locator = player_core::MediaLocator::Remote { source_id: id, path: "Music".to_owned() };
+            let locator = player_core::MediaLocator::Remote {
+                source_id: id,
+                path: "Music".to_owned(),
+            };
             settings
                 .upsert_source(SourceEntry {
                     id,
@@ -1548,14 +1688,18 @@ mod offline_cache_tests {
 
     /// Play the whole song once with the server on, so it is cached.
     fn play_once(fixture: &Fixture) {
-        let mut handle = fixture.files.open_streaming(fixture.source, "a.flac").unwrap();
+        let mut handle = fixture
+            .files
+            .open_streaming(fixture.source, "a.flac")
+            .unwrap();
         let mut all = Vec::new();
         handle.reader.read_to_end(&mut all).unwrap();
         assert_eq!(all, bytes());
     }
 
     #[test]
-    fn a_song_that_is_whole_in_the_cache_plays_with_the_server_off_and_never_waits_for_a_connection() {
+    fn a_song_that_is_whole_in_the_cache_plays_with_the_server_off_and_never_waits_for_a_connection(
+    ) {
         let dir = temp("whole");
         let online = Server::new(true);
         let first = fixture(&dir, &online, Duration::ZERO);
@@ -1571,8 +1715,15 @@ mod offline_cache_tests {
         assert_eq!(second.source, source);
         assert!(second.files.available_offline(second.source, "a.flac"));
         let started = Instant::now();
-        let mut handle = second.files.open_streaming(second.source, "a.flac").unwrap();
-        assert!(started.elapsed() < Duration::from_millis(900), "{:?}", started.elapsed());
+        let mut handle = second
+            .files
+            .open_streaming(second.source, "a.flac")
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(900),
+            "{:?}",
+            started.elapsed()
+        );
         assert_eq!(handle.len, LEN as u64);
         let mut all = Vec::new();
         handle.reader.read_to_end(&mut all).unwrap();
@@ -1584,7 +1735,11 @@ mod offline_cache_tests {
         assert_eq!(&head[..], &bytes()[..16]);
         // Nothing but the background check (one refused connection attempt) asked the off server.
         std::thread::sleep(Duration::from_millis(100));
-        assert!(off.calls.load(Ordering::SeqCst) <= 1, "{}", off.calls.load(Ordering::SeqCst));
+        assert!(
+            off.calls.load(Ordering::SeqCst) <= 1,
+            "{}",
+            off.calls.load(Ordering::SeqCst)
+        );
         let _ = std::fs::remove_dir_all(&second.dir);
     }
 
@@ -1623,7 +1778,13 @@ mod offline_cache_tests {
         play_once(&first);
         let (account_key, full) = names(first.source);
         let meta = first.cache.meta(&account_key, &full).unwrap();
-        assert_eq!(meta, FileMeta { len: LEN as u64, modified_ms: Some(1_000) });
+        assert_eq!(
+            meta,
+            FileMeta {
+                len: LEN as u64,
+                modified_ms: Some(1_000)
+            }
+        );
         let key = cache_key(&account_key, &full, meta.len, meta.modified_ms);
         let source = first.source;
         drop(first);
@@ -1647,12 +1808,18 @@ mod offline_cache_tests {
             .err()
             .expect("a partial cache is not played offline");
         assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
-        assert!(player_core::is_remote_unreachable(&error.to_string()), "{error}");
+        assert!(
+            player_core::is_remote_unreachable(&error.to_string()),
+            "{error}"
+        );
 
         // With the server on it streams again, fetching what is missing, and the song is whole afterwards.
         off.up.store(true, Ordering::SeqCst);
         second.files.connections.forget("acct");
-        let mut handle = second.files.open_streaming(second.source, "a.flac").unwrap();
+        let mut handle = second
+            .files
+            .open_streaming(second.source, "a.flac")
+            .unwrap();
         let mut all = Vec::new();
         handle.reader.read_to_end(&mut all).unwrap();
         assert_eq!(all, bytes());
@@ -1672,22 +1839,36 @@ mod offline_cache_tests {
         *online.stat_delay.lock().unwrap() = Duration::from_millis(600);
         let started = Instant::now();
         let mut handle = first.files.open_streaming(first.source, "a.flac").unwrap();
-        assert!(started.elapsed() < Duration::from_millis(400), "the check blocked the open: {:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "the check blocked the open: {:?}",
+            started.elapsed()
+        );
         // This play still reads the bytes it opened, while the check is running and after it has finished.
         let mut head = vec![0_u8; 1000];
         handle.reader.read_exact(&mut head).unwrap();
         assert_eq!(head, bytes()[..1000]);
-        assert_eq!(first.cache.meta(&account_key, &full).unwrap().modified_ms, Some(1_000));
+        assert_eq!(
+            first.cache.meta(&account_key, &full).unwrap().modified_ms,
+            Some(1_000)
+        );
         for _ in 0..100 {
             if first.cache.meta(&account_key, &full).unwrap().modified_ms == Some(2_000) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert_eq!(first.cache.meta(&account_key, &full).unwrap().modified_ms, Some(2_000));
+        assert_eq!(
+            first.cache.meta(&account_key, &full).unwrap().modified_ms,
+            Some(2_000)
+        );
         let mut rest = Vec::new();
         handle.reader.read_to_end(&mut rest).unwrap();
-        assert_eq!([head, rest].concat(), bytes(), "the playing session kept its cached bytes");
+        assert_eq!(
+            [head, rest].concat(),
+            bytes(),
+            "the playing session kept its cached bytes"
+        );
         // The next play uses the new version: it is not cached yet, so it is not available offline.
         assert!(!first.files.available_offline(first.source, "a.flac"));
         let _ = std::fs::remove_dir_all(&first.dir);
@@ -1704,13 +1885,20 @@ mod offline_cache_tests {
         let second = fixture(&dir, &off, Duration::from_millis(300));
         // Many opens in a row: every one works, and the off server is asked about connecting only a few times.
         for _ in 0..5 {
-            let mut handle = second.files.open_streaming(second.source, "a.flac").unwrap();
+            let mut handle = second
+                .files
+                .open_streaming(second.source, "a.flac")
+                .unwrap();
             let mut head = [0_u8; 8];
             handle.reader.read_exact(&mut head).unwrap();
             assert_eq!(&head[..], &bytes()[..8]);
         }
         std::thread::sleep(Duration::from_millis(900));
-        assert!(off.calls.load(Ordering::SeqCst) <= 2, "{}", off.calls.load(Ordering::SeqCst));
+        assert!(
+            off.calls.load(Ordering::SeqCst) <= 2,
+            "{}",
+            off.calls.load(Ordering::SeqCst)
+        );
         let _ = std::fs::remove_dir_all(&second.dir);
     }
 }

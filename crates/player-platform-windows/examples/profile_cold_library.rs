@@ -1,4 +1,4 @@
-﻿//! Headless cold library build profile (ADR 0027).
+//! Headless cold library build profile (ADR 0027).
 //!
 //! Builds a brand-new SQLite library from one music folder in an isolated output directory, with in-process phase
 //! profiling on, without the GUI and without touching the user's library database. The music folder is only read.
@@ -47,15 +47,27 @@ fn main() -> Result<(), Box<dyn Error>> {
     if !profile::init(&profile_path) && profile::output_path().is_none() {
         return Err("could not open the profile file".into());
     }
-    let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(0);
     profile::event(
         "process_start",
         &[
             str_field("root", &root_path.display().to_string()),
             str_field("database", &database_path.display().to_string()),
             field("logical_cpus", cpus),
-            field("metadata_read_threads", player_core::sync::METADATA_READ_THREADS),
-            str_field("profile", if cfg!(debug_assertions) { "debug" } else { "release" }),
+            field(
+                "metadata_read_threads",
+                player_core::sync::METADATA_READ_THREADS,
+            ),
+            str_field(
+                "profile",
+                if cfg!(debug_assertions) {
+                    "debug"
+                } else {
+                    "release"
+                },
+            ),
         ],
     );
 
@@ -72,13 +84,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut index = WindowsMediaIndex::new();
     let sync_started = Instant::now();
     let mut progress_callbacks = 0u64;
-    let report = SyncEngine::sync_with_progress(
-        &root,
-        &mut index,
-        &mut database,
-        synced_at_utc_ms,
-        |_| progress_callbacks += 1,
-    )?;
+    let report =
+        SyncEngine::sync_with_progress(&root, &mut index, &mut database, synced_at_utc_ms, |_| {
+            progress_callbacks += 1
+        })?;
     let sync_elapsed = sync_started.elapsed();
     profile::event("progress_callbacks", &[field("count", progress_callbacks)]);
 
@@ -95,13 +104,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     profile::event(
         "first_page",
-        &[field("ms", ms(page_started.elapsed())), field("total", page.total_count)],
+        &[
+            field("ms", ms(page_started.elapsed())),
+            field("total", page.total_count),
+        ],
     );
 
     let size = |suffix: &str| {
         let mut name = database_path.as_os_str().to_os_string();
         name.push(suffix);
-        fs::metadata(PathBuf::from(name)).map(|m| m.len()).unwrap_or(0)
+        fs::metadata(PathBuf::from(name))
+            .map(|m| m.len())
+            .unwrap_or(0)
     };
     let complete = report.state == Some(SourceScanState::Complete);
     let ready_fields = vec![

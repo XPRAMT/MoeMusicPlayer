@@ -16,7 +16,9 @@ fn settings() -> Option<SmbSettings> {
     let mut lines = file.lines();
     Some(SmbSettings {
         host,
-        port: std::env::var("MOE_SMB_PORT").ok().and_then(|p| p.parse().ok()),
+        port: std::env::var("MOE_SMB_PORT")
+            .ok()
+            .and_then(|p| p.parse().ok()),
         share,
         base_path: std::env::var("MOE_SMB_DIR").unwrap_or_default(),
         user: lines.next()?.trim().to_owned(),
@@ -49,7 +51,12 @@ fn idle_gap_latency() {
             fs.stat(&target).expect("stat");
             times.push(ms(t.elapsed()));
         }
-        println!("{label} gap {gap:>4} ms: median {:.1} ms  min {:.1}  max {:.1}", median(times.clone()), times.iter().cloned().fold(f64::MAX, f64::min), times.iter().cloned().fold(0.0, f64::max));
+        println!(
+            "{label} gap {gap:>4} ms: median {:.1} ms  min {:.1}  max {:.1}",
+            median(times.clone()),
+            times.iter().cloned().fold(f64::MAX, f64::min),
+            times.iter().cloned().fold(0.0, f64::max)
+        );
     };
     probe("stat", 0, 10); // warm
     for gap in [0, 10, 50, 100, 200, 500, 1000] {
@@ -68,7 +75,10 @@ fn idle_gap_latency() {
             });
         }
     });
-    println!("stat 2 threads: median {:.1} ms", median(times.into_inner().unwrap()));
+    println!(
+        "stat 2 threads: median {:.1} ms",
+        median(times.into_inner().unwrap())
+    );
     // open + tiny read
     let mut times = Vec::new();
     for _ in 0..10 {
@@ -88,7 +98,11 @@ fn raw_tcp_round_trips() {
     use std::net::{TcpStream, ToSocketAddrs};
     let host = std::env::var("MOE_SMB_HOST").unwrap();
     let port: u16 = std::env::var("MOE_SMB_PORT").unwrap().parse().unwrap();
-    let addr = (host.as_str(), port).to_socket_addrs().unwrap().next().unwrap();
+    let addr = (host.as_str(), port)
+        .to_socket_addrs()
+        .unwrap()
+        .next()
+        .unwrap();
     let mut connects = Vec::new();
     for _ in 0..8 {
         let t = Instant::now();
@@ -108,11 +122,16 @@ fn raw_tcp_round_trips() {
     neg[0] = 36; // StructureSize
     neg[2] = 1; // DialectCount
     neg[4] = 1; // security mode
-    neg[36] = 0x02; neg[37] = 0x02; // 2.0.2
+    neg[36] = 0x02;
+    neg[37] = 0x02; // 2.0.2
     body.extend_from_slice(&neg);
     let mut framed = vec![0u8, 0, 0, body.len() as u8];
     framed.extend_from_slice(&body);
-    for (label, split, nodelay) in [("one write", false, false), ("two writes", true, false), ("two writes+NODELAY", true, true)] {
+    for (label, split, nodelay) in [
+        ("one write", false, false),
+        ("two writes", true, false),
+        ("two writes+NODELAY", true, true),
+    ] {
         let mut times = Vec::new();
         for _ in 0..8 {
             let mut s = TcpStream::connect(addr).unwrap();
@@ -130,6 +149,10 @@ fn raw_tcp_round_trips() {
             times.push(ms(t.elapsed()));
             std::thread::sleep(Duration::from_millis(200));
         }
-        println!("negotiate {label}: median {:.1} ms  min {:.1}", median(times.clone()), times.iter().cloned().fold(f64::MAX, f64::min));
+        println!(
+            "negotiate {label}: median {:.1} ms  min {:.1}",
+            median(times.clone()),
+            times.iter().cloned().fold(f64::MAX, f64::min)
+        );
     }
 }

@@ -381,7 +381,10 @@ fn playlist_order_by(sort: PlaylistListSort, direction: &str) -> String {
             year_unknown_sql("t")
         );
     }
-    if matches!(sort.field, PlaylistSortField::CreatedAt | PlaylistSortField::ModifiedAt) {
+    if matches!(
+        sort.field,
+        PlaylistSortField::CreatedAt | PlaylistSortField::ModifiedAt
+    ) {
         return format!(
             "({expression} IS NULL) {unknown_direction}, {expression} {direction}, e.position ASC"
         );
@@ -1452,7 +1455,6 @@ fn music_identity_key(value: &str) -> String {
         .collect::<String>()
         .to_lowercase()
 }
-
 
 fn ensure_music_collation_index(
     connection: &Connection,
@@ -2804,7 +2806,11 @@ impl Database {
     }
 
     /// Name the place a source is (the name of its remote server). `None` removes the name: the source is "本地" again.
-    pub fn set_source_label(&self, source_id: SourceId, label: Option<&str>) -> Result<(), DatabaseError> {
+    pub fn set_source_label(
+        &self,
+        source_id: SourceId,
+        label: Option<&str>,
+    ) -> Result<(), DatabaseError> {
         let connection = self.lock()?;
         match label.map(str::trim).filter(|text| !text.is_empty()) {
             Some(label) => connection.execute(
@@ -5493,7 +5499,8 @@ impl Database {
                 // A remote file has no content URI or local file; the player reads it through the remote bridge, which
                 // takes the `moeremote://<source id>/<path>` text form (ADR 0026). A local file is preferred.
                 MediaLocator::Remote { source_id, path } => {
-                    remote_uri.get_or_insert_with(|| player_core::remote_locator_uri(source_id, &path));
+                    remote_uri
+                        .get_or_insert_with(|| player_core::remote_locator_uri(source_id, &path));
                 }
             }
         }
@@ -6275,7 +6282,8 @@ impl LibraryRepository for Database {
         let rows = statement.query_map([source_id.to_string()], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        rows.collect::<Result<HashMap<_, _>, _>>().map_err(Into::into)
+        rows.collect::<Result<HashMap<_, _>, _>>()
+            .map_err(Into::into)
     }
 
     fn save_lyric_sidecars(
@@ -6394,128 +6402,131 @@ fn apply_source_scan_transaction(
     timer.lap(0);
     let bulk = BulkBuild::prepare(&connection, observed.len())?;
     let outcome = (|| -> Result<SyncApplyOutcome, DatabaseError> {
-    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute("DELETE FROM sync_seen_items", [])?;
-    let deferred_indexes = if bulk.defer_indexes {
-        drop_deferred_indexes(&tx)?
-    } else {
-        Vec::new()
-    };
-    // Violations already in an old database are not this build's; only new ones roll it back.
-    let foreign_key_violations_before: i64 = if bulk.foreign_keys_off {
-        tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?
-    } else {
-        0
-    };
-    timer.lap(1);
-    let mut seen_statement = tx.prepare_cached(
-        "INSERT OR IGNORE INTO sync_seen_items (source_id, source_item_id) VALUES (?1, ?2)",
-    )?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM sync_seen_items", [])?;
+        let deferred_indexes = if bulk.defer_indexes {
+            drop_deferred_indexes(&tx)?
+        } else {
+            Vec::new()
+        };
+        // Violations already in an old database are not this build's; only new ones roll it back.
+        let foreign_key_violations_before: i64 = if bulk.foreign_keys_off {
+            tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })?
+        } else {
+            0
+        };
+        timer.lap(1);
+        let mut seen_statement = tx.prepare_cached(
+            "INSERT OR IGNORE INTO sync_seen_items (source_id, source_item_id) VALUES (?1, ?2)",
+        )?;
 
-    for (index, record) in observed.iter().enumerate() {
+        for (index, record) in observed.iter().enumerate() {
+            if cancellation.is_cancelled() {
+                return Ok(SyncApplyOutcome {
+                    cancelled: true,
+                    ..SyncApplyOutcome::default()
+                });
+            }
+            if record.identity.source_id != root.id {
+                return Err(DatabaseError::SourceMismatch);
+            }
+            timer.lap(9);
+            seen_statement.execute(params![root.id.to_string(), record.identity.source_item_id])?;
+            timer.lap(2);
+
+            let track_id = resolve_track_id(&tx, record)?;
+            timer.lap(3);
+            if changed_items.contains(record.identity.source_item_id.as_str()) {
+                let file_name = player_core::locator_display_file_stem(&record.locator);
+                persist_metadata(
+                    &tx,
+                    track_id,
+                    record.metadata.as_ref(),
+                    file_name.as_deref(),
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT OR IGNORE INTO tracks (track_id) VALUES (?1)",
+                    [track_id.to_string()],
+                )?;
+            }
+            timer.lap(4);
+            persist_mapping(&tx, root.id, track_id, record)?;
+            timer.lap(5);
+            progress((index + 1) as u64);
+        }
+        timer.lap(9);
+        let mut hidden_missing_mappings = 0_u64;
+        if state.allows_reconciliation() {
+            let mut hide_statement = tx.prepare_cached(MARK_MAPPING_MISSING_SQL)?;
+            for error in errors {
+                let Some(source_item_id) = error.source_item_id.as_deref() else {
+                    continue;
+                };
+                // A complete source can still contain an individually missing/unreadable item.
+                // Keep its old mapping while reconciling other successfully observed items.
+                seen_statement.execute(params![root.id.to_string(), source_item_id])?;
+                // A file that is gone while its drive is reachable is hidden until it comes back (ADR 0033).
+                if error.kind == player_core::MediaSourceErrorKind::MissingFile {
+                    hidden_missing_mappings += hide_statement.execute(params![
+                        root.id.to_string(),
+                        source_item_id,
+                        synced_at_utc_ms
+                    ])? as u64;
+                }
+            }
+        }
+        drop(seen_statement);
+
         if cancellation.is_cancelled() {
             return Ok(SyncApplyOutcome {
                 cancelled: true,
                 ..SyncApplyOutcome::default()
             });
         }
-        if record.identity.source_id != root.id {
-            return Err(DatabaseError::SourceMismatch);
-        }
-        timer.lap(9);
-        seen_statement.execute(params![root.id.to_string(), record.identity.source_item_id])?;
-        timer.lap(2);
 
-        let track_id = resolve_track_id(&tx, record)?;
-        timer.lap(3);
-        if changed_items.contains(record.identity.source_item_id.as_str()) {
-            let file_name = player_core::locator_display_file_stem(&record.locator);
-            persist_metadata(
-                &tx,
-                track_id,
-                record.metadata.as_ref(),
-                file_name.as_deref(),
-            )?;
-        } else {
-            tx.execute(
-                "INSERT OR IGNORE INTO tracks (track_id) VALUES (?1)",
-                [track_id.to_string()],
-            )?;
-        }
-        timer.lap(4);
-        persist_mapping(&tx, root.id, track_id, record)?;
-        timer.lap(5);
-        progress((index + 1) as u64);
-    }
-    timer.lap(9);
-    let mut hidden_missing_mappings = 0_u64;
-    if state.allows_reconciliation() {
-        let mut hide_statement = tx.prepare_cached(MARK_MAPPING_MISSING_SQL)?;
-        for error in errors {
-            let Some(source_item_id) = error.source_item_id.as_deref() else {
-                continue;
-            };
-            // A complete source can still contain an individually missing/unreadable item.
-            // Keep its old mapping while reconciling other successfully observed items.
-            seen_statement.execute(params![root.id.to_string(), source_item_id])?;
-            // A file that is gone while its drive is reachable is hidden until it comes back (ADR 0033).
-            if error.kind == player_core::MediaSourceErrorKind::MissingFile {
-                hidden_missing_mappings += hide_statement.execute(params![
-                    root.id.to_string(),
-                    source_item_id,
-                    synced_at_utc_ms
-                ])? as u64;
-            }
-        }
-    }
-    drop(seen_statement);
-
-    if cancellation.is_cancelled() {
-        return Ok(SyncApplyOutcome {
-            cancelled: true,
-            ..SyncApplyOutcome::default()
-        });
-    }
-
-    let removed_source_mappings = if state.allows_reconciliation() && keeps_missing_files(root.kind) {
-        // A folder no longer lists a file that is gone: its mapping is kept but hidden (ADR 0033). The scan is
-        // complete, so the folder itself was reachable; an offline folder never gets here.
-        hidden_missing_mappings += tx.execute(
-            "UPDATE source_mappings SET missing_since_utc_ms=?2
+        let removed_source_mappings =
+            if state.allows_reconciliation() && keeps_missing_files(root.kind) {
+                // A folder no longer lists a file that is gone: its mapping is kept but hidden (ADR 0033). The scan is
+                // complete, so the folder itself was reachable; an offline folder never gets here.
+                hidden_missing_mappings += tx.execute(
+                    "UPDATE source_mappings SET missing_since_utc_ms=?2
              WHERE source_id=?1 AND missing_since_utc_ms IS NULL AND NOT EXISTS (
                 SELECT 1 FROM sync_seen_items seen
                 WHERE seen.source_id=source_mappings.source_id
                   AND seen.source_item_id=source_mappings.source_item_id
              )",
-            params![root.id.to_string(), synced_at_utc_ms],
-        )? as u64;
-        0
-    } else if state.allows_reconciliation() {
-        tx.execute(
-            "DELETE FROM source_mappings
+                    params![root.id.to_string(), synced_at_utc_ms],
+                )? as u64;
+                0
+            } else if state.allows_reconciliation() {
+                tx.execute(
+                    "DELETE FROM source_mappings
              WHERE source_id=?1 AND NOT EXISTS (
                 SELECT 1 FROM sync_seen_items seen
                 WHERE seen.source_id=source_mappings.source_id
                   AND seen.source_item_id=source_mappings.source_item_id
              )",
-            [root.id.to_string()],
-        )? as u64
-    } else {
-        0
-    };
+                    [root.id.to_string()],
+                )? as u64
+            } else {
+                0
+            };
 
-    let state_name = scan_state_name(state);
-    let last_error = errors
-        .first()
-        .map(|error| error.message.as_str())
-        .or(match state {
-            SourceScanState::Incomplete { reason }
-            | SourceScanState::Unavailable { reason }
-            | SourceScanState::PermissionRevoked { reason } => Some(reason.as_str()),
-            SourceScanState::Complete => None,
-        });
-    let last_success = state.allows_reconciliation().then_some(synced_at_utc_ms);
-    tx.execute(
+        let state_name = scan_state_name(state);
+        let last_error = errors
+            .first()
+            .map(|error| error.message.as_str())
+            .or(match state {
+                SourceScanState::Incomplete { reason }
+                | SourceScanState::Unavailable { reason }
+                | SourceScanState::PermissionRevoked { reason } => Some(reason.as_str()),
+                SourceScanState::Complete => None,
+            });
+        let last_success = state.allows_reconciliation().then_some(synced_at_utc_ms);
+        tx.execute(
         "INSERT INTO library_sync_state
             (source_id, last_attempt_utc_ms, last_success_utc_ms, last_state, error_count, last_error)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -6532,55 +6543,60 @@ fn apply_source_scan_transaction(
             last_error,
         ],
     )?;
-    if cancellation.is_cancelled() {
-        return Ok(SyncApplyOutcome {
-            cancelled: true,
-            ..SyncApplyOutcome::default()
-        });
-    }
-    if matches!(
-        root.kind,
-        MediaSourceKind::Remote | MediaSourceKind::PlaylistFile
-    ) {
-        // Another source of the same account may already hold the files this one just mapped.
-        unify_remote_tracks(&tx)?;
-    }
-    timer.lap(6);
-    for sql in &deferred_indexes {
-        tx.execute_batch(sql)?;
-    }
-    if bulk.foreign_keys_off {
-        let violations: i64 =
-            tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
-        if violations > foreign_key_violations_before {
-            return Err(DatabaseError::CorruptData(format!(
-                "bulk library build added {} foreign key violations; rolled back",
-                violations - foreign_key_violations_before
-            )));
+        if cancellation.is_cancelled() {
+            return Ok(SyncApplyOutcome {
+                cancelled: true,
+                ..SyncApplyOutcome::default()
+            });
         }
-    }
-    timer.lap(8);
-    let database_file = tx.path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
-    tx.commit()?;
-    timer.lap(7);
-    if profiling {
-        let mut fields = timer.fields();
-        fields.push(player_core::profile::field("rows", observed.len()));
-        fields.push(player_core::profile::field("changed", changed_items.len()));
-        fields.push(player_core::profile::field("transactions", 1));
-        fields.push(player_core::profile::str_field("bulk", &bulk.describe()));
-        let wal_bytes = database_wal_bytes(&database_file);
-        fields.push(player_core::profile::field("wal_bytes", wal_bytes));
-        player_core::profile::event("db_apply", &fields);
-    }
-    Ok(SyncApplyOutcome {
-        stats: SyncApplyStats {
-            inserted_or_updated: changed_items.len() as u64,
-            removed_source_mappings,
-            hidden_missing_mappings,
-        },
-        cancelled: false,
-    })
+        if matches!(
+            root.kind,
+            MediaSourceKind::Remote | MediaSourceKind::PlaylistFile
+        ) {
+            // Another source of the same account may already hold the files this one just mapped.
+            unify_remote_tracks(&tx)?;
+        }
+        timer.lap(6);
+        for sql in &deferred_indexes {
+            tx.execute_batch(sql)?;
+        }
+        if bulk.foreign_keys_off {
+            let violations: i64 =
+                tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                    row.get(0)
+                })?;
+            if violations > foreign_key_violations_before {
+                return Err(DatabaseError::CorruptData(format!(
+                    "bulk library build added {} foreign key violations; rolled back",
+                    violations - foreign_key_violations_before
+                )));
+            }
+        }
+        timer.lap(8);
+        let database_file = tx
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from);
+        tx.commit()?;
+        timer.lap(7);
+        if profiling {
+            let mut fields = timer.fields();
+            fields.push(player_core::profile::field("rows", observed.len()));
+            fields.push(player_core::profile::field("changed", changed_items.len()));
+            fields.push(player_core::profile::field("transactions", 1));
+            fields.push(player_core::profile::str_field("bulk", &bulk.describe()));
+            let wal_bytes = database_wal_bytes(&database_file);
+            fields.push(player_core::profile::field("wal_bytes", wal_bytes));
+            player_core::profile::event("db_apply", &fields);
+        }
+        Ok(SyncApplyOutcome {
+            stats: SyncApplyStats {
+                inserted_or_updated: changed_items.len() as u64,
+                removed_source_mappings,
+                hidden_missing_mappings,
+            },
+            cancelled: false,
+        })
     })();
     bulk.restore(&connection);
     outcome
@@ -6631,8 +6647,10 @@ impl BulkBuild {
             foreign_keys_off: on("fk"),
             cache: on("cache"),
             sync_normal: on("sync"),
-            previous_cache_size: connection.pragma_query_value(None, "cache_size", |row| row.get(0))?,
-            previous_synchronous: connection.pragma_query_value(None, "synchronous", |row| row.get(0))?,
+            previous_cache_size: connection
+                .pragma_query_value(None, "cache_size", |row| row.get(0))?,
+            previous_synchronous: connection
+                .pragma_query_value(None, "synchronous", |row| row.get(0))?,
         };
         if bulk.foreign_keys_off {
             connection.pragma_update(None, "foreign_keys", "OFF")?;
@@ -6737,9 +6755,15 @@ impl ApplyTimer {
 
     fn fields(&self) -> Vec<String> {
         let total: std::time::Duration = self.sums.iter().sum();
-        let mut fields = vec![player_core::profile::field("ms", player_core::profile::ms(total))];
+        let mut fields = vec![player_core::profile::field(
+            "ms",
+            player_core::profile::ms(total),
+        )];
         for (name, sum) in APPLY_TIMER_STEPS.iter().zip(self.sums) {
-            fields.push(player_core::profile::field(name, player_core::profile::ms(sum)));
+            fields.push(player_core::profile::field(
+                name,
+                player_core::profile::ms(sum),
+            ));
         }
         fields
     }
@@ -7204,7 +7228,10 @@ fn modified_times_for_tracks(
     if track_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let ids = track_ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let ids = track_ids
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
     let ids_json = serde_json::to_string(&ids)
         .map_err(|error| DatabaseError::CorruptData(error.to_string()))?;
     let mut times = HashMap::new();
@@ -7232,7 +7259,10 @@ fn source_names_for_tracks(
     if track_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let ids = track_ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let ids = track_ids
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
     let ids_json = serde_json::to_string(&ids)
         .map_err(|error| DatabaseError::CorruptData(error.to_string()))?;
     let mut names = HashMap::new();
@@ -7319,9 +7349,8 @@ fn unify_remote_tracks(tx: &Transaction<'_>) -> Result<usize, DatabaseError> {
                                WHERE f.track_id=m.track_id AND r.source_kind <> 'playlist_file')
                  FROM source_mappings m WHERE m.locator_key=?1",
             )?;
-            let rows = statement.query_map([&key], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?;
+            let rows =
+                statement.query_map([&key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
             rows.collect::<Result<_, _>>()?
         };
         candidates.sort_by(|left, right| {
@@ -7347,9 +7376,18 @@ fn unify_remote_tracks(tx: &Transaction<'_>) -> Result<usize, DatabaseError> {
 /// loser's track row goes.
 fn merge_tracks(tx: &Transaction<'_>, loser: &str, survivor: &str) -> Result<(), DatabaseError> {
     let ids = params![survivor, loser];
-    tx.execute("UPDATE source_mappings SET track_id=?1 WHERE track_id=?2", ids)?;
-    tx.execute("UPDATE playlist_entries SET track_id=?1 WHERE track_id=?2", ids)?;
-    tx.execute("UPDATE playback_session_entries SET track_id=?1 WHERE track_id=?2", ids)?;
+    tx.execute(
+        "UPDATE source_mappings SET track_id=?1 WHERE track_id=?2",
+        ids,
+    )?;
+    tx.execute(
+        "UPDATE playlist_entries SET track_id=?1 WHERE track_id=?2",
+        ids,
+    )?;
+    tx.execute(
+        "UPDATE playback_session_entries SET track_id=?1 WHERE track_id=?2",
+        ids,
+    )?;
     // A lyric the user picked by hand beats an automatic one.
     tx.execute(
         "DELETE FROM track_lyrics WHERE track_id=?1 AND manually_selected=0
@@ -7383,7 +7421,10 @@ fn merge_tracks(tx: &Transaction<'_>, loser: &str, survivor: &str) -> Result<(),
             observed_duration_ms=COALESCE(track_playback_statistics.observed_duration_ms, excluded.observed_duration_ms)",
         ids,
     )?;
-    tx.execute("DELETE FROM track_playback_statistics WHERE track_id=?1", [loser])?;
+    tx.execute(
+        "DELETE FROM track_playback_statistics WHERE track_id=?1",
+        [loser],
+    )?;
     tx.execute("DELETE FROM tracks WHERE track_id=?1", [loser])?;
     Ok(())
 }
@@ -8836,20 +8877,34 @@ mod tests {
     fn album_with_only_disc_zero_one_or_blank_sorts_by_track_number_alone() {
         let mut db = Database::open_in_memory().expect("database");
         let root = add_root(&db, MediaSourceKind::WindowsFilesystem, "mixed-disc");
-        let records = [(1, Some(1)), (2, None), (3, Some(0)), (10, None), (11, Some(1)), (12, Some(0))]
-            .iter()
-            .enumerate()
-            .map(|(index, (track, disc))| {
-                let name = format!("t{track}");
-                let mut item = record(&root, &name, &name, &name, 1, index as i64 + 1);
-                let metadata = item.metadata.as_mut().unwrap();
-                metadata.album = Some("Mixed".to_owned());
-                metadata.track_number = Some(*track);
-                metadata.disc_number = *disc;
-                item
-            })
-            .collect::<Vec<_>>();
-        apply(&mut db, &root, SourceScanState::Complete, &records, &records, 5);
+        let records = [
+            (1, Some(1)),
+            (2, None),
+            (3, Some(0)),
+            (10, None),
+            (11, Some(1)),
+            (12, Some(0)),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, (track, disc))| {
+            let name = format!("t{track}");
+            let mut item = record(&root, &name, &name, &name, 1, index as i64 + 1);
+            let metadata = item.metadata.as_mut().unwrap();
+            metadata.album = Some("Mixed".to_owned());
+            metadata.track_number = Some(*track);
+            metadata.disc_number = *disc;
+            item
+        })
+        .collect::<Vec<_>>();
+        apply(
+            &mut db,
+            &root,
+            SourceScanState::Complete,
+            &records,
+            &records,
+            5,
+        );
         for (direction, expected) in [
             (TrackSortDirection::Asc, vec![1, 2, 3, 10, 11, 12]),
             (TrackSortDirection::Desc, vec![12, 11, 10, 3, 2, 1]),
@@ -8864,7 +8919,11 @@ mod tests {
                     10,
                 )
                 .expect("album page");
-            let order = page.items.iter().map(|item| item.track_number.unwrap()).collect::<Vec<_>>();
+            let order = page
+                .items
+                .iter()
+                .map(|item| item.track_number.unwrap())
+                .collect::<Vec<_>>();
             assert_eq!(order, expected);
         }
         let plain = db
@@ -11574,16 +11633,35 @@ mod tests {
         let local = add_root(&db, MediaSourceKind::WindowsFilesystem, "Music");
         for (root, count, base) in [(&nas, 2_usize, "n"), (&local, 3, "l")] {
             let records: Vec<_> = (0..count)
-                .map(|index| record(root, &format!("{base}-{index}"), &format!("{base}-{index}"), &format!("{base} title {index}"), 100, 1_000))
+                .map(|index| {
+                    record(
+                        root,
+                        &format!("{base}-{index}"),
+                        &format!("{base}-{index}"),
+                        &format!("{base} title {index}"),
+                        100,
+                        1_000,
+                    )
+                })
                 .collect();
-            apply(&mut db, root, SourceScanState::Complete, &records, &records, 2_000);
+            apply(
+                &mut db,
+                root,
+                SourceScanState::Complete,
+                &records,
+                &records,
+                2_000,
+            );
         }
         let query = ListTracksQuery {
             offset: 0,
             limit: 100,
             query: None,
             field_filter: None,
-            sort: TrackListSort { field: TrackSortField::Title, direction: TrackSortDirection::Asc },
+            sort: TrackListSort {
+                field: TrackSortField::Title,
+                direction: TrackSortDirection::Asc,
+            },
         };
         let titles = |scope: LibrarySourceScope| -> Vec<String> {
             db.list_tracks_page(scope, query.clone())
@@ -11635,9 +11713,25 @@ mod tests {
         let local = add_root(&db, MediaSourceKind::WindowsFilesystem, "Music");
         for (root, base) in [(&remote_list, "r"), (&local, "l")] {
             let records: Vec<_> = (0..2)
-                .map(|index| record(root, &format!("{base}-{index}"), &format!("{base}-{index}"), &format!("{base} title {index}"), 100, 1_000))
+                .map(|index| {
+                    record(
+                        root,
+                        &format!("{base}-{index}"),
+                        &format!("{base}-{index}"),
+                        &format!("{base} title {index}"),
+                        100,
+                        1_000,
+                    )
+                })
                 .collect();
-            apply(&mut db, root, SourceScanState::Complete, &records, &records, 2_000);
+            apply(
+                &mut db,
+                root,
+                SourceScanState::Complete,
+                &records,
+                &records,
+                2_000,
+            );
         }
         let titles = |scope: LibrarySourceScope| -> Vec<String> {
             db.list_tracks_page(
@@ -11677,9 +11771,25 @@ mod tests {
         let local = add_root(&db, MediaSourceKind::WindowsFilesystem, "Music");
         for (root, count, base) in [(&nas, 2_usize, "n"), (&local, 3, "l")] {
             let records: Vec<_> = (0..count)
-                .map(|index| record(root, &format!("{base}-{index}"), &format!("{base}-{index}"), &format!("{base} title {index}"), 100, 1_000))
+                .map(|index| {
+                    record(
+                        root,
+                        &format!("{base}-{index}"),
+                        &format!("{base}-{index}"),
+                        &format!("{base} title {index}"),
+                        100,
+                        1_000,
+                    )
+                })
                 .collect();
-            apply(&mut db, root, SourceScanState::Complete, &records, &records, 2_000);
+            apply(
+                &mut db,
+                root,
+                SourceScanState::Complete,
+                &records,
+                &records,
+                2_000,
+            );
         }
         let all_tracks = db
             .list_tracks_page(
@@ -11702,7 +11812,10 @@ mod tests {
             .iter()
             .map(|track| PlaylistEntry {
                 track_id: Some(track.id),
-                locator: MediaLocator::FileSystem(PathBuf::from(format!(r"C:\Music\{}.flac", track.title.clone().unwrap_or_default()))),
+                locator: MediaLocator::FileSystem(PathBuf::from(format!(
+                    r"C:\Music\{}.flac",
+                    track.title.clone().unwrap_or_default()
+                ))),
                 title: None,
                 duration_ms: None,
             })
@@ -11713,15 +11826,27 @@ mod tests {
                 .get_playlist_page_sorted(scope, playlist.id, 0, 100, PlaylistListSort::default())
                 .expect("page")
                 .expect("playlist");
-            (page.total_count, page.items.iter().map(|item| item.title.clone().unwrap_or_default()).collect())
+            (
+                page.total_count,
+                page.items
+                    .iter()
+                    .map(|item| item.title.clone().unwrap_or_default())
+                    .collect(),
+            )
         };
         assert_eq!(page_titles(LibrarySourceScope::All).0, 5);
         let (total, titles) = page_titles(LibrarySourceScope::Remote);
         assert_eq!(total, 2, "{titles:?}");
-        assert!(titles.iter().all(|title| title.starts_with("n title")), "{titles:?}");
+        assert!(
+            titles.iter().all(|title| title.starts_with("n title")),
+            "{titles:?}"
+        );
         let (total, titles) = page_titles(LibrarySourceScope::Local);
         assert_eq!(total, 3, "{titles:?}");
-        assert!(titles.iter().all(|title| title.starts_with("l title")), "{titles:?}");
+        assert!(
+            titles.iter().all(|title| title.starts_with("l title")),
+            "{titles:?}"
+        );
         // The queue of the playlist holds exactly the page's rows, in its order.
         for scope in [
             LibrarySourceScope::Local,
@@ -12117,7 +12242,8 @@ mod tests {
         let other = add_root(&db, MediaSourceKind::Remote, "Other / Folder");
         // The remote sources carry the name of their server, not of the folder.
         db.set_source_label(nas.id, Some("smb1")).expect("label");
-        db.set_source_label(other.id, Some("我的smb")).expect("label");
+        db.set_source_label(other.id, Some("我的smb"))
+            .expect("label");
         for (root, count, base) in [(&nas, 2_usize, "n"), (&local, 3, "l"), (&other, 1, "o")] {
             let records: Vec<_> = (0..count)
                 .map(|index| {
@@ -12131,7 +12257,14 @@ mod tests {
                     )
                 })
                 .collect();
-            apply(&mut db, root, SourceScanState::Complete, &records, &records, 2_000);
+            apply(
+                &mut db,
+                root,
+                SourceScanState::Complete,
+                &records,
+                &records,
+                2_000,
+            );
         }
         let query = |direction| ListTracksQuery {
             offset: 0,
@@ -12203,8 +12336,22 @@ mod tests {
         db.set_source_label(nas.id, Some("smb1")).expect("label");
         let remote_records = [record(&nas, "r-0", "r-0", "Remote song", 100, 5_000)];
         let local_records = [record(&local, "l-0", "l-0", "Local song", 100, 7_000)];
-        apply(&mut db, &nas, SourceScanState::Complete, &remote_records, &remote_records, 9_000);
-        apply(&mut db, &local, SourceScanState::Complete, &local_records, &local_records, 9_000);
+        apply(
+            &mut db,
+            &nas,
+            SourceScanState::Complete,
+            &remote_records,
+            &remote_records,
+            9_000,
+        );
+        apply(
+            &mut db,
+            &local,
+            SourceScanState::Complete,
+            &local_records,
+            &local_records,
+            9_000,
+        );
         let ids: Vec<_> = {
             let page = db
                 .list_tracks_page(
@@ -12243,12 +12390,22 @@ mod tests {
                 summary: summary.clone(),
             })
             .collect();
-        let source_sort = |direction| TrackListSort { field: TrackSortField::Source, direction };
+        let source_sort = |direction| TrackListSort {
+            field: TrackSortField::Source,
+            direction,
+        };
         // "smb1" sorts before "本地" in the natural order of names that start with a letter.
-        let ascending = db.sort_queue_candidates(&candidates, source_sort(TrackSortDirection::Asc)).expect("queue asc");
-        let descending = db.sort_queue_candidates(&candidates, source_sort(TrackSortDirection::Desc)).expect("queue desc");
+        let ascending = db
+            .sort_queue_candidates(&candidates, source_sort(TrackSortDirection::Asc))
+            .expect("queue asc");
+        let descending = db
+            .sort_queue_candidates(&candidates, source_sort(TrackSortDirection::Desc))
+            .expect("queue desc");
         assert_eq!(ascending.len(), 2);
-        assert_eq!(ascending.iter().rev().copied().collect::<Vec<_>>(), descending);
+        assert_eq!(
+            ascending.iter().rev().copied().collect::<Vec<_>>(),
+            descending
+        );
 
         // A playlist entry carries the source of its track, sorts and groups by it.
         let mut playlist = Playlist::new("mixed");
@@ -12262,7 +12419,10 @@ mod tests {
             })
             .collect();
         db.save_playlist(&playlist).expect("save");
-        let sort = |direction| PlaylistListSort { field: PlaylistSortField::Source, direction };
+        let sort = |direction| PlaylistListSort {
+            field: PlaylistSortField::Source,
+            direction,
+        };
         let page = db
             .get_playlist_page_sorted(
                 LibrarySourceScope::All,
@@ -12273,9 +12433,23 @@ mod tests {
             )
             .expect("page")
             .expect("exists");
-        let names: Vec<_> = page.items.iter().map(|item| item.source_name.clone()).collect();
-        assert!(names.contains(&Some("smb1".to_owned())) && names.contains(&Some("本地".to_owned())), "{names:?}");
-        assert_eq!(page.items.iter().find(|i| i.source_name.as_deref() == Some("smb1")).unwrap().modified_at_utc_ms, Some(5_000));
+        let names: Vec<_> = page
+            .items
+            .iter()
+            .map(|item| item.source_name.clone())
+            .collect();
+        assert!(
+            names.contains(&Some("smb1".to_owned())) && names.contains(&Some("本地".to_owned())),
+            "{names:?}"
+        );
+        assert_eq!(
+            page.items
+                .iter()
+                .find(|i| i.source_name.as_deref() == Some("smb1"))
+                .unwrap()
+                .modified_at_utc_ms,
+            Some(5_000)
+        );
         let reversed = db
             .get_playlist_page_sorted(
                 LibrarySourceScope::All,
@@ -12287,8 +12461,16 @@ mod tests {
             .expect("page")
             .expect("exists");
         assert_eq!(
-            page.items.iter().rev().map(|i| i.position).collect::<Vec<_>>(),
-            reversed.items.iter().map(|i| i.position).collect::<Vec<_>>()
+            page.items
+                .iter()
+                .rev()
+                .map(|i| i.position)
+                .collect::<Vec<_>>(),
+            reversed
+                .items
+                .iter()
+                .map(|i| i.position)
+                .collect::<Vec<_>>()
         );
         let groups = db
             .quick_index_for_playlist(
@@ -12313,7 +12495,10 @@ mod tests {
             .quick_index_for_album_tracks(
                 LibrarySourceScope::All,
                 &["album".to_owned()],
-                TrackListSort { field: TrackSortField::ModifiedAt, direction: TrackSortDirection::Asc },
+                TrackListSort {
+                    field: TrackSortField::ModifiedAt,
+                    direction: TrackSortDirection::Asc,
+                },
             )
             .expect("album modified groups");
         assert!(!album_modified.labels.is_empty());
@@ -14415,27 +14600,58 @@ mod tests {
         let root = add_root(&db, MediaSourceKind::PlaylistFile, "playlist source");
         let kept = record(&root, "kept", "kept-key", "kept", 10, 1_800_000_000_001);
         let gone = record(&root, "gone", "gone-key", "gone", 11, 1_800_000_000_002);
-        apply(&mut db, &root, SourceScanState::Complete, &[kept.clone(), gone.clone()], &[kept.clone(), gone.clone()], 1);
+        apply(
+            &mut db,
+            &root,
+            SourceScanState::Complete,
+            &[kept.clone(), gone.clone()],
+            &[kept.clone(), gone.clone()],
+            1,
+        );
 
         let stats = db
-            .apply_source_scan(&root, &SourceScanState::Complete, std::slice::from_ref(&kept), &[], &[missing_error("gone")], 2)
+            .apply_source_scan(
+                &root,
+                &SourceScanState::Complete,
+                std::slice::from_ref(&kept),
+                &[],
+                &[missing_error("gone")],
+                2,
+            )
             .expect("apply missing file");
         assert_eq!(stats.hidden_missing_mappings, 1);
         assert_eq!(stats.removed_source_mappings, 0);
         let tracks = list(&db, 0, 10).items;
-        assert_eq!(tracks.len(), 1, "the missing file is hidden from the library");
+        assert_eq!(
+            tracks.len(),
+            1,
+            "the missing file is hidden from the library"
+        );
         assert_eq!(tracks[0].title.as_deref(), Some("kept"));
-        assert_eq!(mapping_missing_since(&db, &root, "gone"), Some(Some(2)), "the mapping is kept");
+        assert_eq!(
+            mapping_missing_since(&db, &root, "gone"),
+            Some(Some(2)),
+            "the mapping is kept"
+        );
 
         // Still missing: the first time it went missing is kept.
-        db.apply_source_scan(&root, &SourceScanState::Complete, std::slice::from_ref(&kept), &[], &[missing_error("gone")], 3)
-            .expect("apply missing again");
+        db.apply_source_scan(
+            &root,
+            &SourceScanState::Complete,
+            std::slice::from_ref(&kept),
+            &[],
+            &[missing_error("gone")],
+            3,
+        )
+        .expect("apply missing again");
         assert_eq!(mapping_missing_since(&db, &root, "gone"), Some(Some(2)));
 
         // An offline drive (an `Other` error) or an unavailable source changes nothing.
         db.apply_source_scan(
             &root,
-            &SourceScanState::Unavailable { reason: "offline".to_owned() },
+            &SourceScanState::Unavailable {
+                reason: "offline".to_owned(),
+            },
             &[],
             &[],
             &[],
@@ -14444,9 +14660,20 @@ mod tests {
         .expect("apply unavailable");
         assert_eq!(list(&db, 0, 10).items.len(), 1);
 
-        db.apply_source_scan(&root, &SourceScanState::Complete, &[kept.clone(), gone.clone()], &[], &[], 5)
-            .expect("file found again");
-        assert_eq!(list(&db, 0, 10).items.len(), 2, "a file found again reappears");
+        db.apply_source_scan(
+            &root,
+            &SourceScanState::Complete,
+            &[kept.clone(), gone.clone()],
+            &[],
+            &[],
+            5,
+        )
+        .expect("file found again");
+        assert_eq!(
+            list(&db, 0, 10).items.len(),
+            2,
+            "a file found again reappears"
+        );
         assert_eq!(mapping_missing_since(&db, &root, "gone"), Some(None));
     }
 
@@ -14454,8 +14681,22 @@ mod tests {
     fn offline_playlist_files_stay_visible() {
         let mut db = Database::open_in_memory().expect("database");
         let root = add_root(&db, MediaSourceKind::PlaylistFile, "playlist source");
-        let offline = record(&root, "offline", "offline-key", "offline", 10, 1_800_000_000_001);
-        apply(&mut db, &root, SourceScanState::Complete, std::slice::from_ref(&offline), std::slice::from_ref(&offline), 1);
+        let offline = record(
+            &root,
+            "offline",
+            "offline-key",
+            "offline",
+            10,
+            1_800_000_000_001,
+        );
+        apply(
+            &mut db,
+            &root,
+            SourceScanState::Complete,
+            std::slice::from_ref(&offline),
+            std::slice::from_ref(&offline),
+            1,
+        );
         db.apply_source_scan(
             &root,
             &SourceScanState::Complete,
@@ -14464,7 +14705,8 @@ mod tests {
             &[MediaSourceError {
                 kind: player_core::MediaSourceErrorKind::Other,
                 source_item_id: Some("offline".to_owned()),
-                message: "playlist media file is unavailable: the network path was not found".to_owned(),
+                message: "playlist media file is unavailable: the network path was not found"
+                    .to_owned(),
             }],
             2,
         )
@@ -14479,23 +14721,57 @@ mod tests {
         let root = add_root(&db, MediaSourceKind::WindowsFilesystem, "folder");
         let kept = record(&root, "kept", "kept-key", "kept", 10, 1_800_000_000_001);
         let gone = record(&root, "gone", "gone-key", "gone", 11, 1_800_000_000_002);
-        apply(&mut db, &root, SourceScanState::Complete, &[kept.clone(), gone.clone()], &[kept.clone(), gone.clone()], 1);
+        apply(
+            &mut db,
+            &root,
+            SourceScanState::Complete,
+            &[kept.clone(), gone.clone()],
+            &[kept.clone(), gone.clone()],
+            1,
+        );
 
         let stats = db
-            .apply_source_scan(&root, &SourceScanState::Complete, std::slice::from_ref(&kept), &[], &[], 2)
+            .apply_source_scan(
+                &root,
+                &SourceScanState::Complete,
+                std::slice::from_ref(&kept),
+                &[],
+                &[],
+                2,
+            )
             .expect("file deleted");
         assert_eq!(stats.removed_source_mappings, 0);
         assert_eq!(stats.hidden_missing_mappings, 1);
         assert_eq!(list(&db, 0, 10).items.len(), 1);
         assert_eq!(mapping_missing_since(&db, &root, "gone"), Some(Some(2)));
 
-        db.apply_source_scan(&root, &SourceScanState::Unavailable { reason: "drive unplugged".to_owned() }, &[], &[], &[], 3)
-            .expect("offline folder");
-        assert_eq!(list(&db, 0, 10).items.len(), 1, "an offline folder hides nothing more");
+        db.apply_source_scan(
+            &root,
+            &SourceScanState::Unavailable {
+                reason: "drive unplugged".to_owned(),
+            },
+            &[],
+            &[],
+            &[],
+            3,
+        )
+        .expect("offline folder");
+        assert_eq!(
+            list(&db, 0, 10).items.len(),
+            1,
+            "an offline folder hides nothing more"
+        );
         assert_eq!(mapping_missing_since(&db, &root, "kept"), Some(None));
 
-        db.apply_source_scan(&root, &SourceScanState::Complete, &[kept.clone(), gone.clone()], &[], &[], 4)
-            .expect("file restored");
+        db.apply_source_scan(
+            &root,
+            &SourceScanState::Complete,
+            &[kept.clone(), gone.clone()],
+            &[],
+            &[],
+            4,
+        )
+        .expect("file restored");
         assert_eq!(list(&db, 0, 10).items.len(), 2);
     }
 
@@ -14505,18 +14781,42 @@ mod tests {
         let root = add_root(&db, MediaSourceKind::Remote, "server");
         let kept = record(&root, "kept", "kept-key", "kept", 10, 1_800_000_000_001);
         let gone = record(&root, "gone", "gone-key", "gone", 11, 1_800_000_000_002);
-        apply(&mut db, &root, SourceScanState::Complete, &[kept.clone(), gone.clone()], &[kept.clone(), gone.clone()], 1);
+        apply(
+            &mut db,
+            &root,
+            SourceScanState::Complete,
+            &[kept.clone(), gone.clone()],
+            &[kept.clone(), gone.clone()],
+            1,
+        );
         // An unreachable server changes nothing.
-        let offline = SourceScanState::Unavailable { reason: "offline".to_owned() };
-        db.apply_source_scan(&root, &offline, &[], &[], &[], 2).expect("offline");
+        let offline = SourceScanState::Unavailable {
+            reason: "offline".to_owned(),
+        };
+        db.apply_source_scan(&root, &offline, &[], &[], &[], 2)
+            .expect("offline");
         assert_eq!(mapping_missing_since(&db, &root, "gone"), Some(None));
         let stats = db
-            .apply_source_scan(&root, &SourceScanState::Complete, std::slice::from_ref(&kept), &[], &[], 3)
+            .apply_source_scan(
+                &root,
+                &SourceScanState::Complete,
+                std::slice::from_ref(&kept),
+                &[],
+                &[],
+                3,
+            )
             .expect("file deleted on the server");
         assert_eq!(stats.removed_source_mappings, 0);
         assert_eq!(stats.hidden_missing_mappings, 1);
         assert_eq!(mapping_missing_since(&db, &root, "gone"), Some(Some(3)));
-        apply(&mut db, &root, SourceScanState::Complete, &[kept.clone(), gone.clone()], &[kept, gone], 4);
+        apply(
+            &mut db,
+            &root,
+            SourceScanState::Complete,
+            &[kept.clone(), gone.clone()],
+            &[kept, gone],
+            4,
+        );
         assert_eq!(mapping_missing_since(&db, &root, "gone"), Some(None));
     }
 
@@ -14892,13 +15192,24 @@ mod tests {
     #[test]
     fn modified_at_is_projected_from_file_fingerprints_and_sorted_with_unknown_first_ascending() {
         let mut db = Database::open_in_memory().expect("database");
-        let root = add_root(&db, MediaSourceKind::WindowsFilesystem, "modified-at-source");
+        let root = add_root(
+            &db,
+            MediaSourceKind::WindowsFilesystem,
+            "modified-at-source",
+        );
         let records = [
             record(&root, "late", "path:late", "Late", 10, 3_000),
             record(&root, "early", "path:early", "Early", 20, 1_000),
             record(&root, "middle", "path:middle", "Middle", 30, 2_000),
         ];
-        apply(&mut db, &root, SourceScanState::Complete, &records, &records, 9_000);
+        apply(
+            &mut db,
+            &root,
+            SourceScanState::Complete,
+            &records,
+            &records,
+            9_000,
+        );
         let page = |direction| {
             db.list_tracks_page(
                 LibrarySourceScope::All,
@@ -14917,16 +15228,28 @@ mod tests {
         };
         let ascending = page(TrackSortDirection::Asc);
         assert_eq!(
-            ascending.items.iter().map(|track| track.title.as_deref()).collect::<Vec<_>>(),
+            ascending
+                .items
+                .iter()
+                .map(|track| track.title.as_deref())
+                .collect::<Vec<_>>(),
             [Some("Early"), Some("Middle"), Some("Late")],
         );
         assert_eq!(
-            ascending.items.iter().map(|track| track.modified_at_utc_ms).collect::<Vec<_>>(),
+            ascending
+                .items
+                .iter()
+                .map(|track| track.modified_at_utc_ms)
+                .collect::<Vec<_>>(),
             [Some(1_000), Some(2_000), Some(3_000)],
         );
         let descending = page(TrackSortDirection::Desc);
         assert_eq!(
-            descending.items.iter().map(|track| track.title.as_deref()).collect::<Vec<_>>(),
+            descending
+                .items
+                .iter()
+                .map(|track| track.title.as_deref())
+                .collect::<Vec<_>>(),
             [Some("Late"), Some("Middle"), Some("Early")],
         );
     }
@@ -16322,7 +16645,6 @@ mod tests {
         let _ = std::fs::remove_file(path.with_extension("sqlite3-shm"));
     }
 
-
     #[test]
     fn a_sorted_playlist_queue_saves_checkpoints_and_loads() {
         let db = Database::open_in_memory().expect("database");
@@ -16933,7 +17255,11 @@ mod tests {
     fn lyrics_of(track_id: TrackId, text: &str, manual: bool) -> TrackLyrics {
         TrackLyrics {
             track_id,
-            provider: if manual { LyricProvider::Qq } else { LyricProvider::NetEase },
+            provider: if manual {
+                LyricProvider::Qq
+            } else {
+                LyricProvider::NetEase
+            },
             candidate_id: Some(text.to_owned()),
             lyrics: parse_lrc(&format!("[00:01.00]{text}")).expect("LRC"),
             manually_selected: manual,
@@ -16979,15 +17305,32 @@ mod tests {
         let new_key = |path: &str| format!("remote-acct:acc:{path}");
         // Song one: both tracks listened to, the playlist's has automatic lyrics, the folder's manual ones.
         // Song two: only the folder's was listened to, only the playlist's has lyrics.
-        for (source, items) in [(&list, ["Music/one", "Music/two"]), (&folder, ["one", "two"])] {
+        for (source, items) in [
+            (&list, ["Music/one", "Music/two"]),
+            (&folder, ["one", "two"]),
+        ] {
             let records: Vec<_> = items
                 .iter()
                 .zip(["One", "Two"])
                 .map(|(item, title)| {
-                    record(source, item, &format!("remote:{}:{item}", source.id), title, 10, 1)
+                    record(
+                        source,
+                        item,
+                        &format!("remote:{}:{item}", source.id),
+                        title,
+                        10,
+                        1,
+                    )
                 })
                 .collect();
-            apply(&mut db, source, SourceScanState::Complete, &records, &records, 1);
+            apply(
+                &mut db,
+                source,
+                SourceScanState::Complete,
+                &records,
+                &records,
+                1,
+            );
         }
         assert_eq!(all_visible_tracks(&db).len(), 4);
         let (list_one, folder_one) = (
@@ -17002,9 +17345,12 @@ mod tests {
         listen(&db, list_one, 1_000);
         listen(&db, folder_one, 500);
         listen(&db, folder_two, 700);
-        db.save_automatic_track_lyrics(&lyrics_of(list_one, "auto one", false)).unwrap();
-        db.save_manual_track_lyrics(&lyrics_of(folder_one, "manual one", true)).unwrap();
-        db.save_automatic_track_lyrics(&lyrics_of(list_two, "only two", false)).unwrap();
+        db.save_automatic_track_lyrics(&lyrics_of(list_one, "auto one", false))
+            .unwrap();
+        db.save_manual_track_lyrics(&lyrics_of(folder_one, "manual one", true))
+            .unwrap();
+        db.save_automatic_track_lyrics(&lyrics_of(list_two, "only two", false))
+            .unwrap();
         let mut playlist = Playlist::new("mix");
         for track in [list_one, list_two] {
             playlist.entries.push(PlaylistEntry {
@@ -17021,7 +17367,14 @@ mod tests {
             .iter()
             .map(|(item, title)| record(&list, item, &new_key(item), title, 10, 1))
             .collect();
-        apply(&mut db, &list, SourceScanState::Complete, &list_records, &[], 2);
+        apply(
+            &mut db,
+            &list,
+            SourceScanState::Complete,
+            &list_records,
+            &[],
+            2,
+        );
         assert_eq!(
             all_visible_tracks(&db).len(),
             4,
@@ -17030,10 +17383,24 @@ mod tests {
         let folder_records: Vec<_> = [("one", "One"), ("two", "Two")]
             .iter()
             .map(|(item, title)| {
-                record(&folder, item, &new_key(&format!("Music/{item}")), title, 10, 1)
+                record(
+                    &folder,
+                    item,
+                    &new_key(&format!("Music/{item}")),
+                    title,
+                    10,
+                    1,
+                )
             })
             .collect();
-        apply(&mut db, &folder, SourceScanState::Complete, &folder_records, &[], 3);
+        apply(
+            &mut db,
+            &folder,
+            SourceScanState::Complete,
+            &folder_records,
+            &[],
+            3,
+        );
         assert_eq!(all_visible_tracks(&db).len(), 2);
 
         // The survivor of song one is the one with more listening; song two's is the folder's (the only one heard).
@@ -17047,24 +17414,51 @@ mod tests {
         assert_eq!(stats[&one].played_ms, 1_500, "listening time is added up");
         assert_eq!(stats[&two].played_ms, 700);
         let lyrics_one = db.get_track_lyrics(one).unwrap().expect("lyrics of one");
-        assert!(lyrics_one.manually_selected, "the hand-picked lyrics beat the automatic ones");
+        assert!(
+            lyrics_one.manually_selected,
+            "the hand-picked lyrics beat the automatic ones"
+        );
         assert_eq!(lyrics_one.lyrics.lines[0].text, "manual one");
         assert_eq!(lyrics_one.track_id, one);
-        let lyrics_two = db.get_track_lyrics(two).unwrap().expect("lyrics only the other track had");
+        let lyrics_two = db
+            .get_track_lyrics(two)
+            .unwrap()
+            .expect("lyrics only the other track had");
         assert_eq!(lyrics_two.lyrics.lines[0].text, "only two");
         assert_eq!(lyrics_two.track_id, two);
         let saved = db.get_playlist(playlist.id).unwrap().expect("playlist");
         assert_eq!(
-            saved.entries.iter().map(|entry| entry.track_id).collect::<Vec<_>>(),
+            saved
+                .entries
+                .iter()
+                .map(|entry| entry.track_id)
+                .collect::<Vec<_>>(),
             vec![Some(one), Some(two)]
         );
 
         // Nothing is left to do on the next syncs, whichever source comes first.
-        apply(&mut db, &folder, SourceScanState::Complete, &folder_records, &[], 4);
-        apply(&mut db, &list, SourceScanState::Complete, &list_records, &[], 5);
+        apply(
+            &mut db,
+            &folder,
+            SourceScanState::Complete,
+            &folder_records,
+            &[],
+            4,
+        );
+        apply(
+            &mut db,
+            &list,
+            SourceScanState::Complete,
+            &list_records,
+            &[],
+            5,
+        );
         assert_eq!(db.unify_remote_tracks().unwrap(), 0);
         assert_eq!(all_visible_tracks(&db).len(), 2);
-        assert_eq!(db.playback_statistics_for(&[one]).unwrap()[&one].played_ms, 1_500);
+        assert_eq!(
+            db.playback_statistics_for(&[one]).unwrap()[&one].played_ms,
+            1_500
+        );
     }
 
     /// The same file reached by a folder source and a playlist source is one track from the start, in either order, and
@@ -17079,10 +17473,24 @@ mod tests {
             let in_folder = record(&folder, "song", key, "Song", 10, 1);
             let in_list = record(&list, "Music/song", key, "Song", 10, 1);
             let sync_folder = |db: &mut Database, at| {
-                apply(db, &folder, SourceScanState::Complete, std::slice::from_ref(&in_folder), std::slice::from_ref(&in_folder), at)
+                apply(
+                    db,
+                    &folder,
+                    SourceScanState::Complete,
+                    std::slice::from_ref(&in_folder),
+                    std::slice::from_ref(&in_folder),
+                    at,
+                )
             };
             let sync_list = |db: &mut Database, at| {
-                apply(db, &list, SourceScanState::Complete, std::slice::from_ref(&in_list), std::slice::from_ref(&in_list), at)
+                apply(
+                    db,
+                    &list,
+                    SourceScanState::Complete,
+                    std::slice::from_ref(&in_list),
+                    std::slice::from_ref(&in_list),
+                    at,
+                )
             };
             if folder_first {
                 sync_folder(&mut db, 1);
@@ -17091,7 +17499,11 @@ mod tests {
                 sync_list(&mut db, 1);
                 sync_folder(&mut db, 2);
             }
-            assert_eq!(all_visible_tracks(&db).len(), 1, "folder_first={folder_first}");
+            assert_eq!(
+                all_visible_tracks(&db).len(),
+                1,
+                "folder_first={folder_first}"
+            );
             let track = track_of_item(&db, &folder, "song");
             assert_eq!(track_of_item(&db, &list, "Music/song"), track);
             listen(&db, track, 900);
@@ -17104,7 +17516,10 @@ mod tests {
             sync_folder(&mut db, 4);
             assert_eq!(track_of_item(&db, &folder, "song"), track);
             assert_eq!(all_visible_tracks(&db).len(), 1);
-            assert_eq!(db.playback_statistics_for(&[track]).unwrap()[&track].played_ms, 900);
+            assert_eq!(
+                db.playback_statistics_for(&[track]).unwrap()[&track].played_ms,
+                900
+            );
 
             // The playlist source goes away instead.
             apply(&mut db, &list, SourceScanState::Complete, &[], &[], 5);
@@ -17117,7 +17532,10 @@ mod tests {
 #[cfg(test)]
 mod bulk_build_tests {
     use super::*;
-    use player_core::{FileFingerprint, MediaLocator, MediaSourceKind, MediaTrackRecord, TrackIdentity, TrackMetadata};
+    use player_core::{
+        FileFingerprint, MediaLocator, MediaSourceKind, MediaTrackRecord, TrackIdentity,
+        TrackMetadata,
+    };
     use std::path::PathBuf;
 
     fn records(root: &player_core::LibraryRoot, count: usize) -> Vec<MediaTrackRecord> {
@@ -17128,7 +17546,9 @@ mod bulk_build_tests {
                     source_item_id: format!("item-{index}"),
                     locator_key: Some(format!("win-path:c:\\bulk\\{index:05}.flac")),
                 },
-                locator: MediaLocator::FileSystem(PathBuf::from(format!(r"C:\Bulk\{index:05}.flac"))),
+                locator: MediaLocator::FileSystem(PathBuf::from(format!(
+                    r"C:\Bulk\{index:05}.flac"
+                ))),
                 fingerprint: FileFingerprint {
                     size_bytes: 1_000 + index as u64,
                     modified_at_utc_ms: Some(1_800_000_000_000),
@@ -17162,8 +17582,12 @@ mod bulk_build_tests {
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        let foreign_keys = connection.pragma_query_value(None, "foreign_keys", |row| row.get(0)).unwrap();
-        let cache_size = connection.pragma_query_value(None, "cache_size", |row| row.get(0)).unwrap();
+        let foreign_keys = connection
+            .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+            .unwrap();
+        let cache_size = connection
+            .pragma_query_value(None, "cache_size", |row| row.get(0))
+            .unwrap();
         (indexes, rows, foreign_keys, cache_size)
     }
 
@@ -17172,16 +17596,34 @@ mod bulk_build_tests {
         let build = |count: usize| {
             let mut database = Database::open_in_memory().unwrap();
             let root = database
-                .add_library_root(MediaSourceKind::WindowsFilesystem, "bulk", MediaLocator::FileSystem(PathBuf::from(r"C:\Bulk")))
+                .add_library_root(
+                    MediaSourceKind::WindowsFilesystem,
+                    "bulk",
+                    MediaLocator::FileSystem(PathBuf::from(r"C:\Bulk")),
+                )
                 .unwrap();
             let before = snapshot(&database);
             let records = records(&root, count);
             database
-                .apply_source_scan(&root, &SourceScanState::Complete, &records, &records, &[], 1_800_000_000_000)
+                .apply_source_scan(
+                    &root,
+                    &SourceScanState::Complete,
+                    &records,
+                    &records,
+                    &[],
+                    1_800_000_000_000,
+                )
                 .unwrap();
             // A second, warm sync over the filled table takes the normal path.
             database
-                .apply_source_scan(&root, &SourceScanState::Complete, &records, &records, &[], 1_800_000_000_001)
+                .apply_source_scan(
+                    &root,
+                    &SourceScanState::Complete,
+                    &records,
+                    &records,
+                    &[],
+                    1_800_000_000_001,
+                )
                 .unwrap();
             (before, snapshot(&database))
         };
@@ -17195,19 +17637,42 @@ mod bulk_build_tests {
         let connection_check = {
             let mut database = Database::open_in_memory().unwrap();
             let root = database
-                .add_library_root(MediaSourceKind::WindowsFilesystem, "bulk", MediaLocator::FileSystem(PathBuf::from(r"C:\Bulk")))
+                .add_library_root(
+                    MediaSourceKind::WindowsFilesystem,
+                    "bulk",
+                    MediaLocator::FileSystem(PathBuf::from(r"C:\Bulk")),
+                )
                 .unwrap();
             // Below the bulk threshold: one row at a time, then the rest; same content and order expected.
             let records = records(&root, count);
             database
-                .apply_source_scan(&root, &SourceScanState::Incomplete { reason: "part".into() }, &records[..1], &records[..1], &[], 1)
+                .apply_source_scan(
+                    &root,
+                    &SourceScanState::Incomplete {
+                        reason: "part".into(),
+                    },
+                    &records[..1],
+                    &records[..1],
+                    &[],
+                    1,
+                )
                 .unwrap();
             database
-                .apply_source_scan(&root, &SourceScanState::Complete, &records, &records, &[], 2)
+                .apply_source_scan(
+                    &root,
+                    &SourceScanState::Complete,
+                    &records,
+                    &records,
+                    &[],
+                    2,
+                )
                 .unwrap();
             snapshot(&database)
         };
-        assert_eq!(after.1, connection_check.1, "bulk and row-by-row builds store the same rows in the same order");
+        assert_eq!(
+            after.1, connection_check.1,
+            "bulk and row-by-row builds store the same rows in the same order"
+        );
     }
 }
 
@@ -17233,7 +17698,11 @@ mod lyrics_timing_offset_tests {
         let rows: i64 = db
             .lock()
             .unwrap()
-            .query_row("SELECT COUNT(*) FROM track_lyrics_timing_offsets", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM track_lyrics_timing_offsets",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(rows, 1, "a zero delay leaves no row");
     }
@@ -17282,6 +17751,9 @@ mod lyrics_timing_offset_tests {
             "INSERT INTO track_lyrics_timing_offsets (track_id, delay_tenths) VALUES ('x', 101)",
             [],
         );
-        assert!(rejected.is_err(), "out-of-range delay is rejected by the schema");
+        assert!(
+            rejected.is_err(),
+            "out-of-range delay is rejected by the schema"
+        );
     }
 }

@@ -24,7 +24,10 @@ fn view_filter_data(manifest: &str, name: &str) -> BTreeSet<String> {
         if !filter.contains("android.intent.action.VIEW") {
             continue;
         }
-        for line in filter.lines().filter(|line| line.trim_start().starts_with("<data ")) {
+        for line in filter
+            .lines()
+            .filter(|line| line.trim_start().starts_with("<data "))
+        {
             if let Some(start) = line.find(&needle) {
                 let rest = &line[start + needle.len()..];
                 values.insert(rest[..rest.find('"').expect("closing quote")].to_owned());
@@ -62,7 +65,11 @@ fn expected_path_patterns() -> BTreeSet<String> {
             .chars()
             .map(|char| {
                 if char.is_ascii_alphabetic() {
-                    format!("[{}{}]", char.to_ascii_lowercase(), char.to_ascii_uppercase())
+                    format!(
+                        "[{}{}]",
+                        char.to_ascii_lowercase(),
+                        char.to_ascii_uppercase()
+                    )
                 } else {
                     char.to_string()
                 }
@@ -94,7 +101,11 @@ fn the_view_filters_are_browsable_defaults_for_content_and_file() {
         .filter_map(|filter| filter.split("</intent-filter>").next())
         .filter(|filter| filter.contains("android.intent.action.VIEW"))
         .collect();
-    assert_eq!(views.len(), 3, "typed, untyped by name, and any type by name");
+    assert_eq!(
+        views.len(),
+        3,
+        "typed, untyped by name, and any type by name"
+    );
     for filter in views {
         assert!(filter.contains("android.intent.category.DEFAULT"));
         assert!(filter.contains("android.intent.category.BROWSABLE"));
@@ -118,8 +129,14 @@ fn kotlin_names_the_same_extension_for_a_type_as_the_format_table() {
     let body = &body[..body.find("\n    )").expect("end of MIME_EXTENSIONS")];
     let mut kotlin = BTreeSet::new();
     for line in body.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        let (mime, extension) = line.trim_end_matches(',').split_once(" to ").expect("`mime` to `extension`");
-        kotlin.insert((mime.trim_matches('"').to_owned(), extension.trim_matches('"').to_owned()));
+        let (mime, extension) = line
+            .trim_end_matches(',')
+            .split_once(" to ")
+            .expect("`mime` to `extension`");
+        kotlin.insert((
+            mime.trim_matches('"').to_owned(),
+            extension.trim_matches('"').to_owned(),
+        ));
     }
     let table: BTreeSet<(String, String)> = player_formats::android_open_mime_types()
         .into_iter()

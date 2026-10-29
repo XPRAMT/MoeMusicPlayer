@@ -1220,8 +1220,16 @@ mod version_tests {
     #[test]
     fn an_ignored_version_is_offered_again_only_by_hand() {
         assert_eq!(check_status(true, false, false), "available");
-        assert_eq!(check_status(true, true, false), "ignored", "startup check: no prompt for an ignored version");
-        assert_eq!(check_status(true, true, true), "available", "a manual check offers it again");
+        assert_eq!(
+            check_status(true, true, false),
+            "ignored",
+            "startup check: no prompt for an ignored version"
+        );
+        assert_eq!(
+            check_status(true, true, true),
+            "available",
+            "a manual check offers it again"
+        );
         assert_eq!(check_status(false, true, false), "current");
         assert_eq!(check_status(false, false, true), "current");
     }

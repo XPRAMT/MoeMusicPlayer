@@ -125,7 +125,12 @@ impl PrefetchReader {
         Self::with_policy(file, chunk, ahead, RetryPolicy::default())
     }
 
-    pub fn with_policy(file: Box<dyn RemoteFile>, chunk: usize, ahead: u64, policy: RetryPolicy) -> Self {
+    pub fn with_policy(
+        file: Box<dyn RemoteFile>,
+        chunk: usize,
+        ahead: u64,
+        policy: RetryPolicy,
+    ) -> Self {
         let len = file.len();
         let reader_limit = if policy.give_up_after >= RETRY_GIVE_UP {
             READER_LIMIT
@@ -401,11 +406,17 @@ impl Read for PrefetchReader {
             }
             let waited = waiting_since.elapsed();
             if waited >= next_report {
-                let in_flight = self.shared.in_flight_since_ms.load(std::sync::atomic::Ordering::Relaxed);
+                let in_flight = self
+                    .shared
+                    .in_flight_since_ms
+                    .load(std::sync::atomic::Ordering::Relaxed);
                 let in_flight_for = if in_flight == 0 {
                     None
                 } else {
-                    Some((self.shared.born.elapsed().as_millis() as u64 + 1).saturating_sub(in_flight))
+                    Some(
+                        (self.shared.born.elapsed().as_millis() as u64 + 1)
+                            .saturating_sub(in_flight),
+                    )
                 };
                 eprintln!(
                     "[remote] prefetch stall: waited {} ms at {} of {}; buffered {}..{}; request in flight for {:?} ms; retries {:?}",
@@ -546,7 +557,10 @@ mod tests {
 
     fn quick_policy(backoff_ms: &[u64], give_up_ms: u64) -> RetryPolicy {
         RetryPolicy {
-            backoff: backoff_ms.iter().map(|&ms| Duration::from_millis(ms)).collect(),
+            backoff: backoff_ms
+                .iter()
+                .map(|&ms| Duration::from_millis(ms))
+                .collect(),
             give_up_after: Duration::from_millis(give_up_ms),
         }
     }
@@ -558,12 +572,7 @@ mod tests {
     #[test]
     fn a_cancelled_read_ends_at_once_instead_of_waiting_for_the_link() {
         // The server never answers; without the cancel the read waits for minutes.
-        let (reader, _) = failing_reader(
-            1_000_000,
-            0,
-            |_| network(),
-            quick_policy(&[50], 60_000),
-        );
+        let (reader, _) = failing_reader(1_000_000, 0, |_| network(), quick_policy(&[50], 60_000));
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = Arc::clone(&cancelled);
         let mut reader = reader.with_cancel(Some(Arc::new(move || flag.load(Ordering::SeqCst))));
@@ -578,9 +587,20 @@ mod tests {
         let mut buf = [0u8; 16];
         let error = reader.read(&mut buf).unwrap_err();
         waker.join().unwrap();
-        assert!(error.to_string().contains(player_core::LOAD_SUPERSEDED), "{error}");
-        assert_ne!(error.kind(), io::ErrorKind::Interrupted, "read_exact would retry that for ever");
-        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(
+            error.to_string().contains(player_core::LOAD_SUPERSEDED),
+            "{error}"
+        );
+        assert_ne!(
+            error.kind(),
+            io::ErrorKind::Interrupted,
+            "read_exact would retry that for ever"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -662,10 +682,17 @@ mod tests {
         let mut all = Vec::new();
         let error = reader.read_to_end(&mut all).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
-        assert!(player_core::is_remote_link_lost(&error.to_string()), "{error}");
+        assert!(
+            player_core::is_remote_link_lost(&error.to_string()),
+            "{error}"
+        );
         assert_eq!(all.len(), 3 * 64 * 1024);
         assert_eq!(all, expected(0, all.len()));
-        assert!(started.elapsed() >= Duration::from_millis(400), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() >= Duration::from_millis(400),
+            "{:?}",
+            started.elapsed()
+        );
         // 0, 20, 40, 40, … ms apart over 400 ms: several retries, not one and not hundreds.
         let tries = requests.load(Ordering::SeqCst) - 3;
         assert!((5..=30).contains(&tries), "{tries} tries");
@@ -677,7 +704,13 @@ mod tests {
         let (mut reader, requests) = failing_reader(
             3_000_000,
             1,
-            |count| if (5..10).contains(&count) { network() } else { None },
+            |count| {
+                if (5..10).contains(&count) {
+                    network()
+                } else {
+                    None
+                }
+            },
             quick_policy(&[0, 10, 20, 40], 10_000),
         );
         let mut all = Vec::new();
@@ -690,10 +723,15 @@ mod tests {
     #[test]
     fn the_retries_wait_longer_each_time_up_to_the_last_step() {
         let policy = quick_policy(&[0, 1000, 2000, 4000, 8000, 10_000], 1);
-        let waits: Vec<u64> = (0..8).map(|attempt| policy.delay(attempt).as_millis() as u64).collect();
+        let waits: Vec<u64> = (0..8)
+            .map(|attempt| policy.delay(attempt).as_millis() as u64)
+            .collect();
         assert_eq!(waits, [0, 1000, 2000, 4000, 8000, 10_000, 10_000, 10_000]);
         assert_eq!(RetryPolicy::default().backoff, RETRY_BACKOFF.to_vec());
-        assert_eq!(RetryPolicy::default().give_up_after, Duration::from_secs(180));
+        assert_eq!(
+            RetryPolicy::default().give_up_after,
+            Duration::from_secs(180)
+        );
     }
 
     #[test]
@@ -731,7 +769,11 @@ mod tests {
         reader.seek(SeekFrom::Start(5_000_000)).unwrap();
         reader.read_exact(&mut buffer).unwrap();
         assert_eq!(buffer, expected(5_000_000, buffer.len()));
-        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -741,7 +783,10 @@ mod tests {
         let (mut reader, _) = failing_reader(
             1_000_000,
             0,
-            move |count| (count >= 1 && flag.load(Ordering::SeqCst)).then(|| RemoteError::Network("down".into())),
+            move |count| {
+                (count >= 1 && flag.load(Ordering::SeqCst))
+                    .then(|| RemoteError::Network("down".into()))
+            },
             quick_policy(&[0, 10], 100),
         );
         let mut all = Vec::new();

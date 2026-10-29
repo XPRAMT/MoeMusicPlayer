@@ -96,5 +96,4 @@ mod tests {
         assert_eq!(converted.release_date.as_deref(), Some("1999"));
         assert_eq!(converted.year, Some(1999));
     }
-
 }

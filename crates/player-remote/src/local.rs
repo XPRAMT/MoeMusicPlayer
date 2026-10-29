@@ -98,7 +98,9 @@ impl RemoteFs for DirFs {
             out.flush().map_err(map_io)?;
             drop(out);
             if copied != len {
-                return Err(RemoteError::Protocol(format!("only {copied} of {len} bytes were sent")));
+                return Err(RemoteError::Protocol(format!(
+                    "only {copied} of {len} bytes were sent"
+                )));
             }
             std::fs::rename(&temp, &target).map_err(map_io)
         })();
@@ -164,11 +166,19 @@ mod tests {
         let before = FileStamp::of(&fs.stat("a/song.mp3").unwrap());
         let new = vec![7_u8; 3 * 1024 * 1024 + 5];
         let entry = fs
-            .replace_file("a/song.mp3", &mut new.as_slice(), new.len() as u64, Some(before))
+            .replace_file(
+                "a/song.mp3",
+                &mut new.as_slice(),
+                new.len() as u64,
+                Some(before),
+            )
             .unwrap();
         assert_eq!(entry.size, new.len() as u64);
         assert_eq!(std::fs::read(dir.join("a/song.mp3")).unwrap(), new);
-        let names: Vec<_> = std::fs::read_dir(dir.join("a")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let names: Vec<_> = std::fs::read_dir(dir.join("a"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("song.mp3")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -180,10 +190,17 @@ mod tests {
         let fs = DirFs::new(&dir);
         let before = FileStamp::of(&fs.stat("a/song.mp3").unwrap());
         // Someone else changes it (a different size).
-        std::fs::write(dir.join("a/song.mp3"), b"somebody else wrote more than before").unwrap();
+        std::fs::write(
+            dir.join("a/song.mp3"),
+            b"somebody else wrote more than before",
+        )
+        .unwrap();
         let result = fs.replace_file("a/song.mp3", &mut &b"mine"[..], 4, Some(before));
         assert_eq!(result, Err(RemoteError::Changed));
-        assert_eq!(std::fs::read(dir.join("a/song.mp3")).unwrap(), b"somebody else wrote more than before");
+        assert_eq!(
+            std::fs::read(dir.join("a/song.mp3")).unwrap(),
+            b"somebody else wrote more than before"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

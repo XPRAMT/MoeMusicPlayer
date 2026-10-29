@@ -81,15 +81,22 @@ fn parse_head(packet: &[u8]) -> Result<OpusHead, OpusError> {
         return Err(OpusError::InvalidFormat("缺少 OpusHead".into()));
     }
     if packet[8] >> 4 != 0 {
-        return Err(OpusError::Unsupported(format!("OpusHead 版本 {}", packet[8])));
+        return Err(OpusError::Unsupported(format!(
+            "OpusHead 版本 {}",
+            packet[8]
+        )));
     }
     let channels = packet[9];
     let family = packet[18];
     if family != 0 {
-        return Err(OpusError::Unsupported(format!("聲道對應族 {family}（多聲道）")));
+        return Err(OpusError::Unsupported(format!(
+            "聲道對應族 {family}（多聲道）"
+        )));
     }
     if channels == 0 || channels > 2 {
-        return Err(OpusError::Unsupported(format!("{channels} 聲道（只支援單聲道與雙聲道）")));
+        return Err(OpusError::Unsupported(format!(
+            "{channels} 聲道（只支援單聲道與雙聲道）"
+        )));
     }
     Ok(OpusHead {
         channels,
@@ -168,13 +175,15 @@ impl<R: Read + Seek + Send> OpusReader<R> {
             .rev()
             .map(|page| page.granule)
             .find(|granule| *granule >= 0);
-        let total_frames = total_granule.map(|granule| (granule as u64).saturating_sub(u64::from(head.pre_skip)));
+        let total_frames =
+            total_granule.map(|granule| (granule as u64).saturating_sub(u64::from(head.pre_skip)));
         let channels_enum = if head.channels == 1 {
             opus::Channels::Mono
         } else {
             opus::Channels::Stereo
         };
-        let decoder = opus::Decoder::new(OPUS_RATE, channels_enum).map_err(|error| OpusError::Decode(error.to_string()))?;
+        let decoder = opus::Decoder::new(OPUS_RATE, channels_enum)
+            .map_err(|error| OpusError::Decode(error.to_string()))?;
         let mut reader = Self {
             packets,
             decoder,
@@ -241,7 +250,11 @@ impl<R: Read + Seek + Send> OpusReader<R> {
             }
             let first = (from - start) as usize * self.channels;
             let last = (to - start) as usize * self.channels;
-            out.extend(self.buffer[first..last].iter().map(|sample| sample * self.gain));
+            out.extend(
+                self.buffer[first..last]
+                    .iter()
+                    .map(|sample| sample * self.gain),
+            );
             self.delivered = to - u64::from(self.info.pre_skip);
             return Ok((to - from) as usize);
         }
@@ -250,7 +263,10 @@ impl<R: Read + Seek + Send> OpusReader<R> {
     /// Position the next returned frame at output frame `frame` (clamped to the end).
     pub fn seek_to_frame(&mut self, frame: u64) -> Result<(), OpusError> {
         let pre_skip = u64::from(self.info.pre_skip);
-        let target = self.info.total_frames.map_or(frame, |total| frame.min(total));
+        let target = self
+            .info
+            .total_frames
+            .map_or(frame, |total| frame.min(total));
         let target_granule = pre_skip + target;
         let wanted_start = target_granule.saturating_sub(SEEK_PREROLL_FRAMES);
         // The last page that is not a continuation and whose start (the previous page's granule) is early enough.
@@ -293,7 +309,13 @@ mod tests {
     }
 
     /// Amplitude of `frequency` in `channel` of `samples` (frames starting at frame `first`), by least squares.
-    fn tone_amplitude(samples: &[f32], channels: usize, channel: usize, first: usize, frequency: f64) -> f64 {
+    fn tone_amplitude(
+        samples: &[f32],
+        channels: usize,
+        channel: usize,
+        first: usize,
+        frequency: f64,
+    ) -> f64 {
         let omega = 2.0 * PI * frequency / f64::from(OPUS_RATE);
         let (mut cc, mut ss, mut cs, mut yc, mut ys) = (0.0, 0.0, 0.0, 0.0, 0.0);
         for (index, frame) in samples.chunks(channels).enumerate() {
@@ -320,7 +342,11 @@ mod tests {
         assert_eq!(info.total_frames, Some(48_000));
         assert!(info.pre_skip > 0);
         let all = read_all(&mut reader);
-        assert_eq!(all.len(), 48_000 * 2, "pre-skip dropped and end trimmed to the final granule");
+        assert_eq!(
+            all.len(),
+            48_000 * 2,
+            "pre-skip dropped and end trimmed to the final granule"
+        );
         assert_eq!(reader.position_frames(), 48_000);
     }
 
@@ -352,10 +378,16 @@ mod tests {
         let mut reader = OpusReader::open(Cursor::new(file.clone())).unwrap();
         assert!((reader.info().gain_db - 6.0).abs() < 1e-6);
         let loud = read_all(&mut reader);
-        let plain = read_all(&mut OpusReader::open(Cursor::new(write_opus(24_000, 2, 1_000.0, 0, 0))).unwrap());
+        let plain = read_all(
+            &mut OpusReader::open(Cursor::new(write_opus(24_000, 2, 1_000.0, 0, 0))).unwrap(),
+        );
         let ratio = tone_amplitude(&loud[4_800..20_000 * 2], 2, 0, 2_400, 1_000.0)
             / tone_amplitude(&plain[4_800..20_000 * 2], 2, 0, 2_400, 1_000.0);
-        assert!((20.0 * ratio.log10() - 6.0).abs() < 0.1, "{}", 20.0 * ratio.log10());
+        assert!(
+            (20.0 * ratio.log10() - 6.0).abs() < 0.1,
+            "{}",
+            20.0 * ratio.log10()
+        );
     }
 
     #[test]
@@ -370,7 +402,10 @@ mod tests {
             while got.len() < 4_000 * 2 && reader.read_frames(&mut got).unwrap() > 0 {}
             let want = &sequential[frame as usize * 2..];
             let count = got.len().min(4_000 * 2).min(want.len());
-            assert!(count > 0 || frame >= 95_000, "frame {frame}: nothing returned");
+            assert!(
+                count > 0 || frame >= 95_000,
+                "frame {frame}: nothing returned"
+            );
             let worst = got[..count]
                 .iter()
                 .zip(&want[..count])
@@ -395,7 +430,15 @@ mod tests {
                 .chunks(480 * 2)
                 .zip(want.chunks(480 * 2))
                 .take(12)
-                .map(|(a, b)| format!("{:.4}", a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0_f32, f32::max)))
+                .map(|(a, b)| {
+                    format!(
+                        "{:.4}",
+                        a.iter()
+                            .zip(b)
+                            .map(|(x, y)| (x - y).abs())
+                            .fold(0.0_f32, f32::max)
+                    )
+                })
                 .collect();
             println!("frame {frame}: per-10ms worst diff {chunks:?}");
         }
@@ -436,7 +479,14 @@ mod tests {
         let mut bytes = Vec::new();
         {
             let mut writer = PacketWriter::new(Cursor::new(&mut bytes));
-            writer.write_packet(b"\x01vorbis....".to_vec(), SERIAL, PacketWriteEndInfo::EndStream, 0).unwrap();
+            writer
+                .write_packet(
+                    b"\x01vorbis....".to_vec(),
+                    SERIAL,
+                    PacketWriteEndInfo::EndStream,
+                    0,
+                )
+                .unwrap();
         }
         assert!(matches!(
             OpusReader::open(Cursor::new(bytes)),
@@ -450,7 +500,9 @@ mod tests {
             head.extend_from_slice(&[1, 6, 0, 0]);
             head.extend_from_slice(&OPUS_RATE.to_le_bytes());
             head.extend_from_slice(&[0, 0, 1]);
-            writer.write_packet(head, SERIAL, PacketWriteEndInfo::EndStream, 0).unwrap();
+            writer
+                .write_packet(head, SERIAL, PacketWriteEndInfo::EndStream, 0)
+                .unwrap();
         }
         assert!(matches!(
             OpusReader::open(Cursor::new(bytes)),
@@ -469,7 +521,14 @@ mod tests {
         let mut bytes = Vec::new();
         {
             let mut writer = PacketWriter::new(Cursor::new(&mut bytes));
-            writer.write_packet(b"\x01vorbis....".to_vec(), SERIAL, PacketWriteEndInfo::EndStream, 0).unwrap();
+            writer
+                .write_packet(
+                    b"\x01vorbis....".to_vec(),
+                    SERIAL,
+                    PacketWriteEndInfo::EndStream,
+                    0,
+                )
+                .unwrap();
         }
         std::fs::write(&vorbis, bytes).unwrap();
         assert!(!sniff_opus_file(&vorbis));
@@ -486,5 +545,4 @@ mod tests {
         // Offsets are strictly increasing.
         assert!(pages.windows(2).all(|pair| pair[0].offset < pair[1].offset));
     }
-
 }

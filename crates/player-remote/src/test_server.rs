@@ -296,7 +296,11 @@ fn handle(
             match std::fs::write(&path, &body) {
                 Ok(()) => respond(
                     &mut stream,
-                    if existed { "204 No Content" } else { "201 Created" },
+                    if existed {
+                        "204 No Content"
+                    } else {
+                        "201 Created"
+                    },
                     &[],
                     b"",
                     false,
@@ -316,7 +320,9 @@ fn handle(
             let destination = headers
                 .get("destination")
                 .map(|value| {
-                    let without_scheme = value.split_once("://").map_or(value.as_str(), |(_, rest)| rest);
+                    let without_scheme = value
+                        .split_once("://")
+                        .map_or(value.as_str(), |(_, rest)| rest);
                     let path_only = without_scheme.split_once('/').map_or("", |(_, rest)| rest);
                     percent_decode(path_only.split('?').next().unwrap_or_default())
                 })
@@ -332,7 +338,11 @@ fn handle(
                 match std::fs::rename(&path, &destination) {
                     Ok(()) => respond(
                         &mut stream,
-                        if existed { "204 No Content" } else { "201 Created" },
+                        if existed {
+                            "204 No Content"
+                        } else {
+                            "201 Created"
+                        },
                         &[],
                         b"",
                         false,

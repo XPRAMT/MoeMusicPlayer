@@ -465,7 +465,11 @@ mod tests {
         let dir = TestDirectory::new();
         let audio = dir.path().join("song.mp3");
         fs::write(&audio, b"not audio").expect("placeholder");
-        fs::write(dir.path().join("song.srt"), "1\n00:00:01,000 --> 00:00:02,000\nfrom srt\n").unwrap();
+        fs::write(
+            dir.path().join("song.srt"),
+            "1\n00:00:01,000 --> 00:00:02,000\nfrom srt\n",
+        )
+        .unwrap();
         let lookup = |audio: &Path| match find_lyrics(&only_path(audio.to_path_buf())) {
             LyricsLookup::Found(found) => {
                 assert_eq!(found.provider, LyricProvider::Sidecar);

@@ -10,8 +10,8 @@ use std::sync::{Mutex, PoisonError};
 use smb::{
     Client, ClientConfig, ConnectionConfig, CreateOptions, DirAccessMask, FileAccessMask,
     FileAttributes, FileBasicInformation, FileCreateArgs, FileDispositionInformation,
-    FileFullDirectoryInformation, FileRenameInformation, FileStandardInformation, ReadAt,
-    Resource, UncPath, WriteAt,
+    FileFullDirectoryInformation, FileRenameInformation, FileStandardInformation, ReadAt, Resource,
+    UncPath, WriteAt,
 };
 use zeroize::Zeroizing;
 
@@ -235,7 +235,9 @@ fn bounded<T: Send + 'static>(
             let _ = sender.send(work());
         });
     if spawned.is_err() {
-        return Err(RemoteError::Network("could not start a worker for the request".to_owned()));
+        return Err(RemoteError::Network(
+            "could not start a worker for the request".to_owned(),
+        ));
     }
     match receiver.recv_timeout(timeout) {
         Ok(result) => result,
@@ -265,7 +267,11 @@ pub(crate) struct Watchdog {
 }
 
 impl Watchdog {
-    pub(crate) fn new(started: std::time::Instant, stall: std::time::Duration, echo_wait: std::time::Duration) -> Self {
+    pub(crate) fn new(
+        started: std::time::Instant,
+        stall: std::time::Duration,
+        echo_wait: std::time::Duration,
+    ) -> Self {
         Self {
             started,
             echo_sent: None,
@@ -316,7 +322,9 @@ fn bounded_on<T: Send + 'static>(
             let _ = sender.send(work());
         });
     if spawned.is_err() {
-        return Err(RemoteError::Network("could not start a worker for the request".to_owned()));
+        return Err(RemoteError::Network(
+            "could not start a worker for the request".to_owned(),
+        ));
     }
     let started = std::time::Instant::now();
     let mut watchdog = Watchdog::new(started, STALL_DETECT, ECHO_WAIT);
@@ -324,7 +332,9 @@ fn bounded_on<T: Send + 'static>(
         match receiver.recv_timeout(WATCH_TICK) {
             Ok(result) => return result,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(RemoteError::Network("the request's worker ended without an answer".to_owned()))
+                return Err(RemoteError::Network(
+                    "the request's worker ended without an answer".to_owned(),
+                ))
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
@@ -342,12 +352,16 @@ fn bounded_on<T: Send + 'static>(
                 eprintln!(
                     "[remote] smb link dead: no data for {} ms (echo unanswered); reconnecting",
                     now.saturating_duration_since(
-                        link.health.last_received().map_or(started, |at| at.max(started))
+                        link.health
+                            .last_received()
+                            .map_or(started, |at| at.max(started))
                     )
                     .as_millis()
                 );
                 link.health.kill();
-                return Err(RemoteError::Network("the server stopped answering".to_owned()));
+                return Err(RemoteError::Network(
+                    "the server stopped answering".to_owned(),
+                ));
             }
         }
     }
@@ -369,7 +383,9 @@ impl Link {
     fn connect(settings: &SmbSettings) -> Result<Self, smb::Error> {
         use std::net::ToSocketAddrs;
         let timeout = std::time::Duration::from_secs(20);
-        let port = settings.port.unwrap_or(crate::smb_transport::NoDelayTransport::DEFAULT_PORT);
+        let port = settings
+            .port
+            .unwrap_or(crate::smb_transport::NoDelayTransport::DEFAULT_PORT);
         let address = (settings.host.as_str(), port)
             .to_socket_addrs()
             // A name that does not resolve is the server being unreachable, not a bad argument.
@@ -382,8 +398,10 @@ impl Link {
                 ))
             })?;
         let health = crate::smb_transport::LinkHealth::new();
-        let mut transport =
-            crate::smb_transport::NoDelayTransport::with_health(CONNECT_TIMEOUT, std::sync::Arc::clone(&health));
+        let mut transport = crate::smb_transport::NoDelayTransport::with_health(
+            CONNECT_TIMEOUT,
+            std::sync::Arc::clone(&health),
+        );
         smb::transport::SmbTransport::connect(&mut transport, &settings.host, address)?;
         let connection = smb::Connection::from_transport(
             Box::new(transport),
@@ -402,9 +420,10 @@ impl Link {
             password: sspi::Secret::from(settings.password.to_string()),
         };
         let session = connection.authenticate(identity)?;
-        let tree = session.tree_connect(&SmbFs::share_path(settings).map_err(|error| {
-            smb::Error::InvalidArgument(error.to_string())
-        })?)?;
+        let tree = session.tree_connect(
+            &SmbFs::share_path(settings)
+                .map_err(|error| smb::Error::InvalidArgument(error.to_string()))?,
+        )?;
         Ok(Self {
             connection: std::sync::Arc::new(connection),
             session,
@@ -679,9 +698,9 @@ impl RemoteFs for SmbFs {
             let mut offset = 0_u64;
             while offset < len {
                 let wanted = (len - offset).min(WRITE_CHUNK as u64) as usize;
-                source
-                    .read_exact(&mut buffer[..wanted])
-                    .map_err(|error| RemoteError::Protocol(format!("could not read the file to send: {error}")))?;
+                source.read_exact(&mut buffer[..wanted]).map_err(|error| {
+                    RemoteError::Protocol(format!("could not read the file to send: {error}"))
+                })?;
                 let chunk = buffer[..wanted].to_vec();
                 let handle = std::sync::Arc::clone(&file);
                 let start = offset;
@@ -693,7 +712,9 @@ impl RemoteFs for SmbFs {
                             .write_at(&chunk[done..], start + done as u64)
                             .map_err(|error| classify(&error))?;
                         if written == 0 {
-                            return Err(RemoteError::Protocol("the server stopped accepting data".to_owned()));
+                            return Err(RemoteError::Protocol(
+                                "the server stopped accepting data".to_owned(),
+                            ));
                         }
                         done += written;
                     }
@@ -711,7 +732,9 @@ impl RemoteFs for SmbFs {
                     .map_err(|error| classify(&error))
             })?;
             if size != len {
-                return Err(RemoteError::Protocol(format!("the server holds {size} of {len} bytes")));
+                return Err(RemoteError::Protocol(format!(
+                    "the server holds {size} of {len} bytes"
+                )));
             }
             // Restore creation time on the fully uploaded temporary file before rename. Otherwise the
             // replacement inherits the time at which the temporary file was created.
@@ -979,7 +1002,10 @@ mod tests {
             E::TransportError(T::Timeout(std::time::Duration::from_secs(5))),
             E::TransportError(T::InvalidAddress("x".to_owned())),
         ] {
-            assert!(matches!(classify(&error), RemoteError::Network(_)), "{error}");
+            assert!(
+                matches!(classify(&error), RemoteError::Network(_)),
+                "{error}"
+            );
         }
         assert!(matches!(
             classify(&E::TransportError(T::InvalidMessage)),
@@ -995,9 +1021,13 @@ mod tests {
     fn a_no_route_connect_failure_reads_as_the_server_being_unreachable() {
         use smb::transport::TransportError as T;
         let no_route = std::io::Error::from_raw_os_error(if cfg!(windows) { 10065 } else { 113 });
-        let error = std::io::Error::from(classify(&smb::Error::TransportError(T::IoError(no_route))));
+        let error =
+            std::io::Error::from(classify(&smb::Error::TransportError(T::IoError(no_route))));
         assert!(player_core::is_remote_network_error(&error));
-        assert!(player_core::is_remote_unreachable(&error.to_string()), "{error}");
+        assert!(
+            player_core::is_remote_unreachable(&error.to_string()),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1014,7 +1044,9 @@ mod tests {
             user: "u".into(),
             password: "p".to_owned().into(),
         };
-        let error = SmbFs::new_client_bounded(&settings).err().expect("nothing listens");
+        let error = SmbFs::new_client_bounded(&settings)
+            .err()
+            .expect("nothing listens");
         assert!(matches!(error, RemoteError::Network(_)), "{error:?}");
     }
 

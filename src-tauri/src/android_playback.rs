@@ -10,18 +10,18 @@ use std::{
     collections::{HashSet, VecDeque},
     path::Path,
     sync::{
-        Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+        Arc, Mutex, OnceLock, RwLock,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use player_core::{
-    MediaLocator, NaturalWalk, PlaybackCheckpoint, PlaybackQueue, PlaybackQueueContext,
-    PlaybackQueueEntry, PlaybackQueueSnapshot, QueueRepeatMode, QueueTrackListeningStats,
-    StartFailure, TrackId, TrackListSort, TrackSummary, display_track_title,
+    display_track_title, MediaLocator, NaturalWalk, PlaybackCheckpoint, PlaybackQueue,
+    PlaybackQueueContext, PlaybackQueueEntry, PlaybackQueueSnapshot, QueueRepeatMode,
+    QueueTrackListeningStats, StartFailure, TrackId, TrackListSort, TrackSummary,
 };
 use player_db::{Database, PlaybackSessionCheckpoint};
 use serde::{Deserialize, Serialize};
@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use crate::queue_for_track;
 use crate::{
-    PlaybackQueueSource, PlaybackSnapshot, RepeatMode, queue_repeat_mode,
-    set_queue_shuffle_with_latest_stats,
+    queue_repeat_mode, set_queue_shuffle_with_latest_stats, PlaybackQueueSource, PlaybackSnapshot,
+    RepeatMode,
 };
 #[cfg(target_os = "android")]
 use std::sync::mpsc::TryRecvError;
@@ -2183,9 +2183,9 @@ impl ListeningMeter {
 mod jni_exports {
     use super::*;
     use jni::{
-        JNIEnv,
         objects::{JObject, JString},
         sys::jstring,
+        JNIEnv,
     };
 
     #[no_mangle]

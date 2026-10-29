@@ -12,7 +12,8 @@ use player_core::{
 };
 
 /// Looks the songs up, telling the callback how far it is.
-pub(crate) type LookupFn<'a> = Box<dyn FnOnce(&mut dyn FnMut(MediaScanProgress)) -> SourceScan + 'a>;
+pub(crate) type LookupFn<'a> =
+    Box<dyn FnOnce(&mut dyn FnMut(MediaScanProgress)) -> SourceScan + 'a>;
 /// Finds the `.lrc` files beside the songs that were found.
 pub(crate) type SidecarFn<'a> = Box<dyn FnOnce(&[MediaTrackRecord]) -> Vec<LyricSidecar> + 'a>;
 /// Reads the tags of one song.
@@ -63,7 +64,9 @@ impl MediaIndex for PlaylistScanIndex<'_> {
 
     fn metadata_read_threads(&self) -> usize {
         self.parallel
-            .map_or(player_core::sync::METADATA_READ_THREADS, |(_, threads)| threads)
+            .map_or(player_core::sync::METADATA_READ_THREADS, |(_, threads)| {
+                threads
+            })
     }
 
     fn take_lyric_sidecars(&mut self) -> Vec<LyricSidecar> {

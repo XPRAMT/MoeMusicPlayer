@@ -18,9 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use smb::transport::{
-    IoVec, SmbTransport, SmbTransportRead, SmbTransportWrite, TransportError,
-};
+use smb::transport::{IoVec, SmbTransport, SmbTransportRead, SmbTransportWrite, TransportError};
 
 type Result<T> = std::result::Result<T, TransportError>;
 
@@ -77,7 +75,12 @@ impl LinkHealth {
     /// Cut the connection: the socket is shut down, so the receive loop ends and every request waiting on it fails.
     pub fn kill(&self) {
         self.killed.store(true, Ordering::SeqCst);
-        if let Some(socket) = self.socket.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+        if let Some(socket) = self
+            .socket
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }
     }
@@ -154,7 +157,10 @@ impl NoDelayTransport {
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error)
-                    if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) =>
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
                 {
                     if health.is_killed() {
                         return Err(TransportError::NotConnected);
@@ -268,7 +274,12 @@ impl SmbTransportRead for NoDelayTransport {
         let reader = self.reader.as_mut().ok_or(TransportError::NotConnected)?;
         let partial = &mut self.partial;
         if partial.body.is_none() {
-            Self::fill(reader, &self.health, &mut partial.header, &mut partial.header_filled)?;
+            Self::fill(
+                reader,
+                &self.health,
+                &mut partial.header,
+                &mut partial.header_filled,
+            )?;
             // Direct TCP framing: a zero byte and a 24-bit big-endian length.
             let header = partial.header;
             let length = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
@@ -343,7 +354,12 @@ mod tests {
             // read timeout.
             let mut bytes = first.clone();
             bytes.extend_from_slice(&second);
-            for piece in [&bytes[..2], &bytes[2..9], &bytes[9..first.len() + 1], &bytes[first.len() + 1..]] {
+            for piece in [
+                &bytes[..2],
+                &bytes[2..9],
+                &bytes[9..first.len() + 1],
+                &bytes[first.len() + 1..],
+            ] {
                 server.write_all(piece).unwrap();
                 server.flush().unwrap();
                 std::thread::sleep(Duration::from_millis(250));
@@ -352,7 +368,10 @@ mod tests {
         });
         let (message, polls) = receive_polling(&mut transport);
         assert_eq!(message.unwrap(), b"hello, slow world");
-        assert!(polls >= 2, "the timeouts fell inside the message {polls} times");
+        assert!(
+            polls >= 2,
+            "the timeouts fell inside the message {polls} times"
+        );
         let (message, _) = receive_polling(&mut transport);
         assert_eq!(message.unwrap(), vec![7_u8; 3000]);
         assert_eq!(health.received(), (4 + 17 + 4 + 3000) as u64);
@@ -400,14 +419,18 @@ mod tests {
         });
         // 10 bytes at 0.5 s: about 5 s for the message, far past the 2 s a dead link takes.
         let (dead, echoes) = watch_until(&health, &done, Duration::from_secs(20));
-        assert_eq!(dead, None, "a link that sends a byte every 0.5 s was called dead");
+        assert_eq!(
+            dead, None,
+            "a link that sends a byte every 0.5 s was called dead"
+        );
         assert_eq!(echoes, 0);
         assert_eq!(receiver.join().unwrap(), body);
         drop(writer.join().unwrap());
     }
 
     #[test]
-    fn a_link_on_which_nothing_arrives_is_dead_after_the_echo_wait_and_cutting_it_ends_the_receiver() {
+    fn a_link_on_which_nothing_arrives_is_dead_after_the_echo_wait_and_cutting_it_ends_the_receiver(
+    ) {
         let (mut transport, mut server, health) = pair();
         // Half a message, then silence (the server neither sends nor closes).
         server.write_all(&frame(b"never finished")[..8]).unwrap();
@@ -424,7 +447,10 @@ mod tests {
         let cut = Instant::now();
         health.kill();
         let result = receiver.join().unwrap();
-        assert!(matches!(result, Err(TransportError::NotConnected)), "{result:?}");
+        assert!(
+            matches!(result, Err(TransportError::NotConnected)),
+            "{result:?}"
+        );
         assert!(cut.elapsed() < Duration::from_secs(1));
         drop(server);
     }

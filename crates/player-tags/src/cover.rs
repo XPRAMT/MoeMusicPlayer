@@ -79,11 +79,25 @@ fn decode(input: &[u8]) -> Result<Decoded, String> {
     let mut decoder = reader
         .into_decoder()
         .map_err(|e| format!("無法解碼圖片：{e}"))?;
-    let icc = decoder.icc_profile().ok().flatten().filter(|v| !v.is_empty());
-    let exif = decoder.exif_metadata().ok().flatten().filter(|v| !v.is_empty());
+    let icc = decoder
+        .icc_profile()
+        .ok()
+        .flatten()
+        .filter(|v| !v.is_empty());
+    let exif = decoder
+        .exif_metadata()
+        .ok()
+        .flatten()
+        .filter(|v| !v.is_empty());
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let image = DynamicImage::from_decoder(decoder).map_err(|e| format!("無法解碼圖片：{e}"))?;
-    Ok(Decoded { format, image, orientation, icc, exif })
+    Ok(Decoded {
+        format,
+        image,
+        orientation,
+        icc,
+        exif,
+    })
 }
 
 fn oriented_size(image: &DynamicImage, orientation: Orientation) -> (u32, u32) {
@@ -129,7 +143,12 @@ fn plan_for(decoded: &Decoded, options: CoverOptions) -> CoverPlan {
             ImageFormat::Png => alpha,
             _ => false,
         };
-    CoverPlan { width: tw, height: th, mime, reencode: !keep }
+    CoverPlan {
+        width: tw,
+        height: th,
+        mime,
+        reencode: !keep,
+    }
 }
 
 /// Describe how `prepare_cover` would write this image, without encoding it.
@@ -151,7 +170,13 @@ pub fn prepare_cover(input: &[u8], options: CoverOptions) -> Result<PreparedCove
             height: plan.height,
         });
     }
-    let Decoded { mut image, orientation, icc, mut exif, .. } = decoded;
+    let Decoded {
+        mut image,
+        orientation,
+        icc,
+        mut exif,
+        ..
+    } = decoded;
     image.apply_orientation(orientation);
     if let Some(chunk) = exif.as_mut() {
         let _ = Orientation::remove_from_exif_chunk(chunk);
@@ -177,10 +202,16 @@ pub fn prepare_cover(input: &[u8], options: CoverOptions) -> Result<PreparedCove
             .map_err(|e| format!("PNG 編碼失敗：{e}"))?;
     } else {
         let rgb = image.to_rgb8();
-        let mut encoder = JpegEncoder::new_with_quality(&mut out, options.jpeg_quality.clamp(1, 100));
+        let mut encoder =
+            JpegEncoder::new_with_quality(&mut out, options.jpeg_quality.clamp(1, 100));
         attach_metadata(&mut encoder, icc, exif);
         encoder
-            .write_image(rgb.as_raw(), rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
+            .write_image(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                ExtendedColorType::Rgb8,
+            )
             .map_err(|e| format!("JPEG 編碼失敗：{e}"))?;
     }
     Ok(PreparedCover {
@@ -207,8 +238,16 @@ mod tests {
     use image::codecs::webp::WebPEncoder;
     use image::{Rgb, RgbImage, Rgba, RgbaImage};
 
-    const OPTS_RESIZE: CoverOptions = CoverOptions { jpeg_quality: 80, auto_resize: true, short_edge_px: 100 };
-    const OPTS_KEEP: CoverOptions = CoverOptions { jpeg_quality: 80, auto_resize: false, short_edge_px: 2160 };
+    const OPTS_RESIZE: CoverOptions = CoverOptions {
+        jpeg_quality: 80,
+        auto_resize: true,
+        short_edge_px: 100,
+    };
+    const OPTS_KEEP: CoverOptions = CoverOptions {
+        jpeg_quality: 80,
+        auto_resize: false,
+        short_edge_px: 2160,
+    };
 
     /// Minimal little-endian EXIF (TIFF) chunk: Orientation (0x0112) and Artist (0x013B, "Moe").
     pub(crate) fn exif_chunk(orientation: u16) -> Vec<u8> {
@@ -236,7 +275,12 @@ mod tests {
         icc
     }
 
-    fn encode(img: &DynamicImage, format: ImageFormat, icc: Option<Vec<u8>>, exif: Option<Vec<u8>>) -> Vec<u8> {
+    fn encode(
+        img: &DynamicImage,
+        format: ImageFormat,
+        icc: Option<Vec<u8>>,
+        exif: Option<Vec<u8>>,
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         let (w, h) = (img.width(), img.height());
         let color: ExtendedColorType = img.color().into();
@@ -250,7 +294,8 @@ mod tests {
                 let rgb = img.to_rgb8();
                 let mut e = JpegEncoder::new_with_quality(&mut out, 90);
                 attach_metadata(&mut e, icc, exif);
-                e.write_image(rgb.as_raw(), w, h, ExtendedColorType::Rgb8).unwrap();
+                e.write_image(rgb.as_raw(), w, h, ExtendedColorType::Rgb8)
+                    .unwrap();
             }
             ImageFormat::WebP => {
                 let mut e = WebPEncoder::new_lossless(&mut out);
@@ -263,13 +308,19 @@ mod tests {
     }
 
     fn opaque(w: u32, h: u32) -> DynamicImage {
-        DynamicImage::ImageRgb8(RgbImage::from_fn(w, h, |x, _| Rgb([(x % 256) as u8, 120, 200])))
+        DynamicImage::ImageRgb8(RgbImage::from_fn(w, h, |x, _| {
+            Rgb([(x % 256) as u8, 120, 200])
+        }))
     }
 
     /// Left half fully transparent, right half opaque red.
     fn transparent(w: u32, h: u32) -> DynamicImage {
         DynamicImage::ImageRgba8(RgbaImage::from_fn(w, h, |x, _| {
-            if x < w / 2 { Rgba([0, 0, 0, 0]) } else { Rgba([255, 0, 0, 255]) }
+            if x < w / 2 {
+                Rgba([0, 0, 0, 0])
+            } else {
+                Rgba([255, 0, 0, 255])
+            }
         }))
     }
 
@@ -287,11 +338,20 @@ mod tests {
 
     #[test]
     fn unscaled_jpg_keeps_original_bytes() {
-        let jpg = encode(&opaque(300, 200), ImageFormat::Jpeg, Some(fake_icc()), Some(exif_chunk(6)));
+        let jpg = encode(
+            &opaque(300, 200),
+            ImageFormat::Jpeg,
+            Some(fake_icc()),
+            Some(exif_chunk(6)),
+        );
         let out = prepare_cover(&jpg, OPTS_KEEP).unwrap();
         assert_eq!(out.data, jpg);
         assert_eq!(out.mime, "image/jpeg");
-        assert_eq!((out.width, out.height), (200, 300), "size reported after orientation");
+        assert_eq!(
+            (out.width, out.height),
+            (200, 300),
+            "size reported after orientation"
+        );
     }
 
     #[test]
@@ -304,11 +364,20 @@ mod tests {
 
     #[test]
     fn opaque_png_webp_bmp_gif_become_jpg() {
-        for format in [ImageFormat::Png, ImageFormat::WebP, ImageFormat::Bmp, ImageFormat::Gif] {
+        for format in [
+            ImageFormat::Png,
+            ImageFormat::WebP,
+            ImageFormat::Bmp,
+            ImageFormat::Gif,
+        ] {
             let src = encode(&opaque(120, 80), format, None, None);
             let out = prepare_cover(&src, OPTS_KEEP).unwrap();
             assert_eq!(out.mime, "image/jpeg", "{format:?}");
-            assert_eq!(image::guess_format(&out.data).unwrap(), ImageFormat::Jpeg, "{format:?}");
+            assert_eq!(
+                image::guess_format(&out.data).unwrap(),
+                ImageFormat::Jpeg,
+                "{format:?}"
+            );
             assert_eq!((out.width, out.height), (120, 80));
         }
     }
@@ -342,7 +411,11 @@ mod tests {
             let out = prepare_cover(&src, opts).unwrap();
             assert_eq!(out.mime, "image/png", "{format:?}");
             let img = image::load_from_memory(&out.data).unwrap().to_rgba8();
-            assert_eq!(img.get_pixel(1, 1)[3], 0, "transparent stays transparent, no black fill");
+            assert_eq!(
+                img.get_pixel(1, 1)[3],
+                0,
+                "transparent stays transparent, no black fill"
+            );
             assert_eq!(img.get_pixel(img.width() - 2, 1).0, [255, 0, 0, 255]);
         }
     }
@@ -350,7 +423,12 @@ mod tests {
     #[test]
     fn scaled_jpg_stays_jpg_and_keeps_icc_and_exif_with_orientation_baked_in() {
         // 300×200 stored, orientation 6 (rotate 90° CW) → shown 200×300; short edge 100 → 100×150.
-        let src = encode(&opaque(300, 200), ImageFormat::Jpeg, Some(fake_icc()), Some(exif_chunk(6)));
+        let src = encode(
+            &opaque(300, 200),
+            ImageFormat::Jpeg,
+            Some(fake_icc()),
+            Some(exif_chunk(6)),
+        );
         let out = prepare_cover(&src, OPTS_RESIZE).unwrap();
         assert_eq!(out.mime, "image/jpeg");
         let img = image::load_from_memory(&out.data).unwrap();
@@ -358,14 +436,25 @@ mod tests {
         let (icc, exif, orientation) = metadata_of(&out.data);
         assert_eq!(icc.as_deref(), Some(fake_icc().as_slice()));
         let exif = exif.expect("EXIF kept");
-        assert!(exif.windows(3).any(|w| w == b"Moe"), "other EXIF fields kept");
-        assert_eq!(Orientation::from_exif_chunk(&exif), Some(Orientation::NoTransforms));
+        assert!(
+            exif.windows(3).any(|w| w == b"Moe"),
+            "other EXIF fields kept"
+        );
+        assert_eq!(
+            Orientation::from_exif_chunk(&exif),
+            Some(Orientation::NoTransforms)
+        );
         assert_eq!(orientation, Orientation::NoTransforms);
     }
 
     #[test]
     fn png_with_alpha_scaled_keeps_icc_and_exif() {
-        let src = encode(&transparent(400, 200), ImageFormat::Png, Some(fake_icc()), Some(exif_chunk(1)));
+        let src = encode(
+            &transparent(400, 200),
+            ImageFormat::Png,
+            Some(fake_icc()),
+            Some(exif_chunk(1)),
+        );
         let out = prepare_cover(&src, OPTS_RESIZE).unwrap();
         assert_eq!(out.mime, "image/png");
         assert_eq!((out.width, out.height), (200, 100));
@@ -376,12 +465,20 @@ mod tests {
 
     #[test]
     fn opaque_webp_to_jpg_keeps_icc_and_exif() {
-        let src = encode(&opaque(120, 80), ImageFormat::WebP, Some(fake_icc()), Some(exif_chunk(3)));
+        let src = encode(
+            &opaque(120, 80),
+            ImageFormat::WebP,
+            Some(fake_icc()),
+            Some(exif_chunk(3)),
+        );
         let out = prepare_cover(&src, OPTS_KEEP).unwrap();
         assert_eq!(out.mime, "image/jpeg");
         let (icc, exif, _) = metadata_of(&out.data);
         assert_eq!(icc.as_deref(), Some(fake_icc().as_slice()));
-        assert_eq!(Orientation::from_exif_chunk(&exif.unwrap()), Some(Orientation::NoTransforms));
+        assert_eq!(
+            Orientation::from_exif_chunk(&exif.unwrap()),
+            Some(Orientation::NoTransforms)
+        );
     }
 
     #[test]
@@ -389,7 +486,12 @@ mod tests {
         let jpg = encode(&opaque(300, 200), ImageFormat::Jpeg, None, None);
         assert_eq!(
             plan_cover(&jpg, OPTS_RESIZE).unwrap(),
-            CoverPlan { width: 150, height: 100, mime: "image/jpeg", reencode: true }
+            CoverPlan {
+                width: 150,
+                height: 100,
+                mime: "image/jpeg",
+                reencode: true
+            }
         );
         assert!(!plan_cover(&jpg, OPTS_KEEP).unwrap().reencode);
         let webp = encode(&transparent(40, 40), ImageFormat::WebP, None, None);

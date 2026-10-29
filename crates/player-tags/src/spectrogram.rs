@@ -422,10 +422,15 @@ mod dsd_input {
 
     /// The reader with its sample rate, channel count and exact length in frames.
     pub fn open(file: File) -> Result<(Reader, u32, usize, Option<u64>), String> {
-        let stream = DsfReader::open(BufReader::with_capacity(256 * 1024, file)).map_err(|e| e.to_string())?;
-        // Zero dB: the converter's gain is for listening, not for measuring.
-        let reader = DsdPcmReader::new(stream, SPECTROGRAM_RATE_HZ, Arc::new(AtomicU32::new(0.0_f32.to_bits())))
+        let stream = DsfReader::open(BufReader::with_capacity(256 * 1024, file))
             .map_err(|e| e.to_string())?;
+        // Zero dB: the converter's gain is for listening, not for measuring.
+        let reader = DsdPcmReader::new(
+            stream,
+            SPECTROGRAM_RATE_HZ,
+            Arc::new(AtomicU32::new(0.0_f32.to_bits())),
+        )
+        .map_err(|e| e.to_string())?;
         let channels = reader.channels().max(1);
         let frames = reader.total_frames();
         Ok((reader, SPECTROGRAM_RATE_HZ, channels, Some(frames)))

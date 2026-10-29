@@ -425,18 +425,21 @@ impl MediaIndex for WindowsMediaIndex {
                 let sidecar_rank = entry_path
                     .file_name()
                     .and_then(|name| player_core::lyric_sidecar_rank(&name.to_string_lossy()));
-                if entry_type.is_file()
-                    && sidecar_rank.is_some()
-                    && !self.is_excluded(&entry_path)
+                if entry_type.is_file() && sidecar_rank.is_some() && !self.is_excluded(&entry_path)
                 {
-                    if let (Some(parent), Some(stem)) = (entry_path.parent(), entry_path.file_stem()) {
+                    if let (Some(parent), Some(stem)) =
+                        (entry_path.parent(), entry_path.file_stem())
+                    {
                         // One sidecar per song: `.lrc` over `.ass` over `.srt` (ADR 0041).
                         let key = (parent.to_path_buf(), stem.to_string_lossy().to_lowercase());
-                        let better = lyric_files.get(&key).is_none_or(|kept: &std::path::PathBuf| {
-                            kept.file_name()
-                                .and_then(|name| player_core::lyric_sidecar_rank(&name.to_string_lossy()))
-                                > sidecar_rank
-                        });
+                        let better =
+                            lyric_files
+                                .get(&key)
+                                .is_none_or(|kept: &std::path::PathBuf| {
+                                    kept.file_name().and_then(|name| {
+                                        player_core::lyric_sidecar_rank(&name.to_string_lossy())
+                                    }) > sidecar_rank
+                                });
                         if better {
                             lyric_files.insert(key, entry_path.clone());
                         }
@@ -514,7 +517,9 @@ impl MediaIndex for WindowsMediaIndex {
                 let (Some(parent), Some(stem)) = (path.parent(), path.file_stem()) else {
                     continue;
                 };
-                let Some(lyric_path) = lyric_files.get(&(parent.to_path_buf(), stem.to_string_lossy().to_lowercase())) else {
+                let Some(lyric_path) =
+                    lyric_files.get(&(parent.to_path_buf(), stem.to_string_lossy().to_lowercase()))
+                else {
                     continue;
                 };
                 self.sidecars.push(player_core::LyricSidecar {
@@ -1116,7 +1121,9 @@ mod tests {
             .iter()
             .find(|track| track.identity.source_item_id == sidecars[0].track_item_id)
             .expect("the paired song");
-        assert!(matches!(&song.locator, MediaLocator::FileSystem(path) if path.ends_with("Track.FLAC")));
+        assert!(
+            matches!(&song.locator, MediaLocator::FileSystem(path) if path.ends_with("Track.FLAC"))
+        );
         // Taken once: the next call has nothing, and a new scan starts clean.
         assert!(index.take_lyric_sidecars().is_empty());
         fs::remove_dir_all(base).expect("cleanup");

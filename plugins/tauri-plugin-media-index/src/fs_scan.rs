@@ -45,7 +45,12 @@ fn utc_ms(time: SystemTime) -> Option<i64> {
         .and_then(|duration| i64::try_from(duration.as_millis()).ok())
 }
 
-fn record(source_id: SourceId, item_id: String, path: PathBuf, metadata: &fs::Metadata) -> MediaTrackRecord {
+fn record(
+    source_id: SourceId,
+    item_id: String,
+    path: PathBuf,
+    metadata: &fs::Metadata,
+) -> MediaTrackRecord {
     let locator_key = unix_path_key(&path);
     MediaTrackRecord {
         identity: TrackIdentity {
@@ -76,7 +81,8 @@ fn unavailable(source_id: SourceId, reason: impl Into<String>) -> SourceScan {
 
 /// The `.lrc` files the last [`scan_directory`] saw beside audio files, waiting for the sync to take them (syncs run one at a
 /// time, and the sync takes them right after the scan).
-static LAST_SIDECARS: std::sync::Mutex<Vec<player_core::LyricSidecar>> = std::sync::Mutex::new(Vec::new());
+static LAST_SIDECARS: std::sync::Mutex<Vec<player_core::LyricSidecar>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// Hand over (and forget) the sidecars of the last scan.
 pub fn take_sidecars() -> Vec<player_core::LyricSidecar> {
@@ -163,7 +169,10 @@ pub fn scan_directory(
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
             Err(error) if directory == canonical_root => {
-                return unavailable(root.id, format!("could not enumerate library root: {error}"));
+                return unavailable(
+                    root.id,
+                    format!("could not enumerate library root: {error}"),
+                );
             }
             Err(error) => {
                 complete = false;
@@ -222,9 +231,9 @@ pub fn scan_directory(
                     // One sidecar per song: `.lrc` over `.ass` over `.srt` (ADR 0041).
                     let key = (parent.to_path_buf(), stem.to_string_lossy().to_lowercase());
                     let better = lyric_files.get(&key).is_none_or(|kept: &PathBuf| {
-                        kept.file_name()
-                            .and_then(|kept| player_core::lyric_sidecar_rank(&kept.to_string_lossy()))
-                            > sidecar_rank
+                        kept.file_name().and_then(|kept| {
+                            player_core::lyric_sidecar_rank(&kept.to_string_lossy())
+                        }) > sidecar_rank
                     });
                     if better {
                         lyric_files.insert(key, path.clone());
@@ -260,7 +269,8 @@ pub fn scan_directory(
     if !lyric_files.is_empty() {
         *LAST_SIDECARS
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = pair_sidecars(&scan.tracks, &lyric_files);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            pair_sidecars(&scan.tracks, &lyric_files);
     }
     scan
 }
@@ -316,7 +326,8 @@ pub fn scan_paths_with_progress(
         };
         match fs::metadata(&canonical) {
             Ok(metadata) if metadata.is_file() => {
-                scan.tracks.push(record(source_id, item_id, canonical, &metadata));
+                scan.tracks
+                    .push(record(source_id, item_id, canonical, &metadata));
             }
             Ok(_) => {}
             Err(error) => scan.errors.push(MediaSourceError {
@@ -392,7 +403,10 @@ mod tests {
         let expected = dir.join("Album/Disc 1/春.flac");
         assert_eq!(track.locator, MediaLocator::FileSystem(expected.clone()));
         assert_eq!(track.identity.source_item_id, unix_path_key(&expected));
-        assert_eq!(track.identity.locator_key.as_deref(), Some(unix_path_key(&expected).as_str()));
+        assert_eq!(
+            track.identity.locator_key.as_deref(),
+            Some(unix_path_key(&expected).as_str())
+        );
         assert_eq!(
             folder_artwork(&expected),
             None,
@@ -419,7 +433,9 @@ mod tests {
             .tracks
             .iter()
             .map(|track| match &track.locator {
-                MediaLocator::FileSystem(path) => path.file_name().unwrap().to_string_lossy().into_owned(),
+                MediaLocator::FileSystem(path) => {
+                    path.file_name().unwrap().to_string_lossy().into_owned()
+                }
                 MediaLocator::ContentUri(uri) => uri.clone(),
             })
             .collect::<Vec<_>>();
@@ -441,7 +457,9 @@ mod tests {
     fn storage_volume_roots_are_recognized() {
         assert!(is_storage_volume_root(Path::new("/storage/emulated/0")));
         assert!(is_storage_volume_root(Path::new("/storage/1A2B-3C4D")));
-        assert!(!is_storage_volume_root(Path::new("/storage/emulated/0/Music")));
+        assert!(!is_storage_volume_root(Path::new(
+            "/storage/emulated/0/Music"
+        )));
         assert!(!is_storage_volume_root(Path::new("/storage/emulated")));
     }
 
@@ -453,11 +471,19 @@ mod tests {
         fs::write(dir.join("song.flac"), b"x").unwrap();
         let scan = scan_paths(
             SourceId::new(),
-            &[dir.join("a.mp3"), dir.join("a.mp3"), dir.join("gone.mp3"), dir.join("x.txt")],
+            &[
+                dir.join("a.mp3"),
+                dir.join("a.mp3"),
+                dir.join("gone.mp3"),
+                dir.join("x.txt"),
+            ],
         );
         assert_eq!(scan.tracks.len(), 1);
         assert_eq!(scan.errors.len(), 1);
-        assert_eq!(sibling_with_extension(&dir.join("song.flac"), "lrc"), Some(dir.join("song.lrc")));
+        assert_eq!(
+            sibling_with_extension(&dir.join("song.flac"), "lrc"),
+            Some(dir.join("song.lrc"))
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }

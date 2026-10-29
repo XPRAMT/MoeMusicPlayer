@@ -27,9 +27,9 @@ mod mirror;
 mod opus;
 pub mod output_devices;
 #[cfg(windows)]
-mod resample;
-#[cfg(windows)]
 pub mod remote_input;
+#[cfg(windows)]
+mod resample;
 #[cfg(windows)]
 mod rodio_backend;
 #[cfg(windows)]
@@ -448,9 +448,17 @@ pub enum AudioError {
     CommandQueueFull,
     CommandTimeout,
     UnsupportedPlatform,
-    FileOpen { path: PathBuf, message: String },
-    UnsupportedFormat { path: PathBuf },
-    Decode { path: PathBuf, message: String },
+    FileOpen {
+        path: PathBuf,
+        message: String,
+    },
+    UnsupportedFormat {
+        path: PathBuf,
+    },
+    Decode {
+        path: PathBuf,
+        message: String,
+    },
     Seek(String),
     Backend(String),
     BackendUnavailable,
@@ -2001,7 +2009,9 @@ fn handle_command(
                 }
                 if let Some(position) = lost_at.filter(|position| !position.is_zero()) {
                     match backend.seek(position) {
-                        Ok(actual) => update_snapshot(snapshot, events, |state| state.position = actual),
+                        Ok(actual) => {
+                            update_snapshot(snapshot, events, |state| state.position = actual)
+                        }
                         Err(error) => {
                             set_error(snapshot, events, error.clone());
                             return Err(error);
@@ -2275,7 +2285,10 @@ fn update_position(
         let position = backend.position();
         let _ = backend.pause();
         meter.observe(current.state, position, current.duration, Instant::now());
-        eprintln!("[remote] playback paused at {} ms: {message}", position.as_millis());
+        eprintln!(
+            "[remote] playback paused at {} ms: {message}",
+            position.as_millis()
+        );
         update_snapshot(snapshot, events, |state| {
             state.position = state
                 .duration
@@ -3933,7 +3946,11 @@ mod tests {
         // The replaced load answers at once, with an error nobody shows; the newer one plays.
         assert!(slow.wait(Duration::from_secs(2)).is_err());
         assert!(local.wait(Duration::from_secs(2)).is_ok());
-        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
         let snapshot = player.snapshot();
         assert_eq!(snapshot.state, PlaybackState::Playing);
         assert!(snapshot.last_error.is_none(), "{:?}", snapshot.last_error);
@@ -4195,7 +4212,10 @@ mod tests {
         started.1.recv_timeout(Duration::from_secs(2)).unwrap();
         release.0.send(()).unwrap();
         assert!(newest.wait(Duration::from_secs(2)).is_ok());
-        assert!(started.1.try_recv().is_err(), "the skipped load never reached the backend");
+        assert!(
+            started.1.try_recv().is_err(),
+            "the skipped load never reached the backend"
+        );
     }
 
     #[test]
