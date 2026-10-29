@@ -13163,7 +13163,7 @@ fn persist_playback_checkpoint(
         }
     }
     *persisted_layout = None;
-    database.save_playback_session(&PlaybackSessionCheckpoint {
+    database.save_playback_session(&player_db::PlaybackSessionCheckpoint {
         queue: queue.clone(),
         position_ms,
     })?;
