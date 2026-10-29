@@ -4,7 +4,7 @@
 
 ### 遠端來源（ADR 0026、0035）
 
-狀態：SMB 已完成並以真實伺服器驗證（帳密在使用者的 `Downloads\smb.txt`，**不得寫進程式、文件或日誌**）；WebDAV 進行中（ADR 0035 P1）；SFTP／FTPS 延後、明文 FTP 不支援；SMB Kerberos 未支援。待驗收：Release GUI（CDP）、裝置實機、Android release 簽章版遠端播放、介面的「緩衝中／重新連線中」狀態（第二階段）。
+狀態：SMB 已完成並以真實伺服器驗證（帳密在使用者的 `Downloads\smb.txt`，**不得寫進程式、文件或日誌**）；WebDAV 進行中（ADR 0035 P1）；SFTP／FTPS 延後、明文 FTP 不支援；SMB Kerberos 未支援；Subsonic／OpenSubsonic 媒體伺服器（Navidrome）研究完成、待使用者決策，尚未實作（ADR 0055，§7 為待決問題，下一步依決定做 P0 測試機＋P1 MVP）。待驗收：Release GUI（CDP）、裝置實機、Android release 簽章版遠端播放、介面的「緩衝中／重新連線中」狀態（第二階段）。
 
 - **帳號與密碼**：`crates/player-remote/src/secret.rs`（XChaCha20-Poly1305）、`account.rs`、`src-tauri/src/remote_accounts.rs`。`settings.json` 的 `remoteAccounts[].password` 只存裝置加密文字 `v1.…`，金鑰是 UserData 旁的 `remote-credentials.key`；頁面拿不到密碼。帳號只隨備份匯出輸出。刪除仍被來源使用的帳號會被拒絕。不認得的協定載入為 `RemoteProtocol::Unsupported`（保留、不能連線）。
 - **來源與身分**：`MediaLocator::Remote { source_id, path }`，設定與 M3U 中以 `moeremote://<來源 id>/<路徑>` 表示（`player_core::remote_locator_uri`／`parse_remote_locator_uri`）。`locator_key` 為帳號層級 `remote-acct:{帳號 id}:{路徑}`（`remote_locator_key`），同一帳號下同一檔案只有一個 TrackId，每個來源保有自己的 mapping；`player-db` 的 `unify_remote_tracks`／`merge_tracks` 在掃描交易最後合併重複曲目。實機資料庫合併未驗證。
