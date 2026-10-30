@@ -3940,7 +3940,6 @@ input:focus-visible {
    `cursor: pointer`. */
 .ui-disabled-look:disabled,
 .ui-disabled-look[aria-disabled="true"],
-.control-button:disabled,
 .soft-button:disabled,
 .player-dock .navigation-control:disabled,
 .progress-hit:has(.progress-slider:disabled) .progress-track,
@@ -4270,20 +4269,15 @@ button.sg-button:disabled {
   background: rgba(var(--text-rgb), 0.06);
 }
 
-.control-button:disabled {
-  background-color: transparent;
-  box-shadow: none;
-}
-
-.play-button:disabled {
-  background-color: transparent;
-  box-shadow: none;
-  cursor: not-allowed;
-}
-
+/* Play button and player-bar control buttons are disabled only for a moment while a command is sent, so they keep a
+   near-invisible disabled look (no fade, no hover) to avoid flicker. The favorite and previous/next buttons also carry
+   `control-button` but use the shared 50% look, so they are excluded here. */
+.control-button:not(.ui-disabled-look, .navigation-control):disabled,
 .play-button:disabled {
   color: var(--text);
   background: transparent;
+  box-shadow: none;
+  cursor: not-allowed;
   opacity: 1;
 }
 
