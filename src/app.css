@@ -3971,7 +3971,14 @@ input:focus-visible {
 
 .dock-favorite:disabled {
   cursor: not-allowed;
-  opacity: 0.55;
+}
+
+/* The shared look of a button that cannot be clicked (AGENTS.md): 50% opacity. Opt-in by class until every other
+   button's own disabled look is reviewed (they differ today; see AGENTS.md). */
+.ui-disabled-look:disabled,
+.ui-disabled-look[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .dock-favorite svg {

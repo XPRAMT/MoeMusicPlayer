@@ -21,6 +21,9 @@
   let setupRequired = $state(false);
   let loading = $state(false);
   let busySourceId = $state<string | null>(null);
+  /** Saves (membership, 我的最愛, new playlist) still running; the heart button waits for all of them to settle. */
+  let pendingSaves = $state(0);
+  const saving = $derived(pendingSaves > 0);
   let error = $state<string | null>(null);
   let requestRevision = 0;
   let notifiedWindowsSources = false;
@@ -116,13 +119,14 @@
 
   function toggle(event: MouseEvent): void {
     event.stopPropagation();
-    if (!trackId || platform === 'unsupported') return;
+    if (!trackId || platform === 'unsupported' || saving) return;
     open = !open;
   }
 
   async function changeMembership(playlist: FavoritePlaylist, selected: boolean): Promise<void> {
     if (!trackId || busySourceId) return;
     busySourceId = playlist.sourceId;
+    pendingSaves += 1;
     error = null;
     try {
       await invokeCommand('favorites_set_membership', {
@@ -137,12 +141,14 @@
       await refresh();
     } finally {
       busySourceId = null;
+      pendingSaves -= 1;
     }
   }
 
   async function createMyLove(): Promise<void> {
     if (loading) return;
     loading = true;
+    pendingSaves += 1;
     error = null;
     try {
       await invokeCommand('favorites_create_my_love', {});
@@ -152,12 +158,14 @@
       error = cause instanceof Error ? cause.message : String(cause);
     } finally {
       loading = false;
+      pendingSaves -= 1;
     }
   }
 
   async function createPlaylist(): Promise<void> {
     if (loading) return;
     loading = true;
+    pendingSaves += 1;
     error = null;
     try {
       const name = await invokeCommand('favorites_create_playlist', {});
@@ -169,6 +177,7 @@
       error = cause instanceof Error ? cause.message : String(cause);
     } finally {
       loading = false;
+      pendingSaves -= 1;
     }
   }
 
@@ -184,7 +193,7 @@
 
 <div class="favorite-control" bind:this={favoriteControlElement}>
   <button
-    class="dock-favorite control-button"
+    class="dock-favorite control-button ui-disabled-look"
     class:has-favorites={isFavorited}
     type="button"
     bind:this={favoriteButtonElement}
@@ -193,7 +202,9 @@
     aria-expanded={open}
     aria-pressed={isFavorited}
     use:appTooltip={tr('加入或移出播放清單')}
-    disabled={!trackId || platform === 'unsupported'}
+    disabled={!trackId || platform === 'unsupported' || saving}
+    aria-busy={saving}
+    data-saving={saving ? 'true' : undefined}
     onclick={toggle}
   >
     {#if isFavorited}
