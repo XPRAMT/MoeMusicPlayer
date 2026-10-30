@@ -152,7 +152,6 @@
   "目前由這台播放（原裝置已中斷）": "Playing on this device now (the original one disconnected)",
   "目前沒有可用的已發布版本。": "No published version is available.",
   "目前沒有可用的播放清單來源。": "No playlist source is available.",
-  "目前沒有可定位的播放曲目。": "There is no playing track to locate.",
   "目前來源：{0}（開啟候選以手動指定）": "Current source: {0} (open the candidates to choose manually)",
   "目前的列表（含搜尋與篩選）中沒有這首曲目。": "This track is not in the current list (including the search and filters).",
   "目前的系統預設": "Current system default",

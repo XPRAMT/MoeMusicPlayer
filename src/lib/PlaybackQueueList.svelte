@@ -4,7 +4,6 @@
   import { numericColumnWidths } from './numeric-column-widths.js';
   import { tr } from './i18n.js';
   import { isGroupedSortField } from './grouped-sorts.js';
-  import { appTooltip } from './app-tooltip.js';
   import { getErrorText, invokeCommand, type LibraryListSort, type PlaybackQueuePage, type PlaybackQueuePageItem, type TrackColumnWidths, type TrackListColumnPreference } from './ipc';
   import { formatDuration } from './format';
   import { formatListOrder } from './list-order.js';
@@ -253,6 +252,7 @@
     }
   }
 
+  /** Scrolls to the playing entry; the page does this every time it opens (there is no locate button). */
   async function locateCurrentTrack(): Promise<void> {
     if (locating || snapshot.totalCount === 0) return;
     locating = true;
@@ -265,10 +265,8 @@
           ? page.cursor
           : null;
       }
-      if (index === null) {
-        locateError = tr('目前沒有可定位的播放曲目。');
-        return;
-      }
+      // Nothing is playing: the list stays where it opened.
+      if (index === null) return;
       const start = Math.max(0, index - Math.floor(TRACK_PAGE_SIZE / 2));
       await queue.ensureRange(start, start + TRACK_PAGE_SIZE);
       scrollRequestToken += 1;
@@ -280,7 +278,14 @@
     }
   }
 
-  const canLocateCurrent = $derived(snapshot.totalCount !== null && snapshot.totalCount > 0);
+  // Every time the queue page opens (this component mounts per open), go to the playing entry once the count is known.
+  let openedLocateDone = false;
+  $effect(() => {
+    const count = snapshot.totalCount;
+    if (openedLocateDone || count === null) return;
+    openedLocateDone = true;
+    if (count > 0) void locateCurrentTrack();
+  });
 </script>
 
 <div class="track-list-shell queue-list-shell">
@@ -372,14 +377,6 @@
       {/if}
     {/snippet}
   </PagedVirtualList>
-  <button
-    type="button"
-    class="locate-fab"
-    aria-label={tr("定位到目前播放曲目")}
-    use:appTooltip={tr('定位到目前播放曲目')}
-    disabled={!canLocateCurrent || locating}
-    onclick={() => void locateCurrentTrack()}
-  ><span class="locate-fab-dot" aria-hidden="true"></span></button>
 {/if}
 </div>
 

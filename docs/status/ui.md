@@ -28,6 +28,8 @@
 
 歌曲來源篩選開關（ADR 0037）：頂欄三段開關（`SourceScopeSwitch.svelte`、`source-scope.js`），只有同時有已啟用本地與遠端來源時顯示、播放佇列頁不顯示（`sourceScopeSwitchAppliesTo`），選擇存 `librarySourceScope`。範圍是查詢的明確參數、不是連線狀態：`player-db` 每個依畫面顯示的函式第一個參數是 `LibrarySourceScope`，`Database` 不保存範圍；SQL 佔位 `moe_in_scope(…)` 經 `LibrarySourceScope::bind` 換成純函式 `moe_source_in_scope`（未綁定即報錯）；命令以 `list_scope(state)` 讀 `settings.json`，Android 播放 actor 由 `SelectTrack` 帶入，不得再加任何連線層級的範圍。檔案內容與全部資料（匯出、同步、收藏改寫、備份、統計、播放解析、歌詞、指紋、session 還原、單曲摘要等）不帶範圍、永遠全部來源（分類見 ADR 0037）。切換範圍不動目前的播放佇列，佇列頁照原樣列出全部項目。**硬性規則：從任何列表建立的播放佇列必須正好是該列表頁面顯示的列與順序（範圍、搜尋、篩選、遺失檔案、停用來源都相同），佇列共用頁面查詢、不另寫 SQL；唯一例外是點的那首一定播放（列表已不顯示時放第一個）**（ADR 0037）。測試 `the_source_scope_*`、`every_list_queue_*`、`two_handles_on_one_file_*`、`export_keeps_cloud_entries_*`、`tests/source-scope.test.mjs`。
 
+播放佇列頁（使用者定案）：每次開啟都直接捲到目前播放的項目（Windows 與 Android 相同，`PlaybackQueueList` 每次開頁重新掛載，總數得知後以佇列游標定位一次；沒有播放中項目就停在原處），佇列頁不再有浮動定位按鈕；播放清單頁與曲庫頁的定位按鈕不變（`src/lib/AGENTS.md`）。
+
 同步結果顯示（設定 → 音樂來源頂部橫幅）：每個來源一行「來源名　同步完成；新增 n 個項目，移除 n 個項目。」，有項目錯誤才加「，n 個項目錯誤」（`sync-result-line.js` 的 `formatSyncResultLine`，n 取自 `library-sync-finished` 的 `addedOrUpdated`／`removedMappings`）；進度條只在有已知總數的階段出現；只有失敗或沒有可同步來源時才顯示說明。
 
 頻譜圖（ADR 0038）：獨立 Tauri 視窗（label `spectrogram`，`SpectrogramView`；Android 為全螢幕頁），可 A／B 比較（`src/lib/spectrogram-compare.js`），設定與比較偏好存 `settings.json` 的 `uiPreferences.spectrogram`／`spectrogramCompare`（`src/lib/spectrogram-settings.js`、`src/lib/ui-preferences-store.ts`）。「Spek」配色是依其色階重新實作（`spek_color`），不得複製 Spek 的 GPL 程式碼；色階上限固定 0 dB。DSF／WVDSD 經 `player-tags` 的 `dsd_input` 轉 352.8 kHz 分析；DFF 與 Android 的 Opus 不支援。Release GUI 驗收待做。

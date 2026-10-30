@@ -262,7 +262,7 @@
       queueReorderLog: queueReorderLog.slice(),
       queueTitles: [...document.querySelectorAll<HTMLElement>('.playback-queue-row .list-column-title')]
         .map((element) => element.textContent?.trim() ?? ''),
-      locateFabVisible: document.querySelector('.queue-locate-fab') !== null,
+      locateFabVisible: document.querySelector('.queue-list-shell .locate-fab') !== null,
       treeHostParent: document.querySelector('.sidebar-playlist-tree-host')?.parentElement?.className ?? null,
       treeVisible: tree !== null && getComputedStyle(tree).display !== 'none' && tree.getBoundingClientRect().width > 0,
       pageContentWidth: content?.getBoundingClientRect().width ?? 0,
