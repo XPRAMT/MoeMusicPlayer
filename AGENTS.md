@@ -38,7 +38,7 @@ MoeMusicPlayer 是以本機音樂庫為核心的 Windows／Android 播放器。�
 - **封面縮放圖層**（ADR 0036）：`.cover-stage` 永久 `z-index: 1`＋`will-change: transform`，手勢或動畫開始／結束不得切換合成／堆疊屬性。
 - **使用者決定（不得違反）**：前端不得再引入任何簡繁轉換，簡體「只」一律不轉「隻」（ADR 0030）；Rust 後端訊息維持繁體；取樣率轉換一律 rubato FFT、不提供選項；左滑＝下一首、右滑＝上一首，勿對調；WavPack 短名 `WVLL`／`WVL`／`WVDSD` 為定案；Android 輸出路徑不得稱 bit-perfect、藍牙編碼不得用隱藏 API；SMB 根目錄＝整台伺服器先不做；連續模式透明度為實驗性，可整筆還原（ADR 0041 D10）。
 - **遠端來源**（ADR 0026，`docs/status/remote-sources.md`）：伺服器連不上不得影響本機曲目的播放、封面、列表與歌詞；任何連伺服器的檢查不得在非同步執行緒或資料庫鎖內執行；遠端播放卡住時不要重裝或重開 App，先取 `adb logcat -d | grep "\[remote\]"` 與 `/proc/net/tcp6`；備份與匯出不得含明文密碼。
-- **面板與樣式**：浮動面板只經 `.floating-surface` 取得背景，`.sidebar` 的背景規則必須加 `:not(.floating-surface)`（`tests/floating-surface.test.mjs`）；貼邊內容用 `--android-safe-*`（規則見 `src/lib/AGENTS.md`）；不能點的按鈕一律 50% 不透明度，用 `app.css` 唯一一條共用規則（`.ui-disabled-look` 與已統一的控制項清單；不會被停用的元素不寫停用樣式；會停用但沒有透明度變化的停用外觀待逐一確認，見 `src/lib/AGENTS.md`）。
+- **面板與樣式**：浮動面板只經 `.floating-surface` 取得背景，`.sidebar` 的背景規則必須加 `:not(.floating-surface)`（`tests/floating-surface.test.mjs`）；貼邊內容用 `--android-safe-*`（規則見 `src/lib/AGENTS.md`）；不能點的按鈕一律 50% 不透明度，用 `app.css` 唯一一條共用規則（`.ui-disabled-look` 與已統一的控制項清單；不會被停用的元素不寫停用樣式；播放鈕、底欄封面、曲目資訊按鈕、側欄搜尋框經確認刻意維持原本停用外觀，見 `src/lib/AGENTS.md`）。
 
 ## 功能索引
 

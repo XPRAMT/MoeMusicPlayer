@@ -3940,6 +3940,7 @@ input:focus-visible {
    `cursor: pointer`. */
 .ui-disabled-look:disabled,
 .ui-disabled-look[aria-disabled="true"],
+.control-button:disabled,
 .soft-button:disabled,
 .player-dock .navigation-control:disabled,
 .progress-hit:has(.progress-slider:disabled) .progress-track,
@@ -4269,9 +4270,12 @@ button.sg-button:disabled {
   background: rgba(var(--text-rgb), 0.06);
 }
 
-.control-button:disabled,
+.control-button:disabled {
+  background-color: transparent;
+  box-shadow: none;
+}
+
 .play-button:disabled {
-  color: var(--text-soft);
   background-color: transparent;
   box-shadow: none;
   cursor: not-allowed;

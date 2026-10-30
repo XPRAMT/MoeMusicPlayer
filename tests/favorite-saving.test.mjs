@@ -41,7 +41,15 @@ test('no control keeps its own 30-60% disabled opacity: they all share the one 5
       if (value) assert.ok(!(Number(value[1]) >= 0.3 && Number(value[1]) <= 0.6), `${name}: ${rule.trim().split('\n')[0]}`);
     }
   }
-  for (const selector of ['.soft-button:disabled', '.locate-fab:disabled', '.volume-toggle:disabled', 'button.sg-button:disabled']) {
+  for (const selector of ['.soft-button:disabled', '.locate-fab:disabled', '.volume-toggle:disabled', 'button.sg-button:disabled', '.control-button:disabled']) {
     assert.ok(shared.slice(0, sharedEnd).includes(selector), selector);
   }
+});
+
+test('control buttons only get the 50% look; the play button keeps its full-opacity disabled look', () => {
+  const own = css.match(/\n\.control-button:disabled \{[^}]*\}/);
+  assert.ok(own);
+  assert.doesNotMatch(own[0], /(^|\s)color:|opacity|cursor/);
+  assert.match(css, /\n\.play-button:disabled \{\s*background-color: transparent;\s*box-shadow: none;\s*cursor: not-allowed;\s*\}/);
+  assert.match(css, /\n\.play-button:disabled \{\s*color: var\(--text\);\s*background: transparent;\s*opacity: 1;\s*\}/);
 });
