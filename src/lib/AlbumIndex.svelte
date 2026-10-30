@@ -480,7 +480,7 @@
   .album-quick-index-label { display:grid; width:2em; height:2em; box-sizing:border-box; min-height:0; place-items:center; border:1px solid transparent; border-radius:7px; color:var(--text); background:transparent; cursor:pointer; font:inherit; }
   .album-quick-index-label:hover:not(:disabled) { border-color:var(--line); background:rgba(var(--text-rgb),0.09); }
   .album-quick-index-label:focus-visible { outline: var(--focus-ring); outline-offset:0; }
-  .album-quick-index-label.unavailable { color:var(--muted); opacity:0.45; cursor:default; }
+  .album-quick-index-label.unavailable { color:var(--muted); }
   .album-index-message { display:flex; min-height:160px; flex:1; align-items:center; justify-content:center; gap:12px; color:var(--muted); font-size:var(--font-body); }
   .album-index-page-error { display:flex; flex:0 0 auto; align-items:center; justify-content:center; gap:12px; padding:8px 16px; color:var(--danger,var(--text)); font-size:var(--font-caption); }
   @media (max-width:620px) { .album-index-sort-header { padding-right:14px; padding-left:14px; } .album-grid-viewport { padding-right:14px; padding-left:14px; } }

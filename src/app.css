@@ -499,8 +499,7 @@ input:focus-visible {
   text-underline-offset: 3px;
 }
 
-.now-playing-track-info button:disabled,
-.dock-track-link:disabled {
+.now-playing-track-info button:disabled {
   color: var(--muted);
   cursor: default;
 }
@@ -1561,14 +1560,6 @@ input:focus-visible {
   flex: 0 0 auto;
 }
 
-.outline-button:disabled,
-.filter-button:disabled,
-.primary-button:disabled {
-  border-color: var(--line);
-  color: var(--text-soft);
-  cursor: not-allowed;
-}
-
 /* Shared chrome action: transparent base, accent hover glow, pressed feedback. */
 .soft-button {
   box-sizing: border-box;
@@ -1633,11 +1624,6 @@ input:focus-visible {
   color: var(--accent-text);
   background: transparent;
   box-shadow: none;
-}
-
-.soft-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
 }
 
 .soft-button:focus-visible {
@@ -1707,10 +1693,6 @@ input:focus-visible {
 
 .search-field input::placeholder {
   color: var(--text-soft);
-}
-
-.search-field input:disabled {
-  cursor: not-allowed;
 }
 
 .search-field kbd {
@@ -2053,12 +2035,6 @@ input:focus-visible {
 .page-button svg {
   width: 16px;
   height: 16px;
-}
-
-.page-button:disabled {
-  color: var(--muted);
-  background: transparent;
-  cursor: not-allowed;
 }
 
 .empty-panel,
@@ -2907,11 +2883,6 @@ input:focus-visible {
   cursor: pointer;
 }
 
-.lyrics-preference-toggle input.taskbar-lyrics-color:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
 .lyrics-preference-toggle input {
   width: 16px;
   height: 16px;
@@ -3173,11 +3144,6 @@ input:focus-visible {
   color: var(--text-soft);
   background: var(--panel-soft);
   cursor: pointer;
-}
-
-.track-column-order-actions button:disabled {
-  opacity: 0.38;
-  cursor: default;
 }
 
 .track-column-order-actions button:not(:disabled):hover {
@@ -3495,12 +3461,6 @@ input:focus-visible {
   border-color: var(--accent);
   color: var(--accent-foreground);
   background: var(--accent);
-}
-
-.primary-button:disabled {
-  border-color: var(--line);
-  color: var(--text);
-  background: transparent;
 }
 
 .primary-button span {
@@ -3973,10 +3933,26 @@ input:focus-visible {
   cursor: not-allowed;
 }
 
-/* The shared look of a button that cannot be clicked (AGENTS.md): 50% opacity. Opt-in by class until every other
-   button's own disabled look is reviewed (they differ today; see AGENTS.md). */
+/* The one disabled look (AGENTS.md): a control that cannot be clicked is at 50% opacity with a not-allowed cursor.
+   New controls opt in with `.ui-disabled-look`; the listed ones had their own 30-60% opacity and now share it. Controls
+   whose disabled look has no opacity (colour only, or none) are not listed yet: they are reviewed one by one. Component
+   rules keep only what is not opacity or cursor (a grey text colour); `button.` outranks a component's scoped
+   `cursor: pointer`. */
 .ui-disabled-look:disabled,
-.ui-disabled-look[aria-disabled="true"] {
+.ui-disabled-look[aria-disabled="true"],
+.soft-button:disabled,
+.player-dock .navigation-control:disabled,
+.progress-hit:has(.progress-slider:disabled) .progress-track,
+.progress-hit:has(.progress-slider:disabled) .progress-thumb-rail,
+.progress-slider:disabled,
+.volume-slider:disabled,
+.volume-toggle:disabled,
+.locate-fab:disabled,
+.quick-index-label:disabled,
+.quick-index-label.unavailable,
+button.album-quick-index-label.unavailable,
+button.sync-error-remove:disabled,
+button.sg-button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -4301,10 +4277,6 @@ input:focus-visible {
   cursor: not-allowed;
 }
 
-.player-dock .navigation-control:disabled {
-  opacity: 0.5;
-}
-
 .play-button:disabled {
   color: var(--text);
   background: transparent;
@@ -4413,11 +4385,6 @@ input:focus-visible {
     rgba(var(--accent-rgb), 0.42) 60.6667%,
     rgba(var(--accent-rgb), 0.32) 72%
   );
-}
-
-.progress-hit:has(.progress-slider:disabled) .progress-track,
-.progress-hit:has(.progress-slider:disabled) .progress-thumb-rail {
-  opacity: 0.4;
 }
 
 /* Painted thumb: the rail spans the thumb's travel (thumb/2 .. 100% - thumb/2, the same as the native thumb) and its
@@ -4533,11 +4500,6 @@ input:focus-visible {
   appearance: none;
 }
 
-.progress-slider:disabled,
-.volume-slider:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
 
 .progress-slider:not(:disabled),
 .volume-slider:not(:disabled) {
@@ -4609,11 +4571,6 @@ input:focus-visible {
 .volume-toggle svg {
   width: 23px;
   height: 23px;
-}
-
-.volume-toggle:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .volume-toggle:focus-visible {
@@ -5337,11 +5294,6 @@ input:focus-visible {
 .locate-fab:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--accent-text) 55%, var(--line));
   color: var(--accent-text);
-}
-
-.locate-fab:disabled {
-  cursor: default;
-  opacity: 0.45;
 }
 
 .locate-fab:focus-visible {

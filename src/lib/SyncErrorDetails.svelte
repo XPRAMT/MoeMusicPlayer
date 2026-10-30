@@ -189,10 +189,6 @@
     cursor: pointer;
   }
 
-  .sync-error-remove:disabled {
-    opacity: 0.55;
-    cursor: default;
-  }
 
   .sync-error-note,
   .sync-saved-error p {

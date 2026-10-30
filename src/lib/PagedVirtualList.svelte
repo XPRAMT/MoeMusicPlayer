@@ -1177,7 +1177,5 @@
   .quick-index-label:disabled,
   .quick-index-label.unavailable {
     color: var(--muted-text);
-    opacity: 0.42;
-    cursor: default;
   }
 </style>

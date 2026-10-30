@@ -17,7 +17,31 @@ test('the heart button is disabled while a favorite save runs and uses the share
 });
 
 test('the shared disabled look is 50% opacity and the heart has no own opacity', () => {
-  assert.match(css, /\.ui-disabled-look:disabled,\s*\.ui-disabled-look\[aria-disabled="true"\] \{\s*opacity: 0\.5;/);
+  const start = css.indexOf('.ui-disabled-look:disabled,');
+  const block = css.slice(start, css.indexOf('}', start));
+  assert.ok(block.includes('.ui-disabled-look[aria-disabled="true"]'));
+  assert.match(block, /opacity: 0\.5;/);
+  assert.match(block, /cursor: not-allowed;/);
   const rule = css.slice(css.indexOf('.dock-favorite:disabled {'));
   assert.doesNotMatch(rule.slice(0, rule.indexOf('}')), /opacity/);
+});
+
+test('no control keeps its own 30-60% disabled opacity: they all share the one 50% rule', async () => {
+  const { readdirSync } = await import('node:fs');
+  const dir = new URL('../src/lib/', import.meta.url);
+  const sources = [['app.css', css], ...readdirSync(dir).filter((name) => name.endsWith('.svelte'))
+    .map((name) => [name, readFileSync(new URL(name, dir), 'utf8').replace(/\r\n/g, '\n')])];
+  const shared = css.slice(css.indexOf('.ui-disabled-look:disabled,'));
+  const sharedEnd = shared.indexOf('}');
+  for (const [name, text] of sources) {
+    const rules = text.match(/[^{}]*(?::disabled|\.unavailable|aria-disabled)[^{}]*\{[^}]*\}/g) ?? [];
+    for (const rule of rules) {
+      if (rule.includes('.ui-disabled-look:disabled')) continue;
+      const value = rule.match(/opacity:\s*(0?\.\d+)/);
+      if (value) assert.ok(!(Number(value[1]) >= 0.3 && Number(value[1]) <= 0.6), `${name}: ${rule.trim().split('\n')[0]}`);
+    }
+  }
+  for (const selector of ['.soft-button:disabled', '.locate-fab:disabled', '.volume-toggle:disabled', 'button.sg-button:disabled']) {
+    assert.ok(shared.slice(0, sharedEnd).includes(selector), selector);
+  }
 });

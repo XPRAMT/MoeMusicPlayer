@@ -12,5 +12,8 @@ const styles = readFileSync(path.join(root, 'src/app.css'), 'utf8').replace(/\r\
 test('unavailable previous and next controls are half transparent', () => {
   assert.match(appSource, /class="control-button navigation-control"[^>]*aria-label="上一首"[^>]*disabled=/);
   assert.match(appSource, /class="control-button navigation-control"[^>]*aria-label="下一首"[^>]*disabled=/);
-  assert.match(styles, /\.player-dock \.navigation-control:disabled\s*\{\s*opacity:\s*0\.5\s*;?\s*\}/);
+  const start = styles.indexOf('.ui-disabled-look:disabled,');
+  const block = styles.slice(start, styles.indexOf('}', start));
+  assert.ok(block.includes('.player-dock .navigation-control:disabled'));
+  assert.match(block, /opacity: 0\.5;/);
 });

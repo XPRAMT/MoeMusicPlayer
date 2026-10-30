@@ -623,7 +623,6 @@
   .sg-button { background: var(--sg-surface); color: inherit; border: 1px solid rgba(var(--text-rgb, 232, 232, 238), 0.22); border-radius: 6px; padding: 4px 10px; cursor: pointer; font: inherit; }
   .sg-button:hover { background: rgba(var(--accent-rgb, 138, 125, 255), 0.18); }
   .sg-button.is-active { border-color: #8a7dff; }
-  .sg-button:disabled { opacity: 0.5; cursor: default; }
   .sg-inline { display: flex; align-items: center; gap: 5px; }
   .sg-inline input[type='number'] { width: 70px; }
   .sg-inline select, .sg-inline input[type='number'] { background: var(--sg-field); color: inherit; border: 1px solid rgba(var(--text-rgb, 232, 232, 238), 0.22); border-radius: 4px; padding: 2px 4px; font: inherit; }
