@@ -324,4 +324,32 @@ class BluetoothCodecChoiceTest {
         assertEquals(BluetoothCodecChoiceConfig.READ_FAILURES_PER_DEVICE, f.backend.calls.size)
         assertTrue(f.backend.calls.all { it is HelperRequest.Codecs })
     }
+
+    @Test fun aConnectionReadsUnknownCodecsEvenWithTheSwitchOff() {
+        val f = Fixture(FakeBackend { HelperResult.Codecs("t1", local, listOf(offer("t4"), offer("t1"))) })
+        f.prefs = BluetoothCodecPrefs(false, emptyList())
+        f.controller.devicesChanged(setOf(address))
+        f.scheduler.runAll()
+        assertEquals(listOf<HelperRequest>(HelperRequest.Codecs(address)), f.backend.calls)
+        assertEquals("t1", f.known[address]!!.activeKey)
+    }
+
+    @Test fun aLinkNotNegotiatedYetIsReadAgainWithoutUsingUpTheFailures() {
+        var answers = 0
+        val f = Fixture(FakeBackend {
+            answers++
+            when (answers) {
+                1 -> HelperResult.Failed("codec-status: no current codec")
+                2 -> HelperResult.Codecs(null, emptyList(), emptyList())
+                3 -> HelperResult.Codecs("t1", local, emptyList())
+                else -> HelperResult.Codecs("t1", local, listOf(offer("t4"), offer("t1")))
+            }
+        })
+        f.prefs = BluetoothCodecPrefs(false, emptyList())
+        f.controller.devicesChanged(setOf(address))
+        f.scheduler.runAll()
+        assertEquals(4, f.backend.calls.size)
+        assertEquals("t1", f.known[address]!!.activeKey)
+        assertEquals(2, f.known[address]!!.selectable.size)
+    }
 }

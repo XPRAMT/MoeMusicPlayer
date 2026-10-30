@@ -25,6 +25,8 @@ internal object BluetoothCodecChoiceConfig {
 
     /** This many failed reads of one headset's codecs stop reading for that headset (until it reconnects). */
     const val READ_FAILURES_PER_DEVICE = 2
+    /** The waits before reading again when a fresh connection had no codec negotiated yet (not counted as failures). */
+    val NOT_READY_RETRY_MS = longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L)
 
     /** The priority that makes the stack pick a codec (`BluetoothCodecConfig.CODEC_PRIORITY_HIGHEST`). */
     const val PRIORITY_HIGHEST = 1_000_000
@@ -155,6 +157,16 @@ internal object BluetoothCodecChoiceRules {
     /** A list of offers as one token (`-` when empty). */
     fun formatOffers(offers: List<CodecOffer>): String =
         if (offers.isEmpty()) "-" else offers.joinToString(",") { formatOffer(it) }
+
+    /**
+     * Whether a codec read found the link not negotiated yet: right after a connection the stack has no codec in use or
+     * no headset codecs. Such an answer is neither stored (it would hide the list as "known") nor a failure.
+     */
+    fun notNegotiatedYet(result: BluetoothRateRules.HelperResult): Boolean = when (result) {
+        is BluetoothRateRules.HelperResult.Codecs -> result.activeKey == null || result.selectable.isEmpty()
+        is BluetoothRateRules.HelperResult.Failed -> result.reason.contains("no current codec")
+        else -> false
+    }
 
     /** The inverse of [formatOffers]; null when a part is unreadable. */
     fun parseOffers(token: String?): List<CodecOffer>? {
@@ -303,6 +315,9 @@ internal class BluetoothCodecChoiceController(
     private var lastPrefs: BluetoothCodecPrefs = BluetoothCodecPrefs.OFF
     private val readFailures = HashMap<String, Int>()
 
+    /** Reads that found the link not negotiated yet (no codec in use, no headset codecs), per connection. */
+    private val notReadyReads = HashMap<String, Int>()
+
     /** Addresses that connected while their codecs were not known; looked at when the stack announces. */
     private val waitingForAnnouncement = HashSet<String>()
 
@@ -321,8 +336,18 @@ internal class BluetoothCodecChoiceController(
             attached = now
             waitingForAnnouncement.retainAll(now)
             readFailures.keys.retainAll(now)
+            notReadyReads.keys.retainAll(now)
+            for (address in connected) {
+                readFailures.remove(address)
+                notReadyReads.remove(address)
+            }
         }
-        for (address in connected) request(address, BluetoothCodecChoiceRules.Trigger.CONNECT)
+        for (address in connected) {
+            // Unknown codecs are read at the connection itself, switch on or off: the settings page shows the list from
+            // them, and the stack's codec broadcast may not come until audio plays.
+            if (env.choices(address) == null) request(address, BluetoothCodecChoiceRules.Trigger.READ)
+            request(address, BluetoothCodecChoiceRules.Trigger.CONNECT)
+        }
     }
 
     /** The stack announced a codec for [address] (broadcast thread; memory only). */
@@ -441,6 +466,18 @@ internal class BluetoothCodecChoiceController(
     private fun readChoices(source: MixerRateRules.Source, address: String): BluetoothCodecChoices? {
         val backend = env.backend(source) ?: return null
         val result = call(backend, BluetoothRateRules.HelperRequest.Codecs(address))
+        if (BluetoothCodecChoiceRules.notNegotiatedYet(result)) {
+            // Right after a connection the stack has not settled the codec: not a failure, read again a little later.
+            val tries = synchronized(lock) { (notReadyReads[address] ?: 0).also { notReadyReads[address] = it + 1 } }
+            val waits = BluetoothCodecChoiceConfig.NOT_READY_RETRY_MS
+            if (tries < waits.size && address in synchronized(lock) { attached }) {
+                env.log("bluetooth codec: the link is not negotiated yet, reading again in ${waits[tries]} ms")
+                scheduler.schedule(waits[tries]) {
+                    if (env.choices(address) == null) request(address, BluetoothCodecChoiceRules.Trigger.READ)
+                }
+            }
+            return null
+        }
         if (result is BluetoothRateRules.HelperResult.Codecs) {
             val choices = BluetoothCodecChoices(
                 result.activeKey,
