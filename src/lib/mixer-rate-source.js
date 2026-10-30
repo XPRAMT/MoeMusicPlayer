@@ -42,7 +42,7 @@ const button = (action, label, primary) => ({ action, label, primary });
 export function mixerRatePanel(status) {
   const title = tr('需要 root 或 Shizuku');
   const summary = mixerRateSummary(status) ?? '';
-  const why = tr('三項功能需要 root 或 Shizuku：讀取這首歌實際的系統（混音）取樣率、「藍牙取樣率跟隨曲目」、藍牙編碼切換。它們要讀取系統的音訊狀態或變更藍牙編碼，一般應用程式沒有這個權限，所以改由 root 或 Shizuku 代為執行；只在換歌、換輸出裝置或切換編碼時使用，不會持續輪詢。');
+  const why = tr('三項功能需要 root 或 Shizuku：讀取這首歌實際的系統（混音）取樣率、「藍牙取樣率跟隨系統」、藍牙編碼切換。它們要讀取系統的音訊狀態或變更藍牙編碼，一般應用程式沒有這個權限，所以改由 root 或 Shizuku 代為執行；只在換歌、換輸出裝置或切換編碼時使用，不會持續輪詢。');
   switch (status.state) {
     case 'rootActive':
       return {

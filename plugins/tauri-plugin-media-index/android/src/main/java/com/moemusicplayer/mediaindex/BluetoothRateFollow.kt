@@ -139,11 +139,12 @@ internal class BluetoothRateFollow private constructor(context: Context) {
         val was = enabled
         enabled = value
         if (was && !value) controller.restoreAll("follow turned off")
+        if (!was && value) controller.forgetFollowedTrack()
         if (value) BluetoothCodecWatch.ensure(appContext)
     }
 
-    /** A track is loaded (main thread). */
-    fun onLoad(request: BluetoothRateRequest) {
+    /** The flinger dump gave the playing track's mixer rate (main thread). */
+    fun onSystemRate(request: BluetoothRateRequest) {
         if (enabled) controller.request(request)
     }
 

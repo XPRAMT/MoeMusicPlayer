@@ -81,7 +81,7 @@ test('the one panel names all three features that need root or Shizuku and no bu
     const panel = mixerRatePanel(status(state));
     const text = panel.paragraphs.join('\n');
     assert.match(text, /系統（混音）取樣率/, state);
-    assert.match(text, /藍牙取樣率跟隨曲目/, state);
+    assert.match(text, /藍牙取樣率跟隨系統/, state);
     assert.match(text, /藍牙編碼切換/, state);
     assert.equal(panel.buttons[0].label, '授權', state);
     assert.ok(panel.buttons.every((b) => b.label !== '設定' && b.label !== '前往授權'), state);

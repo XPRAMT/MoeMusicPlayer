@@ -29,7 +29,9 @@
 - `codecPriority` 0 代表沒有使用者偏好，堆疊會重選編碼。請求一律帶目前編碼＋最高優先，副作用是釘住目前編碼。
 - Qualcomm aptX 服務（`com.qualcomm.qtil.aptxals`）也會呼叫 `setCodecConfigPreference`；不嘗試控制它。
 - 編碼廣播不是 sticky；LDAC `codecSpecific1` 0 是「堆疊預設」，不是自適應。
-- DSD 轉 PCM 的取樣率是 176400 Hz（`BluetoothRateRules.DSD_PCM_OUTPUT_HZ`），不是曲庫記的 DSD 位元率；只有原生 DSD 直通略過。
+- 跟隨的是系統混音器取樣率（flinger dump 該軌執行緒的值），不是曲目取樣率；media.metrics 與 `getNativeOutputSampleRate` 不觸發切換，讀不到 flinger 值就不切。原生 DSD 直通略過。
+- 觸發點只有新 AudioTrack 與路由變更（經 DumpGate、斷路器與「播放軌＋路由」快取）；切歌不強制重查：同一 AudioTrack 接在固定混音執行緒，取樣率只會因路由改變而變，格式不同時 Media3 會重建 AudioTrack。
+- 防來回：值沒變不動；同一次載入的同一個 AudioTrack 切過就不再跟（自己切換造成的重新路由）；每次載入最多切 2 次（`MAX_SWITCHES_PER_LOAD`）。
 - `pickRate`：完全相符 → 高於所有可選則取最高 → 同家族（44.1k／48k）最近 → 整體最近。
 - Shizuku 程序的 `exitValue()` 問題見 `android-privileged-permissions.md`；helper 啟動約 1 秒。
 - Android 13 以前沒有相關編碼類別，直接略過；USB 獨佔路由也略過。
@@ -44,7 +46,7 @@
 
 ## 驗證方式
 
-- 自動測試：Kotlin `BluetoothRateRulesTest`（`rateRequest` 保留編碼、最高優先；`pickRate`；`trackRate` DSD）、`BluetoothCodecRulesTest`、`BluetoothLdacModeReaderTest`、`MixerRateRules`／dump 解析測試（以真實擷取為樣本）；JS `node --test tests/mixer-rate-source.test.mjs tests/output-format.test.mjs tests/android-output-devices.test.mjs`。
+- 自動測試：Kotlin `BluetoothRateRulesTest`（`rateRequest` 保留編碼、最高優先；`pickRate`；`BluetoothRateControllerTest` 防來回）、`BluetoothCodecRulesTest`、`BluetoothLdacModeReaderTest`、`MixerRateRules`／dump 解析測試（以真實擷取為樣本）；JS `node --test tests/mixer-rate-source.test.mjs tests/output-format.test.mjs tests/android-output-devices.test.mjs`。
 - helper 手動診斷（adb、root；步驟見 ADR 0051「Diagnostic by hand」）：`state <address> 0` 應印 `INFO codec=... sampleRate=... selectable=...` 與 `RESULT STATE ...`；失敗是 `RESULT ERR <step>: <text>`。
 - 實機：開取樣率跟隨，依序播 44.1 kHz、96 kHz、DSD（轉 PCM）、192 kHz 曲目，設定頁路徑列的編碼取樣率依 `pickRate` 改變、編碼不跳；logcat 看到請求確認（沒有「not confirmed within 3000 ms」）。混音器取樣率在 AudioTrack 建立後約 20–50 ms 內出現。
 - 注意：使用者正在聽音訊測試時，不要在裝置上跑 `dumpsys media.audio_flinger` 這類重型 dump（AGENTS.md 硬性規則）。

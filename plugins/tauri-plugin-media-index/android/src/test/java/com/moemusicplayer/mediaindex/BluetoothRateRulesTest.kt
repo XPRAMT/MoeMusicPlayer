@@ -61,7 +61,7 @@ class BluetoothRateRulesTest {
         assertEquals(44_100, hz(BluetoothRateRules.pickRate(46_050, sbc)))
     }
 
-    @Test fun nothingIsPickedWithoutRatesOrTrackRate() {
+    @Test fun nothingIsPickedWithoutRatesOrSystemRate() {
         assertNull(BluetoothRateRules.pickRate(44_100, 0))
         assertNull(BluetoothRateRules.pickRate(0, ldac))
         assertNull(BluetoothRateRules.pickRate(-1, ldac))
@@ -76,17 +76,17 @@ class BluetoothRateRulesTest {
         address: String? = "AA:BB:CC:DD:EE:FF",
         usb: Boolean = false,
         dsd: Boolean = false,
-        trackHz: Int? = 44_100,
+        systemHz: Int? = 44_100,
         state: BluetoothCodecState? = BluetoothCodecState(4, 2, ldac),
-    ) = BluetoothRateRules.Input(code, setting, supported, source, tripped, address, usb, dsd, trackHz, state)
+    ) = BluetoothRateRules.Input(code, setting, supported, source, tripped, address, usb, dsd, systemHz, state)
 
-    @Test fun aSwitchIsPlannedWhenTheTrackWantsAnotherRate() {
+    @Test fun aSwitchIsPlannedWhenTheSystemRunsAtAnotherRate() {
         assertEquals(Plan.Switch(1), BluetoothRateRules.plan(input()))
     }
 
     @Test fun noSwitchWhenTheCodecAlreadyRunsAtTheRate() {
-        assertEquals(Plan.AlreadyOk(2), BluetoothRateRules.plan(input(trackHz = 48_000)))
-        assertEquals(Plan.AlreadyOk(2), BluetoothRateRules.plan(input(trackHz = 32_000)))
+        assertEquals(Plan.AlreadyOk(2), BluetoothRateRules.plan(input(systemHz = 48_000)))
+        assertEquals(Plan.AlreadyOk(2), BluetoothRateRules.plan(input(systemHz = 32_000)))
     }
 
     @Test fun anUnknownCodecStateAsksTheHelper() {
@@ -102,8 +102,8 @@ class BluetoothRateRulesTest {
         assertEquals(SkipReason.NOT_BLUETOOTH, reason(input(address = null)))
         assertEquals(SkipReason.USB_EXCLUSIVE, reason(input(usb = true)))
         assertEquals(SkipReason.DSD, reason(input(dsd = true)))
-        assertEquals(SkipReason.UNKNOWN_RATE, reason(input(trackHz = null)))
-        assertEquals(SkipReason.UNKNOWN_RATE, reason(input(trackHz = 0)))
+        assertEquals(SkipReason.UNKNOWN_RATE, reason(input(systemHz = null)))
+        assertEquals(SkipReason.UNKNOWN_RATE, reason(input(systemHz = 0)))
         assertEquals(SkipReason.NO_SOURCE, reason(input(source = MixerRateRules.Source.PLATFORM)))
         assertEquals(SkipReason.NO_RATE, reason(input(state = BluetoothCodecState(4, 2, 0))))
     }
@@ -244,37 +244,18 @@ class BluetoothRateRulesTest {
         assertEquals(1_000_000, BluetoothRateRules.rateRequest(7, 5, 2).codecPriority)
     }
 
-    @Test fun aDsdFileConvertedToPcmFollowsWithTheConverterRateAndPicksTheHighestOfferedRate() {
-        // The library holds the DSD bit rate; the AudioTrack runs at 176.4 kHz.
-        val converted = BluetoothRateRules.trackRate(2_822_400, isDsd = true, nativeDsd = false)
-        assertEquals(BluetoothRateRules.TrackRate(176_400, false), converted)
-        // LDAC offers 44.1/48/88.2/96 kHz: 176.4 kHz is above all of them, so 96 kHz (what the system mixer picks too).
+    @Test fun aSystemRateAboveEveryOfferedRatePicksTheHighestAndNativeDsdSkips() {
         val ldacMask = BluetoothRateRules.RATE_44100 or BluetoothRateRules.RATE_48000 or BluetoothRateRules.RATE_88200 or BluetoothRateRules.RATE_96000
-        assertEquals(BluetoothRateRules.RATE_96000, BluetoothRateRules.pickRate(converted.trackHz!!, ldacMask))
-        val plan = BluetoothRateRules.plan(
-            BluetoothRateRules.Input(
-                true, true, true, MixerRateRules.Source.ROOT, false, "AA:BB:CC:DD:EE:FF",
-                usbExclusive = false, dsd = converted.dsd, trackHz = converted.trackHz,
-                state = BluetoothCodecState(4, BluetoothRateRules.RATE_44100, ldacMask),
-            ),
-        )
-        assertEquals(BluetoothRateRules.Plan.Switch(BluetoothRateRules.RATE_96000), plan)
+        assertEquals(BluetoothRateRules.RATE_96000, BluetoothRateRules.pickRate(192_000, ldacMask))
+        assertEquals(BluetoothRateRules.Plan.Skip(BluetoothRateRules.SkipReason.DSD), BluetoothRateRules.plan(input(dsd = true, state = null)))
     }
 
-    @Test fun nativeDsdPassthroughStillSkipsAndWavPackDsdFollowsLikeAnyConvertedDsd() {
-        val native = BluetoothRateRules.trackRate(2_822_400, isDsd = true, nativeDsd = true)
-        assertEquals(BluetoothRateRules.TrackRate(null, true), native)
-        val plan = BluetoothRateRules.plan(
-            BluetoothRateRules.Input(
-                true, true, true, MixerRateRules.Source.ROOT, false, "AA:BB:CC:DD:EE:FF",
-                usbExclusive = false, dsd = native.dsd, trackHz = native.trackHz, state = null,
-            ),
-        )
-        assertEquals(BluetoothRateRules.Plan.Skip(BluetoothRateRules.SkipReason.DSD), plan)
-        // A PCM track keeps its own rate; an unknown one stays unknown.
-        assertEquals(BluetoothRateRules.TrackRate(96_000, false), BluetoothRateRules.trackRate(96_000, false, false))
-        assertEquals(BluetoothRateRules.TrackRate(null, false), BluetoothRateRules.trackRate(0, false, false))
-        // The same input for a WavPack-DSD file converted to PCM as for a DSF file.
-        assertEquals(BluetoothRateRules.trackRate(5_644_800, true, false), BluetoothRateRules.trackRate(2_822_400, true, false))
+    @Test fun theSystemRateIsMatchedExactlyOrByTheNearestRateOfItsFamily() {
+        val aac = BluetoothRateRules.RATE_44100 or BluetoothRateRules.RATE_48000
+        assertEquals(BluetoothRateRules.RATE_48000, BluetoothRateRules.pickRate(48_000, aac))
+        assertEquals(BluetoothRateRules.RATE_44100, BluetoothRateRules.pickRate(44_100, aac))
+        // 88.2 kHz is not offered: the nearest of the 44.1 kHz family, not 48 kHz.
+        val sbcPlus = BluetoothRateRules.RATE_44100 or BluetoothRateRules.RATE_48000 or BluetoothRateRules.RATE_96000
+        assertEquals(BluetoothRateRules.RATE_44100, BluetoothRateRules.pickRate(88_200, sbcPlus))
     }
 }

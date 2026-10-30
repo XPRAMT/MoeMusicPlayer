@@ -11,6 +11,12 @@ internal object BluetoothRateConfig {
     /** Two switches start at least this far apart; requests in between are coalesced into the newest one. */
     const val MIN_INTERVAL_MS = 1_000L
 
+    /**
+     * At most this many switches for one track load (ADR 0051): one for the first flinger value, one more when Media3
+     * then opens a new AudioTrack for the same song. A third value in the same load is our own switch echoing back.
+     */
+    const val MAX_SWITCHES_PER_LOAD = 2
+
     /** After a switch, wait this long for the Bluetooth stack's codec broadcast that shows the new rate. */
     const val WAIT_CHANGE_MS = 3_000L
 
@@ -68,39 +74,21 @@ internal object BluetoothRateRules {
     }
 
     /**
-     * The `SAMPLE_RATE_*` flag to switch the codec to for a track of [trackHz]: the exact rate when the codec offers it,
+     * The `SAMPLE_RATE_*` flag to switch the codec to for a system mixer rate of [systemHz]: the exact rate when the codec offers it,
      * else (a track above every offered rate) the highest offered rate, else the nearest offered rate of the track's
      * family (44.1 kHz or 48 kHz), else the nearest offered rate; a tie goes to the lower rate. Null when the codec offers none or the track rate is unknown.
      */
-    fun pickRate(trackHz: Int, selectableMask: Int): Int? {
-        if (trackHz <= 0) return null
+    fun pickRate(systemHz: Int, selectableMask: Int): Int? {
+        if (systemHz <= 0) return null
         val offered = ratesIn(selectableMask)
         if (offered.isEmpty()) return null
-        offered.firstOrNull { it.second == trackHz }?.let { return it.first }
+        offered.firstOrNull { it.second == systemHz }?.let { return it.first }
         // Above everything the codec offers: its highest rate. The system mixer picks that same rate for such a track
         // (it resamples once); a lower family rate would resample twice and keep less bandwidth.
-        offered.maxByOrNull { it.second }?.let { if (trackHz > it.second) return it.first }
-        val wanted = family(trackHz)
+        offered.maxByOrNull { it.second }?.let { if (systemHz > it.second) return it.first }
+        val wanted = family(systemHz)
         val pool = if (wanted == null) offered else offered.filter { family(it.second) == wanted }.ifEmpty { offered }
-        return pool.minWith(compareBy({ kotlin.math.abs(it.second - trackHz) }, { it.second })).first
-    }
-
-    /** The rate the Android DSD converter outputs (DSF and WavPack-DSD are converted to PCM at this rate). */
-    const val DSD_PCM_OUTPUT_HZ = 176_400
-
-    /** What the rate follow is told about a track: its PCM rate and whether it is raw DSD (nothing to follow). */
-    data class TrackRate(val trackHz: Int?, val dsd: Boolean)
-
-    /**
-     * The track rate the follow plans with. A DSD file that is converted to PCM is a normal PCM track whose rate is the
-     * converter's output ([DSD_PCM_OUTPUT_HZ]), not the DSD bit rate in the library (2.8224 MHz and so on), so it
-     * follows; only the native DSD passthrough (raw DSD to a USB device, where Bluetooth is not involved) is skipped.
-     * [metadataHz] is the library's rate, null or 0 when unknown.
-     */
-    fun trackRate(metadataHz: Int?, isDsd: Boolean, nativeDsd: Boolean): TrackRate = when {
-        nativeDsd -> TrackRate(null, true)
-        isDsd -> TrackRate(DSD_PCM_OUTPUT_HZ, false)
-        else -> TrackRate(metadataHz?.takeIf { it > 0 }, false)
+        return pool.minWith(compareBy({ kotlin.math.abs(it.second - systemHz) }, { it.second })).first
     }
 
     /** Why the feature does nothing for a track. */
@@ -111,7 +99,9 @@ internal object BluetoothRateRules {
         NOT_BLUETOOTH("the track does not go to an A2DP device"),
         USB_EXCLUSIVE("the USB exclusive output plays the track"),
         DSD("DSD track"),
-        UNKNOWN_RATE("the track's sample rate is unknown"),
+        UNKNOWN_RATE("the system mixer rate (audio_flinger) is unknown"),
+        SAME_TRACK("this track was already followed (a re-route after our own switch is not followed)"),
+        UNCHANGED("the system mixer rate did not change"),
         NO_RATE("the codec offers no usable rate"),
         UNSUPPORTED("needs Android 13 or newer"),
     }
@@ -137,7 +127,7 @@ internal object BluetoothRateRules {
         val address: String?,
         val usbExclusive: Boolean,
         val dsd: Boolean,
-        val trackHz: Int?,
+        val systemHz: Int?,
         val state: BluetoothCodecState?,
     )
 
@@ -148,11 +138,11 @@ internal object BluetoothRateRules {
         input.address == null -> Plan.Skip(SkipReason.NOT_BLUETOOTH)
         input.usbExclusive -> Plan.Skip(SkipReason.USB_EXCLUSIVE)
         input.dsd -> Plan.Skip(SkipReason.DSD)
-        input.trackHz == null || input.trackHz <= 0 -> Plan.Skip(SkipReason.UNKNOWN_RATE)
+        input.systemHz == null || input.systemHz <= 0 -> Plan.Skip(SkipReason.UNKNOWN_RATE)
         input.source == MixerRateRules.Source.PLATFORM -> Plan.Skip(SkipReason.NO_SOURCE)
         input.state == null -> Plan.Ask
         else -> {
-            val target = pickRate(input.trackHz, input.state.selectableMask)
+            val target = pickRate(input.systemHz, input.state.selectableMask)
             when {
                 target == null -> Plan.Skip(SkipReason.NO_RATE)
                 target == input.state.rateFlag -> Plan.AlreadyOk(target)
@@ -223,8 +213,8 @@ internal object BluetoothRateRules {
 
     /** The commands of [BluetoothRateHelper]. */
     sealed class HelperRequest {
-        /** Read the codec, pick the rate for a track of [trackHz] and switch when it differs. */
-        data class Follow(val address: String, val trackHz: Int) : HelperRequest()
+        /** Read the codec, pick the rate for the system mixer rate [systemHz] and switch when it differs. */
+        data class Follow(val address: String, val systemHz: Int) : HelperRequest()
         /** Switch to [rateFlag] (a restore). */
         data class Set(val address: String, val rateFlag: Int) : HelperRequest()
         data class State(val address: String) : HelperRequest()
@@ -252,7 +242,7 @@ internal object BluetoothRateRules {
     }
 
     fun requestArgs(request: HelperRequest): List<String> = when (request) {
-        is HelperRequest.Follow -> listOf("follow", request.address, request.trackHz.toString())
+        is HelperRequest.Follow -> listOf("follow", request.address, request.systemHz.toString())
         is HelperRequest.Set -> listOf("set", request.address, request.rateFlag.toString())
         is HelperRequest.State -> listOf("state", request.address, "0")
         is HelperRequest.Codecs -> listOf("codecs", request.address, "0")
@@ -439,17 +429,22 @@ internal interface BluetoothRateEnvironment {
     fun log(message: String)
 }
 
-/** What the playback service knows when a track is loaded. */
+/** What the playback service knows when the flinger dump gave the mixer rate of the playing track (ADR 0051). */
 internal data class BluetoothRateRequest(
     /** The A2DP device's address the track goes to, null when it goes elsewhere. */
     val address: String?,
     val usbExclusive: Boolean,
     val dsd: Boolean,
-    val trackHz: Int?,
+    /** The rate of the AudioFlinger mixer thread the track plays on (`dumpsys media.audio_flinger` only). */
+    val systemHz: Int?,
+    /** The track's AudioFlinger port id (see [BluetoothRateController.process]); null: unknown. */
+    val portId: Int? = null,
+    /** Which track load this value belongs to (a counter of the service's loads); null: unknown. */
+    val loadId: Long? = null,
 )
 
 /**
- * The Bluetooth sample-rate follow (ADR 0051). At a track change the service passes a [BluetoothRateRequest]; on the
+ * The Bluetooth sample-rate follow (ADR 0051). When the flinger dump gives the playing track's mixer rate, the service passes a [BluetoothRateRequest]; on the
  * controller's own thread this asks the privileged helper to set the A2DP codec's sample rate to the nearest rate the
  * codec offers, once per track, rate-limited and coalesced, and puts the original rate back when asked ([restoreAll]).
  * Nothing here runs on the main or playback thread, and nothing blocks the load: playback goes on whatever happens.
@@ -465,8 +460,45 @@ internal class BluetoothRateController(
     private var scheduled = false
     private var lastSwitchStartMs: Long? = null
     private val triedGone = HashSet<String>()
+    /** The (load, port) a switch was last sent for: the same AudioTrack of the same load is not followed again. */
+    private var followedKey: Pair<Long?, Int>? = null
+    /** The load the switches are counted for, and how many were sent for it (at most [BluetoothRateConfig.MAX_SWITCHES_PER_LOAD]). */
+    private var countedLoad: Long? = null
+    private var switchesThisLoad = 0
+    /** The last system mixer rate that was followed (or needed no switch); an unchanged value does nothing. */
+    private var lastFollowedHz: Int? = null
 
-    /** A track is loaded (main thread; only memory is touched). */
+    /** The follow was turned on again: the playing track may be followed once more. */
+    fun forgetFollowedTrack() {
+        synchronized(lock) {
+            followedKey = null
+            countedLoad = null
+            switchesThisLoad = 0
+            lastFollowedHz = null
+        }
+    }
+
+    /** The anti back-and-forth rules (ADR 0051), before anything else; null: go on. */
+    private fun guard(request: BluetoothRateRequest): BluetoothRateRules.SkipReason? = synchronized(lock) {
+        when {
+            request.systemHz != null && request.systemHz == lastFollowedHz -> BluetoothRateRules.SkipReason.UNCHANGED
+            request.portId != null && followedKey == (request.loadId to request.portId) -> BluetoothRateRules.SkipReason.SAME_TRACK
+            request.loadId != null && request.loadId == countedLoad &&
+                switchesThisLoad >= BluetoothRateConfig.MAX_SWITCHES_PER_LOAD -> BluetoothRateRules.SkipReason.SAME_TRACK
+            else -> null
+        }
+    }
+
+    private fun noteSwitch(request: BluetoothRateRequest) = synchronized(lock) {
+        request.portId?.let { followedKey = request.loadId to it }
+        if (request.loadId != countedLoad) {
+            countedLoad = request.loadId
+            switchesThisLoad = 0
+        }
+        switchesThisLoad++
+    }
+
+    /** A system mixer rate is known (main thread; only memory is touched). */
     fun request(request: BluetoothRateRequest) {
         if (!BluetoothRateConfig.ENABLED || request.address == null) return
         val delay = synchronized(lock) {
@@ -505,6 +537,12 @@ internal class BluetoothRateController(
     /** One track: decide and, when a switch is due, carry it out. Returns the plan (for the tests). */
     fun process(request: BluetoothRateRequest): BluetoothRateRules.Plan {
         val address = request.address
+        // Anti back-and-forth (ADR 0051): a switch can reopen the A2DP output and re-route the track, which gives a new
+        // flinger value for the SAME AudioTrack of the same load; that value is not followed. An unchanged value does nothing.
+        guard(request)?.let { reason ->
+            env.log("bluetooth rate: skipped, ${reason.wire} (port ${request.portId}, load ${request.loadId})")
+            return BluetoothRateRules.Plan.Skip(reason)
+        }
         val source = env.source()
         val plan = BluetoothRateRules.plan(
             BluetoothRateRules.Input(
@@ -516,19 +554,29 @@ internal class BluetoothRateController(
                 address = address,
                 usbExclusive = request.usbExclusive,
                 dsd = request.dsd,
-                trackHz = request.trackHz,
+                systemHz = request.systemHz,
                 state = address?.let(env::codecState),
             ),
         )
-        if (address == null || request.trackHz == null) return plan
+        if (address == null || request.systemHz == null) return plan
         when (plan) {
             is BluetoothRateRules.Plan.Skip -> env.log("bluetooth rate: skipped, ${plan.reason.wire}")
-            is BluetoothRateRules.Plan.AlreadyOk ->
+            is BluetoothRateRules.Plan.AlreadyOk -> {
+                synchronized(lock) { lastFollowedHz = request.systemHz }
                 env.log("bluetooth rate: already at ${BluetoothRateRules.hzOfFlag(plan.rateFlag)} Hz")
-            is BluetoothRateRules.Plan.Switch ->
-                switchTo(source, BluetoothRateRules.HelperRequest.Set(address, plan.rateFlag), address)
-            BluetoothRateRules.Plan.Ask ->
-                switchTo(source, BluetoothRateRules.HelperRequest.Follow(address, request.trackHz), address)
+            }
+            is BluetoothRateRules.Plan.Switch -> {
+                noteSwitch(request)
+                if (switchTo(source, BluetoothRateRules.HelperRequest.Set(address, plan.rateFlag), address)) {
+                    synchronized(lock) { lastFollowedHz = request.systemHz }
+                }
+            }
+            BluetoothRateRules.Plan.Ask -> {
+                noteSwitch(request)
+                if (switchTo(source, BluetoothRateRules.HelperRequest.Follow(address, request.systemHz), address)) {
+                    synchronized(lock) { lastFollowedHz = request.systemHz }
+                }
+            }
         }
         return plan
     }
@@ -537,15 +585,15 @@ internal class BluetoothRateController(
         source: MixerRateRules.Source,
         helper: BluetoothRateRules.HelperRequest,
         address: String,
-    ) {
-        val backend = env.backend(source) ?: return
+    ): Boolean {
+        val backend = env.backend(source) ?: return false
         synchronized(lock) { lastSwitchStartMs = env.nowMs() }
         val result = call(backend, helper)
         when (result) {
             is BluetoothRateRules.HelperResult.Switched -> {
                 if (!result.changed) {
                     env.log("bluetooth rate: already at ${BluetoothRateRules.hzOfFlag(result.to)} Hz")
-                    return
+                    return true
                 }
                 val previous = store.all()[address]
                 store.put(address, BluetoothRateRules.SavedRate(previous?.original ?: result.from, result.to))
@@ -554,11 +602,13 @@ internal class BluetoothRateController(
                     "bluetooth rate: ${BluetoothRateRules.hzOfFlag(result.from)} -> ${BluetoothRateRules.hzOfFlag(result.to)} Hz, " +
                         if (heard) "confirmed by the codec broadcast" else "not confirmed within ${BluetoothRateConfig.WAIT_CHANGE_MS} ms",
                 )
+                return true
             }
             is BluetoothRateRules.HelperResult.Failed -> env.log("bluetooth rate: failed, ${result.reason}")
             BluetoothRateRules.HelperResult.TimedOut -> env.log("bluetooth rate: the helper timed out")
             else -> env.log("bluetooth rate: unexpected answer")
         }
+        return false
     }
 
     /** Runs the helper once with the breaker around it. */

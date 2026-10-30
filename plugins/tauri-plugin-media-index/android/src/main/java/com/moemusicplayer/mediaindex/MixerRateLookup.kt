@@ -39,6 +39,13 @@ internal class MixerRateLookup(
     @Volatile private var track: WeakReference<AudioTrack>? = null
     @Volatile private var routeKey: Int? = null
 
+    /**
+     * Called (on the lookup thread) when a fresh `dumpsys media.audio_flinger` run gave the track's mixer thread rate:
+     * the port id and the rate. Only the flinger value is passed on (the Bluetooth rate follow, ADR 0051); a
+     * `media.metrics` value or the platform value never is.
+     */
+    @Volatile var onFlingerRate: ((portId: Int, rate: Int) -> Unit)? = null
+
     /** What the status shows for the current track. */
     @Volatile var lookup: MixerRateRules.Lookup = MixerRateRules.Lookup.NotUsed
         private set
@@ -120,6 +127,7 @@ internal class MixerRateLookup(
         val portId = portIdOf(audioTrack)
         val key = portId?.let { cache.key(it, routeKey) }
         var rate: Int? = null
+        var fromFlinger = false
         var cached = false
         if (key != null && cache.has(key)) {
             // Already looked up (or already given up) for this track and route: no dump.
@@ -132,7 +140,9 @@ internal class MixerRateLookup(
                 return
             }
             try {
-                rate = dump(source, portId)
+                val found = dump(source, portId)
+                rate = found?.first
+                fromFlinger = found?.second == MixerRateRules.Dump.FLINGER
             } catch (error: Exception) {
                 Log.w(TAG, "mixer rate lookup failed: $error")
                 if (source == MixerRateRules.Source.ROOT) RootAccess.forget()
@@ -150,6 +160,7 @@ internal class MixerRateLookup(
                 Log.i(TAG, "mixer rate of port $portId via ${source.wire}: $rate")
             }
             setLookup(MixerRateRules.Lookup.Found(rate, source))
+            if (fromFlinger && portId != null) onFlingerRate?.invoke(portId, rate)
         } else if (next.gaveUp || cached) {
             if (key != null && !cached) {
                 cache.put(key, null)
@@ -160,8 +171,8 @@ internal class MixerRateLookup(
         next.delayMs?.let { schedule(it) }
     }
 
-    /** One run: the dumps of [MixerRateConfig.DUMP_ORDER] until one gives the rate, stopping at a tripped breaker. */
-    private fun dump(source: MixerRateRules.Source, portId: Int): Int? {
+    /** One run: the dumps of [MixerRateConfig.DUMP_ORDER] until one gives the rate (with the dump that gave it), stopping at a tripped breaker. */
+    private fun dump(source: MixerRateRules.Source, portId: Int): Pair<Int, MixerRateRules.Dump>? {
         for (which in MixerRateConfig.DUMP_ORDER) {
             if (breaker.tripped) return null
             val service = if (which == MixerRateRules.Dump.FLINGER) "media.audio_flinger" else "media.metrics"
@@ -192,7 +203,7 @@ internal class MixerRateLookup(
             } else {
                 MixerRateDumpParsers.fromMetricsDump(result.stdout, portId)
             }
-            if (rate != null) return rate
+            if (rate != null) return rate to which
         }
         return null
     }

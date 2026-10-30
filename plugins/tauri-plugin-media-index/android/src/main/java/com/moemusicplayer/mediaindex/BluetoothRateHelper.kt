@@ -252,8 +252,8 @@ object BluetoothRateHelper {
                     listOf(current.codecSpecific1, current.codecSpecific2, current.codecSpecific3, current.codecSpecific4),
                 )
             is BluetoothRateRules.HelperRequest.Follow ->
-                BluetoothRateRules.pickRate(request.trackHz, mask)
-                    ?: return BluetoothRateRules.HelperResult.Failed("the codec offers no rate for ${request.trackHz} Hz")
+                BluetoothRateRules.pickRate(request.systemHz, mask)
+                    ?: return BluetoothRateRules.HelperResult.Failed("the codec offers no rate for ${request.systemHz} Hz")
             is BluetoothRateRules.HelperRequest.Set -> {
                 if (mask and request.rateFlag == 0) {
                     return BluetoothRateRules.HelperResult.Failed("the codec does not offer rate flag ${request.rateFlag}")

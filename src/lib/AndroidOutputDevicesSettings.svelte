@@ -598,8 +598,8 @@
     onchange={(event) => void setBluetoothRateFollow(event.currentTarget.checked)}
   />
   <span>
-    <strong>{tr('藍牙取樣率跟隨曲目')}</strong>
-    <small>{tr('換歌時把藍牙編碼的取樣率改成接近這首歌的值（需要 root 或 Shizuku）。')}</small>
+    <strong>{tr('藍牙取樣率跟隨系統')}</strong>
+    <small>{tr('系統混音器（audio_flinger）的取樣率改變時，把藍牙編碼的取樣率改成相同或最接近的值（需要 root 或 Shizuku）。')}</small>
   </span>
 </label>
 {#if btRate.failure}<p class="source-error-message" role="alert">{btRate.failure}</p>{/if}

@@ -235,6 +235,7 @@ class PlaybackService : MediaSessionService() {
         exoPlayer = player
         val router = AudioOutputRouter(this, mainHandler, { device -> player.setPreferredAudioDevice(device) }, ::readRealMixerRate)
         outputRouter = router
+        router.mixerLookup.onFlingerRate = { portId, hz -> mainHandler.post { onFlingerMixerRate(portId, hz) } }
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onAudioTrackInitialized(
                 eventTime: AnalyticsListener.EventTime,
@@ -565,9 +566,8 @@ class PlaybackService : MediaSessionService() {
                         ),
                         (dsdDecision as? DsdPassthroughRules.Decision.Pcm)?.reason,
                     )
-                    // A DSD file converted to PCM follows with the converter's rate; only native DSD is skipped (ADR 0051).
-                    val btRate = BluetoothRateRules.trackRate(metadata.optInt("sampleRate", 0), isDsd, nativeDsd)
-                    requestBluetoothRate(btRate.trackHz ?: 0, btRate.dsd)
+                    // The rate follow waits for the system mixer rate of the new track (ADR 0051); the codec status is read now.
+                    bluetoothTrackLoaded()
                     endedEventLoadInstance = null
                     stopped = false
                     loadInstance = loadFence.begin(commandId, trackId)
@@ -1172,18 +1172,32 @@ class PlaybackService : MediaSessionService() {
      * the exclusive mode a USB audio device that was attached or unplugged changes where the playing track goes at
      * once (attached → exclusive on it now; unplugged → shared on the system default).
      */
-    /** The loaded track's rate and DSD flag, kept so that switching the follow on while it plays applies at once (ADR 0051). */
-    private var lastTrackHz = 0
-    private var lastTrackDsd = false
+    /** The playing track's port id and flinger mixer rate, kept so that switching the follow on applies at once (ADR 0051). */
+    private var lastSystemRate: Pair<Int, Int>? = null
+    /** Counts the track loads: the rate follow switches at most twice per load (ADR 0051). */
+    private var bluetoothLoadId = 0L
+
+    /** A track is loaded (main thread): the LDAC mode and the codec state are read; the rate follow waits for the flinger value. */
+    private fun bluetoothTrackLoaded() {
+        lastSystemRate = null
+        bluetoothLoadId++
+        val follow = bluetoothRate ?: return
+        follow.setEnabled(readBluetoothRateFollow())
+        follow.onTrackLoaded(outputRouter?.a2dpTargetAddress())
+    }
+
+    /** `dumpsys media.audio_flinger` gave the mixer thread rate of the playing track (main thread). */
+    private fun onFlingerMixerRate(portId: Int, hz: Int) {
+        lastSystemRate = portId to hz
+        requestBluetoothRate(portId, hz)
+    }
 
     /**
-     * A track is loaded (main thread): ask the Bluetooth sample-rate follow to move the A2DP codec to the track's rate
-     * (ADR 0051). Only memory is read here; the privileged call runs on the follow's own thread and never holds up the load.
+     * Ask the Bluetooth sample-rate follow to move the A2DP codec to the system mixer rate (ADR 0051). Only memory is
+     * read here; the privileged call runs on the follow's own thread and never holds up playback.
      */
-    private fun requestBluetoothRate(trackHz: Int, dsd: Boolean) {
+    private fun requestBluetoothRate(portId: Int, hz: Int) {
         val follow = bluetoothRate ?: return
-        lastTrackHz = trackHz
-        lastTrackDsd = dsd
         follow.setEnabled(readBluetoothRateFollow())
         val router = outputRouter ?: return
         val address = router.a2dpTargetAddress()
@@ -1191,8 +1205,9 @@ class PlaybackService : MediaSessionService() {
             UsbExclusiveRules.Wish(UsbExclusiveEngine.enabled, router.currentPreference()),
             readUsbDevices(),
         ) is UsbExclusiveRules.Route.Exclusive
-        follow.onLoad(BluetoothRateRequest(address, usbExclusive, dsd, trackHz.takeIf { it > 0 }))
-        follow.onTrackLoaded(address)
+        follow.onSystemRate(
+            BluetoothRateRequest(address, usbExclusive, UsbExclusiveEngine.source.nativeDsd, hz.takeIf { it > 0 }, portId, bluetoothLoadId),
+        )
     }
 
     private fun onDevicesChanged() {
@@ -1363,7 +1378,7 @@ class PlaybackService : MediaSessionService() {
             val service = activeInstance
             if (service != null) {
                 service.bluetoothRate?.setEnabled(enabled)
-                if (enabled) service.requestBluetoothRate(service.lastTrackHz, service.lastTrackDsd)
+                if (enabled) service.lastSystemRate?.let { (port, hz) -> service.requestBluetoothRate(port, hz) }
             } else if (!enabled) {
                 BluetoothRateFollow.restoreWithoutService(context)
             }

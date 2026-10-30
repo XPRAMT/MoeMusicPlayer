@@ -62,8 +62,56 @@ class BluetoothRateControllerTest {
         val controller = BluetoothRateController(env, store, scheduler, breaker)
     }
 
-    private fun request(hz: Int?, address: String? = this.address, usb: Boolean = false, dsd: Boolean = false) =
-        BluetoothRateRequest(address, usb, dsd, hz)
+    private fun request(hz: Int?, address: String? = this.address, usb: Boolean = false, dsd: Boolean = false, port: Int? = null, load: Long? = null) =
+        BluetoothRateRequest(address, usb, dsd, hz, port, load)
+
+    @Test fun aNewSongOnTheSameAudioTrackIsFollowedWhenTheSystemRateChangedAndLeftAloneWhenNot() {
+        val f = Fixture(FakeBackend { request -> ok(2, (request as HelperRequest.Set).rateFlag) })
+        f.state = BluetoothCodecState(4, 2, ldac)
+        assertEquals(Plan.Switch(1), f.controller.process(request(44_100, port = 5, load = 1)))
+        f.state = BluetoothCodecState(4, 1, ldac)
+        // Load 2 keeps AudioTrack 5 and the same 44.1 kHz thread: nothing to do, no helper call.
+        assertEquals(Plan.Skip(BluetoothRateRules.SkipReason.UNCHANGED), f.controller.process(request(44_100, port = 5, load = 2)))
+        // Load 3 keeps AudioTrack 5 but the system now mixes at 96 kHz: followed.
+        assertEquals(Plan.Switch(8), f.controller.process(request(96_000, port = 5, load = 3)))
+        assertEquals(2, f.backend.calls.size)
+    }
+
+    @Test fun atMostTwoSwitchesAreSentForOneLoad() {
+        val f = Fixture(FakeBackend { request -> ok(2, (request as HelperRequest.Set).rateFlag) })
+        f.state = BluetoothCodecState(4, 2, ldac)
+        assertEquals(Plan.Switch(1), f.controller.process(request(44_100, port = 1, load = 9)))
+        f.state = BluetoothCodecState(4, 1, ldac)
+        // Media3 opened a new AudioTrack for the same song: one more follow is allowed.
+        assertEquals(Plan.Switch(8), f.controller.process(request(96_000, port = 2, load = 9)))
+        f.state = BluetoothCodecState(4, 8, ldac)
+        assertEquals(Plan.Skip(BluetoothRateRules.SkipReason.SAME_TRACK), f.controller.process(request(48_000, port = 3, load = 9)))
+        assertEquals(2, f.backend.calls.size)
+    }
+
+    @Test fun eachTrackIsFollowedOnceSoASwitchThatReroutesTheTrackDoesNotBounce() {
+        val f = Fixture(FakeBackend { request -> ok(2, (request as HelperRequest.Set).rateFlag) })
+        f.state = BluetoothCodecState(4, 2, ldac)
+        // Track port 7 plays on a 44.1 kHz thread: switch 48 -> 44.1 kHz.
+        assertEquals(Plan.Switch(1), f.controller.process(request(44_100, port = 7)))
+        // The switch reopened the output; the same track now reads 48 kHz: not followed again.
+        f.state = BluetoothCodecState(4, 1, ldac)
+        assertEquals(Plan.Skip(BluetoothRateRules.SkipReason.SAME_TRACK), f.controller.process(request(48_000, port = 7)))
+        assertEquals(1, f.backend.calls.size)
+        // The next track (another port) is followed.
+        assertEquals(Plan.Switch(8), f.controller.process(request(96_000, port = 8)))
+        assertEquals(2, f.backend.calls.size)
+    }
+
+    @Test fun aValueThatNeedsNoSwitchDoesNotUseUpTheTrackAndTurningTheFollowOnAgainForgetsIt() {
+        val f = Fixture(FakeBackend { request -> ok(2, (request as HelperRequest.Set).rateFlag) })
+        f.state = BluetoothCodecState(4, 2, ldac)
+        assertEquals(Plan.AlreadyOk(2), f.controller.process(request(48_000, port = 3)))
+        assertEquals(Plan.Switch(1), f.controller.process(request(44_100, port = 3)))
+        f.controller.forgetFollowedTrack()
+        f.state = BluetoothCodecState(4, 1, ldac)
+        assertEquals(Plan.Switch(2), f.controller.process(request(48_000, port = 3)))
+    }
 
     private fun ok(from: Int, to: Int, changed: Boolean = true) = HelperResult.Switched(4, from, to, changed)
 
@@ -193,7 +241,7 @@ class BluetoothRateControllerTest {
         assertEquals(0L, f.scheduler.tasks.single().first)
     }
 
-    @Test fun aDriftAfterTheSwitchIsNotCorrectedUntilTheNextTrack() {
+    @Test fun aDriftAfterTheSwitchIsOnlyCorrectedWhenTheSystemRateChanges() {
         val f = Fixture(FakeBackend { ok(2, 1) })
         f.state = BluetoothCodecState(4, 2, ldac)
         f.controller.request(request(44_100))
@@ -203,8 +251,10 @@ class BluetoothRateControllerTest {
         f.now += 60_000
         f.scheduler.runAll()
         assertEquals(1, f.backend.calls.size)
-        // The next track plans from the new state.
-        assertEquals(Plan.Switch(1), f.controller.process(request(44_100)))
+        // The system rate did not change: nothing is done.
+        assertEquals(Plan.Skip(BluetoothRateRules.SkipReason.UNCHANGED), f.controller.process(request(44_100)))
+        // It changed: planned from the new state.
+        assertEquals(Plan.Switch(2), f.controller.process(request(48_000)))
     }
 
     // ---- off, then on again ----------------------------------------------------------------------------------------
