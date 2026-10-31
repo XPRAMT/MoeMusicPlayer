@@ -1914,4 +1914,50 @@ mod tests {
             backend.stop().unwrap();
         }
     }
+
+    /// The end of the queue on the real default device: the stream closes right after the last audio and the tail, and
+    /// another exclusive stream can take the device at once. Silent.
+    #[test]
+    #[ignore = "takes the default output device exclusively for about a second (silent); run manually"]
+    fn real_device_is_free_right_after_the_queue_ends() {
+        let (path, _) = write_wav("queue-end-real", 44_100, 22_050);
+        let open = || {
+            let config = Arc::new(ResamplingConfig::new(ResamplingMode::HighQuality, false));
+            config.set_exclusive(true);
+            let mut backend = ExclusiveBackend::new(config);
+            backend.set_volume(0.0).unwrap();
+            backend
+        };
+        let mut backend = open();
+        backend.load(&path).unwrap();
+        backend.play().unwrap();
+        assert!(
+            backend.fallback_reason.is_none(),
+            "{:?}",
+            backend.fallback_reason
+        );
+        let started = Instant::now();
+        while !backend.is_empty() && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ended = Instant::now();
+        backend.release_output();
+        while backend.session.is_some() && ended.elapsed() < Duration::from_secs(3) {
+            backend.output_status();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let released = ended.elapsed();
+        assert!(backend.session.is_none(), "still held after {released:?}");
+        let mut other = open();
+        other.load(&path).unwrap();
+        let reopened = Instant::now();
+        other.play().unwrap();
+        println!(
+            "ended -> released after {released:?}; another exclusive stream opened in {:?}, fallback {:?}",
+            reopened.elapsed(),
+            other.fallback_reason
+        );
+        assert!(other.fallback_reason.is_none(), "the device was not free");
+        other.stop().unwrap();
+    }
 }
