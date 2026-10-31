@@ -63,6 +63,8 @@ mod native_lyrics;
 mod settings;
 mod sleep_timer;
 #[cfg(target_os = "windows")]
+mod spectrum_launch;
+#[cfg(target_os = "windows")]
 mod spectrum_shortcut;
 #[cfg(target_os = "windows")]
 mod taskbar_lyrics;
@@ -11302,6 +11304,16 @@ fn spectrum_request<S: AsRef<std::ffi::OsStr>>(
     Some((files.into_iter().take(SPECTRUM_MAX_FILES).collect(), extra))
 }
 
+/// Leave "spectrogram only" (a plain second start): show the main window and run the deferred start-up work.
+#[cfg(target_os = "windows")]
+fn enter_normal_session(app: &AppHandle) {
+    spectrum_launch::SPECTRUM_LAUNCH.become_normal();
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn open_spectrum_request(app: &AppHandle, files: Vec<std::path::PathBuf>, extra: usize) {
     if extra > 0 {
@@ -13584,8 +13596,9 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     let initial_audio_path = {
         let working_directory = std::env::current_dir().ok();
-        // `--spectrum` files go to the spectrogram window, not to playback.
+        // `--spectrum` files go to the spectrogram window, not to playback; a start with it shows only that window.
         if spectrum_request(std::env::args_os().skip(1), None).is_some() {
+            spectrum_launch::SPECTRUM_LAUNCH.begin_spectrum_only();
             None
         } else {
             first_supported_audio_argument(
@@ -13613,11 +13626,11 @@ pub fn run() {
             arguments.into_iter().map(std::ffi::OsString::from),
             Some(&working_directory),
         ) {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            enter_normal_session(app);
             dispatch_external_audio_open(app.clone(), path);
+        } else if spectrum_launch::SPECTRUM_LAUNCH.is_spectrum_only() {
+            // A plain start while only the spectrogram is open: now a normal session.
+            enter_normal_session(app);
         }
     }));
     let builder = builder.plugin(tauri_plugin_media_index::init());
@@ -13626,6 +13639,16 @@ pub fn run() {
 
     builder
         .on_window_event(|window, event| {
+            // "Spectrogram only": closing the spectrogram window quits (through the main window's shutdown).
+            #[cfg(target_os = "windows")]
+            if window.label() == track_details::SPECTROGRAM_WINDOW_LABEL
+                && matches!(event, tauri::WindowEvent::Destroyed)
+                && spectrum_launch::SPECTRUM_LAUNCH.is_spectrum_only()
+            {
+                if let Some(main) = window.app_handle().get_webview_window("main") {
+                    let _ = main.close();
+                }
+            }
             #[cfg(target_os = "windows")]
             if window.label() == "main" {
                 match event {
@@ -13641,7 +13664,10 @@ pub fn run() {
                         }
                     }
                     tauri::WindowEvent::CloseRequested { api, .. } => {
-                        persist_main_window_geometry(window);
+                        // A main window never shown ("spectrogram only") keeps the saved geometry as it was.
+                        if !spectrum_launch::SPECTRUM_LAUNCH.is_spectrum_only() {
+                            persist_main_window_geometry(window);
+                        }
                         let app = window.app_handle().clone();
                         let state = app.state::<AppState>();
                         cancel_library_sync(&state);
@@ -14222,27 +14248,38 @@ pub fn run() {
                 if let Some(geometry) = initial_settings.window_geometry.clone() {
                     apply_saved_window_geometry(&window, geometry);
                 }
-                window.show()?;
-                let _ = window.set_focus();
+                // "Spectrogram only" (`--spectrum` start) keeps it hidden until a plain start shows it.
+                #[cfg(target_os = "windows")]
+                let show_now = !spectrum_launch::SPECTRUM_LAUNCH.is_spectrum_only();
+                #[cfg(not(target_os = "windows"))]
+                let show_now = true;
+                if show_now {
+                    window.show()?;
+                    let _ = window.set_focus();
+                }
             }
             #[cfg(target_os = "windows")]
             if initial_settings.taskbar_lyrics.enabled {
                 let handle = app.handle().clone();
                 let taskbar_lyrics = initial_settings.taskbar_lyrics.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(error) = taskbar_lyrics::apply(&handle, &taskbar_lyrics).await {
-                        eprintln!("{error}");
-                    }
+                spectrum_launch::SPECTRUM_LAUNCH.run_when_normal(move || {
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = taskbar_lyrics::apply(&handle, &taskbar_lyrics).await {
+                            eprintln!("{error}");
+                        }
+                    });
                 });
             }
             #[cfg(target_os = "windows")]
             if initial_settings.floating_lyrics.enabled {
                 let handle = app.handle().clone();
                 let floating = initial_settings.floating_lyrics.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(error) = floating_lyrics::apply(&handle, &floating).await {
-                        eprintln!("{error}");
-                    }
+                spectrum_launch::SPECTRUM_LAUNCH.run_when_normal(move || {
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = floating_lyrics::apply(&handle, &floating).await {
+                            eprintln!("{error}");
+                        }
+                    });
                 });
             }
             #[cfg(target_os = "windows")]
