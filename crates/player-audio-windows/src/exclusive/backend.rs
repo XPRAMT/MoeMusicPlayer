@@ -6,8 +6,9 @@
 //! - A track the device cannot take (in use, exclusive control not allowed, a Bluetooth endpoint, no usable format)
 //!   plays through a shared-mode `RodioBackend` instead, and the reason is reported next to the output status. The
 //!   next track tries exclusive mode again.
-//! - A stream that has been paused or has run out of tracks for [`IDLE_RELEASE`] is closed, so other programs can use
-//!   the device. Playing again reopens it at the position it was left at.
+//! - Loading a track while no stream is open does not open one: the device is first taken by `play()`, so a track that
+//!   is only loaded (e.g. the session restored at start-up) never holds it. Pausing closes the stream at once, and one
+//!   that has run out of tracks is closed after [`IDLE_RELEASE`]. Playing again reopens it where the track was.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -37,7 +38,7 @@ pub(crate) type EndpointFactory = Arc<dyn Fn() -> Result<Box<dyn Endpoint>, Stri
 pub(crate) type FallbackFactory =
     Arc<dyn Fn() -> Result<Box<dyn AudioBackend>, AudioError> + Send + Sync>;
 
-/// How long a paused (or finished) exclusive stream is kept before the device is let go.
+/// How long a finished exclusive stream is kept before the device is let go.
 pub(crate) const IDLE_RELEASE: Duration = Duration::from_secs(10);
 
 struct Track {
@@ -334,6 +335,39 @@ impl ExclusiveBackend {
         }
     }
 
+    /// Load a track: through the open stream when there is one (same format keeps it open, no click between tracks),
+    /// otherwise only remember it, so the device is first taken by `play()` (ADR 0020).
+    fn load_track(
+        &mut self,
+        path: &Path,
+        position: Duration,
+    ) -> Result<Option<Duration>, AudioError> {
+        let stream_open = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.control.failure().is_none());
+        if stream_open {
+            return self.open(path, position);
+        }
+        self.close_session();
+        let decoder = open_decoder_with(path, &self.config.dsd)?;
+        let duration = decoder.total_duration();
+        let target = duration.map_or(position, |duration| position.min(duration));
+        self.track = Some(Track {
+            path: path.to_path_buf(),
+            source_rate: decoder.sample_rate().get(),
+            duration,
+            base: target,
+            played_at_start: 0,
+            dop: None,
+        });
+        self.released = Some(Released {
+            position: target,
+            finished: false,
+        });
+        Ok(duration)
+    }
+
     /// Let the device go; the track stays where it is.
     fn release(&mut self) {
         let position = self.position();
@@ -369,7 +403,7 @@ impl AudioBackend for ExclusiveBackend {
         // opened leaves the playing track alone (ADR 0036).
         open_decoder_with(path, &self.config.dsd)?;
         self.reset_for_load();
-        self.open(path, Duration::ZERO)
+        self.load_track(path, Duration::ZERO)
     }
 
     fn load_at(
@@ -378,7 +412,7 @@ impl AudioBackend for ExclusiveBackend {
         position: Duration,
     ) -> Result<(Option<Duration>, Duration), AudioError> {
         self.reset_for_load();
-        let duration = self.open(path, position)?;
+        let duration = self.load_track(path, position)?;
         let target = duration.map_or(position, |duration| position.min(duration));
         Ok((duration, target))
     }
@@ -391,7 +425,11 @@ impl AudioBackend for ExclusiveBackend {
             let Some(path) = self.track.as_ref().map(|track| track.path.clone()) else {
                 return Err(AudioError::NoTrackLoaded);
             };
-            self.open(&path, released.position)?;
+            if let Err(error) = self.open(&path, released.position) {
+                // Still not open: a later `play()` tries again from the same place.
+                self.released = Some(released);
+                return Err(error);
+            }
             if let Some(backend) = self.fallback.as_mut() {
                 return backend.play();
             }
@@ -1010,6 +1048,7 @@ mod tests {
         let mut rig = rig(vec![format(176_400, 2, Container::Int16)]);
         dop_on(&rig);
         rig.backend.load(&path).unwrap();
+        rig.backend.play().unwrap();
         let exclusive = rig.backend.resampling_info().unwrap().exclusive.unwrap();
         assert_eq!(exclusive.dop_dsd_rate, None);
         assert!(exclusive.dop_fallback.is_some(), "the reason is reported");
@@ -1027,6 +1066,7 @@ mod tests {
             format(176_400, 2, Container::Int16),
         ]);
         rig.backend.load(&path).unwrap();
+        rig.backend.play().unwrap();
         let exclusive = rig.backend.resampling_info().unwrap().exclusive.unwrap();
         assert_eq!(exclusive.dop_dsd_rate, None);
         assert_eq!(exclusive.dop_fallback, None);
@@ -1128,6 +1168,7 @@ mod tests {
         let (path, _) = write_wav("volume", 44_100, 2_000);
         let (mut backend, _capture) = fake_backend(vec![format(44_100, 2, Container::Int24In32)]);
         backend.load(&path).unwrap();
+        backend.play().unwrap();
         assert!(
             backend
                 .resampling_info()
@@ -1207,6 +1248,7 @@ mod tests {
             format(48_000, 2, Container::Int24In32),
         ]);
         backend.load(&first).unwrap();
+        backend.play().unwrap();
         backend.load(&second).unwrap();
         assert_eq!(
             capture.opened.lock().unwrap().len(),
@@ -1471,10 +1513,11 @@ mod tests {
         let mut holder = make();
         holder.set_volume(0.0).unwrap();
         holder.load(&path).unwrap();
+        holder.play().unwrap();
         assert!(holder.resampling_info().unwrap().exclusive.is_some());
         let mut second = make();
         second.set_volume(0.0).unwrap();
-        match second.load(&path) {
+        match second.load(&path).and_then(|_| second.play()) {
             Ok(_) => {
                 let reason = second.resampling_info().unwrap().exclusive_fallback;
                 println!("fell back to shared mode: {reason:?}");
@@ -1491,12 +1534,12 @@ mod tests {
     fn a_device_that_takes_no_format_plays_the_track_in_shared_mode_and_says_why() {
         let (path, _) = write_wav("refused", 44_100, 1_000);
         let mut rig = rig(Vec::new());
-        let duration = rig.backend.load(&path).unwrap();
-        assert_eq!(
-            duration,
-            Some(Duration::from_secs(1)),
-            "the shared backend loaded it"
+        rig.backend.load(&path).unwrap();
+        assert!(
+            rig.capture.opened.lock().unwrap().is_empty() && rig.backend.fallback.is_none(),
+            "loading tries no device"
         );
+        rig.backend.play().unwrap();
         let info = rig.backend.resampling_info().unwrap();
         assert!(info.exclusive.is_none());
         assert!(
@@ -1504,7 +1547,6 @@ mod tests {
             "{:?}",
             info.exclusive_fallback
         );
-        rig.backend.play().unwrap();
         rig.backend.pause().unwrap();
         assert_eq!(
             rig.backend.seek(Duration::from_secs(3)).unwrap(),
@@ -1527,6 +1569,7 @@ mod tests {
         let (second, _) = write_wav("again-b", 44_100, 2_000);
         let mut rig = rig(Vec::new());
         rig.backend.load(&first).unwrap();
+        rig.backend.play().unwrap();
         assert!(rig
             .backend
             .resampling_info()
@@ -1536,6 +1579,7 @@ mod tests {
         // The device is free now (for example the other program let go of it).
         *rig.accepts.lock().unwrap() = vec![format(44_100, 2, Container::Int24In32)];
         rig.backend.load(&second).unwrap();
+        rig.backend.play().unwrap();
         let info = rig.backend.resampling_info().unwrap();
         assert!(info.exclusive.is_some() && info.exclusive_fallback.is_none());
         assert!(rig.backend.fallback.is_none());
@@ -1563,7 +1607,10 @@ mod tests {
         config.set_exclusive(true);
         let mut backend = ExclusiveBackend::with_factories(config, factory, fallback, None);
         backend.default_probe = Arc::new(|| None);
-        let message = backend.load(&path).unwrap_err().to_string();
+        backend
+            .load(&path)
+            .expect("loading opens no device, so nothing can fail yet");
+        let message = backend.play().unwrap_err().to_string();
         assert!(message.contains("獨佔模式無法使用"), "{message}");
         assert!(message.contains("格式"), "the exclusive reason: {message}");
         assert!(
@@ -1693,5 +1740,101 @@ mod tests {
             rig.backend.session.is_none()
         });
         assert_eq!(rig.backend.position(), Duration::ZERO);
+    }
+
+    /// ADR 0020: a loaded track does not take the device; the first `play()` does, where the track was put.
+    #[test]
+    fn loading_takes_no_device_until_the_first_play() {
+        let (path, _) = write_wav("deferred", 44_100, 44_100);
+        let mut rig = rig(vec![format(44_100, 2, Container::Int24In32)]);
+        let (duration, target) = rig
+            .backend
+            .load_at(&path, Duration::from_millis(200))
+            .unwrap();
+        assert_eq!(duration, Some(Duration::from_secs(1)));
+        assert_eq!(target, Duration::from_millis(200));
+        assert!(
+            rig.capture.opened.lock().unwrap().is_empty(),
+            "no device yet"
+        );
+        assert!(rig.backend.session.is_none());
+        assert_eq!(rig.backend.position(), Duration::from_millis(200));
+        assert!(!rig.backend.is_empty(), "a loaded track has not ended");
+        assert!(rig.backend.resampling_info().is_none());
+        assert!(matches!(rig.backend.output_status(), OutputStatus::Healthy));
+        assert_eq!(
+            rig.backend.seek(Duration::from_millis(400)).unwrap(),
+            Duration::from_millis(400)
+        );
+        assert!(
+            rig.capture.opened.lock().unwrap().is_empty(),
+            "seeking opens nothing"
+        );
+        rig.backend.play().unwrap();
+        assert_eq!(rig.capture.opened.lock().unwrap().len(), 1);
+        assert!(rig.backend.position() >= Duration::from_millis(400));
+        assert!(rig.backend.resampling_info().unwrap().exclusive.is_some());
+    }
+
+    /// The device failing at the first play is reported there, and the track stays loaded for another try.
+    #[test]
+    fn a_failed_first_play_reports_the_error_and_keeps_the_track() {
+        let (path, _) = write_wav("play-fails", 44_100, 1_000);
+        let factory: EndpointFactory = Arc::new(|| Err("device unplugged".to_owned()));
+        let fallback: FallbackFactory =
+            Arc::new(|| Err(AudioError::OutputDevice("shared busy".to_owned())));
+        let config = Arc::new(ResamplingConfig::new(ResamplingMode::HighQuality, false));
+        config.set_exclusive(true);
+        let mut backend = ExclusiveBackend::with_factories(config, factory, fallback, None);
+        backend.default_probe = Arc::new(|| None);
+        backend.load(&path).unwrap();
+        for _ in 0..2 {
+            let message = backend.play().unwrap_err().to_string();
+            assert!(message.contains("shared busy"), "{message}");
+        }
+        assert_eq!(backend.position(), Duration::ZERO);
+    }
+
+    /// How long the first `play()` of a loaded track takes to open the real device (the cost of ADR 0020's deferred
+    /// open). Silent; `MOE_EXCLUSIVE_DEVICE` picks a device by name, otherwise the system default.
+    #[test]
+    #[ignore = "takes a real output device exclusively for about a second (silent); run manually"]
+    fn real_device_first_play_open_latency() {
+        use crate::output_devices::{list_output_devices, OutputDeviceSetting};
+        let id = std::env::var("MOE_EXCLUSIVE_DEVICE").ok().map(|fragment| {
+            let devices = list_output_devices();
+            devices
+                .iter()
+                .find(|device| device.name.contains(&fragment))
+                .unwrap_or_else(|| panic!("no device named like {fragment:?}: {devices:?}"))
+                .id
+                .clone()
+        });
+        let (path, _) = write_wav("latency", 44_100, 44_100);
+        for run in 0..5 {
+            let config = Arc::new(ResamplingConfig::new(ResamplingMode::HighQuality, false));
+            config.set_exclusive(true);
+            if let Some(id) = id.clone() {
+                config.set_devices(vec![OutputDeviceSetting {
+                    id: Some(id),
+                    ..OutputDeviceSetting::default()
+                }]);
+            }
+            let mut backend = ExclusiveBackend::new(config);
+            backend.set_volume(0.0).unwrap();
+            backend.load(&path).unwrap();
+            let started = Instant::now();
+            backend.play().unwrap();
+            let returned = started.elapsed();
+            while backend.position().is_zero() && started.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            println!(
+                "run {run}: play() returned after {returned:?}, position moving after {:?}, fallback {:?}",
+                started.elapsed(),
+                backend.fallback_reason
+            );
+            backend.stop().unwrap();
+        }
     }
 }

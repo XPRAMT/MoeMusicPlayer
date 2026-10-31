@@ -8,4 +8,4 @@
 
 取樣率轉換一律 rubato FFT（使用者決定移除選項；設定頁該區只剩「DSEE HX」）；`settings.json` 的 `resamplingMode` 保留相容但不讀；引擎的 `ResamplingMode::WindowsBuiltin` 已無入口。不做裝置間漂移補償（理由見 ADR 0020；量測工具 `measure_real_device_clocks`，`MOE_CLOCK_DEVICES`／`MOE_CLOCK_SECONDS`）。
 
-獨佔模式（ADR 0020 P1，模式鈕「獨佔優先」）：`outputExclusive`（`settings_get/set_output_exclusive`），只播第一台啟用裝置；實作 `crates/player-audio-windows/src/exclusive/`。開不起來時該曲以共享備援播放並說明原因（`exclusiveFallback`），下一首重試；勾「系統預設」時跟隨預設裝置，指定裝置時不跟隨；暫停立即釋放裝置，閒置 10 秒（`IDLE_RELEASE`）釋放。裝置通知 `device_notify.rs` → `audio-devices-changed`。實機測試（`--ignored`，靜音）：`real_device_*`、`real_default_device_is_followed`。沒有 DAC，無聽感驗證；ASIO 未做。
+獨佔模式（ADR 0020 P1，模式鈕「獨佔優先」）：`outputExclusive`（`settings_get/set_output_exclusive`），只播第一台啟用裝置；實作 `crates/player-audio-windows/src/exclusive/`。開不起來時該曲以共享備援播放並說明原因（`exclusiveFallback`），下一首重試；勾「系統預設」時跟隨預設裝置，指定裝置時不跟隨；載入不開裝置（沒有開著的串流時），第一次播放才開，所以啟動還原的曲目不佔用裝置；暫停立即釋放裝置，播完 10 秒（`IDLE_RELEASE`）釋放（ADR 0020）。裝置通知 `device_notify.rs` → `audio-devices-changed`。實機測試（`--ignored`，靜音）：`real_device_*`、`real_default_device_is_followed`。沒有 DAC，無聽感驗證；ASIO 未做。
