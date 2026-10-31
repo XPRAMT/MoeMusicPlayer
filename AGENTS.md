@@ -118,3 +118,7 @@ MoeMusicPlayer 是以本機音樂庫為核心的 Windows／Android 播放器。�
 - 各功能目前狀態（行為、關鍵名稱、待驗收項目）：`docs/status/` 下依領域分檔，入口見「功能索引」。
 - 反覆修復過的功能的修復經過、邊界情況與驗證方式：`docs/lessons/`。改播放頁封面縮放（`cover-zoom.md`）、專輯詳情頁收合／摘要／封面掃描（`album-detail.md`）、Android root／Shizuku 與 USB 獨佔權限（`android-privileged-permissions.md`）、藍牙取樣率跟隨／混音器取樣率（`bluetooth-rate-follow.md`）之前先讀對應檔。
 - 產品詞彙：[`CONTEXT.md`](CONTEXT.md)；架構決策：[`docs/adr/`](docs/adr/)
+
+## 待辦／下一步
+
+- Android App 端 rubato FFT 重取樣（未做）：曲目取樣率不在系統輸出取樣率清單時（例 176.4k 曲目、藍牙只有 44.1–96k），App 先用 rubato FFT 2048 轉成目標取樣率，不交給 AudioFlinger。依據：AudioFlinger 預設 DYN_MED Kaiser sinc（84 dB、halfLength 16–32、tbwCheat>1 容許混疊、CPU 預算可降級），NX809J／平板皆未設 `af.resampler.quality`（來源 AOSP `AudioResamplerDyn.cpp`）。目標取樣率用既有藍牙播放前預測（audio_policy 輸出清單）與 flinger 讀值（ADR 0048/0051）。主要工作：rubato 從 `player-audio-windows` 抽成共用元件；非 Rust 解碼格式需在 Media3 AudioProcessor 層接或 JNI 往返。未確認：廠商是否改過重取樣參數；rubato 確切截止／阻帶數值。
