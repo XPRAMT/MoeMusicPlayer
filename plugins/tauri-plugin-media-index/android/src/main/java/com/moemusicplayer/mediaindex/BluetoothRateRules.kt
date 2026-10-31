@@ -427,6 +427,10 @@ internal interface BluetoothRateEnvironment {
     /** Blocks up to [timeoutMs] until the stack announced [rateFlag] for the address; false when it did not (or cannot be heard). */
     fun awaitRate(address: String, rateFlag: Int, timeoutMs: Long): Boolean
     fun log(message: String)
+    /** A switch request is about to reach the Bluetooth stack (the pause guard's window opens, ADR 0051). */
+    fun switchSent() {}
+    /** That switch was confirmed, given up on or failed. */
+    fun switchSettled() {}
 }
 
 /** What the playback service knows when the flinger dump gave the mixer rate of the playing track (ADR 0051). */
@@ -496,6 +500,29 @@ internal class BluetoothRateController(
             switchesThisLoad = 0
         }
         switchesThisLoad++
+    }
+
+    /**
+     * Before a track starts (ADR 0051): switch to the PREDICTED system mixer rate in [request] on the controller's
+     * thread (same spacing, guards, breaker and per-load count as a flinger value), then call [done] on that thread
+     * whatever happened. The flinger value that follows checks the guess.
+     */
+    fun prePlay(request: BluetoothRateRequest, done: () -> Unit) {
+        if (!BluetoothRateConfig.ENABLED || request.address == null) {
+            done()
+            return
+        }
+        val delay = synchronized(lock) { delayUntilAllowed() }
+        scheduler.schedule(delay) {
+            try {
+                env.log("bluetooth rate: before the start, predicted mixer rate ${request.systemHz} Hz")
+                process(request)
+            } catch (error: Exception) {
+                env.log("bluetooth rate: unexpected failure: $error")
+            } finally {
+                done()
+            }
+        }
     }
 
     /** A system mixer rate is known (main thread; only memory is touched). */
@@ -588,7 +615,14 @@ internal class BluetoothRateController(
     ): Boolean {
         val backend = env.backend(source) ?: return false
         synchronized(lock) { lastSwitchStartMs = env.nowMs() }
-        val result = call(backend, helper)
+        env.switchSent()
+        val result = try {
+            call(backend, helper)
+        } catch (error: Exception) {
+            env.switchSettled()
+            throw error
+        }
+        if (result !is BluetoothRateRules.HelperResult.Switched || !result.changed) env.switchSettled()
         when (result) {
             is BluetoothRateRules.HelperResult.Switched -> {
                 if (!result.changed) {
@@ -598,6 +632,7 @@ internal class BluetoothRateController(
                 val previous = store.all()[address]
                 store.put(address, BluetoothRateRules.SavedRate(previous?.original ?: result.from, result.to))
                 val heard = env.awaitRate(address, result.to, BluetoothRateConfig.WAIT_CHANGE_MS)
+                env.switchSettled()
                 env.log(
                     "bluetooth rate: ${BluetoothRateRules.hzOfFlag(result.from)} -> ${BluetoothRateRules.hzOfFlag(result.to)} Hz, " +
                         if (heard) "confirmed by the codec broadcast" else "not confirmed within ${BluetoothRateConfig.WAIT_CHANGE_MS} ms",
@@ -658,10 +693,19 @@ internal class BluetoothRateController(
                 store.remove(address)
                 continue
             }
-            val result = call(backend, BluetoothRateRules.HelperRequest.Set(address, rates.original))
+            env.switchSent()
+            val result = try {
+                call(backend, BluetoothRateRules.HelperRequest.Set(address, rates.original))
+            } finally {
+                env.switchSettled()
+            }
             if (result is BluetoothRateRules.HelperResult.Switched) {
                 store.remove(address)
-                if (result.changed) env.awaitRate(address, rates.original, BluetoothRateConfig.WAIT_CHANGE_MS)
+                if (result.changed) {
+                    env.switchSent()
+                    env.awaitRate(address, rates.original, BluetoothRateConfig.WAIT_CHANGE_MS)
+                    env.switchSettled()
+                }
                 env.log("bluetooth rate: $why, $address back to ${BluetoothRateRules.hzOfFlag(rates.original)} Hz")
             } else {
                 env.log("bluetooth rate: $why, could not restore $address")

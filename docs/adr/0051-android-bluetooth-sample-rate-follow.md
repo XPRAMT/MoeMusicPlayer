@@ -123,3 +123,57 @@ A track change does not force a new lookup, on purpose: one AudioTrack is attach
 A system rate change in the middle of a song that is not one of the triggers is not seen (nothing polls); the next load reads it.
 
 修復經過、邊界情況與驗證方式：[`docs/lessons/bluetooth-rate-follow.md`](../lessons/bluetooth-rate-follow.md)。
+
+## Predict before the start, ignore the headset's pause for 1 s
+
+Found on the NX809J with a WF-1000XM6 (logcat): a codec change during playback reconfigures the stream with an AVDTP
+SUSPEND, and the headset answers ~2 ms after the SUSPEND response with an AVRCP PASS_THROUGH op 70 (PAUSE), which
+reaches the app as `KEYCODE_MEDIA_PAUSE` from `com.android.bluetooth` (07:58:02.097 `setCodecConfigPreference`,
+.204 `MSG_SUSPEND_RSP`, .206 PASS_THROUGH op 70, .237 `KEYCODE_MEDIA_PAUSE`; again at 07:58:21.454). Following the
+flinger value after the start therefore paused playback. Two changes:
+
+**Output list (`A2dpOutputRates`, `BluetoothPrePlayRules.a2dpOutputRates`).** One privileged `dumpsys
+media.audio_policy` when the service starts with an A2DP device attached, when the attached A2DP devices change and
+when the follow is switched on (never per track): its own limit (5 s apart, 6 per 10 min, coalesced), the mixer
+lookup's circuit breaker (`MixerRateLookup.guardedDumpsys`), skipped under USB exclusive or native DSD. Kept: output
+mix ports whose supported devices include `AUDIO_DEVICE_OUT_BLUETOOTH_A2DP`, by profile name (never port id), with
+their static rates; left out: ports that do not mix (DIRECT, MMAP_NOIRQ, COMPRESS_OFFLOAD, VOIP_RX, INCALL_MUSIC,
+SPATIALIZER, HW_AV_SYNC, BIT_PERFECT), dynamic-only profiles (the bluetooth module's `a2dp output`), input ports and
+the Outputs section. NX809J: {44100, 48000, 88200, 96000} (the 176k/192k ports do not list A2DP).
+
+**Prediction (`BluetoothPrePlayRules.predict`).** R = the AudioTrack rate Media3 configured. R in the list → R;
+otherwise → the highest rate of the list. Source of the "highest" rule: the owner's observation of this system, not yet
+proven by a log (stock AOSP `selectOutput` does not compare rates, so the ROM likely patches it). Unknown list → no
+prediction, no pre-start switch (the flinger check alone, as before). The prediction then goes through the unchanged
+`pickRate`.
+
+**Held start (`PlaybackService.holdBeforeStart`).** At a load that would play, when the follow is on, an A2DP device
+is the target, the list is known and the route is shared PCM, `playWhenReady` is held false. Media3 creates the
+AudioTrack during pre-roll; `onAudioTrackInitialized` gives R, the prediction is sent through
+`BluetoothRateController.prePlay` (same spacing, guards, breaker and per-load count as a flinger value; a
+successful or already-matching switch records it as `lastFollowedHz`, so a matching flinger value is UNCHANGED), and
+the hold ends when the controller is done (after the codec broadcast confirms, or `WAIT_CHANGE_MS` 3 s). Safety:
+no AudioTrack within 1.5 s → play; the whole hold at most 4 s. A play/pause meanwhile only changes what happens at the
+end; snapshots and the lyrics clock report "wants play / buffering" during the hold. Start delay: none when no switch
+is needed (only the track's pre-roll, which happened anyway); with a switch, the helper (~1 s) plus the confirmation.
+
+**After the start.** The flinger value at the existing triggers is the final check: equal to the prediction → nothing;
+otherwise a mid-play switch with the existing guards (SAME_TRACK, 2 per load, 1 s).
+
+**Auto-advance.** The app has no gapless queue: the next track is a new load from Rust after the previous one ended, so
+the same held start applies. The A2DP stream may still be started at that moment, so the SUSPEND can still make the
+headset send PAUSE; the pause guard below covers every switch, held or not. No crossfade/gapless trade-off arises.
+
+**Pause guard (`BluetoothPauseGuard`).** Every switch request (follow, pre-start, restore) opens a window when it is
+sent; it ends 1 s after the later of "sent" and "confirmed / given up" (a pending switch keeps it open, at most
+`WAIT_CHANGE_MS` + 1 s). The later end is the safer one: the headset's PAUSE follows the SUSPEND, which follows the
+request by up to the helper's start-up time. In the window, `MediaSession.Callback.onMediaButtonEvent` swallows, from
+the Bluetooth stack only (package `com.android.bluetooth` or uid 1002), `KEYCODE_MEDIA_PAUSE` always and
+`PLAY_PAUSE`/`HEADSETHOOK` while playing or about to play. In-app, notification and other controllers are untouched.
+Every key inside the window is logged with its controller package and uid, ignored or passed.
+
+Not verified on a device: that Media3 initializes the AudioTrack while held (else the 1.5 s timeout plays without a
+prediction), that the AVRCP key arrives through `onMediaButtonEvent` with the Bluetooth package as controller, and the
+"highest rate" rule.
+
+Tests: `BluetoothPrePlayTest` (prediction, the parser on a trimmed NX809J dump, the window and key rules).

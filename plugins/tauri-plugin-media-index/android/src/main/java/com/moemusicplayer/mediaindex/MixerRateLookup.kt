@@ -229,6 +229,29 @@ internal class MixerRateLookup(
         private val cache = MixerRateCache()
 
         val breakerTripped: Boolean get() = breaker.tripped
+
+        /**
+         * One more `dumpsys [service]` behind this lookup's circuit breaker (ADR 0048 safety; the A2DP output list of
+         * ADR 0051): null when the breaker is tripped, the dump timed out or it reported a dead audio server.
+         */
+        fun guardedDumpsys(source: MixerRateRules.Source, service: String): String? {
+            if (breaker.tripped || source == MixerRateRules.Source.PLATFORM) return null
+            synchronized(breaker) { breaker.dumpStarted() }
+            val result = try {
+                if (source == MixerRateRules.Source.ROOT) {
+                    RootAccess.dumpsys(service, MixerRateConfig.DUMP_TIMEOUT_MS, MixerRateConfig.DUMP_MAX_BYTES)
+                } else {
+                    ShizukuAccess.dumpsys(service, MixerRateConfig.DUMP_TIMEOUT_MS, MixerRateConfig.DUMP_MAX_BYTES)
+                }
+            } catch (error: Exception) {
+                synchronized(breaker) { breaker.dumpEnded(SystemClock.elapsedRealtime(), error.toString()) }
+                throw error
+            }
+            val errorText = result.stderr + (if (result.stdout.length < SHORT_OUTPUT) result.stdout else "")
+            synchronized(breaker) { breaker.dumpEnded(SystemClock.elapsedRealtime(), errorText) }
+            if (breaker.tripped || result.timedOut) return null
+            return result.stdout
+        }
         val breakerReason: String? get() = breaker.reason
 
         /** The track's port id in AudioFlinger (its metrics), or null when unknown. */

@@ -2,6 +2,9 @@ package com.moemusicplayer.mediaindex
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.SystemClock
+import android.util.Log
+import android.view.KeyEvent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -240,7 +243,10 @@ class PlaybackService : MediaSessionService() {
             override fun onAudioTrackInitialized(
                 eventTime: AnalyticsListener.EventTime,
                 audioTrackConfig: AudioSink.AudioTrackConfig,
-            ) = router.onTrackInitialized(audioTrackConfig)
+            ) {
+                router.onTrackInitialized(audioTrackConfig)
+                onHeldTrackInitialized(audioTrackConfig.sampleRate)
+            }
 
             override fun onAudioTrackReleased(
                 eventTime: AnalyticsListener.EventTime,
@@ -293,6 +299,13 @@ class PlaybackService : MediaSessionService() {
         }
         val builtSession = MediaSession.Builder(this, forwarding)
             .apply { if (sessionActivity != null) setSessionActivity(sessionActivity) }
+            .setCallback(object : MediaSession.Callback {
+                override fun onMediaButtonEvent(
+                    session: MediaSession,
+                    controllerInfo: MediaSession.ControllerInfo,
+                    intent: Intent,
+                ): Boolean = ignoreBluetoothPauseKey(controllerInfo, intent)
+            })
             .build()
         session = builtSession
         // The service is started with startService and no in-app MediaController ever connects, so
@@ -383,8 +396,8 @@ class PlaybackService : MediaSessionService() {
             wake = wake,
             // A stepped position was reached somewhere in the last poll interval: anchor in the middle of it.
             anchorBackNanos = if (wake) 0L else CLOCK_POLL_MS * 1_000_000L / 2,
-            wantsPlay = player.playWhenReady,
-            buffering = state == Player.STATE_BUFFERING,
+            wantsPlay = player.playWhenReady || heldWantsPlay(),
+            buffering = state == Player.STATE_BUFFERING || heldWantsPlay(),
         )
     }
 
@@ -573,7 +586,7 @@ class PlaybackService : MediaSessionService() {
                     loadInstance = loadFence.begin(commandId, trackId)
                     expectedLoadCommandId = commandId
                     player.setMediaItem(mediaItem)
-                    player.playWhenReady = command.optBoolean("playWhenReady", false)
+                    player.playWhenReady = holdBeforeStart(command.optBoolean("playWhenReady", false))
                     player.prepare()
                     val requestedPosition = command.optLong("positionMs", 0L).coerceAtLeast(0L)
                     if (requestedPosition > 0L) player.seekTo(requestedPosition)
@@ -595,12 +608,13 @@ class PlaybackService : MediaSessionService() {
                     sendAck(ack)
                 }
                 "play" -> {
-                    player.play()
+                    if (prePlayHold != null) prePlayHold?.wantsPlay = true else player.play()
                     stopped = false
                     ack.put("snapshot", snapshot(player))
                     sendAck(ack)
                 }
                 "pause" -> {
+                    prePlayHold?.wantsPlay = false
                     player.pause()
                     ack.put("snapshot", snapshot(player))
                     sendAck(ack)
@@ -995,8 +1009,8 @@ class PlaybackService : MediaSessionService() {
             hasError = current.playerError != null,
             ended = current.playbackState == Player.STATE_ENDED,
             isPlaying = current.isPlaying,
-            playWhenReady = current.playWhenReady,
-            buffering = current.playbackState == Player.STATE_BUFFERING,
+            playWhenReady = current.playWhenReady || heldWantsPlay(),
+            buffering = current.playbackState == Player.STATE_BUFFERING || heldWantsPlay(),
             stopped = stopped,
             ready = current.playbackState == Player.STATE_READY,
             hasItem = current.currentMediaItem != null,
@@ -1100,12 +1114,14 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun play() {
-            super.play()
+            val hold = prePlayHold
+            if (hold != null) hold.wantsPlay = true else super.play()
             stopped = false
             reportTransport("play")
         }
 
         override fun pause() {
+            prePlayHold?.wantsPlay = false
             super.pause()
             reportTransport("pause")
         }
@@ -1184,6 +1200,102 @@ class PlaybackService : MediaSessionService() {
         val follow = bluetoothRate ?: return
         follow.setEnabled(readBluetoothRateFollow())
         follow.onTrackLoaded(outputRouter?.a2dpTargetAddress())
+    }
+
+    /**
+     * A load whose start waits for the predicted codec switch (ADR 0051, main thread only). [wantsPlay] is what the
+     * player would do without the hold (a play or pause meanwhile changes it).
+     */
+    private class PrePlayHold(val loadId: Long, var wantsPlay: Boolean) {
+        var trackSeen = false
+    }
+
+    private var prePlayHold: PrePlayHold? = null
+    private val prePlayTimeout = Runnable { endPrePlayHold("timed out") }
+
+    private fun heldWantsPlay(): Boolean = prePlayHold?.wantsPlay == true
+
+    /** Whether the A2DP output is the one a track would use, for the follow (USB exclusive and native DSD left out). */
+    private fun bluetoothFollowRoute(): Triple<String, Boolean, Boolean>? {
+        val router = outputRouter ?: return null
+        val address = router.a2dpTargetAddress() ?: return null
+        val usbExclusive = UsbExclusiveRules.route(
+            UsbExclusiveRules.Wish(UsbExclusiveEngine.enabled, router.currentPreference()),
+            readUsbDevices(),
+        ) is UsbExclusiveRules.Route.Exclusive
+        return Triple(address, usbExclusive, UsbExclusiveEngine.source.nativeDsd)
+    }
+
+    /**
+     * At a load (after [bluetoothTrackLoaded]): when the follow can predict the system mixer rate, the start is held
+     * (returned false) until the track's AudioTrack exists and the codec has been switched to the prediction (ADR 0051).
+     * Also covers an auto-advance: the next track comes as a new load.
+     */
+    private fun holdBeforeStart(playWhenReady: Boolean): Boolean {
+        endPrePlayHold(null)
+        val follow = bluetoothRate ?: return playWhenReady
+        if (!playWhenReady || !follow.active || !follow.outputsKnown()) return playWhenReady
+        val route = bluetoothFollowRoute() ?: return playWhenReady
+        if (route.second || route.third) return playWhenReady
+        prePlayHold = PrePlayHold(bluetoothLoadId, wantsPlay = true)
+        mainHandler.postDelayed(prePlayTimeout, BluetoothPrePlayConfig.HOLD_TRACK_WAIT_MS)
+        Log.i(BT_TAG, "bluetooth rate: start held for the prediction (load $bluetoothLoadId)")
+        return false
+    }
+
+    /** The current load's AudioTrack exists (main thread): predict, switch on the follow's thread, then start. */
+    private fun onHeldTrackInitialized(trackHz: Int) {
+        val hold = prePlayHold ?: return
+        if (hold.trackSeen || hold.loadId != bluetoothLoadId) return
+        hold.trackSeen = true
+        val follow = bluetoothRate
+        val predicted = follow?.predict(trackHz)
+        val route = bluetoothFollowRoute()
+        if (follow == null || predicted == null || route == null) {
+            endPrePlayHold("no prediction for $trackHz Hz")
+            return
+        }
+        Log.i(BT_TAG, "bluetooth rate: track $trackHz Hz, predicted mixer rate $predicted Hz")
+        mainHandler.removeCallbacks(prePlayTimeout)
+        mainHandler.postDelayed(prePlayTimeout, BluetoothPrePlayConfig.HOLD_MAX_MS)
+        val loadId = hold.loadId
+        follow.prePlay(BluetoothRateRequest(route.first, route.second, route.third, predicted, null, loadId)) {
+            mainHandler.post { if (prePlayHold?.loadId == loadId) endPrePlayHold("switch done") }
+        }
+    }
+
+    /** Ends the hold (main thread): the player starts when it still should; null [why]: a new load replaces it silently. */
+    private fun endPrePlayHold(why: String?) {
+        val hold = prePlayHold ?: return
+        prePlayHold = null
+        mainHandler.removeCallbacks(prePlayTimeout)
+        if (why == null) return
+        Log.i(BT_TAG, "bluetooth rate: start released ($why), play=${hold.wantsPlay}")
+        if (hold.wantsPlay) exoPlayer?.playWhenReady = true
+    }
+
+    /**
+     * Main thread: true swallows a pause key from the Bluetooth stack inside the window after our codec switch (the
+     * headset answers the AVDTP SUSPEND with an AVRCP PAUSE, ADR 0051); every other key goes on as before.
+     */
+    private fun ignoreBluetoothPauseKey(controllerInfo: MediaSession.ControllerInfo, intent: Intent): Boolean {
+        @Suppress("DEPRECATION")
+        val event = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return false
+        val guard = BluetoothPauseGuard.shared
+        val now = SystemClock.elapsedRealtime()
+        if (!guard.open(now)) return false
+        val key = BluetoothPauseGuard.keyOf(event.keyCode)
+        val fromBluetooth = BluetoothPauseGuard.fromBluetooth(controllerInfo.packageName, controllerInfo.uid)
+        val current = exoPlayer
+        val playing = current?.isPlaying == true || current?.playWhenReady == true || heldWantsPlay()
+        val ignore = guard.shouldIgnore(now, key, fromBluetooth, playing)
+        Log.i(
+            BT_TAG,
+            "bluetooth rate: media key ${KeyEvent.keyCodeToString(event.keyCode)} action ${event.action} from " +
+                "${controllerInfo.packageName} (uid ${controllerInfo.uid}) within the switch window: " +
+                if (ignore) "ignored" else "passed",
+        )
+        return ignore
     }
 
     /** `dumpsys media.audio_flinger` gave the mixer thread rate of the playing track (main thread). */
@@ -1329,6 +1441,7 @@ class PlaybackService : MediaSessionService() {
         optString(key).takeIf { it.isNotBlank() && it != "null" }
 
     companion object {
+        private const val BT_TAG = "MoeMediaIndex"
         @Volatile private var activeInstance: PlaybackService? = null
 
         /** Main thread. The GL overlay was created: publish the clock now and keep it fresh while playing. */

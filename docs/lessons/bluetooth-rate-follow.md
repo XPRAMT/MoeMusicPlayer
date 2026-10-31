@@ -36,6 +36,8 @@
 - Shizuku 程序的 `exitValue()` 問題見 `android-privileged-permissions.md`；helper 啟動約 1 秒。
 - Android 13 以前沒有相關編碼類別，直接略過；USB 獨佔路由也略過。
 
+- 播放中切編碼會先 AVDTP SUSPEND 再重新設定，WF-1000XM6 在 SUSPEND 回應後約 2 ms 送 AVRCP PASS_THROUGH op 70（PAUSE），App 收到來自 `com.android.bluetooth` 的 `KEYCODE_MEDIA_PAUSE`（NX809J log：07:58:02.097 `setCodecConfigPreference` → .204 `MSG_SUSPEND_RSP` → .206 op 70 → .237 PAUSE；07:58:21.454 同樣）。因此改為播放前依 `dumpsys media.audio_policy` 的 A2DP 輸出取樣率預測再切（不在清單就預測最高，此規則來自使用者觀察、未經 log 證實），flinger 值仍是最後檢查；任何切換後 1 秒內忽略藍牙來源的暫停鍵（ADR 0051）。
+
 ## 已排除的做法（不要再試）
 
 - 固定 settle 延遲與長間隔：只讓值變晚，不保護任何東西。
@@ -46,7 +48,7 @@
 
 ## 驗證方式
 
-- 自動測試：Kotlin `BluetoothRateRulesTest`（`rateRequest` 保留編碼、最高優先；`pickRate`；`BluetoothRateControllerTest` 防來回）、`BluetoothCodecRulesTest`、`BluetoothLdacModeReaderTest`、`MixerRateRules`／dump 解析測試（以真實擷取為樣本）；JS `node --test tests/mixer-rate-source.test.mjs tests/output-format.test.mjs tests/android-output-devices.test.mjs`。
+- 自動測試：Kotlin `BluetoothPrePlayTest`（預測、audio_policy 解析、忽略暫停的視窗）、`BluetoothRateRulesTest`（`rateRequest` 保留編碼、最高優先；`pickRate`；`BluetoothRateControllerTest` 防來回）、`BluetoothCodecRulesTest`、`BluetoothLdacModeReaderTest`、`MixerRateRules`／dump 解析測試（以真實擷取為樣本）；JS `node --test tests/mixer-rate-source.test.mjs tests/output-format.test.mjs tests/android-output-devices.test.mjs`。
 - helper 手動診斷（adb、root；步驟見 ADR 0051「Diagnostic by hand」）：`state <address> 0` 應印 `INFO codec=... sampleRate=... selectable=...` 與 `RESULT STATE ...`；失敗是 `RESULT ERR <step>: <text>`。
 - 實機：開取樣率跟隨，依序播 44.1 kHz、96 kHz、DSD（轉 PCM）、192 kHz 曲目，設定頁路徑列的編碼取樣率依 `pickRate` 改變、編碼不跳；logcat 看到請求確認（沒有「not confirmed within 3000 ms」）。混音器取樣率在 AudioTrack 建立後約 20–50 ms 內出現。
 - 注意：使用者正在聽音訊測試時，不要在裝置上跑 `dumpsys media.audio_flinger` 這類重型 dump（AGENTS.md 硬性規則）。

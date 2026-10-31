@@ -88,6 +88,8 @@ internal class BluetoothRateFollow private constructor(context: Context) {
     private val statusScheduler = ExecutorScheduler()
     private val statusReader = BluetoothCodecStatusReader(StatusEnvironment(), statusScheduler)
     private var attachedBefore: Set<String> = emptySet()
+    /** The static rates of the outputs that reach an A2DP device (the prediction before a track starts, ADR 0051). */
+    private val outputs = A2dpOutputRates(appContext)
 
     private inner class StatusEnvironment : BluetoothCodecStatusEnvironment {
         override fun nowMs() = SystemClock.elapsedRealtime()
@@ -132,6 +134,25 @@ internal class BluetoothRateFollow private constructor(context: Context) {
         override fun log(message: String) {
             Log.i(TAG, message)
         }
+
+        override fun switchSent() = BluetoothPauseGuard.shared.switchSent(SystemClock.elapsedRealtime())
+
+        override fun switchSettled() = BluetoothPauseGuard.shared.switchSettled(SystemClock.elapsedRealtime())
+    }
+
+    /** Whether the follow is on (the setting and the code switch). */
+    val active: Boolean get() = enabled && BluetoothRateConfig.ENABLED
+
+    /** The predicted system mixer rate for a track whose AudioTrack runs at [trackHz]; null: no prediction (ADR 0051). */
+    fun predict(trackHz: Int): Int? =
+        if (BluetoothPrePlayConfig.PREDICT_ENABLED) BluetoothPrePlayRules.predict(trackHz, outputs.rates) else null
+
+    /** Whether the output list is known (a held start can be worth it). */
+    fun outputsKnown(): Boolean = BluetoothPrePlayConfig.PREDICT_ENABLED && outputs.rates != null
+
+    /** Switch to the predicted rate before the start; [done] runs on the follow's thread (ADR 0051). */
+    fun prePlay(request: BluetoothRateRequest, done: () -> Unit) {
+        if (enabled) controller.prePlay(request, done) else done()
     }
 
     /** The setting (any thread). Turning it off puts the original rates back. */
@@ -139,7 +160,10 @@ internal class BluetoothRateFollow private constructor(context: Context) {
         val was = enabled
         enabled = value
         if (was && !value) controller.restoreAll("follow turned off")
-        if (!was && value) controller.forgetFollowedTrack()
+        if (!was && value) {
+            controller.forgetFollowedTrack()
+            outputs.refresh("follow turned on")
+        }
         if (value) BluetoothCodecWatch.ensure(appContext)
     }
 
@@ -168,6 +192,7 @@ internal class BluetoothRateFollow private constructor(context: Context) {
     fun serviceStarted(attachedA2dp: Set<String>) {
         attachedBefore = attachedA2dp
         for (address in attachedA2dp) statusReader.request(address, rearm = true)
+        if (enabled && attachedA2dp.isNotEmpty()) outputs.refresh("service started")
     }
 
     /** The output page is showing: an unknown codec is read, without starting the backoff over (any thread). */
@@ -180,8 +205,11 @@ internal class BluetoothRateFollow private constructor(context: Context) {
         controller.devicesChanged(attachedA2dp)
         // A device that appeared (a connection or a route change) is read afresh, with a new backoff.
         val appeared = attachedA2dp - attachedBefore
+        val changed = attachedA2dp != attachedBefore
         attachedBefore = attachedA2dp
         for (address in appeared) statusReader.request(address, rearm = true)
+        // A connection or a route change can open other outputs: the list is read again (rate-limited).
+        if (enabled && changed && attachedA2dp.isNotEmpty()) outputs.refresh("a2dp devices changed")
     }
 
     /** An audio-server symptom (any thread). */
@@ -193,6 +221,7 @@ internal class BluetoothRateFollow private constructor(context: Context) {
         BluetoothCodecWatch.onNeedRefresh = null
         ldacScheduler.finish()
         statusScheduler.finish()
+        outputs.shutdown()
         controller.restoreAll("service ended")
         scheduler.finish()
     }
