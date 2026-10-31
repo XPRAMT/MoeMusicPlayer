@@ -12510,7 +12510,25 @@ async fn advance_ended_queue(
         // Nothing to try (the last entry of a queue that does not repeat): an ordinary end.
         None => reset_queue_advance_pending(service),
     }
+    release_output_at_queue_end(service, loads_seen);
     Ok(())
+}
+
+/// Nothing follows the track that ended: the exclusive output lets the device go once the last audio is out (ADR
+/// 0020). Under the gate, and only while the player still rests at that end, so a track the user has chosen meanwhile
+/// is not touched.
+#[cfg(target_os = "windows")]
+fn release_output_at_queue_end(service: &WindowsPlaybackService, loads_seen: u64) {
+    let _gate = service
+        .command_gate
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if service.player.snapshot().state == AudioPlaybackState::Ended
+        && service.player.loads_requested() == loads_seen
+        && !service.player.load_in_flight()
+    {
+        let _ = service.player.release_output();
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -12561,11 +12579,15 @@ fn begin_ended_walk(
             // wraps to the current round's start as before.
             let _ = prepare_queue_next_round(database, temporary_database.as_deref(), queue);
             player_core::NaturalWalk::new(queue.len(), queue.cursor(), queue.repeat_mode())
-        })?;
+        });
     // Stays set while the player rests at the end (every attempt failed), so the walk is not started again every
     // poll; it is cleared as soon as the player leaves the ended state.
     *pending = true;
-    Some(walk)
+    if walk.is_none() {
+        // No queue: nothing follows, so the device is let go now (ADR 0020).
+        let _ = service.player.release_output();
+    }
+    walk
 }
 
 /// The server of a queue entry (`None` for a file on this computer).

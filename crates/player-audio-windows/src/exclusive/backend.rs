@@ -7,8 +7,10 @@
 //!   plays through a shared-mode `RodioBackend` instead, and the reason is reported next to the output status. The
 //!   next track tries exclusive mode again.
 //! - Loading a track while no stream is open does not open one: the device is first taken by `play()`, so a track that
-//!   is only loaded (e.g. the session restored at start-up) never holds it. Pausing closes the stream at once, and one
-//!   that has run out of tracks is closed after [`IDLE_RELEASE`]. Playing again reopens it where the track was.
+//!   is only loaded (e.g. the session restored at start-up) never holds it. Pausing closes the stream at once; at the
+//!   end of the queue the worker asks for [`AudioBackend::release_output`], which closes it as soon as the device has
+//!   played the last audio and [`END_TAIL`] of silence (DoP: idle frames). A finished track that the next one follows
+//!   keeps the stream open. Playing again reopens it where the track was.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -38,8 +40,9 @@ pub(crate) type EndpointFactory = Arc<dyn Fn() -> Result<Box<dyn Endpoint>, Stri
 pub(crate) type FallbackFactory =
     Arc<dyn Fn() -> Result<Box<dyn AudioBackend>, AudioError> + Send + Sync>;
 
-/// How long a finished exclusive stream is kept before the device is let go.
-pub(crate) const IDLE_RELEASE: Duration = Duration::from_secs(10);
+/// After the device has played the last audio, how long silence (DoP: the idle pattern) still goes out before a
+/// stream asked to let go closes, so the DAC leaves DSD mode and the analog output settles without a click.
+pub(crate) const END_TAIL: Duration = Duration::from_millis(100);
 
 struct Track {
     path: PathBuf,
@@ -82,8 +85,10 @@ pub(crate) struct ExclusiveBackend {
     fallback_reason: Option<String>,
     /// DoP is on but the current DSD track plays as converted PCM, and why.
     dop_fallback: Option<String>,
-    idle_since: Option<Instant>,
-    idle_release: Duration,
+    /// The end of the queue asked for the device to be let go once the track has finished playing.
+    release_requested: bool,
+    /// When the stream was first seen finished while a release was asked for.
+    finished_since: Option<Instant>,
     /// Asks Windows which endpoint is the default right now (replaceable in tests).
     default_probe: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     /// The default endpoint when the stream was opened; only kept while the backend follows the system default.
@@ -129,8 +134,8 @@ impl ExclusiveBackend {
             fallback: None,
             fallback_reason: None,
             dop_fallback: None,
-            idle_since: None,
-            idle_release: IDLE_RELEASE,
+            release_requested: false,
+            finished_since: None,
             default_probe: Arc::new(default_output_device_id),
             opened_default: None,
             last_default_check: Instant::now(),
@@ -377,7 +382,8 @@ impl ExclusiveBackend {
             .is_some_and(|session| session.ring.finished());
         self.close_session();
         self.released = Some(Released { position, finished });
-        self.idle_since = None;
+        self.release_requested = false;
+        self.finished_since = None;
     }
 
     fn reset_for_load(&mut self) {
@@ -385,7 +391,8 @@ impl ExclusiveBackend {
         self.fallback_reason = None;
         self.dop_fallback = None;
         self.released = None;
-        self.idle_since = None;
+        self.release_requested = false;
+        self.finished_since = None;
         self.track = None;
         self.paused = true;
     }
@@ -438,7 +445,8 @@ impl AudioBackend for ExclusiveBackend {
             return Err(AudioError::NoTrackLoaded);
         };
         self.paused = false;
-        self.idle_since = None;
+        self.release_requested = false;
+        self.finished_since = None;
         session.control.paused.store(false, Ordering::Release);
         Ok(())
     }
@@ -685,22 +693,39 @@ impl AudioBackend for ExclusiveBackend {
                 }
             }
         }
-        // Paused, or out of audio at the end of the queue: after a while the device is let go.
-        let idle = self.track.is_some()
-            && self
-                .session
-                .as_ref()
-                .is_some_and(|session| self.paused || session.ring.finished());
-        if idle {
-            let now = Instant::now();
-            let since = *self.idle_since.get_or_insert(now);
-            if now.duration_since(since) >= self.idle_release {
-                self.release();
+        // The end of the queue: let the device go once it has played the last audio and the tail of silence.
+        if self.release_requested && self.track.is_some() {
+            if let Some(session) = self.session.as_ref() {
+                if session.ring.finished() {
+                    let now = Instant::now();
+                    let since = *self.finished_since.get_or_insert(now);
+                    let rate = session.negotiated.format.rate.max(1);
+                    let buffered = Duration::from_secs_f64(
+                        session.control.latency_frames.load(Ordering::Relaxed) as f64
+                            / f64::from(rate),
+                    );
+                    if now.duration_since(since) >= buffered + END_TAIL {
+                        self.release();
+                    }
+                }
             }
-        } else {
-            self.idle_since = None;
         }
         OutputStatus::Healthy
+    }
+
+    fn release_output(&mut self) {
+        if let Some(backend) = self.fallback.as_mut() {
+            backend.release_output();
+            return;
+        }
+        if self.session.is_some() && self.track.is_some() {
+            if self.paused {
+                self.release();
+            } else {
+                // Still draining the last audio: `output_status` closes the stream once it is out.
+                self.release_requested = true;
+            }
+        }
     }
 }
 
@@ -1631,10 +1656,9 @@ mod tests {
     }
 
     #[test]
-    fn the_device_is_released_after_the_idle_time_and_playing_reopens_it_where_it_was() {
+    fn pausing_releases_the_device_at_once_and_playing_reopens_it_where_it_was() {
         let (path, _) = write_wav("idle", 44_100, 441_000);
         let mut rig = rig(vec![format(44_100, 2, Container::Int24In32)]);
-        rig.backend.idle_release = Duration::from_millis(200);
         rig.backend.load(&path).unwrap();
         rig.backend.play().unwrap();
         wait_until("playback to start", || {
@@ -1646,10 +1670,7 @@ mod tests {
         assert!(rig.backend.session.is_some());
         rig.backend.pause().unwrap();
         let paused_at = rig.backend.position();
-        wait_until("the device to be released", || {
-            rig.backend.output_status();
-            rig.backend.session.is_none()
-        });
+        assert!(rig.backend.session.is_none(), "released at once");
         assert!(rig.backend.resampling_info().is_none());
         assert_eq!(rig.backend.position(), paused_at, "the position is kept");
         assert!(!rig.backend.is_empty(), "the track has not ended");
@@ -1714,32 +1735,88 @@ mod tests {
         assert_eq!(rig.backend.output_status(), OutputStatus::Healthy);
     }
 
+    /// ADR 0020: the end of the queue lets the device go as soon as the last audio and the tail are out.
     #[test]
-    fn a_track_that_ended_is_released_too_and_still_counts_as_ended() {
-        let (path, _) = write_wav("idle-end", 44_100, 4_410);
+    fn the_end_of_the_queue_releases_the_device_after_the_tail_and_the_track_still_counts_as_ended()
+    {
+        let (path, _) = write_wav("queue-end", 44_100, 4_410);
         let mut rig = rig(vec![format(44_100, 2, Container::Int24In32)]);
-        rig.backend.idle_release = Duration::from_millis(150);
         rig.backend.load(&path).unwrap();
         rig.backend.play().unwrap();
         wait_until("the track to end", || rig.backend.is_empty());
+        rig.backend.release_output();
+        let asked = Instant::now();
+        assert!(rig.backend.session.is_some(), "the tail still plays");
         wait_until("the device to be released", || {
             rig.backend.output_status();
             rig.backend.session.is_none()
         });
+        assert!(asked.elapsed() >= END_TAIL);
+        assert!(asked.elapsed() < Duration::from_secs(2), "no idle wait");
         assert!(rig.backend.is_empty());
+        rig.backend.release_output();
+        assert!(rig.backend.session.is_none());
     }
 
+    /// A finished track that the next one follows keeps its stream: no timer lets the device go in between.
     #[test]
-    fn a_track_that_is_loaded_but_never_played_is_released_after_the_idle_time() {
-        let (path, _) = write_wav("idle-loaded", 44_100, 44_100);
+    fn a_finished_track_keeps_the_stream_for_the_next_one_without_reopening() {
+        let (first, _) = write_wav("advance-a", 44_100, 4_410);
+        let (second, _) = write_wav("advance-b", 44_100, 44_100);
         let mut rig = rig(vec![format(44_100, 2, Container::Int24In32)]);
-        rig.backend.idle_release = Duration::from_millis(150);
+        rig.backend.load(&first).unwrap();
+        rig.backend.play().unwrap();
+        wait_until("the track to end", || rig.backend.is_empty());
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(rig.backend.output_status(), OutputStatus::Healthy);
+        assert!(
+            rig.backend.session.is_some(),
+            "still open after the track ended"
+        );
+        rig.backend.load(&second).unwrap();
+        rig.backend.play().unwrap();
+        assert_eq!(
+            rig.capture.opened.lock().unwrap().len(),
+            1,
+            "the next track went through the open stream"
+        );
+        wait_until("the next track to play", || {
+            rig.backend.position() > Duration::from_millis(100)
+        });
+    }
+
+    /// DoP at the end of the queue: the idle pattern keeps going out for the tail before the stream closes.
+    #[test]
+    fn dop_ends_with_idle_frames_before_the_device_is_released() {
+        let (path, _, _) = write_dsf("dop-end", 8000);
+        let mut rig = rig(vec![format(176_400, 2, Container::Int24In32)]);
+        dop_on(&rig);
         rig.backend.load(&path).unwrap();
+        rig.backend.play().unwrap();
+        wait_until("the track to end", || rig.backend.is_empty());
+        rig.backend.release_output();
         wait_until("the device to be released", || {
             rig.backend.output_status();
             rig.backend.session.is_none()
         });
-        assert_eq!(rig.backend.position(), Duration::ZERO);
+        let frames = dop_frames(&rig.capture.bytes.lock().unwrap());
+        for (index, frame) in frames.iter().enumerate() {
+            assert_eq!(
+                frame.0,
+                player_dsd::dop::DOP_MARKERS[index & 1],
+                "the marker breaks at frame {index}"
+            );
+        }
+        let idle_tail = frames
+            .iter()
+            .rev()
+            .take_while(|frame| frame.1 == 0x6969 && frame.2 == 0x6969)
+            .count();
+        // At least most of END_TAIL (176.4 kHz frames) of idle pattern after the last audio.
+        assert!(
+            idle_tail >= 176_400 / 10 * 8 / 10,
+            "idle frames at the end: {idle_tail}"
+        );
     }
 
     /// ADR 0020: a loaded track does not take the device; the first `play()` does, where the track was put.

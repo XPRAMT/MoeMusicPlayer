@@ -598,6 +598,10 @@ pub trait AudioBackend: 'static {
     fn resampling_info(&self) -> Option<ResamplingInfo> {
         None
     }
+    /// The queue has ended: give the output device back to other programs once the last audio is out (exclusive
+    /// mode; a shared stream holds nothing). The track stays ended where it is. A track that is followed by the
+    /// next one never gets here, so its open stream carries on.
+    fn release_output(&mut self) {}
     /// Report whether the output stream must be rebuilt. Must not block.
     fn output_status(&mut self) -> OutputStatus {
         match self.take_error() {
@@ -687,6 +691,7 @@ enum Command {
     SetOutputDevices(Vec<output_devices::OutputDeviceSetting>),
     SetOutputMode,
     CheckpointAccounting,
+    ReleaseOutput,
     Shutdown,
 }
 
@@ -852,6 +857,12 @@ impl PlayerHandle {
 
     pub fn stop(&self) -> Result<(), AudioError> {
         self.enqueue(Command::Stop)
+    }
+
+    /// The queue has ended: let the output device go once the last audio has played (see
+    /// [`AudioBackend::release_output`]). The snapshot is not touched.
+    pub fn release_output(&self) -> Result<(), AudioError> {
+        self.enqueue(Command::ReleaseOutput)
     }
 
     /// Queue a seek request. The worker clamps it to the known duration.
@@ -1845,6 +1856,8 @@ fn handle_command_during_recovery(
         | Command::SetDsdSettings(_)
         | Command::SetOutputDevices(_)
         | Command::SetOutputMode => Ok(()),
+        // A rebuilt backend opens nothing until a track plays.
+        Command::ReleaseOutput => Ok(()),
         Command::CheckpointAccounting => {
             meter.request_flush();
             Ok(())
@@ -1925,6 +1938,9 @@ fn handle_command(
         meter.request_flush();
     }
     let Some(backend) = backend.as_mut() else {
+        if matches!(command, Command::ReleaseOutput) {
+            return Ok(());
+        }
         let error = AudioError::BackendUnavailable;
         set_error(snapshot, events, error.clone());
         return Err(error);
@@ -2215,6 +2231,7 @@ fn handle_command(
         // rebuilds the backend.
         Command::SetOutputMode => {}
         Command::CheckpointAccounting => meter.request_flush(),
+        Command::ReleaseOutput => backend.release_output(),
         Command::Shutdown => {}
     }
     Ok(())
