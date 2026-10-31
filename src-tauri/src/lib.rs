@@ -7442,6 +7442,12 @@ fn settings_set_last_page(
     state: State<'_, AppState>,
     page: settings::LastPageSettings,
 ) -> Result<(), String> {
+    // A spectrum-only start keeps the main page hidden, and with no session restored its Now Playing page falls back
+    // to the page below: that is not the page the user left, so the next normal start keeps the stored one.
+    #[cfg(target_os = "windows")]
+    if spectrum_launch::SPECTRUM_LAUNCH.is_spectrum_only() {
+        return Ok(());
+    }
     let requested = page.normalized();
     state
         .settings
