@@ -63,6 +63,8 @@ mod native_lyrics;
 mod settings;
 mod sleep_timer;
 #[cfg(target_os = "windows")]
+mod spectrum_shortcut;
+#[cfg(target_os = "windows")]
 mod taskbar_lyrics;
 mod track_details;
 mod track_freshness;
@@ -14247,6 +14249,8 @@ pub fn run() {
             if let Some(path) = initial_audio_path {
                 dispatch_external_audio_open(app.handle().clone(), path);
             }
+            #[cfg(target_os = "windows")]
+            spectrum_shortcut::ensure_beside_current_exe();
             #[cfg(target_os = "windows")]
             if let Some((files, extra)) = spectrum_request(
                 std::env::args_os().skip(1),

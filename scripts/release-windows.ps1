@@ -1,4 +1,4 @@
-# -Fast: for everyday small changes. Opt-level 1, 256 codegen units and incremental compilation in its own target
+﻿# -Fast: for everyday small changes. Opt-level 1, 256 codegen units and incremental compilation in its own target
 # folder (targetast, so it never disturbs the full build's cache), and no update zip. The full optimized build is
 # the default and is what gets uploaded.
 param([switch]$Fast)
@@ -142,21 +142,6 @@ try {
     }
     Write-Output "Updated: $outputExe"
     Write-Output "SHA256:  $outputHash"
-    # The spectrogram shortcut beside the exe: opens the spectrogram window, and files dropped on it (Windows appends
-    # their paths after the arguments) load as A and B. A .lnk holds absolute paths, so it is rebuilt on every build.
-    $shortcutPath = Join-Path $outputDirectory 'moemusicplayer-spectrum.lnk'
-    $shell = New-Object -ComObject WScript.Shell
-    try {
-        $shortcut = $shell.CreateShortcut($shortcutPath)
-        $shortcut.TargetPath = $outputExe
-        $shortcut.Arguments = '--spectrum'
-        $shortcut.WorkingDirectory = $outputDirectory
-        $shortcut.IconLocation = "$outputExe,0"
-        $shortcut.Description = 'MoeMusicPlayer spectrogram'
-        $shortcut.Save()
-    }
-    finally { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
-    Write-Output "Shortcut: $shortcutPath"
     if (-not $Fast) { & (Join-Path $scriptDirectory 'package-windows-update.ps1') -Executable $outputExe }
 }
 finally {
