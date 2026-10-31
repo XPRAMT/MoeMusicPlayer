@@ -285,6 +285,17 @@ internal object UsbExclusiveRules {
     fun framesToUs(frames: Long, sampleRate: Int): Long =
         if (sampleRate <= 0) 0L else (frames.toBigInteger() * 1_000_000.toBigInteger() / sampleRate.toBigInteger()).toLong()
 
+    /**
+     * A claim of the device detaches the kernel driver, a hand-back binds it again: Android sees its USB output go away
+     * or come back and may send AUDIO_BECOMING_NOISY although nothing was unplugged. A noisy broadcast this soon after
+     * our own claim or hand-back is ours and does not pause the player.
+     */
+    const val NOISY_GUARD_MS = 3_000L
+
+    /** True when a BECOMING_NOISY at [nowMs] comes from our own claim or hand-back at [handOverAtMs] (null: none yet). */
+    fun noisyFromOwnHandOver(nowMs: Long, handOverAtMs: Long?): Boolean =
+        handOverAtMs != null && nowMs - handOverAtMs in 0..NOISY_GUARD_MS
+
     /** The source as the load command carries it (`metadata.bitsPerSample`, `metadata.dsd`). */
     fun sourceOf(bits: Int?, dsd: Boolean, nativeDsd: Boolean = false): Source =
         Source(bits?.takeIf { it in 8..32 } ?: 0, dsd || nativeDsd, nativeDsd)

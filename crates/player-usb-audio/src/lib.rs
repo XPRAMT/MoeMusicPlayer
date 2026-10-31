@@ -41,7 +41,7 @@ pub struct AttachReply {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineStatus {
-    /// `unclaimed`, `claimed`, `streaming`, `paused` or `handedBack` (`engine::state_name`).
+    /// `unclaimed`, `prepared`, `claimed`, `streaming`, `paused` or `handedBack` (`engine::state_name`).
     pub state: String,
     pub vendor_id: Option<u16>,
     pub product_id: Option<u16>,

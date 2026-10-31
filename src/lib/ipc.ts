@@ -341,7 +341,7 @@ export interface AndroidAudioTrackOutput {
 
 /** The USB exclusive output engine (ADR 0047), as `player-usb-audio` reports it. */
 export interface AndroidUsbExclusiveEngine {
-  state: 'unclaimed' | 'claimed' | 'streaming' | 'paused' | 'handedBack';
+  state: 'unclaimed' | 'prepared' | 'claimed' | 'streaming' | 'paused' | 'handedBack';
   rate: number | null;
   rateReadBack: number | null;
   channels: number | null;

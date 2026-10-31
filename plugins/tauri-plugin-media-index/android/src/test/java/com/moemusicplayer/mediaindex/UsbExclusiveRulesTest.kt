@@ -398,4 +398,15 @@ class UsbExclusiveRulesTest {
         assertEquals(UsbExclusiveRules.Source(0, true), UsbExclusiveRules.sourceOf(1, true))
         assertEquals(UsbExclusiveRules.Source(0, false), UsbExclusiveRules.sourceOf(64, false))
     }
+
+    @Test
+    fun a_noisy_right_after_our_own_claim_or_hand_back_is_ignored() {
+        // Nothing claimed or handed back yet: a noisy is a real unplug.
+        assertFalse(UsbExclusiveRules.noisyFromOwnHandOver(10_000L, null))
+        assertTrue(UsbExclusiveRules.noisyFromOwnHandOver(10_000L, 10_000L))
+        assertTrue(UsbExclusiveRules.noisyFromOwnHandOver(13_000L, 10_000L))
+        assertFalse(UsbExclusiveRules.noisyFromOwnHandOver(13_001L, 10_000L))
+        // A clock that went backwards is not ours.
+        assertFalse(UsbExclusiveRules.noisyFromOwnHandOver(9_999L, 10_000L))
+    }
 }

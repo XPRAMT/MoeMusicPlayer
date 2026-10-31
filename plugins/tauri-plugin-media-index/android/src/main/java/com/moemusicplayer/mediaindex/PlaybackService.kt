@@ -1,7 +1,12 @@
 package com.moemusicplayer.mediaindex
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
@@ -68,6 +73,7 @@ class PlaybackService : MediaSessionService() {
     private var exoPlayer: ExoPlayer? = null
     /** The chosen output device and what the AudioTrack really uses (ADR 0044). */
     @Volatile private var outputRouter: AudioOutputRouter? = null
+    private var noisyReceiver: BroadcastReceiver? = null
     /** The Bluetooth sample-rate follow (ADR 0051). */
     @Volatile private var bluetoothRate: BluetoothRateFollow? = null
     @Volatile private var bluetoothCodec: BluetoothCodecChoiceFollow? = null
@@ -193,8 +199,30 @@ class PlaybackService : MediaSessionService() {
                 true,
             )
             .build()
-        player.setHandleAudioBecomingNoisy(true)
+        // Headphones or a DAC unplugged pause the player, as Media3's own handling would, except for the noisy that
+        // Android sends when our USB exclusive claim or hand-back detaches or rebinds the kernel driver (ADR 0047).
+        noisyReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+                if (UsbExclusiveEngine.noisyFromOwnHandOver()) {
+                    Log.i("MoeMediaIndex", "becoming noisy ignored: it follows our own USB exclusive claim or hand-back")
+                    return
+                }
+                exoPlayer?.takeIf { it.playWhenReady }?.pause()
+            }
+        }.also { receiver ->
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            else registerReceiver(receiver, filter)
+        }
         player.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // The player stopped wanting to play (a pause of the user, also while buffering): the USB exclusive
+                // claim ends now. A pause for buffering keeps playWhenReady and never comes here; the next track of the
+                // queue does not either. The Bluetooth pre-play hold only delays a start and keeps the claim (ADR 0047).
+                if (!playWhenReady && prePlayHold == null) UsbExclusiveEngine.idle("已暫停")
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 playbackActive = player.isPlaying
                 if (playbackState == Player.STATE_READY) {
@@ -211,7 +239,12 @@ class PlaybackService : MediaSessionService() {
                         sendAck(ack)
                     }
                 }
-                if (playbackState == Player.STATE_ENDED) reportEndedOnce()
+                if (playbackState == Player.STATE_ENDED) {
+                    // The last entry of the queue ended: the USB exclusive output goes back to Android now. With a
+                    // next entry Rust loads it at once and the claim goes on through it (ADR 0047).
+                    if (!queueCapabilities.canNext) UsbExclusiveEngine.idle("佇列已播完")
+                    reportEndedOnce()
+                }
                 reportSnapshot()
             }
 
@@ -440,6 +473,8 @@ class PlaybackService : MediaSessionService() {
         }
         outputRouter?.stop()
         outputRouter = null
+        noisyReceiver?.let { receiver -> runCatching { unregisterReceiver(receiver) } }
+        noisyReceiver = null
         UsbExclusiveEngine.release("播放服務結束")
         pollHandler.removeCallbacksAndMessages(null)
         pollThread.quitSafely()

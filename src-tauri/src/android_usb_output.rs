@@ -193,6 +193,14 @@ mod engine {
         send(|reply| Request::Release { reason, reply })
     }
 
+    /// The player stopped wanting to play: the claim (if any) ends now; an unclaimed output stays as it is.
+    pub(super) fn idle(reason: String) -> Result<(), String> {
+        if !alive() {
+            return Ok(());
+        }
+        send(|reply| Request::Idle { reason, reply })
+    }
+
     pub(super) fn set_gain(gain: f32) {
         *lock(&GAIN) = gain;
         if let Some(live) = lock(&LIVE).as_ref() {
@@ -463,6 +471,16 @@ mod jni_exports {
     ) -> jstring {
         let reason: String = env.get_string(&reason).map(Into::into).unwrap_or_default();
         outcome(&env, engine::release(reason))
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_moemusicplayer_mediaindex_UsbExclusiveNative_nativeIdle(
+        mut env: JNIEnv,
+        _class: JClass,
+        reason: JString,
+    ) -> jstring {
+        let reason: String = env.get_string(&reason).map(Into::into).unwrap_or_default();
+        outcome(&env, engine::idle(reason))
     }
 
     #[no_mangle]

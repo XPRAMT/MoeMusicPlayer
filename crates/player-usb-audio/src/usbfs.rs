@@ -1,7 +1,7 @@
 //! The exclusive output over Linux usbfs (ADR 0046 P0, ADR 0047 P1). Android and Linux only.
 //!
 //! One thread ([`run`]) owns the device for one claim: it takes requests from the output (attach a ring, play, pause,
-//! detach, release), feeds them and the time to the pure state machine (`engine::step`) and carries out its actions:
+//! detach, idle, release), feeds them and the time to the pure state machine (`engine::step`) and carries out its actions:
 //! claim (detach the kernel driver from every audio interface, claim them), configure (alt 0, GET RANGE, the alt for
 //! the format, SET CUR the rate, settle, GET CUR read-back: the order Linux `snd-usb-audio` uses for UAC2, verified in
 //! ADR 0046), stream (feedback and data URBs in flight, reaped on this thread with poll + non-blocking reap; every
@@ -67,6 +67,12 @@ pub enum Request {
     },
     Detach {
         ring: usize,
+        reply: SyncSender<Result<(), String>>,
+    },
+    /// The player does not want to play any more (a pause of the user, the end of the queue): give the device back
+    /// now. A pause while the player buffers never sends this, so that claim stays.
+    Idle {
+        reason: String,
         reply: SyncSender<Result<(), String>>,
     },
     /// Give the device back now (stop, the setting turned off, the service ending).
@@ -934,7 +940,7 @@ impl Runtime<'_> {
             Err(reason) => {
                 // The track plays through Android: the device must be Android's again for that.
                 let reason = reason.to_string();
-                if self.state != State::Unclaimed {
+                if !matches!(self.state, State::Unclaimed | State::Prepared { .. }) {
                     self.fail(reason.clone());
                 } else {
                     self.error = Some(reason.clone());
@@ -1019,6 +1025,11 @@ impl Runtime<'_> {
                 } else {
                     Ok(())
                 };
+                let _ = reply.send(answer);
+            }
+            Request::Idle { reason, reply } => {
+                self.device.step(format!("idle: {reason}"));
+                let answer = self.handle(Event::Idle);
                 let _ = reply.send(answer);
             }
             Request::Release { reason, reply } => {
@@ -1218,6 +1229,7 @@ fn reject(request: Request) {
         Request::Play { reply, .. }
         | Request::Pause { reply, .. }
         | Request::Detach { reply, .. }
+        | Request::Idle { reply, .. }
         | Request::Release { reply, .. } => {
             let _ = reply.send(gone());
         }

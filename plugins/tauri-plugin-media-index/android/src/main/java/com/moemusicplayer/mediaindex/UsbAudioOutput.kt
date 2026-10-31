@@ -94,9 +94,12 @@ internal class UsbAudioOutput private constructor(
     override fun play() {
         playing = true
         if (failed) return
+        // The first play of a claim takes the device (the kernel driver goes): the noisy that may follow is ours.
+        UsbExclusiveEngine.markHandOver()
         var error = UsbExclusiveNative.nativePlay(ring)
         if (error != null && !UsbExclusiveNative.nativeAlive()) {
-            // The claim ended while this output was paused (idle for 10 s): claim again where the ring left off.
+            // The claim ended while this output was paused (a pause of the user gives the device back): claim again
+            // where the ring left off.
             error = if (reopen() && attach()) UsbExclusiveNative.nativePlay(ring) else error
         }
         if (error != null) fallBack(error)

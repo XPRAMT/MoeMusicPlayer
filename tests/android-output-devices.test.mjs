@@ -286,6 +286,9 @@ test('the chosen USB row shows the exclusive line while the app drives the devic
   assert.equal(preparing?.text, 'USB 獨佔：準備中');
   const away = usbExclusivePath(exclusiveStatus({ enabled: true, active: true, state: 'handedBack', fallbackReason: null, engine: engine({ rate: null }) }), null);
   assert.equal(away?.text, 'USB 獨佔：裝置已暫時交還系統，播放時再取得');
+  // Loaded but never played: the device is not taken yet.
+  const unplayed = usbExclusivePath(exclusiveStatus({ enabled: true, active: true, state: 'prepared', fallbackReason: null, engine: engine({ rate: null }) }), null);
+  assert.equal(unplayed?.text, 'USB 獨佔：準備中');
 });
 
 test('a track the USB output cannot play keeps the Android path with the reason', () => {

@@ -5,6 +5,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -37,6 +38,7 @@ internal object UsbExclusiveNative {
     @JvmStatic external fun nativePause(ring: Long): String?
     @JvmStatic external fun nativeDetach(ring: Long): String?
     @JvmStatic external fun nativeRelease(reason: String): String?
+    @JvmStatic external fun nativeIdle(reason: String): String?
     @JvmStatic external fun nativeSetGain(gain: Float)
     @JvmStatic external fun nativeStatus(): String?
     /** Null when the device of [rawDescriptors] can take the format, else why not. */
@@ -235,8 +237,31 @@ internal object UsbExclusiveEngine {
     /** Give the device back now (stop, shared mode, service gone). */
     fun release(reason: String) {
         if (!UsbExclusiveNative.nativeAlive()) return
+        markHandOver()
         UsbExclusiveNative.nativeRelease(reason)?.let { Log.i(TAG, "USB exclusive: release: $it") }
     }
+
+    /**
+     * The player stopped wanting to play (a pause of the user, the end of the queue): a claim ends now and the device
+     * goes back to Android; the next play claims it again. A pause while buffering never calls this (ADR 0047).
+     */
+    fun idle(reason: String) {
+        if (!UsbExclusiveNative.nativeAlive()) return
+        markHandOver()
+        UsbExclusiveNative.nativeIdle(reason)?.let { Log.i(TAG, "USB exclusive: idle: $it") }
+    }
+
+    /** When we last claimed or handed back the device (elapsed realtime), for [noisyFromOwnHandOver]. */
+    @Volatile private var handOverAtMs: Long? = null
+
+    /** A claim or hand-back of ours is about to run. */
+    fun markHandOver() {
+        handOverAtMs = SystemClock.elapsedRealtime()
+    }
+
+    /** A BECOMING_NOISY now is Android reacting to our own claim or hand-back, not a device unplugged. */
+    fun noisyFromOwnHandOver(): Boolean =
+        UsbExclusiveRules.noisyFromOwnHandOver(SystemClock.elapsedRealtime(), handOverAtMs)
 
     /** The status the settings page reads (`android_audio_output_status` → `exclusive`). */
     fun statusJson(): JSONObject {
@@ -247,7 +272,7 @@ internal object UsbExclusiveEngine {
         }
         val output = current
         val state = engine?.optString("state")
-        // The track's output is ours (also while the device went back to Android after 10 s paused: play claims again).
+        // The track's output is ours (also while the device went back to Android after a pause or before the first play: play claims it).
         val active = output != null && !output.failed
         return JSONObject().apply {
             put("enabled", enabled)
