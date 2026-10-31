@@ -13809,6 +13809,7 @@ pub fn run() {
             windows_register_audio_associations,
             windows_open_default_apps_settings,
             lyrics_service::lyrics_get_track,
+            lyrics_service::lyrics_convert_text,
             lyrics_service::lyrics_search,
             lyrics_service::lyrics_load_more,
             lyrics_service::lyrics_select_candidate,

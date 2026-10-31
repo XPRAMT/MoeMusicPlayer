@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatLrcTimestamp, hasLyricsInUse, lyricsToText } from '../src/lib/lyrics-import.js';
+import { formatLrcTimestamp, hasLyricsInUse, lyricsConversion, lyricsToText } from '../src/lib/lyrics-import.js';
 
 test('any lyrics in use qualify regardless of source', () => {
   const lines = [{ startMs: 0, text: 'a' }];
@@ -153,4 +153,19 @@ test('translation rows stay line-level; romanization gets word stamps only with 
     '[00:01.00]<00:01.00>a<00:01.50>b<00:02.00>\n[00:01.00]AB\n[00:01.00]<00:01.00>ni <00:01.50>hao<00:02.00>',
   );
   assert.equal(lyricsToText({ synced: true, lines: [base] }).split('\n')[2], '[00:01.00]ni hao');
+});
+
+test('轉為 LRC: a subtitle cue keeps its end, words keep their stamps, same-stamp rows follow', () => {
+  const srt = lyricsConversion({ format: 'srt', synced: true, lines: [{ startMs: 3_723_999, endMs: 3_725_004, text: 'later' }] });
+  assert.deepEqual(srt, { text: '[62:04.00]<62:04.00>later<62:05.00>' });
+  const yrc = lyricsConversion({ format: 'yrc', synced: true, lines: [{ startMs: 1200, endMs: 2200, text: 'word', translation: '字', words: [{ s: 1200, e: 1700, t: 'wo' }, { s: 1700, e: 2200, t: 'rd' }] }] });
+  assert.deepEqual(yrc, { text: '[00:01.20]<00:01.20>wo<00:01.70>rd<00:02.20>\n[00:01.20]字' });
+});
+
+test('轉為 LRC leaves LRC, untimed, encrypted and broken text alone', () => {
+  for (const format of ['lrc', 'plain', 'encrypted', 'unusable']) {
+    const out = lyricsConversion({ format, synced: format === 'lrc', lines: [] });
+    assert.ok('notice' in out && !('text' in out), format);
+  }
+  assert.ok('notice' in lyricsConversion({ format: 'ass', synced: false, lines: [] }));
 });

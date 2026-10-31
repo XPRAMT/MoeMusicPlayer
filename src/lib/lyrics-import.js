@@ -94,3 +94,23 @@ function enhancedWords(words, shift) {
   });
   return out;
 }
+
+/**
+ * What 「轉為 LRC」 does with the backend's reading of the lyrics field (`lyrics_convert_text`): subtitle and
+ * word-timed formats (SRT, ASS, yrc, QRC) become enhanced LRC through {@link lyricsToText} (a cue's end is kept as
+ * `[start]<start>text<end>`, word timing as `<mm:ss.xx>` stamps, translation / romanization as same-stamp lines);
+ * LRC and untimed text are left alone with a notice. Only the field changes; the file is written on 儲存.
+ * @param {{ format: string, synced: boolean, lines: any[] }} result
+ * @returns {{ text: string } | { notice: 'lrc' | 'plain' | 'encrypted' | 'unusable' }}
+ */
+export function lyricsConversion(result) {
+  switch (result.format) {
+    case 'lrc': return { notice: 'lrc' };
+    case 'plain': return { notice: 'plain' };
+    case 'encrypted': return { notice: 'encrypted' };
+    case 'unusable': return { notice: 'unusable' };
+    default:
+      if (!result.synced || result.lines.length === 0) return { notice: 'unusable' };
+      return { text: lyricsToText({ synced: true, lines: result.lines }) };
+  }
+}

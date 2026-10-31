@@ -8,7 +8,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import type { PlaybackSnapshot } from './ipc';
   import { seekPlayback } from './ipc';
-  import { hasLyricsInUse, importTimestampShiftMs, lyricsToText, nextBakedDelayState } from './lyrics-import.js';
+  import { hasLyricsInUse, importTimestampShiftMs, lyricsConversion, lyricsToText, nextBakedDelayState } from './lyrics-import.js';
   import { emit } from '@tauri-apps/api/event';
   import { LYRICS_TIMING_OFFSET_EVENT, loadLyricsTimingOffsetSec, saveLyricsTimingOffsetSec } from './lyrics-timing-offset.js';
   import { normalizeCoverEditOptions, type CoverEditOptions } from './cover-edit-options.js';
@@ -192,6 +192,27 @@
     timingDelaySec = 0;
     const id = trackId;
     void saveLyricsTimingOffsetSec(id, 0).then(() => emit(LYRICS_TIMING_OFFSET_EVENT, { trackId: id, delaySec: 0 })).catch(() => {});
+  }
+
+  let lyricsNotice = $state<string | null>(null);
+  function conversionNotice(kind: 'lrc' | 'plain' | 'encrypted' | 'unusable') {
+    switch (kind) {
+      case 'lrc': return tr('已是 LRC，不需轉換');
+      case 'plain': return tr('沒有時間戳，無法轉為 LRC');
+      case 'encrypted': return tr('加密的 QRC 無法轉換');
+      default: return tr('無法讀取這份歌詞的時間軸');
+    }
+  }
+
+  /** 轉為 LRC: rewrites the field as enhanced LRC when it holds SRT, ASS, yrc or QRC; saved only on 儲存. */
+  async function convertLyricsToLrc() {
+    if (!draft) return;
+    const source = draft.lyrics;
+    try {
+      const out = lyricsConversion(await invoke<{ format: string; synced: boolean; lines: any[] }>('lyrics_convert_text', { text: source }));
+      if (!draft || draft.lyrics !== source) return;
+      if ('text' in out) { draft.lyrics = out.text; lyricsNotice = null; } else lyricsNotice = conversionNotice(out.notice);
+    } catch (cause) { lyricsNotice = String(cause); }
   }
 
   /** Empties the lyrics field; like every other field it reaches the file only when 儲存 is pressed. */
@@ -526,10 +547,12 @@
           <span class="track-details-lyrics-label">
             {tr("歌詞（內嵌）")}
             <button type="button" class="soft-button" title={tr('以播放器目前使用的歌詞取代（線上、.lrc、手動選擇等；同步時間戳保留為 LRC，儲存後才寫入）')} onclick={importOnlineLyrics}>{tr("導入使用中歌詞")}</button>
+            <button type="button" class="soft-button" disabled={details.readOnly || draft.lyrics.trim() === ''} title={tr('把 SRT、ASS、yrc 或 QRC 歌詞轉成增強型 LRC（保留逐字時間與每行結束時間，儲存後才寫入）')} onclick={convertLyricsToLrc}>{tr("轉為 LRC")}</button>
             <button type="button" class="soft-button" disabled={details.readOnly || draft.lyrics === ''} title={tr('清空歌詞欄位（儲存後才會從檔案移除內嵌歌詞）')} onclick={clearLyrics}>{tr("清空")}</button>
             {#if isDirty('lyrics')}<button type="button" class="track-details-reset" aria-label={tr("還原歌詞")} title={tr("還原")} onclick={() => resetField('lyrics')}>↺</button>{/if}
+            {#if lyricsNotice}<span class="track-details-lyrics-notice" role="status">{lyricsNotice}</span>{/if}
           </span>
-          <textarea rows="30" bind:value={draft.lyrics} readonly={details.readOnly} aria-label={tr("歌詞")}></textarea>
+          <textarea rows="30" oninput={() => { lyricsNotice = null; }} bind:value={draft.lyrics} readonly={details.readOnly} aria-label={tr("歌詞")}></textarea>
         </div>
       </section>
     {:else if !error}
@@ -605,6 +628,7 @@
   .track-details-reset { position: absolute; right: 6px; top: 22px; border: 0; background: none; color: inherit; cursor: pointer; opacity: 0.7; }
   .track-details-lyrics-label { display: flex; align-items: center; gap: 8px; opacity: 1 !important; }
   .track-details-lyrics-label .track-details-reset { position: static; }
+  .track-details-lyrics-notice { font-size: 0.85em; opacity: 0.75; }
   /* Two label/value pairs per row: 格式|標籤, 時長|位元率 … (rows split around the cover). */
   .track-details-props { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 0.85rem; align-items: center; }
   .track-details-props dt { opacity: 0.7; }

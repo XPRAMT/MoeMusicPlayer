@@ -2043,6 +2043,57 @@ fn track_lyrics_dto(
     }
 }
 
+/// What 「轉為 LRC」 in the song details reads from the lyrics field (ADR 0041 formats, detected by content).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsConversionDto {
+    /// `ass`, `srt`, `yrc`, `qrc`, `lrc`, `plain`, `encrypted`, or `unusable` (a subtitle that gave no line).
+    pub format: &'static str,
+    pub synced: bool,
+    pub lines: Vec<LyricLineDto>,
+}
+
+/// Parses a lyric text of any supported format for the page to write back as enhanced LRC (`lyricsToText`).
+pub fn convert_lyrics_text(text: &str) -> Result<LyricsConversionDto, String> {
+    use player_core::DetectedLyricFormat as F;
+    let format = match player_core::detect_lyric_format(text) {
+        F::Ass => "ass",
+        F::Srt => "srt",
+        F::Yrc => "yrc",
+        F::Qrc => "qrc",
+        F::Lrc => "lrc",
+        F::Plain => "plain",
+        F::Encrypted => "encrypted",
+    };
+    let empty = |format| LyricsConversionDto {
+        format,
+        synced: false,
+        lines: Vec::new(),
+    };
+    if format == "encrypted" {
+        return Ok(empty(format));
+    }
+    match player_core::parse_any_lyrics(text).map_err(|error| error.to_string())? {
+        player_core::LyricsContent::Parsed(lyrics) if !lyrics.lines.is_empty() => {
+            Ok(LyricsConversionDto {
+                format,
+                synced: lyrics.synced,
+                lines: lyrics.lines.iter().map(line_dto).collect(),
+            })
+        }
+        _ => Ok(empty(if format == "plain" {
+            "plain"
+        } else {
+            "unusable"
+        })),
+    }
+}
+
+#[tauri::command]
+pub fn lyrics_convert_text(text: String) -> Result<LyricsConversionDto, String> {
+    convert_lyrics_text(&text)
+}
+
 fn line_dto(line: &LyricLine) -> LyricLineDto {
     let words_traditional = traditional_word_texts(&line.words);
     LyricLineDto {
@@ -4182,5 +4233,40 @@ mod tests {
             "the waiting window ran its own search"
         );
         assert_eq!(second.unwrap().error.as_deref(), Some("second"));
+    }
+    #[test]
+    fn convert_text_reads_each_format() {
+        use super::convert_lyrics_text;
+        let srt = "\u{feff}1\r\n00:00:01,234 --> 00:00:03,005\r\nfirst\r\nsecond row\r\n\r\n2\r\n01:02:03,999 --> 01:02:05,000\r\nlater\r\n";
+        let out = convert_lyrics_text(srt).unwrap();
+        assert_eq!(out.format, "srt");
+        assert!(out.synced);
+        assert_eq!(out.lines[0].start_ms, Some(1234));
+        assert_eq!(out.lines[0].end_ms, Some(3005));
+        assert_eq!(out.lines.last().unwrap().start_ms, Some(3_723_999));
+
+        let ass = "[Script Info]\nTitle: x\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nComment: 0,0:00:00.50,0:00:01.00,Default,,0,0,0,,note\nDialogue: 0,0:00:01.00,0:00:04.20,Default,,0,0,0,,{\\an8}Hi there\n";
+        let out = convert_lyrics_text(ass).unwrap();
+        assert_eq!(out.format, "ass");
+        assert_eq!(out.lines.len(), 1);
+        assert_eq!(out.lines[0].text, "Hi there");
+        assert_eq!(out.lines[0].start_ms, Some(1000));
+        assert_eq!(out.lines[0].end_ms, Some(4200));
+
+        let yrc = "[1200,1000](1200,500,0)wo(1700,500,0)rd\n";
+        let out = convert_lyrics_text(yrc).unwrap();
+        assert_eq!(out.format, "yrc");
+        assert_eq!(out.lines[0].words.len(), 2);
+
+        assert_eq!(convert_lyrics_text("[00:01.00]line").unwrap().format, "lrc");
+        let plain = convert_lyrics_text("just words\nno times").unwrap();
+        assert_eq!(plain.format, "plain");
+        assert!(!plain.synced);
+        assert_eq!(
+            convert_lyrics_text("1\n00:00:01,000 --> broken\n")
+                .unwrap()
+                .format,
+            "unusable"
+        );
     }
 }
