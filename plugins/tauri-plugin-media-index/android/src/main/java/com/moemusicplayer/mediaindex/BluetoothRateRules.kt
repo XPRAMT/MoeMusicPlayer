@@ -102,7 +102,6 @@ internal object BluetoothRateRules {
         UNKNOWN_RATE("the system mixer rate (audio_flinger) is unknown"),
         SAME_TRACK("this track was already followed (a re-route after our own switch is not followed)"),
         UNCHANGED("the system mixer rate did not change"),
-        NO_RATE("the codec offers no usable rate"),
         UNSUPPORTED("needs Android 13 or newer"),
     }
 
@@ -110,9 +109,7 @@ internal object BluetoothRateRules {
         data class Skip(val reason: SkipReason) : Plan()
         /** The codec already runs at the rate the track wants. */
         data class AlreadyOk(val rateFlag: Int) : Plan()
-        /** Switch to [rateFlag] (the codec state is known). */
-        data class Switch(val rateFlag: Int) : Plan()
-        /** The codec state is not known here: the privileged helper reads it and decides with [pickRate] itself. */
+        /** A switch may be due: the privileged helper reads the codec (its full selectable list) and decides with [pickRate] itself. */
         object Ask : Plan()
     }
 
@@ -141,14 +138,11 @@ internal object BluetoothRateRules {
         input.systemHz == null || input.systemHz <= 0 -> Plan.Skip(SkipReason.UNKNOWN_RATE)
         input.source == MixerRateRules.Source.PLATFORM -> Plan.Skip(SkipReason.NO_SOURCE)
         input.state == null -> Plan.Ask
-        else -> {
-            val target = pickRate(input.systemHz, input.state.selectableMask)
-            when {
-                target == null -> Plan.Skip(SkipReason.NO_RATE)
-                target == input.state.rateFlag -> Plan.AlreadyOk(target)
-                else -> Plan.Switch(target)
-            }
-        }
+        // The selectable rates in the app's codec broadcast can be incomplete (seen 2026-10-31: LDAC announced only the
+        // current 96 kHz while the helper read 44.1-96 kHz), so a pick from them is not trusted. Only the exact rate in
+        // use is; anything else asks the helper, which reads the full list and decides with [pickRate] itself.
+        input.state.rateFlag == flagOfHz(input.systemHz) -> Plan.AlreadyOk(input.state.rateFlag)
+        else -> Plan.Ask
     }
 
     /** Whether a saved original should be put back now: only when the codec still runs at the rate we set. */
@@ -591,12 +585,6 @@ internal class BluetoothRateController(
             is BluetoothRateRules.Plan.AlreadyOk -> {
                 synchronized(lock) { lastFollowedHz = request.systemHz }
                 env.log("bluetooth rate: already at ${BluetoothRateRules.hzOfFlag(plan.rateFlag)} Hz")
-            }
-            is BluetoothRateRules.Plan.Switch -> {
-                noteSwitch(request)
-                if (switchTo(source, BluetoothRateRules.HelperRequest.Set(address, plan.rateFlag), address)) {
-                    synchronized(lock) { lastFollowedHz = request.systemHz }
-                }
             }
             BluetoothRateRules.Plan.Ask -> {
                 noteSwitch(request)

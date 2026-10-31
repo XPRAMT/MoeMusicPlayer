@@ -81,12 +81,18 @@ class BluetoothRateRulesTest {
     ) = BluetoothRateRules.Input(code, setting, supported, source, tripped, address, usb, dsd, systemHz, state)
 
     @Test fun aSwitchIsPlannedWhenTheSystemRunsAtAnotherRate() {
-        assertEquals(Plan.Switch(1), BluetoothRateRules.plan(input()))
+        assertEquals(Plan.Ask, BluetoothRateRules.plan(input()))
     }
 
     @Test fun noSwitchWhenTheCodecAlreadyRunsAtTheRate() {
         assertEquals(Plan.AlreadyOk(2), BluetoothRateRules.plan(input(systemHz = 48_000)))
-        assertEquals(Plan.AlreadyOk(2), BluetoothRateRules.plan(input(systemHz = 32_000)))
+        // 32 kHz is not a codec rate: the helper decides (it picks 48 kHz and reports no change).
+        assertEquals(Plan.Ask, BluetoothRateRules.plan(input(systemHz = 32_000)))
+    }
+
+    @Test fun aBroadcastWithAnIncompleteSelectableListIsNotTrusted() {
+        // Only 96 kHz announced as selectable, the system mixes at 44.1 kHz: ask the helper instead of "already at 96 kHz".
+        assertEquals(Plan.Ask, BluetoothRateRules.plan(input(systemHz = 44_100, state = BluetoothCodecState(4, 8, 8))))
     }
 
     @Test fun anUnknownCodecStateAsksTheHelper() {
@@ -105,7 +111,6 @@ class BluetoothRateRulesTest {
         assertEquals(SkipReason.UNKNOWN_RATE, reason(input(systemHz = null)))
         assertEquals(SkipReason.UNKNOWN_RATE, reason(input(systemHz = 0)))
         assertEquals(SkipReason.NO_SOURCE, reason(input(source = MixerRateRules.Source.PLATFORM)))
-        assertEquals(SkipReason.NO_RATE, reason(input(state = BluetoothCodecState(4, 2, 0))))
     }
 
     @Test fun aRestoreHappensOnlyWhileTheCodecStillRunsAtTheRateWeSet() {
