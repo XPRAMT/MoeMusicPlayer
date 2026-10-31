@@ -106,6 +106,41 @@ impl PauseGate {
     }
 }
 
+/// The root opacity a lyrics window must end at: 0 while 「暫停時隱藏」 hides it, 1 otherwise. Also what a freshly
+/// created or re-attached root starts at, so a new composition target never keeps a stale value.
+pub fn root_opacity(pause_hidden: bool) -> f32 {
+    if pause_hidden {
+        0.0
+    } else {
+        1.0
+    }
+}
+
+/// Orders a window's hide / show fades. Each fade takes a ticket; when one finishes, its final value is committed
+/// again as a plain value (the animation is stopped), unless a later fade replaced it. So a show always ends at
+/// opacity 1 even if its animation was dropped, and a fade-out that ends after a later show cannot win.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FadeTickets {
+    latest: u64,
+}
+
+impl FadeTickets {
+    /// A new fade replaces any pending one.
+    pub fn start(&mut self) -> u64 {
+        self.latest = self.latest.wrapping_add(1);
+        self.latest
+    }
+
+    /// Whether the fade with `ticket` is still the latest one (so its end may be committed).
+    pub fn is_latest(latest: u64, ticket: u64) -> bool {
+        latest == ticket
+    }
+
+    pub fn latest(&self) -> u64 {
+        self.latest
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,5 +234,35 @@ mod tests {
             assert_eq!(gate.due_at(), None);
             assert!(gate.observe(Activity::Playing, 5.0));
         }
+    }
+    #[test]
+    fn pause_hide_then_play_ends_shown() {
+        let mut tickets = FadeTickets::default();
+        let hide = tickets.start();
+        assert_eq!(root_opacity(true), 0.0);
+        let show = tickets.start();
+        assert!(!FadeTickets::is_latest(tickets.latest(), hide));
+        assert!(FadeTickets::is_latest(tickets.latest(), show));
+        assert_eq!(root_opacity(false), 1.0);
+    }
+
+    #[test]
+    fn play_during_fade_out_ignores_the_late_fade_out_end() {
+        let mut tickets = FadeTickets::default();
+        let hide = tickets.start();
+        let show = tickets.start();
+        // The fade-out's completion arrives after the show started: it must not commit 0.
+        assert!(!FadeTickets::is_latest(tickets.latest(), hide));
+        assert!(FadeTickets::is_latest(tickets.latest(), show));
+    }
+
+    #[test]
+    fn hidden_reattach_then_show() {
+        // A root re-attached while hidden starts transparent, one attached while shown starts opaque.
+        assert_eq!(root_opacity(true), 0.0);
+        let mut tickets = FadeTickets::default();
+        let show = tickets.start();
+        assert!(FadeTickets::is_latest(tickets.latest(), show));
+        assert_eq!(root_opacity(false), 1.0);
     }
 }

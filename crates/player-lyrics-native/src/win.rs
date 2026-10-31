@@ -43,7 +43,7 @@ use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
 use windows_numerics::{Matrix3x2, Vector2, Vector3};
 
-use crate::pause_hide::{PauseGate, FADE_MS};
+use crate::pause_hide::{root_opacity, FadeTickets, PauseGate, FADE_MS};
 use crate::plan;
 use crate::sampling::{self, Curve};
 use crate::{
@@ -1362,6 +1362,9 @@ struct Win {
     pause_hidden: bool,
     /// When the hide fade started: once it is over the window is skipped entirely (no refresh, no frames).
     hidden_at: Option<Instant>,
+    /// The latest hide / show fade: its end is committed as a plain value (see [`FadeTickets`]).
+    fade_tickets: FadeTickets,
+    fade_latest: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Win {
@@ -1393,9 +1396,18 @@ fn animations_enabled() -> bool {
 }
 
 /// Fades a window's root visual to `to` with one composition animation (no per-frame commits), or sets it at once.
-fn fade_root(gfx: &Gfx, root: &ContainerVisual, to: f32, animate: bool) -> Result<()> {
+/// Any pending fade is cancelled; the animation starts from the value shown now, and when it completes its final
+/// value is committed again as a plain value unless a later fade took over, so a show always ends at opacity 1.
+fn fade_root(gfx: &Gfx, win: &mut Win, to: f32, animate: bool) -> Result<()> {
+    let ticket = win.fade_tickets.start();
+    win.fade_latest.store(ticket, Ordering::SeqCst);
+    let Some(root) = win.root.clone() else {
+        // No target yet: `attach` gives the new root the gate's value.
+        return Ok(());
+    };
+    let property = HSTRING::from("Opacity");
     if !animate {
-        root.StopAnimation(&HSTRING::from("Opacity"))?;
+        root.StopAnimation(&property)?;
         return root.SetOpacity(to);
     }
     // Without a key frame at 0 the animation starts from the current value, so a fade reversed half-way does not jump.
@@ -1404,9 +1416,22 @@ fn fade_root(gfx: &Gfx, root: &ContainerVisual, to: f32, animate: bool) -> Resul
     animation.SetDuration(windows::Foundation::TimeSpan {
         Duration: (FADE_MS * 10_000.0) as i64,
     })?;
-    root.StartAnimation(&HSTRING::from("Opacity"), &animation)
+    let batch = gfx
+        .compositor
+        .CreateScopedBatch(CompositionBatchTypes::Animation)?;
+    root.StartAnimation(&property, &animation)?;
+    batch.End()?;
+    let latest = win.fade_latest.clone();
+    let settled = root.clone();
+    batch.Completed(&TypedEventHandler::new(move |_, _| {
+        if FadeTickets::is_latest(latest.load(Ordering::SeqCst), ticket) {
+            let _ = settled.StopAnimation(&HSTRING::from("Opacity"));
+            let _ = settled.SetOpacity(to);
+        }
+        Ok(())
+    }))?;
+    Ok(())
 }
-
 /// Applies the click-through style: what the owner asked, or always while hidden by 「暫停時隱藏」.
 fn apply_click_through(win: &Win) {
     let through = win.through || win.pause_hidden || win.kind == Kind::Taskbar;
@@ -1950,8 +1975,8 @@ impl Renderer {
                 shown.push(id.clone());
             }
             apply_click_through(win);
-            if let (Some(gfx), Some(root)) = (self.gfx.as_ref(), win.root.as_ref()) {
-                if let Err(e) = fade_root(gfx, root, if hidden { 0.0 } else { 1.0 }, animate) {
+            if let Some(gfx) = self.gfx.as_ref() {
+                if let Err(e) = fade_root(gfx, win, root_opacity(hidden), animate) {
                     eprintln!("lyrics window {id}: {e}");
                 }
             }
@@ -2167,6 +2192,8 @@ impl Renderer {
             through: kind == Kind::Taskbar,
             pause_hidden: false,
             hidden_at: None,
+            fade_tickets: FadeTickets::default(),
+            fade_latest: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         if let Some(gfx) = &self.gfx {
             attach(gfx, &mut win);
@@ -2360,9 +2387,8 @@ fn attach(gfx: &Gfx, win: &mut Win) {
     })();
     match made {
         Ok((target, root)) => {
-            if win.pause_hidden {
-                let _ = root.SetOpacity(0.0);
-            }
+            // From the gate's current state, whatever an earlier root was left at.
+            let _ = root.SetOpacity(root_opacity(win.pause_hidden));
             win.target = Some(target);
             win.root = Some(root);
         }
