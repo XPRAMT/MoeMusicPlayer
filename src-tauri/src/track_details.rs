@@ -1552,30 +1552,77 @@ pub async fn spectrogram_pick_file(
 
 pub const SPECTROGRAM_WINDOW_LABEL: &str = "spectrogram";
 pub const SPECTROGRAM_TRACK_EVENT: &str = "spectrogram-track";
+/// Files for A (and B) handed to an open spectrogram window by `--spectrum <file> [<file>]`.
+pub const SPECTROGRAM_FILES_EVENT: &str = "spectrogram-files";
+
+/// Percent-encode a query value (every byte but ASCII letters and digits), so any path survives the URL.
+fn query_value(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() {
+                (byte as char).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
 
 /// Desktop: open (or focus and retarget) the separate spectrogram window.
 #[tauri::command]
 pub async fn spectrogram_window_open(app: AppHandle, track_id: String) -> Result<(), String> {
+    open_spectrogram_window(&app, Some(&track_id), &[])
+}
+
+/// Open (or focus) the spectrogram window: `Some` loads that track as A (retargeting an open window),
+/// `None` opens it empty or just brings it forward (the `--spectrum` start argument). `files` (at most two:
+/// A, then B) are loaded as audio files, as if dropped on the window together.
+pub fn open_spectrogram_window(
+    app: &AppHandle,
+    track_id: Option<&str>,
+    files: &[String],
+) -> Result<(), String> {
     use tauri::{Emitter, Manager};
     #[cfg(desktop)]
     use tauri::{WebviewUrl, WebviewWindowBuilder};
 
-    player_core::TrackId::parse(&track_id).map_err(|error| format!("曲目 ID 無效：{error}"))?;
+    if let Some(track_id) = track_id {
+        player_core::TrackId::parse(track_id).map_err(|error| format!("曲目 ID 無效：{error}"))?;
+    }
     if let Some(window) = app.get_webview_window(SPECTROGRAM_WINDOW_LABEL) {
-        window
-            .emit(SPECTROGRAM_TRACK_EVENT, &track_id)
-            .map_err(|error| error.to_string())?;
+        if let Some(track_id) = track_id {
+            window
+                .emit(SPECTROGRAM_TRACK_EVENT, track_id)
+                .map_err(|error| error.to_string())?;
+        }
+        if !files.is_empty() {
+            window
+                .emit(SPECTROGRAM_FILES_EVENT, files)
+                .map_err(|error| error.to_string())?;
+        }
         #[cfg(desktop)]
         let _ = window.unminimize();
         let _ = window.set_focus();
         return Ok(());
     }
     #[cfg(mobile)]
-    return Err("spectrogram window is desktop-only".into());
+    {
+        let _ = query_value;
+        return Err("spectrogram window is desktop-only".into());
+    }
     #[cfg(desktop)]
     {
-        let url = format!("index.html?view=spectrogram&track={track_id}");
-        WebviewWindowBuilder::new(&app, SPECTROGRAM_WINDOW_LABEL, WebviewUrl::App(url.into()))
+        let mut url = match track_id {
+            Some(track_id) => format!("index.html?view=spectrogram&track={track_id}"),
+            None => "index.html?view=spectrogram".to_owned(),
+        };
+        if !files.is_empty() {
+            let json = serde_json::to_string(files).map_err(|error| error.to_string())?;
+            url.push_str("&files=");
+            url.push_str(&query_value(&json));
+        }
+        WebviewWindowBuilder::new(app, SPECTROGRAM_WINDOW_LABEL, WebviewUrl::App(url.into()))
             .title("頻譜圖")
             .inner_size(1100.0, 600.0)
             .min_inner_size(480.0, 300.0)

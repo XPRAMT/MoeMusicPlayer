@@ -11271,6 +11271,52 @@ fn windows_playback_service(state: &AppState) -> Result<&WindowsPlaybackService,
     })
 }
 
+/// Most files ``--spectrum`` loads: A and B of the spectrogram window.
+#[cfg(target_os = "windows")]
+const SPECTRUM_MAX_FILES: usize = 2;
+
+/// ``--spectrum [<file> [<file>]]`` (exact, case-sensitive GNU long option): open the spectrogram window,
+/// loading the files after it (what Windows appends when files are dropped on the release shortcut).
+/// Relative paths resolve against the launch working directory. Returns the files (at most two)
+/// and how many more were given and left out.
+#[cfg(target_os = "windows")]
+fn spectrum_request<S: AsRef<std::ffi::OsStr>>(
+    arguments: impl IntoIterator<Item = S>,
+    working_directory: Option<&std::path::Path>,
+) -> Option<(Vec<std::path::PathBuf>, usize)> {
+    let mut arguments = arguments.into_iter();
+    arguments.find(|argument| argument.as_ref() == std::ffi::OsStr::new("--spectrum"))?;
+    let files: Vec<std::path::PathBuf> = arguments
+        .filter(|argument| !argument.as_ref().to_string_lossy().starts_with("--"))
+        .map(|argument| {
+            let path = std::path::PathBuf::from(argument.as_ref());
+            match working_directory {
+                Some(directory) if !path.is_absolute() => directory.join(path),
+                _ => path,
+            }
+        })
+        .collect();
+    let extra = files.len().saturating_sub(SPECTRUM_MAX_FILES);
+    Some((files.into_iter().take(SPECTRUM_MAX_FILES).collect(), extra))
+}
+
+#[cfg(target_os = "windows")]
+fn open_spectrum_request(app: &AppHandle, files: Vec<std::path::PathBuf>, extra: usize) {
+    if extra > 0 {
+        eprintln!("--spectrum: only the first {SPECTRUM_MAX_FILES} files are loaded; {extra} more left out");
+    }
+    let files: Vec<String> = files
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let app = app.clone();
+    // Built off the event loop thread: creating a webview window inside its callback can deadlock on Windows.
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = track_details::open_spectrogram_window(&app, None, &files) {
+            eprintln!("--spectrum: {error}");
+        }
+    });
+}
 #[cfg(target_os = "windows")]
 fn first_supported_audio_argument(
     arguments: impl IntoIterator<Item = std::ffi::OsString>,
@@ -13536,7 +13582,15 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     let initial_audio_path = {
         let working_directory = std::env::current_dir().ok();
-        first_supported_audio_argument(std::env::args_os().skip(1), working_directory.as_deref())
+        // `--spectrum` files go to the spectrogram window, not to playback.
+        if spectrum_request(std::env::args_os().skip(1), None).is_some() {
+            None
+        } else {
+            first_supported_audio_argument(
+                std::env::args_os().skip(1),
+                working_directory.as_deref(),
+            )
+        }
     };
     // A start that opens an audio file (Explorer "open with") keeps the remembered page out of the way (ADR 0053).
     #[cfg(target_os = "windows")]
@@ -13547,6 +13601,12 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, arguments, cwd| {
         let working_directory = std::path::PathBuf::from(cwd);
+        if let Some((files, extra)) =
+            spectrum_request(arguments.iter().skip(1), Some(&working_directory))
+        {
+            open_spectrum_request(app, files, extra);
+            return;
+        }
         if let Some(path) = first_supported_audio_argument(
             arguments.into_iter().map(std::ffi::OsString::from),
             Some(&working_directory),
@@ -14187,6 +14247,13 @@ pub fn run() {
             if let Some(path) = initial_audio_path {
                 dispatch_external_audio_open(app.handle().clone(), path);
             }
+            #[cfg(target_os = "windows")]
+            if let Some((files, extra)) = spectrum_request(
+                std::env::args_os().skip(1),
+                std::env::current_dir().ok().as_deref(),
+            ) {
+                open_spectrum_request(app.handle(), files, extra);
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -14219,7 +14286,8 @@ mod windows_library_integration_tests {
         playback_audio_error_message, queue_for_track, restore_playback_session,
         same_folder_audio_files, save_playback_session, set_playback_volume,
         set_queue_shuffle_with_latest_stats, snapshot_playback_queue, sort_queue_entry_order,
-        PlaybackQueueSource, PreparedTrackChange, TrackSummary, WindowsPlaybackService,
+        spectrum_request, PlaybackQueueSource, PreparedTrackChange, TrackSummary,
+        WindowsPlaybackService,
     };
     use player_audio_windows::{
         system_media::{SystemMediaController, SystemMediaEvent},
@@ -14309,6 +14377,29 @@ mod windows_library_integration_tests {
         .is_none());
     }
 
+    #[test]
+    fn spectrum_argument_is_the_exact_gnu_long_option_with_up_to_two_files() {
+        let none: Option<&std::path::Path> = None;
+        assert_eq!(spectrum_request(["--spectrum"], none), Some((vec![], 0)));
+        for other in ["spectrum", "--Spectrum", "-spectrum", "--spectrum=1"] {
+            assert_eq!(spectrum_request([other], none), None);
+        }
+        assert_eq!(spectrum_request(Vec::<String>::new(), none), None);
+        let cwd = std::path::Path::new(r"C:\Music");
+        let (files, extra) = spectrum_request(
+            ["--spectrum", r"D:\歌 曲\a.flac", r"sub\b.wav", "c.mp3"],
+            Some(cwd),
+        )
+        .unwrap();
+        assert_eq!(
+            files,
+            vec![
+                std::path::PathBuf::from(r"D:\歌 曲\a.flac"),
+                std::path::PathBuf::from(r"C:\Music\sub\b.wav"),
+            ]
+        );
+        assert_eq!(extra, 1);
+    }
     #[test]
     fn external_open_queue_never_replaces_or_checkpoints_the_saved_session() {
         let database = Database::open_in_memory().unwrap();

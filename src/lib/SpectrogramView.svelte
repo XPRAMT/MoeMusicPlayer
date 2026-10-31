@@ -34,7 +34,7 @@
   type Source = { kind: 'track'; id: string } | { kind: 'file'; path: string };
   type Loaded = { data: Spectrogram; levels: Uint8Array | null };
 
-  let { trackId: initialTrackId, onClose }: { trackId: string; onClose?: () => void } = $props();
+  let { trackId: initialTrackId, files: initialFiles = [], onClose }: { trackId: string; files?: string[]; onClose?: () => void } = $props();
 
   let sources = $state<Record<Side, Source | null>>({ A: null, B: null });
   let loaded = $state<Record<Side, Loaded | null>>({ A: null, B: null });
@@ -389,6 +389,14 @@
     if (assignment.B) setSource('B', { kind: 'file', path: assignment.B });
   }
 
+  // `--spectrum <file> [<file>]` (the release shortcut, files dropped on it): A, then B, like two files dropped together.
+  function openFiles(paths: string[]) {
+    const assignment = dropAssignment(paths.slice(0, 2), prefs.mode, null, 0);
+    if (assignment.B && prefs.mode === 'single') updatePrefs({ mode: 'sideH' });
+    if (assignment.A) setSource('A', { kind: 'file', path: assignment.A });
+    if (assignment.B) setSource('B', { kind: 'file', path: assignment.B });
+  }
+
   let resizeObserver: ResizeObserver | null = null;
   onMount(async () => {
     try {
@@ -399,6 +407,7 @@
       // settings unavailable: the defaults
     }
     if (initialTrackId) setSource('A', { kind: 'track', id: initialTrackId });
+    if (initialFiles.length) openFiles(initialFiles);
     window.addEventListener('keydown', onKeydown);
     if (sizer) {
       const measure = () => {
@@ -414,6 +423,7 @@
     try {
       unlisteners.push(await listen<string>('app-language-changed', (event) => followLanguageChange(event.payload)));
       unlisteners.push(await listen<string>('spectrogram-track', (event) => setSource('A', { kind: 'track', id: event.payload })));
+      unlisteners.push(await listen<string[]>('spectrogram-files', (event) => openFiles(event.payload)));
       const { getCurrentWebview } = await import('@tauri-apps/api/webview');
       unlisteners.push(await getCurrentWebview().onDragDropEvent((event) => {
         const payload = event.payload;
