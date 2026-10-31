@@ -13197,6 +13197,37 @@ fn resume_playback_if_marked(settings: &SettingsStore, service: &WindowsPlayback
     }
 }
 
+/// Startup restore of the saved session, then resume it when the last run ended while playing.
+/// A spectrum-only start defers this to the moment it becomes a normal session.
+#[cfg(target_os = "windows")]
+fn restore_session_and_resume(
+    database: &Database,
+    service: &WindowsPlaybackService,
+    settings: &SettingsStore,
+) {
+    if let Err(error) = restore_playback_session(database, service) {
+        *service
+            .restore_warning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.clone());
+        eprintln!("無法完整還原播放狀態，已保留檢查點：{error}");
+    } else {
+        resume_playback_if_marked(settings, service);
+    }
+}
+
+/// The startup restore a spectrum-only launch skipped, run once it becomes a normal session.
+#[cfg(target_os = "windows")]
+fn restore_deferred_session(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let Ok(_work) = enter_database_work(&state) else {
+        return;
+    };
+    if let (Some(database), Some(service)) = (state.database.as_ref(), state.playback.as_ref()) {
+        restore_session_and_resume(database, service, &state.settings);
+    }
+}
+
 /// The one way the saved session is written (ADR 0005 shuffle rounds, ADR for the
 /// session checkpoint): a position-only checkpoint when the in-memory layout is
 /// the one last written in full, otherwise the whole session. No caller has to
@@ -14079,15 +14110,10 @@ pub fn run() {
                         initial_settings.repeat_mode,
                     );
                     if let Some(database) = database.as_ref() {
-                        if let Err(error) = restore_playback_session(database, &service) {
-                            *service
-                                .restore_warning
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                                Some(error.clone());
-                            eprintln!("無法完整還原播放狀態，已保留檢查點：{error}");
-                        } else {
-                            resume_playback_if_marked(&settings, &service);
+                        // Spectrum-only start: no restore, so no output stream is opened and
+                        // the saved session (and resume mark) stays for the next normal start.
+                        if !spectrum_launch::SPECTRUM_LAUNCH.is_spectrum_only() {
+                            restore_session_and_resume(database, &service, &settings);
                         }
                         if let Err(error) = service.start_statistics_collector(&database_path) {
                             *service
@@ -14223,6 +14249,14 @@ pub fn run() {
                 #[cfg(target_os = "android")]
                 android_playback_error,
             });
+            #[cfg(target_os = "windows")]
+            if spectrum_launch::SPECTRUM_LAUNCH.is_spectrum_only() {
+                let handle = app.handle().clone();
+                // Synchronous, like the normal start: an audio file passed with the switch to a
+                // normal session is opened after this, so it replaces the restored queue.
+                spectrum_launch::SPECTRUM_LAUNCH
+                    .run_when_normal(move || restore_deferred_session(&handle));
+            }
 
             #[cfg(target_os = "windows")]
             if let Err(error) = diagnostics::write_runtime_snapshot(
@@ -17146,6 +17180,26 @@ mod windows_library_integration_tests {
                 .snapshot(),
             expected_checkpoint.queue
         );
+
+        // A spectrum-only run never restores the session (so it opens no output);
+        // its shutdown checkpoint must leave the saved session for the next normal start.
+        let unrestored_player = PlayerHandle::with_backend_factory(|| {
+            Ok(Box::new(CapturingAudioBackend {
+                loaded_path: Arc::new(Mutex::new(None)),
+                position: Duration::ZERO,
+            }) as Box<dyn AudioBackend>)
+        })
+        .expect("create spectrum-only worker");
+        let unrestored_service = WindowsPlaybackService::new(unrestored_player);
+        checkpoint_playback_position(&database, &unrestored_service, true)
+            .expect("spectrum-only shutdown checkpoint");
+        save_playback_session(&database, &unrestored_service).expect("spectrum-only save");
+        let kept = database
+            .load_playback_session()
+            .expect("read kept checkpoint")
+            .unwrap();
+        assert_eq!(kept.position_ms, expected_checkpoint.position_ms);
+        assert_eq!(kept.queue, expected_checkpoint.queue);
 
         // A temporary Explorer-open queue does not replace the saved queue,
         // but its mode controls still update settings.json. On the next launch
