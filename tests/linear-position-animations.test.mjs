@@ -15,12 +15,12 @@ test('the progress bar and the marquees run linear (sub-pixel)', () => {
   // Only transform is animated: no custom property, width, left or gradient stops.
   assert.match(run, /transform: from\.thumb/);
   assert.doesNotMatch(run, /\bleft\b\s*:|\bwidth\b\s*:|--progress/);
-  const marquee = read('src/lib/dock-marquee.ts');
-  assert.doesNotMatch(marquee, /animationTimingFunction|steps\(/);
+  const marquee = read('src/lib/loop-marquee.ts');
+  assert.doesNotMatch(marquee, /animationTimingFunction|steps\(|requestAnimationFrame|setInterval|setTimeout/);
   const css = read('src/app.css');
-  assert.match(css, /animation: dock-marquee-scroll 9s linear infinite/);
-  // Both pauses hold a single transform, so they present nothing.
-  assert.match(css, /0%,\s*12% \{\s*transform: translateX\(0\);\s*\}\s*88%,\s*100% \{/);
+  // The looping marquee: one linear transform loop on the track, no pauses (a plain from/to pair).
+  assert.match(css, /animation: loop-marquee-scroll var\(--loop-marquee-duration, 10s\) linear infinite/);
+  assert.match(css, /@keyframes loop-marquee-scroll \{\s*from \{\s*transform: translateX\(0\);\s*\}\s*to \{\s*transform: translateX\(var\(--loop-marquee-distance, 0px\)\);\s*\}\s*\}/);
 });
 
 test('the progress bar moves by compositor transforms only', async () => {

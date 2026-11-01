@@ -24,12 +24,16 @@
     type ComparePrefs, type View,
   } from './spectrogram-compare.js';
   import { loadUiPreferences, saveUiPreferences } from './ui-preferences-store';
+  import { loopMarquee } from './loop-marquee.js';
+  import { spectrogramInfoText } from './spectrogram-info.js';
 
   type Side = 'A' | 'B';
   type Spectrogram = {
     pngBase64: string; levelsBase64: string; sampleRate: number; channels: number; channelLabels: string[];
     panels: number; durationMs: number; columns: number; height: number; maxFrequencyHz: number;
     cutoffHz: number | null; fileName: string; path: string;
+    // Source format of the file (the Now Playing top bar's string); `sampleRate` above is the analysis rate.
+    codec: string | null; sourceSampleRateHz: number | null; bitDepth: number | null; bitrateBps: number | null;
   };
   type Source = { kind: 'track'; id: string } | { kind: 'file'; path: string };
   type Loaded = { data: Spectrogram; levels: Uint8Array | null };
@@ -574,14 +578,20 @@
   <div class="sg-info-row">
     {#each (['A', 'B'] as Side[]).filter((s) => s === 'A' || sources.B) as side (side)}
       {@const item = loaded[side]}
-      <div class="sg-info">
-        <b class="sg-tag">{side}</b>
-        <strong title={item?.data.path}>{item?.data.fileName ?? (sources[side] ? '…' : tr('（未開啟）'))}</strong>
-        {#if item}
-          <span>{item.data.sampleRate} Hz · {item.data.channels} ch · {Math.floor(item.data.durationMs / 60000)}:{String(Math.floor((item.data.durationMs / 1000) % 60)).padStart(2, '0')}</span>
-          {#if item.data.cutoffHz}<span class="sg-cutoff">{tr("約 {0} kHz 以上幾乎無能量（僅供參考）", [(item.data.cutoffHz / 1000).toFixed(1)])}</span>{/if}
-        {/if}
-        {#if errors[side]}<span class="sg-error">{errors[side]}</span>{/if}
+      <div class="sg-info-half">
+        <div class="loop-marquee" use:loopMarquee>
+          <span class="loop-marquee-track">
+            <span class="loop-marquee-content sg-info">
+              <b class="sg-tag">{side}</b>
+              <strong title={item?.data.path}>{item?.data.fileName ?? (sources[side] ? '…' : tr('（未開啟）'))}</strong>
+              {#if item}
+                <span>{spectrogramInfoText(item.data)}</span>
+                {#if item.data.cutoffHz}<span class="sg-cutoff">{tr("約 {0} kHz 以上幾乎無能量", [(item.data.cutoffHz / 1000).toFixed(1)])}</span>{/if}
+              {/if}
+              {#if errors[side]}<span class="sg-error">{errors[side]}</span>{/if}
+            </span>
+          </span>
+        </div>
       </div>
     {/each}
   </div>
@@ -639,9 +649,13 @@
   /* The opened list of a drop-down is drawn by the system with the page's light text; give it an opaque background of its own
      (the field colour is translucent, which leaves the list white) so the entries can be read. */
   .sg-inline select option { background-color: var(--page, #0b0b10); color: var(--text, #e8e8ee); }
-  .sg-info-row { display: flex; gap: 18px; flex-wrap: wrap; }
-  .sg-info { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
-  .sg-info strong { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* One line, never wraps or grows: with a B source A and B take exactly half the row each (a 1px divider on B's left edge);
+     a lone A takes the whole row. The 12px padding sits on the outer half, not on the clipping .loop-marquee. */
+  .sg-info-row { display: flex; flex-wrap: nowrap; gap: 0; }
+  .sg-info-half { flex: 0 0 50%; max-width: 50%; min-width: 0; padding: 0 12px; box-sizing: border-box; }
+  .sg-info-half:only-child { flex-basis: 100%; max-width: 100%; }
+  .sg-info-half + .sg-info-half { border-left: 1px solid rgba(255, 255, 255, 0.18); }
+  .sg-info { display: flex; gap: 10px; align-items: baseline; flex-wrap: nowrap; white-space: nowrap; }
   .sg-info span { opacity: 0.75; }
   .sg-tag { background: var(--accent, #8a7dff); color: var(--accent-foreground, #0b0b10); border-radius: 3px; padding: 0 5px; }
   .sg-cutoff { color: #ffcf6b; opacity: 1 !important; }

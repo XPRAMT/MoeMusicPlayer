@@ -15,4 +15,7 @@ pub use spectrogram::{
     colormap_lut, render_spectrogram, ChannelSelect, Colormap, Spectrogram, SpectrogramOptions,
     WindowFunction,
 };
-pub use tags::{read_details, write_edit, AudioProperties, TagEdit, TagFields, TrackDetails};
+pub use tags::{
+    read_details, read_source_format, write_edit, AudioProperties, SourceFormat, TagEdit,
+    TagFields, TrackDetails,
+};

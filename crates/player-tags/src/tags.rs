@@ -154,6 +154,28 @@ fn shared_metadata(path: &Path) -> Option<player_track_metadata::TrackMetadata> 
     player_track_metadata::read_track_metadata(&player_track_metadata::PathSource(path)).ok()
 }
 
+/// The source format of a file as the scan reader sees it (the spectrogram's info row shows it like the Now Playing top
+/// bar). Every field is `None` when the file cannot be read; bit depth is the source depth only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceFormat {
+    pub codec: Option<String>,
+    pub sample_rate_hz: Option<u32>,
+    pub bit_depth: Option<u8>,
+    pub bitrate_bps: Option<u32>,
+}
+
+/// Read the source format of `path`; an unreadable file gives the empty format instead of an error.
+pub fn read_source_format(path: &Path) -> SourceFormat {
+    shared_metadata(path)
+        .map(|metadata| SourceFormat {
+            codec: metadata.codec,
+            sample_rate_hz: metadata.sample_rate_hz,
+            bit_depth: metadata.bit_depth,
+            bitrate_bps: metadata.bitrate_bps,
+        })
+        .unwrap_or_default()
+}
+
 /// A Matroska file: nothing is written back, so the panel shows what the scan reader finds.
 fn fill_matroska_details(details: &mut TrackDetails, path: &Path) -> Result<(), String> {
     let metadata = shared_metadata(path).ok_or_else(|| "讀取標籤失敗".to_owned())?;

@@ -32,21 +32,21 @@ test('the settings page and the quick-settings drawer render the same component 
   assert.ok((app.match(/\{@render settingsPanels\(/g) ?? []).length >= 2);
 });
 
-test('a device name too long for the channel-map matrix scrolls with the play dock marquee, a short one stays still', () => {
-  const marquee = readFileSync(new URL('../src/lib/dock-marquee.ts', import.meta.url), 'utf8');
-  assert.match(marquee, /export function dockMarquee\(/);
-  assert.match(marquee, /classList\.toggle\('is-overflowing', overflowing\)/, 'only overflowing text moves');
+test('a device name too long for the channel-map matrix loops with the shared looping marquee, a short one stays still', () => {
+  const marquee = readFileSync(new URL('../src/lib/loop-marquee.ts', import.meta.url), 'utf8');
+  assert.match(marquee, /export function loopMarquee\(/);
+  assert.match(marquee, /classList\.toggle\('is-overflowing', layout\.overflowing\)/, 'only overflowing text moves');
   // One marquee, shared: the play dock and the matrix both import it, App.svelte no longer has its own copy.
-  assert.match(app, /import \{ dockMarquee \} from '\.\/lib\/dock-marquee\.js';/);
-  assert.doesNotMatch(app, /function dockMarquee\(/);
-  assert.match(component, /import \{ dockMarquee \} from '\.\/dock-marquee\.js';/);
+  assert.match(app, /import \{ loopMarquee \} from '\.\/lib\/loop-marquee\.js';/);
+  assert.doesNotMatch(app, /function loopMarquee\(/);
+  assert.match(component, /import \{ loopMarquee \} from '\.\/loop-marquee\.js';/);
   const device = component.slice(component.indexOf('class="channel-matrix-device"'));
   assert.match(
     device.slice(0, device.indexOf('</button>')),
-    /<span class="dock-marquee"><span class="dock-marquee-text" use:dockMarquee>\{shortDeviceName\(deviceLabel\(index\)\)\}<\/span><\/span>$/,
+    /<span class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">\{shortDeviceName\(deviceLabel\(index\)\)\}<\/span><\/span><\/span>$/,
   );
   const styles = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
-  assert.match(styles, /\.dock-marquee-text\.is-overflowing \{[^}]*animation: dock-marquee-scroll/);
+  assert.match(styles, /\.loop-marquee\.is-overflowing \.loop-marquee-track \{[^}]*animation: loop-marquee-scroll/);
 });
 test('the device list hands the wheel on to the page at its ends (scroll-chain action), and only there', () => {
   const markup = component.slice(component.indexOf('<div class="output-device-list"'));

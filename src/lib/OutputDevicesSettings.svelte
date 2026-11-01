@@ -40,7 +40,7 @@
   import { isTauri } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import { appTooltip } from './app-tooltip.js';
-  import { dockMarquee } from './dock-marquee.js';
+  import { loopMarquee } from './loop-marquee.js';
   import { scrollChain } from './scroll-chain.js';
   import { getErrorText, invokeCommand } from './ipc';
   import { tr } from './i18n.js';
@@ -754,7 +754,7 @@
             style="grid-column: span {channelCount(index)};"
             use:appTooltip={currentMap(index) ? tr('{0}：點一下恢復自動（依聲道數混縮或補齊）', [deviceLabel(index)]) : deviceLabel(index)}
             onclick={() => update(index, { channelMap: null }, true)}
-          ><span class="dock-marquee"><span class="dock-marquee-text" use:dockMarquee>{shortDeviceName(deviceLabel(index))}</span></span></button>
+          ><span class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{shortDeviceName(deviceLabel(index))}</span></span></span></button>
         {/each}
         <span class="channel-matrix-corner" use:appTooltip={tr('縱向是來源聲道（input），橫向是這個裝置的輸出聲道（output）')}>i＼o</span>
         {#each playingRows as { index }, position (index)}

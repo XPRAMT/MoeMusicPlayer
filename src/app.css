@@ -3836,46 +3836,57 @@ input:focus-visible {
   white-space: nowrap;
 }
 
-.dock-marquee {
+/* The one looping marquee (`src/lib/loop-marquee.ts`, geometry in `loop-marquee-geometry.js`): clip > track > content (+ copy).
+   Only while the content overflows is there a copy and an animation: a linear, sub-pixel transform loop at constant speed
+   with no pauses. The clip clips at its padding box, so any visual padding sits on an outer element. */
+.loop-marquee {
   display: block;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
 }
 
-.dock-marquee-text {
-  display: inline-block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.loop-marquee-track {
+  display: inline-flex;
+  width: max-content;
   white-space: nowrap;
   vertical-align: bottom;
+}
+
+.loop-marquee-content,
+.loop-marquee-copy {
+  flex: none;
+  white-space: nowrap;
+}
+
+.loop-marquee-copy {
+  margin-left: var(--loop-marquee-gap, 30px);
+}
+
+.loop-marquee.is-overflowing .loop-marquee-track {
   will-change: transform;
+  animation: loop-marquee-scroll var(--loop-marquee-duration, 10s) linear infinite;
 }
 
-.dock-marquee-text.is-overflowing {
-  max-width: none;
-  text-overflow: clip;
-  padding-right: 1.25em;
-  animation: dock-marquee-scroll 9s linear infinite;
-}
-
-@keyframes dock-marquee-scroll {
-  0%,
-  12% {
+@keyframes loop-marquee-scroll {
+  from {
     transform: translateX(0);
   }
-  88%,
-  100% {
-    transform: translateX(var(--dock-marquee-distance, 0px));
+  to {
+    transform: translateX(var(--loop-marquee-distance, 0px));
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dock-marquee-text.is-overflowing {
-    animation: none;
-    max-width: 100%;
-    padding-right: 0;
+  .loop-marquee-track {
+    display: flex;
+    width: 100%;
+  }
+
+  .loop-marquee-content {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
     text-overflow: ellipsis;
   }
 }

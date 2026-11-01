@@ -330,7 +330,7 @@
   "查看錯誤明細": "View error details",
   "為保留原有曲庫，來源同步已暫停。請重新登記全部音樂資料夾與播放清單檔案，再確認恢復同步。": "To protect the existing library, source sync has been paused. Register all music folders and playlist files again, then confirm to resume syncing.",
   "為控制回傳量，僅顯示前 {0} 筆；本次錯誤總數為 {1} 筆。": "To limit the amount of data, only the first {0} are shown; the total number of errors this time is {1}.",
-  "約 {0} kHz 以上幾乎無能量（僅供參考）": "Almost no energy above about {0} kHz (for reference only)",
+  "約 {0} kHz 以上幾乎無能量": "Almost no energy above about {0} kHz",
   "背景同步進行中": "Background sync in progress",
   "背景色": "Background color",
   "背景色固定為{0}；主介面與播放頁各自依照清晰度設定調整背景圖片透明度。": "The background color is fixed to {0}; the main view and the Now Playing page each adjust the background image opacity by their own clarity setting.",

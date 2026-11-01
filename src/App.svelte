@@ -147,7 +147,7 @@
   import { playbackPollIntervalMs } from './lib/buffering-cue.js';
   import { getPlaybackControlTooltips } from './lib/playback-control-tooltips.js';
   import { appTooltip } from './lib/app-tooltip.js';
-  import { dockMarquee } from './lib/dock-marquee.js';
+  import { loopMarquee } from './lib/loop-marquee.js';
   import {
     START_NOTICE_VISIBLE_MS,
     classifyStartError,
@@ -5974,8 +5974,8 @@
           {/if}
         </button>
         <div class="dock-track-copy">
-          <strong class="dock-marquee"><span class="dock-marquee-text" use:dockMarquee>{currentTrackTitle(playback?.currentTrack)}</span></strong>
-          <span class="dock-marquee"><span class="dock-marquee-text" use:dockMarquee>{currentTrackArtist(playback?.currentTrack)}</span></span>
+          <strong class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{currentTrackTitle(playback?.currentTrack)}</span></span></strong>
+          <span class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{currentTrackArtist(playback?.currentTrack)}</span></span></span>
         </div>
       {/if}
     </div>

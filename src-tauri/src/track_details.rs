@@ -1417,6 +1417,12 @@ pub struct SpectrogramDto {
     pub height: u32,
     pub max_frequency_hz: u32,
     pub cutoff_hz: Option<u32>,
+    /// The source format of the file (not the analysis rate in `sample_rate`): shown like the Now Playing top bar.
+    /// All `None` when the file's properties cannot be read.
+    pub codec: Option<String>,
+    pub source_sample_rate_hz: Option<u32>,
+    pub bit_depth: Option<u8>,
+    pub bitrate_bps: Option<u32>,
     pub file_name: String,
     pub path: String,
     /// Diagnostics: local copy (Android content://), decode+FFT+PNG, base64.
@@ -1438,9 +1444,10 @@ fn spectrogram_dto(
         let render_started = std::time::Instant::now();
         let result = player_tags::render_spectrogram(path, options, &cancel);
         render_ms = render_started.elapsed().as_millis() as u64;
-        result
+        // A failure to read the properties leaves the format empty and never breaks the spectrogram.
+        result.map(|spectrogram| (spectrogram, player_tags::read_source_format(path)))
     };
-    let (spectrogram, file_name, location) = match source {
+    let ((spectrogram, format), file_name, location) = match source {
         // The spectrogram decodes the whole song: a remote file is fetched whole (not only its two ends), and removed after.
         TrackSource::Remote { source_id, path } => {
             let (scratch, _) = scratch_for(*source_id, path, true)?;
@@ -1470,6 +1477,10 @@ fn spectrogram_dto(
         height: spectrogram.height,
         max_frequency_hz: spectrogram.max_frequency_hz,
         cutoff_hz: spectrogram.cutoff_hz,
+        codec: format.codec,
+        source_sample_rate_hz: format.sample_rate_hz,
+        bit_depth: format.bit_depth,
+        bitrate_bps: format.bitrate_bps,
         file_name,
         path: location,
     })
