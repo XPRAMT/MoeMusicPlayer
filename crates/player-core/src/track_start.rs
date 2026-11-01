@@ -243,6 +243,15 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_that_does_not_track_its_servers_never_reports_one_unreachable() {
+        let content = Cached(&[]);
+        assert!(!crate::RemoteContent::is_unreachable(
+            &content,
+            crate::SourceId::new()
+        ));
+    }
+
+    #[test]
     fn a_song_in_the_disk_cache_is_not_passed_over_when_its_server_is_down() {
         let source = crate::SourceId::new();
         let content = Cached(&["cached1", "cached2"]);

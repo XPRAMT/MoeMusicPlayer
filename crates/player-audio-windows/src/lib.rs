@@ -27,6 +27,8 @@ mod mirror;
 mod opus;
 pub mod output_devices;
 #[cfg(windows)]
+mod remote_guard;
+#[cfg(windows)]
 pub mod remote_input;
 #[cfg(windows)]
 mod resample;

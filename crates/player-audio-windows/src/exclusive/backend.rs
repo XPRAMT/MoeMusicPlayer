@@ -32,6 +32,7 @@ use super::session::{Route, SampleSource, Session};
 use crate::device_notify::DEFAULT_DEVICE_POLL_INTERVAL;
 use crate::mirror::MixSource;
 use crate::output_devices::ChannelMixer;
+use crate::remote_guard::{HeldRebuild, HoldProbe, HOLD_TEXT};
 use crate::resample::Resampled;
 use crate::rodio_backend::{default_output_device_id, open_decoder_with, AudioDecoder};
 use crate::{
@@ -137,6 +138,13 @@ pub(crate) struct ExclusiveBackend {
     notifications_active: Arc<dyn Fn() -> bool + Send + Sync>,
     volume: f32,
     paused: bool,
+    /// Whether reopening a track would wait on an unreachable server (`remote_guard`; replaceable in tests).
+    hold_probe: HoldProbe,
+    /// A rebuild of the backend (exclusive mode left, another device chosen, the default moved) that is held back
+    /// because of that, and what it was asked under; judged again only after a trigger.
+    rebuild_hold: Option<HeldRebuild>,
+    /// A change of the DSD route that was not applied to the open stream for the same reason.
+    change_held: bool,
 }
 
 impl ExclusiveBackend {
@@ -194,6 +202,9 @@ impl ExclusiveBackend {
             notifications_active: Arc::new(crate::device_notify::notifications_active),
             volume: 1.0,
             paused: true,
+            hold_probe: crate::remote_guard::default_probe(),
+            rebuild_hold: None,
+            change_held: false,
         }
     }
 
@@ -423,6 +434,12 @@ impl ExclusiveBackend {
         ) else {
             return false;
         };
+        // The exclusive stream is opened from the file again; a remote track whose server is unreachable would wait on
+        // the network here. The fallback keeps playing as it is, and the next trigger of the retry rule asks again.
+        if (self.hold_probe)(&path) {
+            self.fallback_reason = Some(HOLD_TEXT.to_owned());
+            return false;
+        }
         let opened_at = fallback.position();
         let dop_fallback = self.dop_fallback.take();
         match self.open_exclusive(&path, opened_at) {
@@ -468,6 +485,21 @@ impl ExclusiveBackend {
             session.control.paused.store(false, Ordering::Release);
         }
         true
+    }
+
+    /// Whether the rebuild of the backend that was asked for must wait because the loaded track is a remote one whose
+    /// server is unreachable (`remote_guard`): the old output stays, and the rebuild is judged again only after a
+    /// trigger (a device notification, a changed choice, a new track, a resume). The rebuild after a lost stream does
+    /// not come through here: nothing is left to keep.
+    fn rebuild_held(&mut self) -> bool {
+        let track = self.track.as_ref().map(|track| track.path.clone());
+        HeldRebuild::wait(
+            &mut self.rebuild_hold,
+            &self.hold_probe,
+            track.as_deref(),
+            (self.device_generation)(),
+            (self.config.exclusive(), self.config.primary_device()),
+        )
     }
 
     /// What the UI is told about trying exclusive mode again (only while the fallback plays).
@@ -538,6 +570,9 @@ impl ExclusiveBackend {
     }
 
     fn reset_for_load(&mut self) {
+        // A new track is a trigger: nothing stays held for the old one.
+        self.rebuild_hold = None;
+        self.change_held = false;
         self.fallback = None;
         self.fallback_reason = None;
         self.fallback_class = FailureClass::None;
@@ -580,6 +615,12 @@ impl AudioBackend for ExclusiveBackend {
     }
 
     fn play(&mut self) -> Result<(), AudioError> {
+        if self.paused {
+            // Resuming is a trigger: a change held for an unreachable server is judged again. (A stream that was
+            // released by the pause is opened again below with whatever is chosen now.)
+            self.rebuild_hold = None;
+            self.change_held = false;
+        }
         if self.fallback.is_some() {
             // Continuing from the shared fallback is the retry rule's `resume` trigger. `paused` is cleared first so a
             // successful try starts the exclusive stream playing instead of letting the device go again.
@@ -647,6 +688,8 @@ impl AudioBackend for ExclusiveBackend {
         self.fallback_reason = None;
         self.fallback_class = FailureClass::None;
         self.retry = RetryTracker::new();
+        self.rebuild_hold = None;
+        self.change_held = false;
         self.released = None;
         self.track = None;
         self.paused = true;
@@ -763,6 +806,12 @@ impl AudioBackend for ExclusiveBackend {
         else {
             return Ok(());
         };
+        // Opening the track again would wait on an unreachable server: the stream keeps playing as it is, and the
+        // new route is used when the track is opened next (a new track, or a pause and resume).
+        self.change_held = (self.hold_probe)(&path);
+        if self.change_held {
+            return Ok(());
+        }
         let position = self.position();
         let was_playing = !self.paused;
         self.open(&path, position)?;
@@ -819,6 +868,8 @@ impl AudioBackend for ExclusiveBackend {
         let negotiated = &session.negotiated;
         let format = negotiated.format;
         let dop = self.track.as_ref().and_then(|track| track.dop);
+        // A change that waits for an unreachable server says so where the fallback reason would be.
+        let held = self.rebuild_hold.is_some() || self.change_held;
         // DoP is the file's own bits: the player's volume does not touch them.
         let volume_applied = dop.is_none() && self.volume < 0.9999;
         Some(ResamplingInfo {
@@ -845,15 +896,24 @@ impl AudioBackend for ExclusiveBackend {
                 dop_dsd_rate: dop.map(|info| info.dsd_rate),
                 dop_fallback: self.dop_fallback.clone(),
             }),
-            exclusive_fallback: None,
-            exclusive_retry: None,
+            exclusive_fallback: held.then(|| HOLD_TEXT.to_owned()),
+            exclusive_retry: held.then_some(ExclusiveRetryState::Waiting),
         })
     }
 
     fn output_status(&mut self) -> OutputStatus {
         // Leaving exclusive mode, or choosing another device, rebuilds the backend (the worker restores the track).
         if !self.config.exclusive() || self.config.primary_device() != self.device {
-            return OutputStatus::DefaultDeviceChanged;
+            if !self.rebuild_held() {
+                return OutputStatus::DefaultDeviceChanged;
+            }
+        } else if self
+            .rebuild_hold
+            .as_ref()
+            .is_some_and(|held| held.asked_under() != (true, self.device.clone()))
+        {
+            // The choice is back as it was: nothing is waiting any more.
+            self.rebuild_hold = None;
         }
         if self.fallback.is_some() {
             // The worker's periodic status check is where the retry rule is asked (no timer of its own): a device
@@ -892,12 +952,12 @@ impl AudioBackend for ExclusiveBackend {
             ) {
                 self.seen_device_generation = generation;
                 self.last_default_check = now;
-                if let (Some(opened), Some(current)) =
-                    (self.opened_default.as_ref(), (self.default_probe)())
-                {
-                    if *opened != current {
-                        return OutputStatus::DefaultDeviceChanged;
-                    }
+                let moved = match (self.opened_default.as_ref(), (self.default_probe)()) {
+                    (Some(opened), Some(current)) => *opened != current,
+                    _ => false,
+                };
+                if moved && !self.rebuild_held() {
+                    return OutputStatus::DefaultDeviceChanged;
                 }
             }
         }
@@ -1998,6 +2058,152 @@ mod tests {
         rig.backend.load(&other).unwrap();
         rig.backend.play().unwrap();
         assert_eq!(rig.opens(), 3, "a new track tries again");
+    }
+
+    /// Makes the rig's backend treat its track as a remote one on an unreachable server while the returned flag is set.
+    fn server_down(rig: &mut Rig) -> Arc<std::sync::atomic::AtomicBool> {
+        let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = Arc::clone(&down);
+        rig.backend.hold_probe = Arc::new(move |_| flag.load(Ordering::Acquire));
+        down
+    }
+
+    /// Remote guard (ADR 0026): moving the fallback track back to exclusive mode reopens the file; with its server
+    /// unreachable that is skipped, the fallback plays on untouched, and the reason is shown.
+    #[test]
+    fn an_unreachable_server_keeps_the_fallback_and_a_later_trigger_with_the_server_back_applies_the_change(
+    ) {
+        let mut rig = in_use_fallback("hold-retry");
+        let down = server_down(&mut rig);
+        // The device is free, but the server is not there.
+        *rig.refuse.lock().unwrap() = None;
+        *rig.present.lock().unwrap() = Some(true);
+        rig.at(0);
+        rig.device_event();
+        rig.backend.output_status();
+        rig.at(500);
+        rig.backend.output_status();
+        assert_eq!(rig.opens(), 1, "no exclusive open was attempted");
+        assert!(rig.backend.fallback.is_some());
+        assert_eq!(
+            shared_calls(&rig).len(),
+            2,
+            "the fallback was not touched: {:?}",
+            shared_calls(&rig)
+        );
+        let info = rig.backend.resampling_info().unwrap();
+        assert_eq!(info.exclusive_fallback.as_deref(), Some(HOLD_TEXT));
+        assert_eq!(info.exclusive_retry, Some(ExclusiveRetryState::Waiting));
+        assert_eq!(rig.backend.position(), Duration::from_secs(5));
+
+        // The server comes back, but nothing notices it: no timer, no "recovered" trigger.
+        down.store(false, Ordering::Release);
+        for at in [2_000, 5_000, 30_000] {
+            rig.at(at);
+            rig.backend.output_status();
+        }
+        assert_eq!(rig.opens(), 1);
+        assert!(rig.backend.fallback.is_some());
+
+        // A resume is a trigger of the shared rule: the change is applied now.
+        rig.backend.pause().unwrap();
+        rig.backend.play().unwrap();
+        assert_eq!(rig.opens(), 2);
+        assert!(rig.backend.fallback.is_none());
+        let info = rig.backend.resampling_info().unwrap();
+        assert!(info.exclusive.is_some());
+        assert_eq!(
+            (info.exclusive_fallback, info.exclusive_retry),
+            (None, None)
+        );
+    }
+
+    /// Leaving exclusive mode (or another device, or a moved default) rebuilds the backend and reopens the track on the
+    /// new one. With the track's server unreachable the old output stays until a trigger.
+    #[test]
+    fn a_rebuild_for_an_unreachable_server_is_held_until_a_trigger() {
+        let (path, _) = write_wav("hold-rebuild", 44_100, 441_000);
+        let mut rig = rig(vec![format(44_100, 2, Container::Int24In32)]);
+        let down = server_down(&mut rig);
+        rig.backend.load(&path).unwrap();
+        rig.backend.play().unwrap();
+        assert_eq!(rig.opens(), 1);
+        // Exclusive mode is switched off: the worker would drop this backend and open the track on the shared one.
+        rig.backend.config.set_exclusive(false);
+        assert_eq!(rig.backend.output_status(), OutputStatus::Healthy);
+        assert!(rig.backend.session.is_some(), "the old output is untouched");
+        let info = rig.backend.resampling_info().unwrap();
+        assert_eq!(info.exclusive_fallback.as_deref(), Some(HOLD_TEXT));
+        assert_eq!(info.exclusive_retry, Some(ExclusiveRetryState::Waiting));
+
+        // The server is back; looking again changes nothing until something triggers.
+        down.store(false, Ordering::Release);
+        for _ in 0..3 {
+            assert_eq!(rig.backend.output_status(), OutputStatus::Healthy);
+        }
+        // A device notification is a trigger: the rebuild goes ahead.
+        rig.device_event();
+        assert_eq!(
+            rig.backend.output_status(),
+            OutputStatus::DefaultDeviceChanged
+        );
+        // Choosing exclusive mode again while the server is down: held once more, and the choice going back to what
+        // the backend has leaves nothing waiting.
+        down.store(true, Ordering::Release);
+        rig.backend.config.set_exclusive(true);
+        assert_eq!(rig.backend.output_status(), OutputStatus::Healthy);
+        rig.backend.config.set_exclusive(false);
+        assert_eq!(rig.backend.output_status(), OutputStatus::Healthy);
+        assert!(rig.backend.rebuild_hold.is_some());
+        rig.backend.config.set_exclusive(true);
+        assert_eq!(rig.backend.output_status(), OutputStatus::Healthy);
+        assert!(rig
+            .backend
+            .resampling_info()
+            .unwrap()
+            .exclusive_fallback
+            .is_none());
+        // A changed choice is judged again: with the server reachable (or the track local or cached) it goes ahead.
+        down.store(false, Ordering::Release);
+        rig.backend.config.set_exclusive(false);
+        assert_eq!(
+            rig.backend.output_status(),
+            OutputStatus::DefaultDeviceChanged
+        );
+    }
+
+    /// A DSD route change reopens the playing track on the open stream; held back for an unreachable server, it
+    /// applies when the track is opened next (here a pause and resume).
+    #[test]
+    fn a_dsd_route_change_waits_for_an_unreachable_server_and_applies_on_the_next_open() {
+        let (path, _, _) = write_dsf("hold-dsd", 30_000);
+        let mut rig = rig(vec![format(176_400, 2, Container::Int24In32)]);
+        dop_on(&rig);
+        let down = server_down(&mut rig);
+        rig.backend.load(&path).unwrap();
+        rig.backend.play().unwrap();
+        assert_eq!(rig.opens(), 1);
+        rig.backend
+            .set_dsd_settings(crate::DsdSettings {
+                dop: false,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rig.opens(), 1, "the stream was not reopened");
+        let info = rig.backend.resampling_info().unwrap();
+        assert_eq!(info.exclusive_fallback.as_deref(), Some(HOLD_TEXT));
+
+        down.store(false, Ordering::Release);
+        rig.backend.pause().unwrap();
+        rig.backend.play().unwrap();
+        assert!(
+            rig.opens() > 1,
+            "the resume opened the track with the new route"
+        );
+        assert!(rig
+            .backend
+            .resampling_info()
+            .is_none_or(|info| info.exclusive_fallback.as_deref() != Some(HOLD_TEXT)));
     }
 
     #[test]

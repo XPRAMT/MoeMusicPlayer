@@ -227,6 +227,14 @@ pub trait RemoteContent: Send + Sync {
         false
     }
 
+    /// Whether the source's server is known to be unreachable right now: the provider's own record of a failed
+    /// connection that is still in its backoff. Cheap and never touches the network (no connection is made, no lock that
+    /// is held across network use is taken); a server that has not failed lately counts as reachable. Defaults to `false`.
+    fn is_unreachable(&self, source_id: SourceId) -> bool {
+        let _ = source_id;
+        false
+    }
+
     /// The file was found changed on its server (a song checked when it started playing): what the disk cache holds of
     /// it is not served for it from now on (the next play fetches the new version), while a stream that is open keeps
     /// reading what it opened. Defaults to nothing.

@@ -256,6 +256,22 @@ impl RemoteConnections {
         }
     }
 
+    /// Whether the account's server is in its unreachable backoff right now. Reads the shared [`LinkHealth`] mark only:
+    /// it never connects, and it takes neither a slot's own lock (held while connecting) nor anything else that is held
+    /// across network use (the map lock is held only to find the slot). A server that has not failed, or whose backoff
+    /// is over, counts as reachable.
+    pub(crate) fn is_unreachable(&self, account: &RemoteAccount) -> bool {
+        let print = fingerprint(account);
+        let slot = {
+            let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+            match open.get(&account.id) {
+                Some(slot) if slot.print == print => Arc::clone(slot),
+                _ => return false,
+            }
+        };
+        slot.health.check().is_err()
+    }
+
     /// Forget an account's connection (it was edited, deleted or failed).
     pub(crate) fn forget(&self, account_id: &str) {
         self.open
@@ -739,6 +755,19 @@ impl player_core::RemoteContent for RemoteFiles {
                 .complete_meta(&source_id.to_string(), &located.full)
                 .is_some()
         })
+    }
+
+    fn is_unreachable(&self, source_id: SourceId) -> bool {
+        // The settings are read from memory; nothing here connects (`RemoteConnections::is_unreachable`).
+        let Ok(settings) = self.settings.snapshot() else {
+            return false;
+        };
+        settings
+            .sources
+            .iter()
+            .find(|source| source.id == source_id)
+            .and_then(|source| remote_source_account(&settings, source))
+            .is_some_and(|(account, _)| self.connections.is_unreachable(account))
     }
 
     fn server_key(&self, source_id: SourceId) -> String {
@@ -1415,6 +1444,48 @@ mod unreachable_server_tests {
     }
 
     #[test]
+    fn is_unreachable_follows_the_backoff_state_without_any_network_call() {
+        let connections = RemoteConnections {
+            backoff: Some(Duration::from_millis(150)),
+            ..Default::default()
+        };
+        let asked = account("asked", "192.0.2.4");
+        // Never connected: nothing is known, so it is not reported down (and nothing is connected by asking).
+        assert!(!connections.is_unreachable(&asked));
+
+        let switch = Arc::new(Switch {
+            up: AtomicBool::new(true),
+            calls: AtomicUsize::new(0),
+        });
+        let fs = connected(&connections, &asked, &switch);
+        assert!(fs.list("").is_ok());
+        assert!(!connections.is_unreachable(&asked));
+
+        // A network error starts the backoff: the account is unreachable while it lasts.
+        switch.up.store(false, Ordering::SeqCst);
+        assert!(fs.list("").is_err());
+        let calls = switch.calls.load(Ordering::SeqCst);
+        for _ in 0..5 {
+            assert!(connections.is_unreachable(&asked));
+        }
+        assert_eq!(
+            switch.calls.load(Ordering::SeqCst),
+            calls,
+            "asking never reaches the server"
+        );
+        // Another account is not affected, and an edited account (another fingerprint) is a different link.
+        assert!(!connections.is_unreachable(&account("other", "192.0.2.5")));
+        let mut edited = asked.clone();
+        edited.host = "192.0.2.99".to_owned();
+        assert!(!connections.is_unreachable(&edited));
+
+        // The backoff runs out by itself: reported reachable again, still without any call.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!connections.is_unreachable(&asked));
+        assert_eq!(switch.calls.load(Ordering::SeqCst), calls);
+    }
+
+    #[test]
     fn a_connection_is_replaced_and_the_backoff_cleared_once_it_is_over() {
         let connections = RemoteConnections {
             backoff: Some(Duration::from_millis(80)),
@@ -1768,6 +1839,31 @@ mod offline_cache_tests {
         );
         assert_eq!(all, bytes(), "the sidecar comes from the disk cache");
         let _ = std::fs::remove_dir_all(&second.dir);
+    }
+
+    #[test]
+    fn the_provider_reports_a_source_unreachable_from_the_backoff_alone() {
+        use player_core::RemoteContent;
+        let dir = temp("unreachable-flag");
+        let server = Server::new(true);
+        let fixture = fixture(&dir, &server, Duration::ZERO);
+        // Nothing connected yet, and an unknown source: reachable as far as anyone knows.
+        assert!(!fixture.files.is_unreachable(fixture.source));
+        assert!(!fixture.files.is_unreachable(SourceId::new()));
+        assert_eq!(server.calls.load(Ordering::SeqCst), 0);
+
+        // The first use after the server went away pays for the failure; from then on the answer is immediate.
+        server.up.store(false, Ordering::SeqCst);
+        assert!(fixture.files.stat(fixture.source, "a.flac").is_err());
+        let calls = server.calls.load(Ordering::SeqCst);
+        assert!(fixture.files.is_unreachable(fixture.source));
+        assert!(!fixture.files.is_unreachable(SourceId::new()));
+        assert_eq!(
+            server.calls.load(Ordering::SeqCst),
+            calls,
+            "the question made no call"
+        );
+        let _ = std::fs::remove_dir_all(&fixture.dir);
     }
 
     #[test]

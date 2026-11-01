@@ -52,6 +52,7 @@ use crate::output_devices::{
     active_devices, classify_shared_open_failure, find_output_device, ChannelMixer, ChannelRoute,
     DeviceState, OutputDeviceSetting, OutputDeviceStatus, OutputRetry, DEVICE_NOT_FOUND_TEXT,
 };
+use crate::remote_guard::{HeldRebuild, HoldProbe, HOLD_TEXT};
 use crate::resample::{needs_resampling, Resampled};
 use crate::{
     AudioBackend, AudioError, DsdOptions, DsdSettings, DseeHxState, OutputStatus, ResamplingConfig,
@@ -105,6 +106,13 @@ pub(super) struct RodioBackend {
     reported_status: Vec<OutputDeviceStatus>,
     /// Plays the tracks exclusive mode could not: it must not ask for a rebuild because exclusive mode is on.
     as_fallback: bool,
+    /// Whether reopening the loaded track would wait on an unreachable server (`remote_guard`; replaceable in tests).
+    hold_probe: HoldProbe,
+    /// A change of the output (DSEE HX, channel map, mode, DSD route) that was not applied to the loaded track for
+    /// that reason. It reaches the next track, or this one when it is resumed and the server answers again.
+    output_change_held: bool,
+    /// A rebuild of the backend (exclusive mode switched on, the system default moved) held back for the same reason.
+    rebuild_hold: Option<HeldRebuild>,
 }
 
 /// A device that plays a copy of the track next to the main output.
@@ -375,6 +383,9 @@ impl RodioBackend {
             master_volume: 1.0,
             reported_status: Vec::new(),
             as_fallback: false,
+            hold_probe: crate::remote_guard::default_probe(),
+            output_change_held: false,
+            rebuild_hold: None,
         };
         let _ = backend.apply_devices(false);
         Ok(backend)
@@ -409,6 +420,21 @@ impl RodioBackend {
         }
     }
 
+    /// Whether the rebuild of the backend that was asked for (exclusive mode switched on, the system default moved) must
+    /// wait: the loaded track is a remote one whose server is unreachable (`remote_guard`). The old output keeps playing
+    /// and the rebuild is judged again only after a trigger (a device notification, a changed choice, a new track, a
+    /// resume). A rebuild after a lost stream does not come through here: nothing is left to keep.
+    fn rebuild_held(&mut self) -> bool {
+        let track = self.track.path.clone();
+        HeldRebuild::wait(
+            &mut self.rebuild_hold,
+            &self.hold_probe,
+            track.as_deref(),
+            crate::device_notify::device_change_generation(),
+            (self.config.exclusive(), self.config.primary_device()),
+        )
+    }
+
     /// A trigger of the shared retry rule for the main device (resume, new track, setting change).
     fn primary_trigger(&mut self, trigger: Trigger) {
         if self.primary_plan() == PrimaryPlan::Keep {
@@ -436,6 +462,17 @@ impl RodioBackend {
             None
         };
         let mut outcome = ReopenOutcome::default();
+        // The loaded track would be opened again on the new output; a remote track whose server is unreachable would
+        // wait on the network. The old output stays untouched (nothing is opened, replaced or restored) and the
+        // shared rule keeps the change waiting for its next trigger (a new track, a resume, a setting change, a
+        // device notification).
+        if resume
+            .as_ref()
+            .is_some_and(|(path, _)| (self.hold_probe)(path))
+        {
+            outcome.failure = Some((HOLD_TEXT.to_owned(), FailureClass::Transient));
+            return outcome;
+        }
         let opened = match open_output_with_timeout(None, OUTPUT_OPEN_TIMEOUT, &wanted, true) {
             Ok(output) => {
                 self.requested_primary = wanted.clone();
@@ -550,7 +587,12 @@ impl RodioBackend {
         self.failed.retain(|failed| failed.setting.id != primary.id);
         if restart {
             if let Some((path, position)) = self.track.resume_point() {
-                self.track.seek_by_reopening(&path, position)?;
+                if (self.hold_probe)(&path) {
+                    // The new channel map is kept; it reaches the track when it is opened next (guard: `remote_guard`).
+                    self.hold_output_change();
+                } else {
+                    self.track.seek_by_reopening(&path, position)?;
+                }
             }
         }
 
@@ -748,12 +790,22 @@ impl RodioBackend {
             let missing = wanted_primary
                 .as_deref()
                 .is_some_and(|wanted| output.device_id.as_deref() != Some(wanted));
-            let message = missing.then(|| match self.primary_retry.reason() {
-                Some(reason) if reason != DEVICE_NOT_FOUND_TEXT && self.primary_retry.failed() => {
-                    format!("無法開啟這個裝置（{reason}），目前改由其他裝置播放。")
-                }
-                _ => "找不到這個裝置，目前改由系統預設裝置播放。".to_owned(),
-            });
+            // A change waiting for an unreachable server (`remote_guard`) says so instead of blaming the device.
+            let waiting_for_server = self.output_change_held
+                || self.rebuild_hold.is_some()
+                || (self.primary_retry.failed() && self.primary_retry.reason() == Some(HOLD_TEXT));
+            let message = if waiting_for_server {
+                Some(HOLD_TEXT.to_owned())
+            } else {
+                missing.then(|| match self.primary_retry.reason() {
+                    Some(reason)
+                        if reason != DEVICE_NOT_FOUND_TEXT && self.primary_retry.failed() =>
+                    {
+                        format!("無法開啟這個裝置（{reason}），目前改由其他裝置播放。")
+                    }
+                    _ => "找不到這個裝置，目前改由系統預設裝置播放。".to_owned(),
+                })
+            };
             status.push(OutputDeviceStatus {
                 id: wanted_primary.clone(),
                 state: DeviceState::Playing,
@@ -763,6 +815,8 @@ impl RodioBackend {
                 converted: false,
                 retry: if missing {
                     self.primary_retry.state()
+                } else if waiting_for_server {
+                    Some(crate::output_devices::OutputRetryState::Waiting)
                 } else {
                     None
                 },
@@ -879,7 +933,27 @@ impl RodioBackend {
         }
     }
 
+    /// An output change was not applied to the loaded track because opening it would wait on an unreachable server.
+    fn hold_output_change(&mut self) {
+        self.output_change_held = true;
+        self.publish_status();
+    }
+
+    /// Open the loaded track again at `position` on an output planned for it, paused (the DSEE HX and DSD route
+    /// changes, and a change that was held back for an unreachable server).
+    fn reload_current(&mut self, path: PathBuf, position: Duration) -> Result<(), AudioError> {
+        self.output_change_held = false;
+        let decoder = open_decoder_with(&path, &self.config.dsd)?;
+        let plan = self.plan_for(&path, &decoder);
+        self.prepare_output_for(plan_rate(&decoder, plan.output_rate));
+        self.track
+            .load_decoder_at(&path, decoder, position, plan.engagement)?;
+        Ok(())
+    }
+
     fn replace_output(&mut self, output: OpenOutput) {
+        // Whatever was held back is part of what the new output starts with.
+        self.output_change_held = false;
         self.track.device_channels = usize::from(output.sink.config().channel_count().get());
         let old_player = self
             .track
@@ -956,7 +1030,9 @@ impl AudioBackend for RodioBackend {
         if let Err(error) = self.user_trigger(Trigger::NewTrack, false) {
             eprintln!("[audio] {error}");
         }
-        // A new load is a new track: its header is read again.
+        // A new load is a new track: its header is read again, and nothing stays held for the old one.
+        self.output_change_held = false;
+        self.rebuild_hold = None;
         self.track.dsee_probe.clear();
         let plan = self.plan_for(path, &decoder);
         self.prepare_output_for(plan_rate(&decoder, plan.output_rate));
@@ -968,6 +1044,16 @@ impl AudioBackend for RodioBackend {
             // Resuming is the retry rule's `resume` trigger. The track restarts on a newly opened device paused, so
             // the play below starts it there.
             self.user_trigger(Trigger::Resume, true)?;
+            // A change held back for an unreachable server (DSEE HX, channel map, mode, DSD route) is judged again.
+            self.rebuild_hold = None;
+            if self.output_change_held {
+                if let Some((path, position)) = self.track.resume_point() {
+                    // Still unreachable: playing resumes on the output as it is.
+                    if !(self.hold_probe)(&path) {
+                        self.reload_current(path, position)?;
+                    }
+                }
+            }
         }
         self.track.play()
     }
@@ -1021,6 +1107,15 @@ impl AudioBackend for RodioBackend {
         // Capture the live position before the output (and player) changes.
         let resume = self.track.resume_point();
         let rate = self.track.playback_rate.or(self.track.source_rate);
+        if resume
+            .as_ref()
+            .is_some_and(|(path, _)| (self.hold_probe)(path))
+        {
+            // The output would be replaced and the remote track opened again on it, waiting on an unreachable
+            // server: the old output stays; the mode applies from the next track (guard: `remote_guard`).
+            self.hold_output_change();
+            return Ok(());
+        }
         let replaced = match rate {
             Some(rate) if resume.is_some() => self.prepare_output_for(rate),
             // Nothing is playing; HQ only needs the stream back at the mix
@@ -1045,12 +1140,13 @@ impl AudioBackend for RodioBackend {
         let Some((path, position)) = self.track.resume_point() else {
             return Ok(());
         };
+        if (self.hold_probe)(&path) {
+            // Opening the track again would wait on an unreachable server: it applies from the next track.
+            self.hold_output_change();
+            return Ok(());
+        }
         let was_playing = !self.track.paused;
-        let decoder = open_decoder_with(&path, &self.config.dsd)?;
-        let plan = self.plan_for(&path, &decoder);
-        self.prepare_output_for(plan_rate(&decoder, plan.output_rate));
-        self.track
-            .load_decoder_at(&path, decoder, position, plan.engagement)?;
+        self.reload_current(path, position)?;
         if was_playing {
             self.track.play()?;
         }
@@ -1070,12 +1166,13 @@ impl AudioBackend for RodioBackend {
         if !crate::dsd::is_dsd_path(&path) {
             return Ok(());
         }
+        if (self.hold_probe)(&path) {
+            // As for DSEE HX: it applies from the next track.
+            self.hold_output_change();
+            return Ok(());
+        }
         let was_playing = !self.track.paused;
-        let decoder = open_decoder_with(&path, &self.config.dsd)?;
-        let plan = self.plan_for(&path, &decoder);
-        self.prepare_output_for(plan_rate(&decoder, plan.output_rate));
-        self.track
-            .load_decoder_at(&path, decoder, position, plan.engagement)?;
+        self.reload_current(path, position)?;
         if was_playing {
             self.track.play()?;
         }
@@ -1136,7 +1233,7 @@ impl AudioBackend for RodioBackend {
 
     fn output_status(&mut self) -> OutputStatus {
         // Exclusive mode was switched on: the worker rebuilds the backend as an exclusive one.
-        if self.config.exclusive() && !self.as_fallback {
+        if self.config.exclusive() && !self.as_fallback && !self.rebuild_held() {
             return OutputStatus::DefaultDeviceChanged;
         }
         self.poll_mirrors();
@@ -1201,14 +1298,16 @@ impl AudioBackend for RodioBackend {
         ) {
             self.seen_device_generation = generation;
             self.last_device_check = now;
-            if let (Some(opened), Some(default), true) = (
+            let moved = match (
                 output.device_id.as_deref(),
                 default_output_device_id(),
                 self.config.primary_device().is_none(),
             ) {
-                if opened != default {
-                    return OutputStatus::DefaultDeviceChanged;
-                }
+                (Some(opened), Some(default), true) => opened != default,
+                _ => false,
+            };
+            if moved && !self.rebuild_held() {
+                return OutputStatus::DefaultDeviceChanged;
             }
         }
         OutputStatus::Healthy
