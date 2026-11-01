@@ -9,8 +9,14 @@
 /// value instead of jumping.
 pub const GAIN_SMOOTHING_SECONDS: f64 = 0.3;
 
-/// The eased gain snaps to the target once it is closer than this (linear).
-pub const GAIN_SNAP_EPSILON: f32 = 1e-6;
+/// The eased gain jumps to the target in ONE step once the remaining difference is at most this many dB. An `f32`
+/// one-pole step `g += (target - g) * alpha` stalls short of the target (the step falls below the float spacing and is
+/// rounded away, leaving 0.005-0.02 dB), and a change smaller than that would never move at all.
+pub const GAIN_SNAP_DB: f32 = 0.05;
+
+/// [`GAIN_SNAP_DB`] as a relative linear tolerance, `10^(GAIN_SNAP_DB / 20) - 1`. A literal (not computed at run time)
+/// so Rust and Kotlin hold the identical `f32`; the test below checks it against the derivation.
+pub const GAIN_SNAP_RELATIVE: f32 = 0.005_773_063;
 
 /// Linear factor of a gain in dB.
 pub fn db_to_linear(db: f32) -> f32 {
@@ -22,17 +28,17 @@ pub fn smoothing_coefficient(rate: u32) -> f32 {
     (1.0 - (-1.0 / (GAIN_SMOOTHING_SECONDS * f64::from(rate))).exp()) as f32
 }
 
-/// One frame of easing from the linear gain `now` toward `target` (a no-op once they match).
+/// One frame of easing from the linear gain `now` toward `target` (a no-op once they match). Within
+/// [`GAIN_SNAP_DB`] of the target (`|now - target| <= target * GAIN_SNAP_RELATIVE`) the gain lands on `target`
+/// exactly; this replaces the old absolute 1e-6 snap, which the relative test also covers.
 pub fn step(now: f32, target: f32, coefficient: f32) -> f32 {
     if now == target {
         return now;
     }
-    let next = now + (target - now) * coefficient;
-    if (target - next).abs() < GAIN_SNAP_EPSILON {
-        target
-    } else {
-        next
+    if target > 0.0 && (now - target).abs() <= target * GAIN_SNAP_RELATIVE {
+        return target;
     }
+    now + (target - now) * coefficient
 }
 
 /// The eased gain of one stream: [`GainRamp::next`] per frame, [`GainRamp::reset`] where the output restarts (the
@@ -73,24 +79,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_ramp_settles_next_to_the_target_and_a_reset_jumps() {
-        let mut ramp = GainRamp::new(176_400, 0.0);
-        let target = db_to_linear(3.0);
-        let mut before = ramp.now();
-        let mut frames = 0;
-        loop {
-            let gain = ramp.next(target);
-            if gain == before {
-                break;
+    fn the_relative_tolerance_is_the_snap_distance_in_db() {
+        let derived = 10_f64.powf(f64::from(GAIN_SNAP_DB) / 20.0) - 1.0;
+        assert!((f64::from(GAIN_SNAP_RELATIVE) - derived).abs() < 1e-8);
+    }
+
+    #[test]
+    fn a_ramp_ends_exactly_on_the_target_and_a_reset_jumps() {
+        for rate in [44_100, 176_400] {
+            let mut ramp = GainRamp::new(rate, 0.0);
+            let target = db_to_linear(3.0);
+            let mut frames = 0;
+            while ramp.next(target) != target {
+                frames += 1;
+                assert!(frames < 2_000_000);
             }
-            before = gain;
-            frames += 1;
-            assert!(frames < 2_000_000);
+            assert_eq!(ramp.now(), target);
         }
-        // `f32` stops a few thousandths short (the step rounds away), well under 0.05 dB.
-        assert!((20.0 * (target / ramp.now()).log10()).abs() < 0.05);
+        let mut ramp = GainRamp::new(176_400, 3.0);
         ramp.reset(-6.0);
         assert_eq!(ramp.now(), db_to_linear(-6.0));
-        assert_eq!(step(1.0 - 9e-7, 1.0, ramp.coefficient), 1.0);
+        // A tiny change snaps at once; one just past the distance still eases.
+        let c = smoothing_coefficient(176_400);
+        let at3 = db_to_linear(3.0);
+        assert_eq!(step(at3, db_to_linear(3.01), c), db_to_linear(3.01));
+        let past = db_to_linear(3.06);
+        let next = step(at3, past, c);
+        assert!(next > at3 && next < past);
     }
 }

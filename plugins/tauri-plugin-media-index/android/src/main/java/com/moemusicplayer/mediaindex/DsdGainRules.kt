@@ -14,8 +14,11 @@ object DsdGainRules {
     /** Time constant of the easing toward a changed gain. */
     const val GAIN_SMOOTHING_SECONDS = 0.3
 
-    /** The eased gain snaps to the target once it is closer than this (linear). */
-    const val GAIN_SNAP_EPSILON = 1e-6f
+    /** The eased gain jumps to the target in one step once the remaining difference is at most this many dB. */
+    const val GAIN_SNAP_DB = 0.05f
+
+    /** [GAIN_SNAP_DB] as a relative linear tolerance, `10^(GAIN_SNAP_DB / 20) - 1` (the same `f32` literal as Rust). */
+    const val GAIN_SNAP_RELATIVE = 0.005773063f
 
     /** Linear factor of a gain in dB. */
     fun dbToLinear(db: Float): Float = 10f.pow(db / 20f)
@@ -26,7 +29,7 @@ object DsdGainRules {
     /** One frame of easing from the linear gain [now] toward [target] (a no-op once they match). */
     fun step(now: Float, target: Float, coefficient: Float): Float {
         if (now == target) return now
-        val next = now + (target - now) * coefficient
-        return if (abs(target - next) < GAIN_SNAP_EPSILON) target else next
+        if (target > 0f && abs(now - target) <= target * GAIN_SNAP_RELATIVE) return target
+        return now + (target - now) * coefficient
     }
 }

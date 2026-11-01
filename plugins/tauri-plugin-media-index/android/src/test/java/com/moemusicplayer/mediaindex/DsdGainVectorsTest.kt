@@ -30,7 +30,8 @@ class DsdGainVectorsTest {
     fun constantsMatch() {
         val c = vectors.getJSONObject("constants")
         assertEquals(c.getDouble("smoothingSeconds"), DsdGainRules.GAIN_SMOOTHING_SECONDS, 0.0)
-        assertEquals(c.float("snapEpsilon"), DsdGainRules.GAIN_SNAP_EPSILON, 0f)
+        assertEquals(c.float("snapDb"), DsdGainRules.GAIN_SNAP_DB, 0f)
+        assertEquals(c.float("snapRelative"), DsdGainRules.GAIN_SNAP_RELATIVE, 0f)
     }
 
     @Test
@@ -56,7 +57,7 @@ class DsdGainVectorsTest {
     @Test
     fun rampsMatch() {
         val ramps = vectors.getJSONArray("ramps")
-        assertTrue(ramps.length() >= 6)
+        assertTrue(ramps.length() >= 9)
         for (r in 0 until ramps.length()) {
             val ramp = ramps.getJSONObject(r)
             val name = ramp.getString("name")
@@ -82,6 +83,7 @@ class DsdGainVectorsTest {
             assertEquals(name, settleFrame, settledAt)
             assertEquals(name, ramp.float("settled"), gain, tolerance)
             assertEquals(name, ramp.getBoolean("snapped"), gain == to)
+            assertTrue("$name ends on the target", gain == to)
         }
     }
 
