@@ -3673,6 +3673,14 @@ mod tests {
 
     const ACK: Duration = Duration::from_secs(1);
 
+    /// The worker publishes the retry state after it has finished a try, which is later than the factory call the
+    /// tests count: wait for the state itself instead of reading it right after the count moved.
+    fn wait_retry_state(player: &PlayerHandle, expected: Option<output_devices::OutputRetryState>) {
+        wait_until("the published retry state", || {
+            player.output_retry_state() == expected
+        });
+    }
+
     #[test]
     fn injected_stream_error_rebuilds_output_and_restores_playing_track() {
         let script = available_script();
@@ -3852,7 +3860,9 @@ mod tests {
         script.available.store(false, Ordering::SeqCst);
         script.inject(OutputStatus::Lost("device removed".to_owned()));
         wait_for(&player, PlaybackState::Error);
-        assert_eq!(player.snapshot().resampling, None);
+        wait_until("the lost output clears its status", || {
+            player.snapshot().resampling.is_none()
+        });
 
         let started = Instant::now();
         player
@@ -3964,10 +3974,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(500));
         player.request_set_volume(0.3).unwrap().wait(ACK).unwrap();
         assert_eq!(player.snapshot().volume, 0.3);
-        assert_eq!(
-            player.output_retry_state(),
-            Some(output_devices::OutputRetryState::Waiting)
-        );
+        wait_retry_state(&player, Some(output_devices::OutputRetryState::Waiting));
 
         script.plug_in();
         wait_until("background recovery", || {
@@ -3985,7 +3992,7 @@ mod tests {
             );
         }
         assert_eq!(player.snapshot().last_error, None);
-        assert_eq!(player.output_retry_state(), None);
+        wait_retry_state(&player, None);
     }
 
     /// Lose the output of a playing track while opening fails: the rebuild right at the loss fails too.
@@ -4019,10 +4026,7 @@ mod tests {
         script.skip(60_000);
         settle(300);
         assert_eq!(script.opens(), 2);
-        assert_eq!(
-            player.output_retry_state(),
-            Some(output_devices::OutputRetryState::Waiting)
-        );
+        wait_retry_state(&player, Some(output_devices::OutputRetryState::Waiting));
         // The device comes back and Windows says so: one rebuild, and the track plays on.
         script.plug_in();
         wait_until("rebuild on the notification", || {
@@ -4030,7 +4034,7 @@ mod tests {
                 && script.calls().contains(&"2:play".to_owned())
         });
         assert_eq!(script.opens(), 3);
-        assert_eq!(player.output_retry_state(), None);
+        wait_retry_state(&player, None);
     }
 
     #[test]
@@ -4077,10 +4081,7 @@ mod tests {
             script.skip(2_000);
             wait_until("automatic try", || script.opens() == expected);
         }
-        assert_eq!(
-            player.output_retry_state(),
-            Some(output_devices::OutputRetryState::Exhausted)
-        );
+        wait_retry_state(&player, Some(output_devices::OutputRetryState::Exhausted));
         script.notify();
         script.skip(2_000);
         settle(300);
@@ -4088,10 +4089,7 @@ mod tests {
         // A play is a user trigger: it tries, and device events count again afterwards.
         let _ = player.request_play().unwrap().wait(ACK);
         assert_eq!(script.opens(), 6);
-        assert_eq!(
-            player.output_retry_state(),
-            Some(output_devices::OutputRetryState::Waiting)
-        );
+        wait_retry_state(&player, Some(output_devices::OutputRetryState::Waiting));
         script.notify();
         script.skip(2_000);
         wait_until("automatic try after the reset", || script.opens() == 7);
