@@ -187,6 +187,7 @@
   import { seekPlayback } from './lib/ipc';
   import { refreshRemoteSourceNames } from './lib/source-column-width.js';
   import { acceptsTrackChoice, createPlaybackCommandOrder } from './lib/playback-command-order.js';
+  import { LOADING_NOTICE_DELAY_MS, createLoadingNotice } from './lib/loading-notice.js';
   import type { AlbumTrackOrder } from './lib/ipc';
   import type { AndroidAllFilesAccessStatus, AndroidWallpaperBackdropStatus } from './lib/ipc';
   import { formatSlideshowFolderLabel } from './lib/background-source-label.js';
@@ -789,6 +790,11 @@
     clearTimeout(playbackNoticeTimer);
     playbackNoticeTimer = setTimeout(() => { playbackNotice = null; }, START_NOTICE_VISIBLE_MS);
   }
+  /** The 「讀取中...」 notice for a user-started track change that takes longer than the delay (ADR 0036). It is not
+   * the failure notice: it never touches `playbackNoticeShownAt`. */
+  let loadingNoticeVisible = $state(false);
+  const loadingNotice = createLoadingNotice();
+  let loadingNoticeTimer: ReturnType<typeof setTimeout> | undefined;
   let playback = $state<PlaybackSnapshot | null>(null);
   // Playback clock (ADR 0028): the progress bar and the lyrics advance from it between the 500 ms samples.
   let playbackClock = $state<PlaybackClock | null>(null);
@@ -3472,7 +3478,7 @@
     };
     await sendPlaybackCommand(
       () => invokeCommand('playback_play', { trackId: entry.trackId!, queueSource }),
-      { refreshQueueList: true },
+      { refreshQueueList: true, startsTrack: true },
     );
   }
 
@@ -3484,7 +3490,7 @@
     };
     await sendPlaybackCommand(
       () => invokeCommand('playback_play', { trackId: entry.trackId, queueSource }),
-      { forceQueueCursorProbe: true },
+      { forceQueueCursorProbe: true, startsTrack: true },
     );
   }
 
@@ -3684,7 +3690,7 @@
     };
     await sendPlaybackCommand(
       () => invokeCommand('playback_play', { trackId: track.id, queueSource }),
-      { refreshQueueList: true },
+      { refreshQueueList: true, startsTrack: true },
     );
   }
 
@@ -3932,7 +3938,7 @@
     };
     await sendPlaybackCommand(
       () => invokeCommand('playback_play', { trackId: track.id, queueSource }),
-      { refreshQueueList: true },
+      { refreshQueueList: true, startsTrack: true },
     );
   }
 
@@ -3947,7 +3953,7 @@
     };
     await sendPlaybackCommand(
       () => invokeCommand('playback_play', { trackId: track.id, queueSource }),
-      { refreshQueueList: true },
+      { refreshQueueList: true, startsTrack: true },
     );
   }
 
@@ -4138,6 +4144,7 @@
     }
     await sendPlaybackCommand(() => invokeCommand(command, {}), {
       forceQueueCursorProbe: command === 'playback_next' || command === 'playback_previous',
+      startsTrack: command === 'playback_next' || command === 'playback_previous',
     });
   }
 
@@ -4362,6 +4369,8 @@
     forceQueueCursorProbe?: boolean;
     /** Hold the transport through `isSeeking` instead of `isSendingPlaybackCommand` (see `isSeeking`). */
     seek?: boolean;
+    /** The command starts another track on the user's request: it may show the loading notice. */
+    startsTrack?: boolean;
   }
 
   async function sendPlaybackCommand(
@@ -4373,6 +4382,16 @@
     // (or error) is shown, and only the newest clears the busy flag.
     const token = options.seek ? null : playbackCommandOrder.begin();
     const isLatest = () => token === null || playbackCommandOrder.isLatest(token);
+    if (token !== null) {
+      loadingNotice.begin(token, performance.now(), options.startsTrack === true);
+      clearTimeout(loadingNoticeTimer);
+      if (options.startsTrack) {
+        loadingNoticeTimer = setTimeout(() => {
+          loadingNoticeVisible = loadingNotice.expire(token);
+        }, LOADING_NOTICE_DELAY_MS);
+      }
+      loadingNoticeVisible = loadingNotice.isVisible();
+    }
     if (options.seek) isSeeking = true; else isSendingPlaybackCommand = true;
     playbackError = null;
     try {
@@ -4391,6 +4410,10 @@
         else if (kind !== 'superseded') playbackError = text;
       }
     } finally {
+      if (token !== null && isLatest()) {
+        loadingNoticeVisible = loadingNotice.result(token);
+        clearTimeout(loadingNoticeTimer);
+      }
       if (options.seek) isSeeking = false; else if (isLatest()) isSendingPlaybackCommand = false;
     }
     if (!isLatest()) return;
@@ -6085,6 +6108,8 @@
   </footer>
   {#if playbackNotice}
     <div class="playback-notice floating-surface" role="status">{playbackNotice}</div>
+  {:else if loadingNoticeVisible}
+    <div class="playback-notice is-loading floating-surface" role="status" aria-label={tr("讀取中")}>{tr("讀取中")}<span class="loading-dot d1">.</span><span class="loading-dot d2">.</span><span class="loading-dot d3">.</span></div>
   {/if}
 </div>
 

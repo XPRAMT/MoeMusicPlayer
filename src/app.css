@@ -4531,6 +4531,32 @@ button.sg-button:disabled {
   text-align: center;
 }
 
+/* The loading notice (ADR 0036): neutral text instead of the failure colour. The three dots keep their space (opacity
+   only), so the pill never changes width. The dots appear one per frame and reset together; a frame lasts a quarter of
+   --loading-dot-cycle (4 s per cycle, 1 s per frame). Pure CSS: no timer in JavaScript. */
+.playback-notice.is-loading {
+  --loading-dot-cycle: 4s;
+  color: var(--text);
+}
+
+.loading-dot {
+  animation-duration: var(--loading-dot-cycle, 4s);
+  animation-timing-function: step-end;
+  animation-iteration-count: infinite;
+}
+
+.loading-dot.d1 { animation-name: loading-dot-1; }
+.loading-dot.d2 { animation-name: loading-dot-2; }
+.loading-dot.d3 { animation-name: loading-dot-3; }
+
+@keyframes loading-dot-1 { 0%, 24.99% { opacity: 0; } 25%, 100% { opacity: 1; } }
+@keyframes loading-dot-2 { 0%, 49.99% { opacity: 0; } 50%, 100% { opacity: 1; } }
+@keyframes loading-dot-3 { 0%, 74.99% { opacity: 0; } 75%, 100% { opacity: 1; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .loading-dot { animation: none; opacity: 1; }
+}
+
 .dock-error {
   position: absolute;
   top: calc(100% + 3px);
