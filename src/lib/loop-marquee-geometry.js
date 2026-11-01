@@ -2,9 +2,9 @@
 // An overflowing content scrolls left at a constant speed, with a gap before its own copy, and loops seamlessly.
 
 /** Constant scroll speed: blocks of different length take different cycle lengths at the same speed. */
-export const LOOP_MARQUEE_SPEED_PX_PER_S = 30;
+export const LOOP_MARQUEE_SPEED_PX_PER_S = 20;
 /** Space between the content and its copy (the copy's `margin-left`). */
-export const LOOP_MARQUEE_GAP_PX = 30;
+export const LOOP_MARQUEE_GAP_PX = 20;
 /** Content wider than the clip by no more than this still counts as fitting. */
 export const LOOP_MARQUEE_OVERFLOW_TOLERANCE_PX = 1;
 

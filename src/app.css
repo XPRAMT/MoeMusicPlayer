@@ -3860,7 +3860,7 @@ input:focus-visible {
 }
 
 .loop-marquee-copy {
-  margin-left: var(--loop-marquee-gap, 30px);
+  margin-left: var(--loop-marquee-gap, 20px);
 }
 
 .loop-marquee.is-overflowing .loop-marquee-track {

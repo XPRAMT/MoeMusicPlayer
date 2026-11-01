@@ -11,8 +11,8 @@ import {
 import { spectrogramDuration, spectrogramFormatText, spectrogramInfoText } from '../src/lib/spectrogram-info.js';
 
 test('the loop marquee constants are the decided ones', () => {
-  assert.equal(LOOP_MARQUEE_SPEED_PX_PER_S, 30);
-  assert.equal(LOOP_MARQUEE_GAP_PX, 30);
+  assert.equal(LOOP_MARQUEE_SPEED_PX_PER_S, 20);
+  assert.equal(LOOP_MARQUEE_GAP_PX, 20);
 });
 
 test('content that fits (within 1 px) does not loop', () => {
@@ -25,12 +25,12 @@ test('content that fits (within 1 px) does not loop', () => {
 });
 
 test('one loop moves the content plus the gap, at constant speed', () => {
-  assert.equal(loopDistancePx(270), 300);
-  assert.equal(loopDurationSeconds(270), 10);
-  assert.deepEqual(loopMarqueeLayout(100, 570), { overflowing: true, distancePx: 600, durationS: 20 });
+  assert.equal(loopDistancePx(280), 300);
+  assert.equal(loopDurationSeconds(280), 15);
+  assert.deepEqual(loopMarqueeLayout(100, 580), { overflowing: true, distancePx: 600, durationS: 30 });
   // Longer content: a longer cycle at the same speed.
-  const short = loopMarqueeLayout(100, 270);
-  const long = loopMarqueeLayout(100, 570);
+  const short = loopMarqueeLayout(100, 280);
+  const long = loopMarqueeLayout(100, 580);
   assert.equal(short.distancePx / short.durationS, long.distancePx / long.durationS);
   assert.ok(long.durationS > short.durationS);
 });
