@@ -114,15 +114,18 @@ pub struct AudioClock {
 /// Reads the audio engine's clock (cheap; called on every frame while lyrics move).
 pub type ClockSource = std::sync::Arc<dyn Fn() -> Option<AudioClock> + Send + Sync>;
 
-/// One playback sample forwarded by the main window (ADR 0028).
+/// Reads what the audio engine is doing for 「暫停時隱藏」 (`None`: no player). Called on the renderer thread when it
+/// starts following the engine and at each `NativeLyrics::activity_changed` wake-up, never per frame.
+pub type ActivitySource = std::sync::Arc<dyn Fn() -> Option<pause_hide::Activity> + Send + Sync>;
+
+/// One playback sample forwarded by the main window (ADR 0028): the track, state and duration of the glide's clock.
+/// 「暫停時隱藏」 does not use it (it follows the engine through [`ActivitySource`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlaybackSample {
     pub track_id: Option<String>,
     pub state: PlayState,
     pub position_ms: f64,
     pub duration_ms: Option<f64>,
-    /// For 「暫停時隱藏」: what the player is doing (`pause_hide::Activity::from_state` of the snapshot).
-    pub activity: pause_hide::Activity,
 }
 
 /// The look of one window, from `TaskbarLyricsSettings` / `FloatingLyricsSettings`.

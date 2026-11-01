@@ -43,7 +43,9 @@ use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
 use windows_numerics::{Matrix3x2, Vector2, Vector3};
 
-use crate::pause_hide::{root_opacity, FadeTickets, PauseGate, FADE_MS};
+use crate::pause_hide::{
+    commit_needed, committed_after, root_opacity, Activity, FadeTickets, PauseGate, FADE_MS,
+};
 use crate::plan;
 use crate::sampling::{self, Curve};
 use crate::{
@@ -95,6 +97,10 @@ enum Cmd {
     },
     Shutdown,
     Clock(crate::ClockSource),
+    /// 「暫停時隱藏」 follows the engine from now on: read it at once and at each `ActivityChanged`.
+    ActivitySource(crate::ActivitySource),
+    /// The engine's state changed: read it again (from the engine's state listener).
+    ActivityChanged,
 }
 
 /// Handle to the renderer thread. Cheap to clone; every call only posts a command.
@@ -180,6 +186,16 @@ impl NativeLyrics {
     /// state and duration).
     pub fn set_clock_source(&self, source: crate::ClockSource) {
         self.send(Cmd::Clock(source));
+    }
+    /// 「暫停時隱藏」 follows the audio engine through `source`: it is read when the renderer handles this and again at
+    /// each [`Self::activity_changed`]. Register the engine's state listener first, then call this, so no change is
+    /// missed (the read happens after the listener exists).
+    pub fn set_activity_source(&self, source: crate::ActivitySource) {
+        self.send(Cmd::ActivitySource(source));
+    }
+    /// The engine's state changed (call from its state listener; only posts a wake-up, never blocks).
+    pub fn activity_changed(&self) {
+        self.send(Cmd::ActivityChanged);
     }
     pub fn shutdown(&self) {
         self.send(Cmd::Shutdown);
@@ -1360,6 +1376,9 @@ struct Win {
     through: bool,
     /// 「暫停時隱藏」 hid the window (its root fades to 0 and it takes no mouse input).
     pause_hidden: bool,
+    /// The hide state whose root opacity was last committed successfully (`None`: unknown, no root or a failed
+    /// commit); `apply_pause_hide` commits again while it differs from `pause_hidden` (`pause_hide::commit_needed`).
+    committed_hidden: Option<bool>,
     /// When the hide fade started: once it is over the window is skipped entirely (no refresh, no frames).
     hidden_at: Option<Instant>,
     /// The latest hide / show fade: its end is committed as a plain value (see [`FadeTickets`]).
@@ -1432,6 +1451,26 @@ fn fade_root(gfx: &Gfx, win: &mut Win, to: f32, animate: bool) -> Result<()> {
     }))?;
     Ok(())
 }
+/// Fades the root to `hidden`'s opacity and records whether that was committed: a failed `StopAnimation`,
+/// `SetOpacity` or `StartAnimation` (or no device or root) leaves it unknown, so the next gate update or the periodic
+/// device check commits it again instead of trusting a flag the screen does not match.
+fn commit_root(gfx: Option<&Gfx>, id: &str, win: &mut Win, hidden: bool, animate: bool) {
+    let ok = match gfx {
+        Some(gfx) if win.root.is_some() => {
+            match fade_root(gfx, win, root_opacity(hidden), animate) {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("lyrics window {id}: {e}");
+                    debug_log(&format!("pause hide {id}: commit failed: {e}"));
+                    false
+                }
+            }
+        }
+        _ => false,
+    };
+    win.committed_hidden = committed_after(hidden, ok);
+}
+
 /// Applies the click-through style: what the owner asked, or always while hidden by 「暫停時隱藏」.
 fn apply_click_through(win: &Win) {
     let through = win.through || win.pause_hidden || win.kind == Kind::Taskbar;
@@ -1604,6 +1643,8 @@ struct Renderer {
     gate: PauseGate,
     /// Time base of `gate` (ms since then).
     epoch: Instant,
+    /// The audio engine's state for the gate (`Cmd::ActivitySource`).
+    activity_source: Option<crate::ActivitySource>,
 }
 
 fn run(rx: Receiver<Cmd>, events: Arc<dyn Events>) {
@@ -1650,6 +1691,7 @@ fn run(rx: Receiver<Cmd>, events: Arc<dyn Events>) {
         last_reading: None,
         gate: PauseGate::new(),
         epoch: Instant::now(),
+        activity_source: None,
     };
     let mut last_check = Instant::now();
     loop {
@@ -1680,6 +1722,13 @@ fn run(rx: Receiver<Cmd>, events: Arc<dyn Events>) {
             last_check = now;
             if r.supported && r.gfx.as_ref().is_none_or(device_lost) {
                 r.rebuild_devices();
+            }
+            // A hide / show whose commit failed is retried here too (not only at the next gate update).
+            if r.windows
+                .values()
+                .any(|w| w.look.is_some() && commit_needed(w.pause_hidden, w.committed_hidden))
+            {
+                r.apply_pause_hide(None, true);
             }
         }
         r.audio_sync();
@@ -1911,6 +1960,21 @@ impl Renderer {
         now.saturating_duration_since(self.epoch).as_secs_f64() * 1000.0
     }
 
+    /// Reads the engine's state and feeds it to the gate (at `ActivitySource` and each `ActivityChanged`; the read
+    /// is the latest state, so wake-ups handled late or out of order cannot leave an old one).
+    fn observe_activity(&mut self) {
+        let Some(source) = self.activity_source.as_ref() else {
+            return;
+        };
+        let activity = source().unwrap_or(Activity::Idle);
+        if self.gate.activity() != Some(activity) {
+            debug_log(&format!("engine activity {activity:?}"));
+        }
+        let now = self.gate_ms(Instant::now());
+        self.gate.observe(activity, now);
+        self.apply_pause_hide(None, true);
+    }
+
     /// When a pending 「暫停時隱藏」 idle hide is due.
     fn pause_due(&self) -> Option<Instant> {
         let due = self.gate.due_at()?;
@@ -1941,14 +2005,21 @@ impl Renderer {
                 continue;
             };
             let hidden = !self.gate.visible(look.hide_when_paused);
-            if hidden == win.pause_hidden {
+            let changed = hidden != win.pause_hidden;
+            if !changed && !commit_needed(hidden, win.committed_hidden) {
                 continue;
             }
             debug_log(&format!(
-                "pause hide {id}: {} ({:?})",
+                "pause hide {id}: {}{} ({:?})",
                 if hidden { "hide" } else { "show" },
+                if changed { "" } else { " (retry)" },
                 self.gate.activity()
             ));
+            if !changed {
+                // Only the root's opacity is out of line (an earlier commit failed): commit it again.
+                commit_root(self.gfx.as_ref(), id, win, hidden, animate);
+                continue;
+            }
             win.pause_hidden = hidden;
             win.hidden_at = if hidden {
                 Some(if animate {
@@ -1975,11 +2046,7 @@ impl Renderer {
                 shown.push(id.clone());
             }
             apply_click_through(win);
-            if let Some(gfx) = self.gfx.as_ref() {
-                if let Err(e) = fade_root(gfx, win, root_opacity(hidden), animate) {
-                    eprintln!("lyrics window {id}: {e}");
-                }
-            }
+            commit_root(self.gfx.as_ref(), id, win, hidden, animate);
         }
         self.dirty.extend(shown);
     }
@@ -2058,8 +2125,6 @@ impl Renderer {
             }
             Cmd::Playback(sample) => {
                 let now = Instant::now();
-                self.gate.observe(sample.activity, self.gate_ms(now));
-                self.apply_pause_hide(None, true);
                 let same = self.clock.track_id == sample.track_id
                     && self.clock.state == sample.state
                     && self.clock.duration_ms == sample.duration_ms;
@@ -2148,6 +2213,11 @@ impl Renderer {
                 self.source = Some(source);
                 self.sync.reset();
             }
+            Cmd::ActivitySource(source) => {
+                self.activity_source = Some(source);
+                self.observe_activity();
+            }
+            Cmd::ActivityChanged => self.observe_activity(),
         }
         true
     }
@@ -2191,6 +2261,7 @@ impl Renderer {
             moving_until: None,
             through: kind == Kind::Taskbar,
             pause_hidden: false,
+            committed_hidden: None,
             hidden_at: None,
             fade_tickets: FadeTickets::default(),
             fade_latest: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -2236,6 +2307,7 @@ impl Renderer {
         for win in self.windows.values_mut() {
             win.fade = None;
             win.root = None;
+            win.committed_hidden = None;
             if let Some(target) = win.target.take() {
                 let _ = target.Close();
             }
@@ -2388,7 +2460,8 @@ fn attach(gfx: &Gfx, win: &mut Win) {
     match made {
         Ok((target, root)) => {
             // From the gate's current state, whatever an earlier root was left at.
-            let _ = root.SetOpacity(root_opacity(win.pause_hidden));
+            let set = root.SetOpacity(root_opacity(win.pause_hidden));
+            win.committed_hidden = committed_after(win.pause_hidden, set.is_ok());
             win.target = Some(target);
             win.root = Some(root);
         }

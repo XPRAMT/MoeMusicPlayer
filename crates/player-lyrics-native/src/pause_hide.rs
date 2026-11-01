@@ -1,6 +1,8 @@
 //! 「暫停時隱藏」 (ADR 0034): whether a lyrics window shows while its setting is on. A pure state machine fed with the
 //! playback activity and a clock (ms on any monotonic base), shared by the taskbar and the floating windows; the
-//! Android overlay has the same rules in Kotlin (`PauseHide.kt`).
+//! Android overlay has the same rules in Kotlin (`PauseHide.kt`). On Windows the activity comes from the audio engine
+//! itself: its state listener wakes the renderer at every state change, which then reads the engine's state (never
+//! the main window's page, whose timers can be throttled in the background).
 //!
 //! Only a real pause or stop hides a shown window at once. The states the players pass through while one track
 //! makes way for the next (Windows: `ready` after the new file opened, `ended` while the next one is checked, `loading`
@@ -27,7 +29,8 @@ pub enum Activity {
 }
 
 impl Activity {
-    /// From the main window's playback sample (`taskbar-lyrics-playback`: the snapshot's `state` and `playing`).
+    /// From a playback state name (the snapshot's `state`, as the IPC names it) and whether it really plays. The
+    /// Windows bridge maps the audio engine's state through this (`native_lyrics::engine_activity`).
     pub fn from_state(state: &str, playing: bool) -> Self {
         match state {
             "playing" if playing => Activity::Playing,
@@ -114,6 +117,18 @@ pub fn root_opacity(pause_hidden: bool) -> f32 {
     } else {
         1.0
     }
+}
+
+/// Whether a window's root must be committed again (self-healing): `committed` is the hide state whose opacity was
+/// last committed successfully, `None` when that is unknown (no root yet, or the last commit failed). Compared on
+/// every gate update with what the window should show, so a failed commit is retried instead of taken for done.
+pub fn commit_needed(desired_hidden: bool, committed: Option<bool>) -> bool {
+    committed != Some(desired_hidden)
+}
+
+/// What is committed after trying to commit `hidden`: that state when it succeeded, unknown when it failed.
+pub fn committed_after(hidden: bool, succeeded: bool) -> Option<bool> {
+    succeeded.then_some(hidden)
 }
 
 /// Orders a window's hide / show fades. Each fade takes a ticket; when one finishes, its final value is committed
@@ -254,6 +269,139 @@ mod tests {
         // The fade-out's completion arrives after the show started: it must not commit 0.
         assert!(!FadeTickets::is_latest(tickets.latest(), hide));
         assert!(FadeTickets::is_latest(tickets.latest(), show));
+    }
+
+    #[test]
+    fn a_commit_is_needed_until_one_succeeded() {
+        // Nothing committed yet (no root): commit whatever is wanted.
+        assert!(commit_needed(false, None));
+        assert!(commit_needed(true, None));
+        // Committed as wanted: nothing to do.
+        assert!(!commit_needed(true, Some(true)));
+        assert!(!commit_needed(false, Some(false)));
+        // Wanted changed: commit.
+        assert!(commit_needed(false, Some(true)));
+        assert!(commit_needed(true, Some(false)));
+        // A failed show leaves it unknown, so the next update (even with the same wish) retries.
+        let committed = committed_after(false, false);
+        assert_eq!(committed, None);
+        assert!(commit_needed(false, committed));
+        let committed = committed_after(false, true);
+        assert_eq!(committed, Some(false));
+        assert!(!commit_needed(false, committed));
+    }
+
+    /// One window as the renderer keeps it: the gate, the logical hide flag and the committed root state, with
+    /// commits that can be made to fail.
+    struct Window {
+        gate: PauseGate,
+        hidden: bool,
+        committed: Option<bool>,
+        fail: bool,
+        tickets: FadeTickets,
+        pending_fade: Option<(u64, bool)>,
+    }
+
+    impl Window {
+        fn new() -> Self {
+            Self {
+                gate: PauseGate::new(),
+                hidden: false,
+                committed: Some(false),
+                fail: false,
+                tickets: FadeTickets::default(),
+                pending_fade: None,
+            }
+        }
+        /// `apply_pause_hide` for a window with the setting on.
+        fn apply(&mut self) {
+            let hidden = !self.gate.visible(true);
+            if hidden == self.hidden && !commit_needed(hidden, self.committed) {
+                return;
+            }
+            self.hidden = hidden;
+            let ticket = self.tickets.start();
+            let ok = !self.fail;
+            if ok {
+                self.pending_fade = Some((ticket, hidden));
+            }
+            self.committed = committed_after(hidden, ok);
+        }
+        fn observe(&mut self, activity: Activity, now: f64) {
+            self.gate.observe(activity, now);
+            self.apply();
+        }
+        /// A fade's completion: whether its end may be committed (only while it is still the latest).
+        fn fade_end_commits(&self, ticket: u64) -> bool {
+            FadeTickets::is_latest(self.tickets.latest(), ticket)
+        }
+    }
+
+    #[test]
+    fn a_long_pause_then_resume_shows_and_a_resume_during_the_fade_out_wins() {
+        let mut w = Window::new();
+        w.observe(Activity::Playing, 0.0);
+        assert!(!w.hidden);
+        w.observe(Activity::Paused, 1000.0);
+        assert!(w.hidden);
+        let (fade_out, _) = w.pending_fade.unwrap();
+        // Resume while the fade-out runs: shown, and the late fade-out end is ignored.
+        w.observe(Activity::Playing, 1100.0);
+        assert!(!w.hidden);
+        assert!(!w.fade_end_commits(fade_out));
+        let (fade_in, hidden) = w.pending_fade.unwrap();
+        assert!(w.fade_end_commits(fade_in));
+        assert_eq!(root_opacity(hidden), 1.0);
+        // A long pause (no updates in between), then resume.
+        w.observe(Activity::Paused, 2000.0);
+        assert!(w.hidden);
+        w.observe(Activity::Playing, 2000.0 + 30.0 * 60_000.0);
+        assert!(!w.hidden);
+        assert_eq!(w.committed, Some(false));
+    }
+
+    #[test]
+    fn a_failed_show_is_retried_at_the_next_update() {
+        let mut w = Window::new();
+        w.observe(Activity::Playing, 0.0);
+        w.observe(Activity::Paused, 10.0);
+        w.fail = true;
+        w.observe(Activity::Playing, 20.0);
+        assert!(!w.hidden);
+        assert_eq!(w.committed, None, "the failed show is not taken for done");
+        w.fail = false;
+        // The same activity again (or a periodic heal) commits it.
+        w.apply();
+        assert_eq!(w.committed, Some(false));
+    }
+
+    #[test]
+    fn a_track_change_or_seek_while_paused_stays_hidden() {
+        let mut w = Window::new();
+        w.observe(Activity::Playing, 0.0);
+        w.observe(Activity::Paused, 10.0);
+        // Loading the next track keeps the pause: loading, ready, paused (or a seek: no state change at all).
+        for (activity, at) in [
+            (Activity::Transient, 20.0),
+            (Activity::Idle, 30.0),
+            (Activity::Paused, 40.0),
+            (Activity::Idle, 50.0 + IDLE_HIDE_DELAY_MS),
+        ] {
+            w.observe(activity, at);
+            assert!(w.hidden, "{activity:?}");
+        }
+        w.observe(Activity::Playing, 10_000.0);
+        assert!(!w.hidden);
+    }
+
+    #[test]
+    fn a_window_that_starts_while_playing_shows_at_once() {
+        // The renderer reads the engine's state when it starts following it.
+        let mut w = Window::new();
+        w.committed = Some(false);
+        w.observe(Activity::Playing, 0.0);
+        assert!(!w.hidden);
+        assert_eq!(w.committed, Some(false));
     }
 
     #[test]

@@ -366,19 +366,47 @@ its measurements, which include the weight, and re-plans the strip.
 ## Amendment: 「暫停時隱藏」
 
 Taskbar and floating windows each have `hideWhenPaused` (default on, `Look.hide_when_paused`). The decision is the pure
-`pause_hide::PauseGate`, one per renderer and fed with every playback sample: `pause_hide::Activity::from_state` maps the
-snapshot's state (`playing` with the playing flag shows; `paused` and `stopped` hide at once; `buffering`, `loading`,
-`opening`, `initializing` and `playing` without the flag hold the current visibility; `ready`, `ended`, `empty`,
-`error` hide only after they lasted `IDLE_HIDE_DELAY_MS` = 3 s). Why the delay: during a switch the Windows worker
-reports `ready` for a moment after the new file opened (`load_track`) and `ended` while the queue walk checks the next
-file (`advance_ended_queue`), and the 500 ms page poll can sample either; a real pause never passes through them. A
-window that opens before anything plays starts hidden (no flash). A window whose setting is on and whose gate is not
+`pause_hide::PauseGate`, one per renderer: `pause_hide::Activity::from_state` maps a state name (`playing` with the
+playing flag shows; `paused` and `stopped` hide at once; `buffering`, `loading`, `opening`, `initializing` and `playing`
+without the flag hold the current visibility; `ready`, `ended`, `empty`, `error` hide only after they lasted
+`IDLE_HIDE_DELAY_MS` = 3 s). Why the delay: during a switch the Windows worker reports `ready` for a moment after the new
+file opened (`load_track`) and `ended` while the queue walk checks the next file (`advance_ended_queue`); a real pause
+never passes through them. A window that opens before anything plays starts hidden (no flash).
+
+The gate's input is the audio engine, not the page. First version: the gate was fed by the `taskbar-lyrics-playback`
+samples of the main window's 500 ms `setInterval` poll. Chromium may throttle a background page's timers for minutes,
+so after a long pause with the main window in the background the "playing" sample came late or never and the windows
+stayed hidden. Now `native_lyrics::follow_engine_state` registers `PlayerHandle::set_state_listener` (called on the
+audio worker after every snapshot state change, with no lock held; a panic in it is caught) whose only work is
+`NativeLyrics::activity_changed` (a channel send and a `WM_WAKE` thread message, never blocking). The renderer thread
+then reads the engine's current state through the `ActivitySource` (`snapshot().state` mapped by
+`native_lyrics::engine_activity`, which goes through `from_state` with the IPC's state name, so the rules are the ones
+above) and feeds the gate. Reading the latest state instead of the one carried by the wake-up means wake-ups handled late
+or in any order cannot leave an older state. The listener is registered before `set_activity_source` is sent, and the
+source is first read when that command is handled, so a renderer that starts while music plays shows at once and no
+change between the two is missed. Everything that changes the engine state passes through `update_snapshot`
+(play, pause, stop, loads, seek to the end, device loss and recovery); releasing the exclusive output after a pause
+does not change the state, so the resume that reopens it is heard like any other. No timer was added: the renderer
+still sleeps until a command, a window message, a due idle hide or its existing device check. The page's samples still
+carry the glide clock's track, state and duration (`PlaybackSample`, which no longer has an activity field).
+
+Self-healing: each window keeps, besides its logical `pause_hidden`, the hide state whose root opacity was last
+committed successfully (`committed_hidden`, `None` when unknown). `apply_pause_hide` acts when the wish changed or when
+`pause_hide::commit_needed(wish, committed)` says the root is out of line; a failed `StopAnimation`, `SetOpacity` or
+`StartAnimation` (or no device or root) records `None` (`committed_after`), so the next gate update, and the device check
+that already runs while idle, commits it again. Before, a failed fade was only logged and the flag said "shown" while
+the root stayed at 0, with nothing to retry it. `attach` records the opacity it sets on a new root; a device rebuild
+clears the record. A window whose setting is on and whose gate is not
 shown fades its root visual to 0 with one `ScalarKeyFrameAnimation` (200 ms, no key at 0 so a reversed fade starts
 where it is; instant when the system's client-area animations are off), becomes `WS_EX_TRANSPARENT` whatever the owner
 asked (so a locked floating window's padlock and a move-mode window take no input; the padlock rect and tooltip are
 cleared), and once the fade is over it is skipped by `refresh_dirty` and `sample_frame`, so a hidden window costs no
 frames and no refreshes; the renderer only wakes for a due idle hide. Showing fades back to 1 and redraws it. The
-switch alone (`Look::same_drawing`) does not clear rasters. Tests: `pause_hide::tests`.
+switch alone (`Look::same_drawing`) does not clear rasters. Tests: `pause_hide::tests` (gate, self-healing decision,
+sequences: long pause then resume, resume during the fade-out, track change while paused, failed show retried),
+`native_lyrics::tests` (engine state mapping and engine sequences) and the `player-audio-windows` state listener tests.
+The Android overlay keeps a parallel Kotlin copy of the rules (`PauseHide.kt`, ADR 0032); moving the gate into
+`player-lyrics-rules` with shared vectors is separate later work.
 
 ## Amendment: Android renderer
 

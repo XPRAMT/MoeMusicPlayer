@@ -79,6 +79,8 @@ playback-state events, so the poll did two jobs at once: animating the position 
 - Lyrics (Now Playing and taskbar) read the same clock and are woken by a timer at the next line start instead of
   recomputing per sample. The taskbar window no longer polls: the main window forwards each sample as
   `taskbar-lyrics-playback`, and the taskbar window asks with `taskbar-lyrics-playback-request` when it opens.
+  The native windows' 「暫停時隱藏」 does not use these samples (they can stall while the page is throttled in the
+  background); it follows the audio engine's state listener (ADR 0034 amendment).
 
 ## Consequences
 

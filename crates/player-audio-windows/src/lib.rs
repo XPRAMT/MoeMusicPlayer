@@ -438,6 +438,40 @@ pub enum AudioEvent {
     Error(AudioError),
 }
 
+/// Called on the audio worker right after the snapshot's state changed, with the new state (the snapshot already holds
+/// it; no lock is held during the call). Keep it short and never block: it runs between audio commands. A panic in it
+/// is caught and logged, the worker goes on. For readers that must follow the state without polling (the native
+/// lyrics' 「暫停時隱藏」, ADR 0034).
+pub type StateListener = Arc<dyn Fn(PlaybackState) + Send + Sync>;
+
+/// The worker's side of the notifications: the bounded event queue and the state listener.
+#[derive(Clone)]
+struct EventSink {
+    tx: SyncSender<AudioEvent>,
+    listener: Arc<RwLock<Option<StateListener>>>,
+}
+
+impl EventSink {
+    fn try_send(&self, event: AudioEvent) -> Result<(), TrySendError<AudioEvent>> {
+        self.tx.try_send(event)
+    }
+
+    /// Tells the listener (cloned out first, so the lock is not held while it runs).
+    fn state_changed(&self, state: PlaybackState) {
+        let listener = self
+            .listener
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(listener) = listener {
+            let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(state)));
+            if called.is_err() {
+                eprintln!("[audio] the playback state listener panicked; the worker goes on");
+            }
+        }
+    }
+}
+
 /// Errors returned by the player command queue or reported asynchronously by
 /// the backend worker.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -621,6 +655,8 @@ struct PlayerInner {
     commands: SyncSender<QueuedCommand>,
     snapshot: Arc<RwLock<PlaybackSnapshot>>,
     events: Mutex<Receiver<AudioEvent>>,
+    /// Told every state change at once (see [`PlayerHandle::set_state_listener`]).
+    state_listener: Arc<RwLock<Option<StateListener>>>,
     accounting: Arc<PlaybackAccountingShared>,
     worker: Mutex<Option<JoinHandle<()>>>,
     /// Disconnects when the worker thread finishes, so shutdown can wait
@@ -806,6 +842,11 @@ impl PlayerHandle {
         let worker_snapshot = Arc::clone(&snapshot);
         let (command_tx, command_rx) = mpsc::sync_channel(COMMAND_CAPACITY);
         let (event_tx, event_rx) = mpsc::sync_channel(EVENT_CAPACITY);
+        let state_listener: Arc<RwLock<Option<StateListener>>> = Arc::new(RwLock::new(None));
+        let event_tx = EventSink {
+            tx: event_tx,
+            listener: Arc::clone(&state_listener),
+        };
         let accounting = Arc::new(PlaybackAccountingShared::default());
         let worker_accounting = Arc::clone(&accounting);
         let loads = player_core::LoadCounter::new();
@@ -832,6 +873,7 @@ impl PlayerHandle {
                 commands: command_tx,
                 snapshot,
                 events: Mutex::new(event_rx),
+                state_listener,
                 accounting,
                 worker: Mutex::new(Some(worker)),
                 worker_exited: Mutex::new(exit_rx),
@@ -1099,6 +1141,16 @@ impl PlayerHandle {
         self.inner.accounting.changed.notify_one();
     }
 
+    /// Tells `listener` every later state change as it happens (on the audio worker; `None` stops it). The state at
+    /// the time of the call is in [`Self::snapshot`]: read it after setting the listener, so no change is missed.
+    pub fn set_state_listener(&self, listener: Option<StateListener>) {
+        *self
+            .inner
+            .state_listener
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = listener;
+    }
+
     /// Drain one pending state/error notification without waiting.
     pub fn try_recv_event(&self) -> Option<AudioEvent> {
         self.inner
@@ -1297,7 +1349,7 @@ fn worker_loop(
     mut source: BackendSource,
     commands: Receiver<QueuedCommand>,
     snapshot: Arc<RwLock<PlaybackSnapshot>>,
-    events: SyncSender<AudioEvent>,
+    events: EventSink,
     accounting: Arc<PlaybackAccountingShared>,
     loads: player_core::LoadCounter,
 ) {
@@ -1434,7 +1486,7 @@ fn run_queued(
     current_path: &mut Option<PathBuf>,
     meter: &mut PlaybackMeter,
     snapshot: &Arc<RwLock<PlaybackSnapshot>>,
-    events: &SyncSender<AudioEvent>,
+    events: &EventSink,
 ) {
     // A load that a newer one has already replaced is not started; one that is replaced while it opens a
     // remote file gives up at its next read (`player_core::begin_load`).
@@ -1599,7 +1651,7 @@ fn supervise_output(
     current_path: &mut Option<PathBuf>,
     meter: &mut PlaybackMeter,
     snapshot: &Arc<RwLock<PlaybackSnapshot>>,
-    events: &SyncSender<AudioEvent>,
+    events: &EventSink,
 ) {
     if supervisor.recovery.is_none() {
         if supervisor.unrecoverable_failure_reported {
@@ -1683,7 +1735,7 @@ fn attempt_output_recovery(
     current_path: &mut Option<PathBuf>,
     meter: &mut PlaybackMeter,
     snapshot: &Arc<RwLock<PlaybackSnapshot>>,
-    events: &SyncSender<AudioEvent>,
+    events: &EventSink,
 ) -> Result<(), AudioError> {
     if supervisor.recovery.is_none() {
         return Ok(());
@@ -1782,7 +1834,7 @@ fn handle_command_during_recovery(
     current_path: &mut Option<PathBuf>,
     meter: &mut PlaybackMeter,
     snapshot: &Arc<RwLock<PlaybackSnapshot>>,
-    events: &SyncSender<AudioEvent>,
+    events: &EventSink,
 ) -> Result<(), AudioError> {
     match command {
         Command::Play
@@ -1875,7 +1927,7 @@ fn load_track(
     current_path: &mut Option<PathBuf>,
     meter: &mut PlaybackMeter,
     snapshot: &Arc<RwLock<PlaybackSnapshot>>,
-    events: &SyncSender<AudioEvent>,
+    events: &EventSink,
     path: PathBuf,
     accounting_id: Option<PlaybackAccountingId>,
 ) -> Result<(), AudioError> {
@@ -1922,7 +1974,7 @@ fn handle_command(
     current_path: &mut Option<PathBuf>,
     meter: &mut PlaybackMeter,
     snapshot: &Arc<RwLock<PlaybackSnapshot>>,
-    events: &SyncSender<AudioEvent>,
+    events: &EventSink,
 ) -> Result<(), AudioError> {
     if matches!(
         &command,
@@ -2263,7 +2315,7 @@ fn end_track_by_seek(
     backend: &mut Box<dyn AudioBackend>,
     meter: &mut PlaybackMeter,
     snapshot: &Arc<RwLock<PlaybackSnapshot>>,
-    events: &SyncSender<AudioEvent>,
+    events: &EventSink,
     duration: Option<Duration>,
     prior_state: PlaybackState,
 ) {
@@ -2283,7 +2335,7 @@ fn end_track_by_seek(
 fn update_position(
     backend: &mut Option<Box<dyn AudioBackend>>,
     snapshot: &Arc<RwLock<PlaybackSnapshot>>,
-    events: &SyncSender<AudioEvent>,
+    events: &EventSink,
     meter: &mut PlaybackMeter,
 ) {
     sync_resampling_info(backend.as_deref(), snapshot);
@@ -2522,19 +2574,11 @@ fn read_snapshot(snapshot: &RwLock<PlaybackSnapshot>) -> PlaybackSnapshot {
         .clone()
 }
 
-fn set_state(
-    snapshot: &Arc<RwLock<PlaybackSnapshot>>,
-    events: &SyncSender<AudioEvent>,
-    state: PlaybackState,
-) {
+fn set_state(snapshot: &Arc<RwLock<PlaybackSnapshot>>, events: &EventSink, state: PlaybackState) {
     update_snapshot(snapshot, events, |snapshot| snapshot.state = state);
 }
 
-fn set_error(
-    snapshot: &Arc<RwLock<PlaybackSnapshot>>,
-    events: &SyncSender<AudioEvent>,
-    error: AudioError,
-) {
+fn set_error(snapshot: &Arc<RwLock<PlaybackSnapshot>>, events: &EventSink, error: AudioError) {
     update_snapshot(snapshot, events, |snapshot| {
         snapshot.state = PlaybackState::Error;
         snapshot.last_error = Some(error.clone());
@@ -2544,7 +2588,7 @@ fn set_error(
 
 fn update_snapshot(
     snapshot: &Arc<RwLock<PlaybackSnapshot>>,
-    events: &SyncSender<AudioEvent>,
+    events: &EventSink,
     update: impl FnOnce(&mut PlaybackSnapshot),
 ) {
     let (previous_state, current_state) = {
@@ -2562,6 +2606,7 @@ fn update_snapshot(
     };
     if current_state != previous_state {
         let _ = events.try_send(AudioEvent::StateChanged(current_state));
+        events.state_changed(current_state);
     }
 }
 
@@ -2852,6 +2897,61 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(state.counters[&id].played_nanos, 80_000_000);
+    }
+
+    #[test]
+    fn the_state_listener_hears_every_change_and_reads_a_snapshot_that_already_holds_it() {
+        let player = player();
+        wait_for(&player, PlaybackState::Empty);
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&heard);
+        let reader = player.clone();
+        player.set_state_listener(Some(Arc::new(move |state| {
+            // No lock is held during the call: reading the snapshot here does not deadlock and already shows it.
+            assert_eq!(reader.snapshot().state, state);
+            seen.lock().unwrap().push(state);
+        })));
+        player.load(PathBuf::from("fixture.wav")).unwrap();
+        wait_for(&player, PlaybackState::Ready);
+        player.play().unwrap();
+        wait_for(&player, PlaybackState::Playing);
+        player.pause().unwrap();
+        wait_for(&player, PlaybackState::Paused);
+        // Released output after a pause does not change the state; resuming is heard.
+        player.release_output().unwrap();
+        player.play().unwrap();
+        wait_for(&player, PlaybackState::Playing);
+        player.stop().unwrap();
+        wait_for(&player, PlaybackState::Stopped);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            vec![
+                PlaybackState::Loading,
+                PlaybackState::Ready,
+                PlaybackState::Playing,
+                PlaybackState::Paused,
+                PlaybackState::Playing,
+                PlaybackState::Stopped,
+            ]
+        );
+        // Removed: nothing more is heard.
+        player.set_state_listener(None);
+        player.play().unwrap();
+        wait_for(&player, PlaybackState::Playing);
+        assert_eq!(heard.lock().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn a_panicking_state_listener_does_not_stop_the_worker() {
+        let player = player();
+        wait_for(&player, PlaybackState::Empty);
+        player.set_state_listener(Some(Arc::new(|_| panic!("listener failure"))));
+        player.load(PathBuf::from("fixture.wav")).unwrap();
+        wait_for(&player, PlaybackState::Ready);
+        player.play().unwrap();
+        wait_for(&player, PlaybackState::Playing);
+        player.pause().unwrap();
+        wait_for(&player, PlaybackState::Paused);
     }
 
     #[test]

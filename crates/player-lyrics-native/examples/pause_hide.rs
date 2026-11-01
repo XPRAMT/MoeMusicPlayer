@@ -1,5 +1,8 @@
-//! Manual check of 「暫停時隱藏」: a floating window plays, pauses and plays again; screen-capture it in between.
-//! `cargo run -p player-lyrics-native --example pause_hide`; phases (stdout): playing / paused / playing again.
+//! Manual check of 「暫停時隱藏」: a floating window plays, pauses (optionally for a long time) and plays again;
+//! screen-capture it in between. `cargo run -p player-lyrics-native --example pause_hide [animation] [pause_ms]`;
+//! phases (stdout): playing / paused / playing again. As in the app, the gate follows an engine state (here a
+//! variable) that wakes the renderer only when it changes; the page-like samples feed only the glide's clock and stop
+//! during the pause, like a throttled background page.
 
 #[cfg(not(windows))]
 fn main() {}
@@ -8,6 +11,7 @@ fn main() {}
 fn main() {
     use player_lyrics_native::pause_hide::Activity;
     use player_lyrics_native::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
     use windows::Win32::UI::HiDpi::*;
@@ -48,12 +52,25 @@ fn main() {
         },
         position_ms: started.elapsed().as_secs_f64() * 1000.0,
         duration_ms: Some(400_000.0),
-        activity: if playing {
+    };
+    // The engine's state: read by the renderer at start and at each `activity_changed` wake-up.
+    let engine_playing = Arc::new(AtomicBool::new(true));
+    let engine = Arc::clone(&engine_playing);
+    r.set_activity_source(Arc::new(move || {
+        Some(if engine.load(Ordering::SeqCst) {
             Activity::Playing
         } else {
             Activity::Paused
-        },
+        })
+    }));
+    let set_engine = |playing: bool| {
+        engine_playing.store(playing, Ordering::SeqCst);
+        r.activity_changed();
     };
+    let pause_ms = std::env::args()
+        .nth(2)
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(3000);
     let anim = std::env::args()
         .nth(1)
         .map_or("continuous".to_string(), |s| s);
@@ -115,8 +132,12 @@ fn main() {
     step("playing");
     feed(true, 3000);
     step("paused");
-    feed(false, 3000);
+    set_engine(false);
+    r.set_playback(sample(false));
+    // No samples while paused: the page may be throttled; the gate does not need them.
+    std::thread::sleep(Duration::from_millis(pause_ms));
     step("playing-again");
+    set_engine(true);
     feed(true, 4000);
     r.shutdown();
     std::thread::sleep(Duration::from_millis(300));

@@ -135,8 +135,10 @@ fn main() {
         state: PlayState::Playing,
         position_ms: 0.0,
         duration_ms: Some(600_000.0),
-        activity: player_lyrics_native::pause_hide::Activity::Playing,
     });
+    r.set_activity_source(std::sync::Arc::new(|| {
+        Some(player_lyrics_native::pause_hide::Activity::Playing)
+    }));
     let look = |font: f64| Look {
         align: Align::Center,
         font_size_px: font,

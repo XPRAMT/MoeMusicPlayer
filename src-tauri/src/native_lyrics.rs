@@ -1,13 +1,19 @@
 //! Bridge between the app and the native lyrics renderer (ADR 0034, Windows): one renderer thread for every taskbar
-//! window and the floating window. The main window stays the single source of the lyrics, the playback samples, the
-//! per-track delay, the accent colour and the translated padlock tooltips: it broadcasts them as events
-//! (`taskbar-lyrics-data`, `taskbar-lyrics-playback`, `lyrics-accent-color`, `lyrics-native-delay`,
-//! `floating-lyrics-tips`) and this module listens on the Rust side. The main and secondary opacity are not events:
-//! each window's own settings carry them into its `Look`. When the renderer starts it asks the main
-//! window to send everything once (`taskbar-lyrics-request`, `taskbar-lyrics-playback-request`).
+//! window and the floating window. The main window stays the single source of the lyrics, the playback samples of the
+//! glide's clock (track, state, duration), the per-track delay, the accent colour and the translated padlock tooltips:
+//! it broadcasts them as events (`taskbar-lyrics-data`, `taskbar-lyrics-playback`, `lyrics-accent-color`,
+//! `lyrics-native-delay`, `floating-lyrics-tips`) and this module listens on the Rust side. The main and secondary
+//! opacity are not events: each window's own settings carry them into its `Look`. When the renderer starts it asks the
+//! main window to send everything once (`taskbar-lyrics-request`, `taskbar-lyrics-playback-request`).
+//!
+//! 「暫停時隱藏」 does not depend on the page: the audio engine's state listener wakes the renderer at each state
+//! change and the renderer reads the engine's state itself (`follow_engine_state`), so a main window whose timers are
+//! throttled in the background cannot leave the lyrics hidden.
 
 use std::sync::{Arc, OnceLock};
 
+use player_audio_windows::PlaybackState as AudioPlaybackState;
+use player_lyrics_native::pause_hide::Activity;
 use player_lyrics_native::{
     Align, Animation, Chrome, Events, Look, LyricLine, LyricWord, LyricsData, NativeLyrics,
     PlayState, PlaybackSample, TextEffect,
@@ -135,6 +141,41 @@ fn audio_clock(app: AppHandle) -> player_lyrics_native::ClockSource {
     })
 }
 
+/// 「暫停時隱藏」's activity for an engine state: the same rules as for the state name the IPC gives it
+/// (`audio_state_name`), playing only in `Playing`.
+fn engine_activity(state: AudioPlaybackState) -> Activity {
+    Activity::from_state(
+        crate::audio_state_name(state),
+        state == AudioPlaybackState::Playing,
+    )
+}
+
+/// The engine's activity now (`None` without a player).
+fn engine_activity_source(app: AppHandle) -> player_lyrics_native::ActivitySource {
+    Arc::new(move || {
+        let state = app.try_state::<crate::AppState>()?;
+        Some(engine_activity(
+            state.playback.as_ref()?.player.snapshot().state,
+        ))
+    })
+}
+
+/// 「暫停時隱藏」 follows the audio engine: its state listener only wakes the renderer (on the audio worker: a channel
+/// send and a thread message, never blocking), and the renderer reads the state itself. The listener is registered
+/// before the source is handed over, so the renderer's first read comes after it and no change is missed.
+fn follow_engine_state(app: &AppHandle, renderer: &NativeLyrics) {
+    if let Some(playback) = app.try_state::<crate::AppState>().and_then(|state| {
+        state
+            .playback
+            .as_ref()
+            .map(|playback| playback.player.clone())
+    }) {
+        let wake = renderer.clone();
+        playback.set_state_listener(Some(Arc::new(move |_| wake.activity_changed())));
+    }
+    renderer.set_activity_source(engine_activity_source(app.clone()));
+}
+
 /// The renderer, started on first use (None when it could not start).
 pub fn renderer(app: &AppHandle) -> Option<&'static NativeLyrics> {
     RENDERER
@@ -144,6 +185,7 @@ pub fn renderer(app: &AppHandle) -> Option<&'static NativeLyrics> {
                 .ok()?;
             listen(app, renderer.clone());
             renderer.set_clock_source(audio_clock(app.clone()));
+            follow_engine_state(app, &renderer);
             // Ask the main window for the current state now that we listen.
             let _ = app.emit("taskbar-lyrics-request", ());
             let _ = app.emit("taskbar-lyrics-playback-request", ());
@@ -204,9 +246,6 @@ fn listen(app: &AppHandle, renderer: NativeLyrics) {
                 state,
                 position_ms: p.position_ms,
                 duration_ms: p.duration_ms,
-                activity: player_lyrics_native::pause_hide::Activity::from_state(
-                    &p.state, p.playing,
-                ),
             });
         }
     });
@@ -335,6 +374,51 @@ pub fn apply_floating_chrome(app: &AppHandle, settings: &FloatingLyricsSettings)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_states_map_to_the_pause_hide_activities() {
+        use AudioPlaybackState as S;
+        assert_eq!(engine_activity(S::Playing), Activity::Playing);
+        assert_eq!(engine_activity(S::Paused), Activity::Paused);
+        assert_eq!(engine_activity(S::Stopped), Activity::Paused);
+        for state in [S::Loading, S::Initializing] {
+            assert_eq!(engine_activity(state), Activity::Transient, "{state:?}");
+        }
+        for state in [S::Empty, S::Ready, S::Ended, S::Error] {
+            assert_eq!(engine_activity(state), Activity::Idle, "{state:?}");
+        }
+    }
+
+    /// The engine's states as the renderer reads them, through the gate (the setting on).
+    #[test]
+    fn engine_sequences_show_and_hide_like_the_page_did() {
+        use player_lyrics_native::pause_hide::{PauseGate, IDLE_HIDE_DELAY_MS};
+        use AudioPlaybackState as S;
+        let mut gate = PauseGate::new();
+        fn at(gate: &mut PauseGate, state: AudioPlaybackState, ms: f64) -> bool {
+            gate.observe(engine_activity(state), ms);
+            gate.visible(true)
+        }
+        // Starting to follow while already playing shows at once.
+        assert!(at(&mut gate, S::Playing, 0.0));
+        // Pause hides at once; a long pause (the main window in the background) then resume shows.
+        assert!(!at(&mut gate, S::Paused, 1000.0));
+        assert!(at(&mut gate, S::Playing, 1000.0 + 30.0 * 60_000.0));
+        // Track change while paused (load keeps the pause): loading, ready, paused stay hidden.
+        assert!(!at(&mut gate, S::Paused, 2_000_000.0));
+        for state in [S::Loading, S::Ready, S::Paused] {
+            assert!(!at(&mut gate, state, 2_000_100.0), "{state:?}");
+        }
+        // Exclusive output released after the pause does not change the state; resume shows.
+        assert!(at(&mut gate, S::Playing, 2_100_000.0));
+        // A track switch while playing never hides; the end of the queue hides after the delay.
+        assert!(at(&mut gate, S::Ended, 3_000_000.0));
+        assert!(at(&mut gate, S::Ready, 3_000_100.0));
+        assert!(at(&mut gate, S::Playing, 3_000_200.0));
+        assert!(at(&mut gate, S::Ended, 4_000_000.0));
+        assert!(!gate.tick(4_000_000.0 + IDLE_HIDE_DELAY_MS));
+        assert!(at(&mut gate, S::Playing, 4_100_000.0));
+    }
 
     #[test]
     fn lyrics_data_carries_each_lines_own_end() {
