@@ -240,7 +240,6 @@
   "找不到相符曲目。": "No matching tracks found.",
   "找不到符合的歌詞。可輸入關鍵字後再搜尋。": "No matching lyrics found. Enter keywords to search again.",
   "把目前的設定存到選取的方案（不含音量）": "Save the current setup to the selected preset (volume is not included)",
-  "改變輸出取樣率時，正在播放的 DSD 曲目會從目前位置重新開始。": "Changing the output sample rate restarts a playing DSD track from its current position.",
   "更新下載進度": "Update download progress",
   "更新失敗，請重試。": "The update failed. Please try again.",
   "沒有可用封面": "No cover available",
@@ -750,7 +749,6 @@
   "DSD{0} 超出 USB 音訊的取樣率上限": "DSD{0} is beyond the sample rate limit of USB audio",
   "USB 獨佔輸出無法使用": "The USB exclusive output cannot be used",
   "DSD 增益": "DSD gain",
-  "DSD 播放設定": "DSD playback settings",
   "DSD 輸出取樣率": "DSD output sample rate",
   "DSD 輸出取樣率 {0}": "DSD output sample rate {0}",
   "DSD（.dsf）會先在播放器內轉成 PCM 再輸出。增益補償 DSD 較低的標稱電平；播放中調整增益會平滑漸變，不會突然變大聲。": "DSD (.dsf) is converted to PCM inside the player before output. The gain makes up for DSD's lower nominal level; changing it during playback eases smoothly, so it never gets suddenly louder.",
@@ -1024,7 +1022,6 @@
   "系統混音器（audio_flinger）的取樣率改變時，把藍牙編碼的取樣率改成相同或最接近的值（需要 root 或 Shizuku）。": "When the system mixer (audio_flinger) sample rate changes, set the Bluetooth codec sample rate to the same or closest value (needs root or Shizuku).",
   "模式": "Mode",
   "裝置": "Devices",
-  "DSD": "DSD",
   "獨佔優先": "Prefer exclusive",
   "DoP 只在獨佔模式下使用；請先在上方「模式」選擇獨佔優先。": "DoP is only used in exclusive mode; choose \"Prefer exclusive\" under \"Mode\" above first.",
   "DSD 直通只在獨佔模式下使用；請先在上方「模式」選擇獨佔優先。": "DSD passthrough is only used in exclusive mode; choose \"Prefer exclusive\" under \"Mode\" above first.",
@@ -1046,5 +1043,10 @@
   "目前沒有可用的 root 或 Shizuku。若裝置已 root，按下「授權」，root 管理程式會詢問是否允許本程式；沒有 root 時可安裝 Shizuku 並啟動它。沒有授權時，這三項功能不會作用，系統取樣率維持顯示 Android 提供的串流值。": "Neither root nor Shizuku is available. If the device is rooted, press \"Authorize\" and the root manager asks whether to allow this app; without root, install Shizuku and start it. Without authorization the three features do nothing and the system sample rate stays the stream value Android reports.",
   "無法保存目前頁面：": "Cannot save the current page:",
   "無法確認上次的頁面：": "Cannot check the last page:",
-  "無法讀取上次的頁面：": "Cannot read the last page:"
+  "無法讀取上次的頁面：": "Cannot read the last page:",
+  "DSD 轉 PCM": "DSD to PCM",
+  "DSD 原生輸出": "Native DSD output",
+  "DSD256 不使用原生輸出": "Do not use native output for DSD256",
+  "DSD256 在部分裝置無法以原生方式播放；勾選後 DSD256 改為轉成 PCM，DSD64、DSD128 不受影響。": "Some devices cannot play DSD256 natively. When checked, DSD256 is converted to PCM instead; DSD64 and DSD128 are not affected.",
+  "DSD256 不使用原生輸出（依設定）": "DSD256 is not output natively (by setting)"
 }

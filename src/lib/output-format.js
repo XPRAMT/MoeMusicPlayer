@@ -173,7 +173,7 @@ export function describeExclusive(format) {
   const steps = resampled ? [{ rateHz: format.outputRateHz, name: 'FFT' }, exclusiveStep] : [exclusiveStep];
   const first = formatSampleRate(format.sourceRateHz ?? format.outputRateHz);
   const text = formatOutputPath(first, steps, exclusive.channels, [bits, exclusive.bitPerfect && tr('位元完美')]);
-  const fallbackNote = exclusive.dopFallback ? tr("DoP 無法使用，已轉成 PCM：{0}", [exclusive.dopFallback]) : null;
+  const fallbackNote = exclusive.dopFallback ? tr("DoP 無法使用，已轉成 PCM：{0}", [translateDsdReason(exclusive.dopFallback)]) : null;
   const withNote = (/** @type {string | null} */ notice) => [notice, fallbackNote].filter(Boolean).join('；') || null;
   if (exclusive.bitPerfect) return { text, notice: withNote(null) };
   /** @type {string[]} */
@@ -267,7 +267,7 @@ export function dsdFallbackNotice(reason) {
 
 /**
  * The reasons the native side gives for a DSD track that plays as PCM (Kotlin `DsdPassthroughRules`, Rust
- * `player_dsd::raw` and `player_usb_audio::format`), in the interface language. An unknown text stays as it is.
+ * `player_dsd::raw`, `player_dsd::native_policy` and `player_usb_audio::format`), in the interface language. An unknown text stays as it is.
  * @param {string} reason
  * @returns {string}
  */
@@ -287,6 +287,7 @@ export function translateDsdReason(reason) {
     case '無法讀取 DSD 檔案': return tr('無法讀取 DSD 檔案');
     case '不支援直通': return tr('不支援直通');
     case 'USB 獨佔輸出無法使用': return tr('USB 獨佔輸出無法使用');
+    case 'DSD256 不使用原生輸出（依設定）': return tr('DSD256 不使用原生輸出（依設定）');
     default: break;
   }
   const tooFast = /^DSD(\d+) 超出 USB 音訊的取樣率上限$/.exec(reason);

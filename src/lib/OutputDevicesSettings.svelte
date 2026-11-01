@@ -796,7 +796,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
     gap: 8px;
-    margin: 0 0 14px;
+    margin: 0 0 calc(var(--settings-section-gap) - var(--settings-item-gap));
   }
 
   .output-presets {

@@ -54,7 +54,7 @@ export function remeasureHeaderTextOffset() {
   const context = canvas.getContext('2d');
   if (!context) return;
   // Glyph bounds are reported in whole pixels; measuring at 8x the size keeps an eighth-pixel precision.
-  const size = parseFloat(style.fontSize) || 13;
+  const size = parseFloat(style.fontSize) || 14;
   context.font = canvasFontFromStyle(style).replace(style.fontSize, `${size * INK_SCALE}px`);
   const ink = context.measureText(text);
   const box = label.getBoundingClientRect();

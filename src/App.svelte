@@ -631,7 +631,7 @@
   /** WASAPI exclusive output is on (the output settings page reports it). */
   let outputExclusive = $state(false);
   let dseeHxState = $state<'loading' | 'saved' | 'saving' | 'error' | 'preview'>('loading');
-  let dsdSettings = $state<DsdPlaybackSettings>({ gainDb: 3, outputRateHz: 176_400, dop: false, nativePassthrough: false, nativeByteOrder: 'a' });
+  let dsdSettings = $state<DsdPlaybackSettings>({ gainDb: 3, outputRateHz: 176_400, dop: false, nativePassthrough: false, noNativeDsd256: false, nativeByteOrder: 'a' });
   let dsdSettingsState = $state<'loading' | 'saved' | 'saving' | 'error' | 'preview'>('loading');
   let dsdSettingsError = $state<string | null>(null);
   let dsdSettingsRevision = 0;
@@ -2782,7 +2782,7 @@
     dsdSettingsQueue = dsdSettingsQueue.catch(() => undefined).then(async () => {
       if (revision !== dsdSettingsRevision) return;
       try {
-        const saved = await invokeCommand('settings_set_dsd', { gainDb: next.gainDb, outputRateHz: next.outputRateHz, dop: next.dop, nativePassthrough: next.nativePassthrough });
+        const saved = await invokeCommand('settings_set_dsd', { gainDb: next.gainDb, outputRateHz: next.outputRateHz, dop: next.dop, nativePassthrough: next.nativePassthrough, noNativeDsd256: next.noNativeDsd256 });
         if (revision !== dsdSettingsRevision) return;
         dsdSettings = normalizeDsdSettings(saved);
         dsdSettingsState = 'saved';
@@ -4845,7 +4845,7 @@
               <div id="{scope}playback-panel" class="settings-panel" role="tabpanel" aria-labelledby="{scope}playback-tab" tabindex="0">
                 {#if capabilities?.platform === 'windows'}
                 <OutputDevicesSettings outputFormat={playback?.outputFormat ?? null} onExclusiveChange={(value) => (outputExclusive = value)} />
-                <div class="resampling-section" class:is-inactive={outputExclusive} inert={outputExclusive}>
+                <div class="resampling-section settings-subsection" class:is-inactive={outputExclusive} inert={outputExclusive}>
                 <div class="settings-panel-header">
                   <div>
                     <h3>{tr("DSEE HX")}</h3>
@@ -4872,13 +4872,13 @@
                 {:else if capabilities?.platform === 'android'}
                 <AndroidOutputDevicesSettings onExclusiveChange={(value) => (outputExclusive = value)} />
                 {/if}
-                <div class="settings-panel-header">
-                  <div>
-                    <h3>{tr("DSD")}</h3>
-                    <p>{tr("DSD（.dsf）會先在播放器內轉成 PCM 再輸出。增益補償 DSD 較低的標稱電平；播放中調整增益會平滑漸變，不會突然變大聲。")}{#if capabilities?.platform === 'android'}{tr("Android 的音訊輸出上限為 192 kHz，所以輸出取樣率固定為 176.4 kHz。")}{:else}{tr("改變輸出取樣率時，正在播放的 DSD 曲目會從目前位置重新開始。")}{/if}</p>
+                <div class="settings-subsection" role="group" aria-label={tr("DSD 轉 PCM")}>
+                  <div class="settings-panel-header">
+                    <div>
+                      <h3>{tr("DSD 轉 PCM")}</h3>
+                    </div>
                   </div>
-                </div>
-                <div class="dsd-settings" role="group" aria-label={tr("DSD 播放設定")}>
+                  <p class="dsd-setting-hint">{tr("DSD（.dsf）會先在播放器內轉成 PCM 再輸出。增益補償 DSD 較低的標稱電平；播放中調整增益會平滑漸變，不會突然變大聲。")}{#if capabilities?.platform === 'android'}{tr("Android 的音訊輸出上限為 192 kHz，所以輸出取樣率固定為 176.4 kHz。")}{/if}</p>
                   <div class="dsd-setting-row" role="group" aria-label={tr("DSD 增益")}>
                     <span class="dsd-setting-label"><strong>{tr("增益")}</strong><output>{formatDsdGain(dsdSettings.gainDb)}</output></span>
                     <input
@@ -4912,6 +4912,15 @@
                   </div>
                   {#if capabilities?.platform !== 'android'}
                     <p class="dsd-setting-hint">{tr("352.8 kHz 保留較多超音波成分，峰值通常比 176.4 kHz 高約 0 到 2 dB；增益較高時請留意削波。")}</p>
+                  {/if}
+                </div>
+                <div class="settings-subsection" role="group" aria-label={tr("DSD 原生輸出")}>
+                  <div class="settings-panel-header">
+                    <div>
+                      <h3>{tr("DSD 原生輸出")}</h3>
+                    </div>
+                  </div>
+                  {#if capabilities?.platform !== 'android'}
                     <label class="resampling-option">
                       <input
                         type="checkbox"
@@ -4924,6 +4933,18 @@
                         <small>{outputExclusive
                           ? tr("DSD 以 DoP 原樣送給 DAC，不轉成 PCM；上面的增益與輸出取樣率、播放器音量都不再適用，音量請在 DAC 或擴大機調整。裝置必須接受 24-bit 的 DoP 取樣率（DSD64 為 176.4 kHz，DSD128 為 352.8 kHz，DSD256 為 705.6 kHz），否則該曲自動改為轉換成 PCM。只支援雙聲道 DSD64、DSD128、DSD256。")
                           : tr("DoP 只在獨佔模式下使用；請先在上方「模式」選擇獨佔優先。")}</small>
+                      </span>
+                    </label>
+                    <label class="resampling-option ui-disabled-look" aria-disabled={dsdSettingsState === 'loading' || !dsdSettings.dop}>
+                      <input
+                        type="checkbox"
+                        checked={dsdSettings.noNativeDsd256}
+                        disabled={dsdSettingsState === 'loading' || !dsdSettings.dop}
+                        onchange={(event) => setDsdSettings({ noNativeDsd256: event.currentTarget.checked })}
+                      />
+                      <span class="resampling-option-copy">
+                        <strong>{tr("DSD256 不使用原生輸出")}</strong>
+                        <small>{tr("DSD256 在部分裝置無法以原生方式播放；勾選後 DSD256 改為轉成 PCM，DSD64、DSD128 不受影響。")}</small>
                       </span>
                     </label>
                   {/if}
@@ -4940,6 +4961,18 @@
                         <small>{outputExclusive
                           ? tr("DSD 檔直接送到 USB 音訊裝置，不轉成 PCM；上面的增益與輸出取樣率、播放器音量都不再適用，音量請在音響或擴大機調整。只支援雙聲道 DSD64、DSD128、DSD256 的 DSF 與 WavPack-DSD；音響必須提供對應的取樣率，否則該曲自動改為轉換成 PCM。")
                           : tr("DSD 直通只在獨佔模式下使用；請先在上方「模式」選擇獨佔優先。")}</small>
+                      </span>
+                    </label>
+                    <label class="resampling-option ui-disabled-look" aria-disabled={dsdSettingsState === 'loading' || !dsdSettings.nativePassthrough}>
+                      <input
+                        type="checkbox"
+                        checked={dsdSettings.noNativeDsd256}
+                        disabled={dsdSettingsState === 'loading' || !dsdSettings.nativePassthrough}
+                        onchange={(event) => setDsdSettings({ noNativeDsd256: event.currentTarget.checked })}
+                      />
+                      <span class="resampling-option-copy">
+                        <strong>{tr("DSD256 不使用原生輸出")}</strong>
+                        <small>{tr("DSD256 在部分裝置無法以原生方式播放；勾選後 DSD256 改為轉成 PCM，DSD64、DSD128 不受影響。")}</small>
                       </span>
                     </label>
                   {/if}

@@ -9,13 +9,16 @@ export const DSD_OUTPUT_RATES_HZ = Object.freeze([176_400, 352_800]);
 export const DSD_DEFAULT_OUTPUT_RATE_HZ = 176_400;
 
 /**
- * @typedef {{ gainDb: number, outputRateHz: number, dop: boolean, nativePassthrough: boolean, nativeByteOrder: 'a' | 'b' }} DsdSettings
+ * @typedef {{ gainDb: number, outputRateHz: number, dop: boolean, nativePassthrough: boolean, noNativeDsd256: boolean, nativeByteOrder: 'a' | 'b' }} DsdSettings
  * `nativePassthrough` (Android, ADR 0049): a DSF's raw DSD goes to the USB audio device in the exclusive mode, no PCM.
+ * `noNativeDsd256` (both platforms): a DSD256 track is never sent natively (DoP / raw slots), it is converted to PCM; DSD64 and DSD128 are unaffected.
  * `nativeByteOrder` is hidden (no UI): how the four DSD bytes of a 32-bit slot are laid out, `'a'` by default.
  */
 
 /** `dsd.nativePassthrough` when settings.json does not say (Rust `DsdPlaybackSettings::default`). */
 export const DSD_DEFAULT_NATIVE_PASSTHROUGH = false;
+/** `dsd.noNativeDsd256` when settings.json does not say. */
+export const DSD_DEFAULT_NO_NATIVE_DSD256 = false;
 /** `dsd.nativeByteOrder` when settings.json does not say. */
 export const DSD_DEFAULT_NATIVE_BYTE_ORDER = 'a';
 
@@ -38,6 +41,7 @@ export function normalizeDsdSettings(value) {
     outputRateHz: rate,
     dop: source.dop === true,
     nativePassthrough: source.nativePassthrough === true,
+    noNativeDsd256: source.noNativeDsd256 === true,
     nativeByteOrder: typeof source.nativeByteOrder === 'string' && source.nativeByteOrder.trim().toLowerCase() === 'b' ? 'b' : DSD_DEFAULT_NATIVE_BYTE_ORDER,
   };
 }

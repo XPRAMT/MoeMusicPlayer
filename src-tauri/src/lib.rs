@@ -8546,6 +8546,7 @@ fn taskbar_lyrics_monitors() -> Vec<serde_json::Value> {
 /// track plays; a new output rate restarts a playing DSD track from its position. On Android a change of the native
 /// passthrough switch is pushed to the playback service, which decides the DSD track that plays again (ADR 0049).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn settings_set_dsd(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -8553,6 +8554,7 @@ async fn settings_set_dsd(
     output_rate_hz: u32,
     dop: Option<bool>,
     native_passthrough: Option<bool>,
+    no_native_dsd256: Option<bool>,
     native_byte_order: Option<String>,
 ) -> Result<settings::DsdPlaybackSettings, String> {
     let current = state
@@ -8565,6 +8567,7 @@ async fn settings_set_dsd(
         output_rate_hz,
         dop: dop.unwrap_or(current.dop),
         native_passthrough: native_passthrough.unwrap_or(current.native_passthrough),
+        no_native_dsd256: no_native_dsd256.unwrap_or(current.no_native_dsd256),
         native_byte_order: native_byte_order.as_deref().map_or(
             current.native_byte_order,
             settings::DsdNativeByteOrder::from_text,
@@ -8572,10 +8575,12 @@ async fn settings_set_dsd(
     }
     .normalized();
     let mut passthrough_before = current.native_passthrough;
+    let mut no_native_256_before = current.no_native_dsd256;
     let saved = state
         .settings
         .update(|settings| {
             passthrough_before = settings.dsd.native_passthrough;
+            no_native_256_before = settings.dsd.no_native_dsd256;
             settings.dsd = requested;
             Ok(())
         })
@@ -8587,8 +8592,11 @@ async fn settings_set_dsd(
         // The byte order is read when a track loads (ADR 0049): it applies from the next track.
         android_dsd::set_native_byte_order(saved.native_byte_order);
         android_output::set_dsd_passthrough(saved.native_passthrough);
-        // The gain slider calls this command too: only a flip of the switch decides the playing track again.
-        if android_output::dsd_passthrough_changed(passthrough_before, saved.native_passthrough) {
+        android_output::set_no_native_dsd256(saved.no_native_dsd256);
+        // The gain slider calls this command too: only a flip of a switch decides the playing track again.
+        if android_output::dsd_passthrough_changed(passthrough_before, saved.native_passthrough)
+            || android_output::dsd_passthrough_changed(no_native_256_before, saved.no_native_dsd256)
+        {
             let payload = serde_json::json!({ "enabled": saved.native_passthrough });
             // A service that is not running reads the switch when it starts; after a failed push the running service
             // reconciles within one command poll (`android_output` generation).
@@ -8605,7 +8613,7 @@ async fn settings_set_dsd(
         }
     }
     #[cfg(not(target_os = "android"))]
-    let _ = (app, passthrough_before);
+    let _ = (app, passthrough_before, no_native_256_before);
     #[cfg(target_os = "windows")]
     {
         if let Some(service) = state.playback.as_ref() {
@@ -12768,6 +12776,7 @@ fn set_playback_dsd(
             gain_db: saved.gain_db,
             output_rate: saved.output_rate_hz,
             dop: saved.dop,
+            no_native_dsd256: saved.no_native_dsd256,
         })
         .map_err(|error| playback_audio_error_message(&error))
 }
@@ -14099,6 +14108,8 @@ pub fn run() {
             #[cfg(target_os = "android")]
             android_output::set_dsd_passthrough(initial_settings.dsd.native_passthrough);
             #[cfg(target_os = "android")]
+            android_output::set_no_native_dsd256(initial_settings.dsd.no_native_dsd256);
+            #[cfg(target_os = "android")]
             android_output::set_preference(initial_settings.android_output_device.as_ref());
             #[cfg(target_os = "android")]
             android_output::set_usb_exclusive(initial_settings.android_usb_exclusive);
@@ -14158,6 +14169,7 @@ pub fn run() {
                         gain_db: initial_settings.dsd.gain_db,
                         output_rate: initial_settings.dsd.output_rate_hz,
                         dop: initial_settings.dsd.dop,
+                        no_native_dsd256: initial_settings.dsd.no_native_dsd256,
                     });
                     let service = WindowsPlaybackService::with_modes(
                         player,

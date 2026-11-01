@@ -11,10 +11,11 @@
   --page: #000000;
   --page-rgb: 0, 0, 0;
   --font-caption: 12px;
-  --font-body: 13px;
+  --font-body: 14px;
   --font-title: 16px;
   --font-display: 20px;
   --settings-item-gap: 8px;
+  --settings-section-gap: 24px;
   --panel: #131313;
   --panel-soft: #212121;
   --divider-width: 1px;
@@ -2750,6 +2751,16 @@ input:focus-visible {
   margin: 0;
 }
 
+/* A titled block inside a settings panel (header, then its controls): the distance to the block above is
+   --settings-section-gap in total (the panel's own gap is part of it), and the header sits --settings-item-gap above
+   its controls like any other pair of neighbours. */
+.settings-subsection {
+  display: grid;
+  min-width: 0;
+  gap: var(--settings-item-gap);
+  margin-top: calc(var(--settings-section-gap) - var(--settings-item-gap));
+}
+
 .settings-panel-header h3 {
   margin: 0;
   color: var(--text);
@@ -3092,6 +3103,10 @@ input:focus-visible {
   min-width: 0;
 }
 
+.resampling-option-copy strong {
+  font-size: var(--font-body);
+}
+
 .resampling-option-copy small {
   color: var(--muted);
   font-size: var(--font-caption);
@@ -3265,7 +3280,7 @@ input:focus-visible {
 .resampling-stack {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
+  gap: var(--settings-item-gap);
 }
 
 .layout-choice-row button,
@@ -5256,11 +5271,6 @@ button.sg-button:disabled {
 }
 
 /* Settings > output > DSD playback */
-.dsd-settings {
-  display: grid;
-  gap: 12px;
-}
-
 .dsd-setting-row {
   display: grid;
   gap: 6px;
@@ -5271,6 +5281,11 @@ button.sg-button:disabled {
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
+}
+
+.dsd-setting-label strong,
+.dsd-setting-label output {
+  font-size: var(--font-body);
 }
 
 .dsd-setting-label output {
@@ -5296,6 +5311,7 @@ button.sg-button:disabled {
   margin: 0;
   color: var(--text-soft);
   font-size: var(--font-caption);
+  line-height: 1.5;
 }
 
 /* Floating "locate the playing track" button of the play queue and the library list. */

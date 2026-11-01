@@ -1886,6 +1886,10 @@ pub struct DsdPlaybackSettings {
     /// gain, the rate above and the app volume then do not apply; ADR 0049). Default off.
     #[serde(default)]
     pub native_passthrough: bool,
+    /// Never send a DSD256 track natively (DoP on Windows, raw slots on Android): it is converted to PCM instead.
+    /// DSD64 and DSD128 are unaffected. Default off.
+    #[serde(default)]
+    pub no_native_dsd256: bool,
     /// How the four DSD bytes of a 32-bit slot are laid out for native passthrough (hidden, no UI; ADR 0049).
     #[serde(default)]
     pub native_byte_order: DsdNativeByteOrder,
@@ -1935,6 +1939,7 @@ impl DsdPlaybackSettings {
             output_rate_hz,
             dop: self.dop,
             native_passthrough: self.native_passthrough,
+            no_native_dsd256: self.no_native_dsd256,
             native_byte_order: self.native_byte_order,
         }
     }
@@ -1947,6 +1952,7 @@ impl Default for DsdPlaybackSettings {
             output_rate_hz: Self::OUTPUT_RATES_HZ[0],
             dop: false,
             native_passthrough: false,
+            no_native_dsd256: false,
             native_byte_order: DsdNativeByteOrder::A,
         }
     }
@@ -1976,6 +1982,10 @@ fn lenient_dsd_settings(value: Option<serde_json::Value>) -> DsdPlaybackSettings
             .get("nativePassthrough")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(defaults.native_passthrough),
+        no_native_dsd256: object
+            .get("noNativeDsd256")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(defaults.no_native_dsd256),
         native_byte_order: object
             .get("nativeByteOrder")
             .and_then(serde_json::Value::as_str)
@@ -4053,6 +4063,31 @@ mod tests {
             .expect("persist");
         let reopened = SettingsStore::open(&path, AppSettings::default()).expect("reopen settings");
         assert!(reopened.snapshot().unwrap().dsd.dop);
+    }
+
+    #[test]
+    fn no_native_dsd256_is_off_by_default_and_survives_restart() {
+        assert!(!DsdPlaybackSettings::default().no_native_dsd256);
+        assert!(!lenient_dsd_settings(Some(serde_json::json!({"gainDb": 3}))).no_native_dsd256);
+        assert!(
+            lenient_dsd_settings(Some(serde_json::json!({"noNativeDsd256": true})))
+                .no_native_dsd256
+        );
+        assert!(
+            !lenient_dsd_settings(Some(serde_json::json!({"noNativeDsd256": "yes"})))
+                .no_native_dsd256
+        );
+        let directory = test_directory("dsd-no-native-256");
+        let path = directory.join("settings.json");
+        let store = SettingsStore::open(&path, AppSettings::default()).expect("create settings");
+        store
+            .update(|settings| {
+                settings.dsd.no_native_dsd256 = true;
+                Ok(())
+            })
+            .expect("persist");
+        let reopened = SettingsStore::open(&path, AppSettings::default()).expect("reopen settings");
+        assert!(reopened.snapshot().unwrap().dsd.no_native_dsd256);
     }
 
     #[test]

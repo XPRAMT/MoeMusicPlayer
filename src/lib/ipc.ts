@@ -160,6 +160,7 @@ export interface DsdPlaybackSettings {
   dop: boolean;
   /** Android: send a DSF's raw DSD to the USB audio device in exclusive mode, no PCM (ADR 0049). */
   nativePassthrough: boolean;
+  noNativeDsd256: boolean;
   /** Hidden (no UI): the byte order inside a 32-bit DSD slot, `a` by default (ADR 0049). */
   nativeByteOrder: 'a' | 'b';
 }
@@ -1430,7 +1431,7 @@ interface IpcContract {
     result: DsdPlaybackSettings;
   };
   settings_set_dsd: {
-    args: { gainDb: number; outputRateHz: number; dop?: boolean; nativePassthrough?: boolean; nativeByteOrder?: 'a' | 'b' };
+    args: { gainDb: number; outputRateHz: number; dop?: boolean; nativePassthrough?: boolean; noNativeDsd256?: boolean; nativeByteOrder?: 'a' | 'b' };
     result: DsdPlaybackSettings;
   };
   settings_get_cover_zoom: {

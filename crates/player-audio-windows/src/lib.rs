@@ -255,6 +255,9 @@ pub struct DsdSettings {
     /// Send DSD to the device as DoP in exclusive mode (no conversion; the gain and rate above do not apply). A change
     /// reloads the playing DSD track.
     pub dop: bool,
+    /// Never send DSD256 as DoP: it plays as converted PCM (`player_dsd::native_policy`). A change reloads the
+    /// playing DSD track.
+    pub no_native_dsd256: bool,
 }
 
 /// DSD output rates the converter offers.
@@ -271,6 +274,7 @@ impl Default for DsdSettings {
             gain_db: DSD_DEFAULT_GAIN_DB,
             output_rate: DSD_OUTPUT_RATES[0],
             dop: false,
+            no_native_dsd256: false,
         }
     }
 }
@@ -292,6 +296,7 @@ impl DsdSettings {
             gain_db,
             output_rate,
             dop: self.dop,
+            no_native_dsd256: self.no_native_dsd256,
         }
     }
 }
@@ -302,6 +307,7 @@ impl DsdSettings {
 pub(crate) struct DsdOptions {
     output_rate: AtomicU32,
     dop: AtomicBool,
+    no_native_dsd256: AtomicBool,
     /// Gain in dB as `f32` bits.
     gain_db_bits: Arc<AtomicU32>,
 }
@@ -312,6 +318,7 @@ impl Default for DsdOptions {
         Self {
             output_rate: AtomicU32::new(defaults.output_rate),
             dop: AtomicBool::new(defaults.dop),
+            no_native_dsd256: AtomicBool::new(defaults.no_native_dsd256),
             gain_db_bits: Arc::new(AtomicU32::new(defaults.gain_db.to_bits())),
         }
     }
@@ -324,6 +331,7 @@ impl DsdOptions {
             gain_db: f32::from_bits(self.gain_db_bits.load(AtomicOrdering::Relaxed)),
             output_rate: self.output_rate.load(AtomicOrdering::Relaxed),
             dop: self.dop.load(AtomicOrdering::Relaxed),
+            no_native_dsd256: self.no_native_dsd256.load(AtomicOrdering::Relaxed),
         }
     }
 
@@ -332,6 +340,8 @@ impl DsdOptions {
         self.output_rate
             .store(settings.output_rate, AtomicOrdering::Relaxed);
         self.dop.store(settings.dop, AtomicOrdering::Relaxed);
+        self.no_native_dsd256
+            .store(settings.no_native_dsd256, AtomicOrdering::Relaxed);
         self.gain_db_bits
             .store(settings.gain_db.to_bits(), AtomicOrdering::Relaxed);
     }
@@ -2791,6 +2801,7 @@ mod dsd_settings_tests {
             gain_db: 99.0,
             output_rate: 192_000,
             dop: false,
+            no_native_dsd256: false,
         }
         .normalized();
         assert_eq!(
@@ -2799,6 +2810,7 @@ mod dsd_settings_tests {
                 gain_db: 6.0,
                 output_rate: 176_400,
                 dop: false,
+                no_native_dsd256: false,
             }
         );
         assert_eq!(
@@ -2806,6 +2818,7 @@ mod dsd_settings_tests {
                 gain_db: -4.0,
                 output_rate: 352_800,
                 dop: false,
+                no_native_dsd256: false,
             }
             .normalized()
             .gain_db,
@@ -2816,6 +2829,7 @@ mod dsd_settings_tests {
                 gain_db: f32::NAN,
                 output_rate: 352_800,
                 dop: false,
+                no_native_dsd256: false,
             }
             .normalized()
             .gain_db,
@@ -2824,6 +2838,7 @@ mod dsd_settings_tests {
         assert!(
             DsdSettings {
                 dop: true,
+                no_native_dsd256: false,
                 ..Default::default()
             }
             .normalized()
@@ -2836,6 +2851,7 @@ mod dsd_settings_tests {
             gain_db: 5.0,
             output_rate: 352_800,
             dop: false,
+            no_native_dsd256: false,
         });
         assert_eq!(
             options.settings(),
@@ -2843,6 +2859,7 @@ mod dsd_settings_tests {
                 gain_db: 5.0,
                 output_rate: 352_800,
                 dop: false,
+                no_native_dsd256: false,
             }
         );
         assert_eq!(

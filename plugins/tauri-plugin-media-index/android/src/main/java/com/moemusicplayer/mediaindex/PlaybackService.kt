@@ -550,6 +550,7 @@ class PlaybackService : MediaSessionService() {
 
     /** The DSD passthrough switch as last applied (the load's decision or [reconsiderDsd]); null: never in this service. */
     private var appliedDsdPassthrough: Boolean? = null
+    private var appliedDsdNoNative256: Boolean? = null
 
     /** The Bluetooth codec priority list prefs as last applied; null: none read yet. */
     private var appliedCodecPrefs: String? = null
@@ -567,6 +568,7 @@ class PlaybackService : MediaSessionService() {
             dsdPassthrough = readDsdPassthrough(),
             bluetoothRateFollow = readBluetoothRateFollowState(),
             bluetoothCodecPrefs = readBluetoothCodecPrefs(),
+            dsdNoNative256 = readDsdNoNative256(),
         )
         val applied = OutputReconcileRules.Applied(
             preference = outputRouter?.currentPreference(),
@@ -574,6 +576,7 @@ class PlaybackService : MediaSessionService() {
             dsdPassthrough = appliedDsdPassthrough,
             bluetoothRateFollow = bluetoothRate?.settingEnabled,
             bluetoothCodecPrefs = appliedCodecPrefs,
+            dsdNoNative256 = appliedDsdNoNative256,
         )
         if (generation != null) reconciledGeneration = generation
         val changes = OutputReconcileRules.diff(desired, applied)
@@ -659,6 +662,7 @@ class PlaybackService : MediaSessionService() {
                     val rawPlanJson = precomputedRawPlans.remove(commandId)
                     val dsdPassthrough = readDsdPassthrough()
                     appliedDsdPassthrough = dsdPassthrough
+                    appliedDsdNoNative256 = readDsdNoNative256()
                     val dsdDecision = DsdPassthrough.decide(
                         this,
                         dsdPassthrough ?: false,
@@ -842,6 +846,7 @@ class PlaybackService : MediaSessionService() {
     private fun reconsiderDsd() {
         val reading = readDsdPassthrough()
         appliedDsdPassthrough = reading
+        appliedDsdNoNative256 = readDsdNoNative256()
         val dsd = playingDsd ?: return
         val featureOn = reading ?: false
         val needsPlan = dsd.rawPlan == null && DsdPassthroughRules.wantsFilePlan(
@@ -1690,10 +1695,22 @@ class PlaybackService : MediaSessionService() {
         null
     }
 
+    /** `dsd.noNativeDsd256` (DSD256 plays as PCM), or null while the settings have not been read yet. */
+    private fun readDsdNoNative256(): Boolean? = try {
+        when (nativeDsdNoNative256Enabled()) {
+            1 -> true
+            0 -> false
+            else -> null
+        }
+    } catch (_: UnsatisfiedLinkError) {
+        null
+    }
+
     private external fun nativePollPlaybackCommand(): String?
     private external fun nativeOutputDevicePreference(): String?
     private external fun nativeUsbExclusiveEnabled(): Int
     private external fun nativeDsdPassthroughEnabled(): Int
+    private external fun nativeDsdNoNative256Enabled(): Int
     private external fun nativeBluetoothRateFollowEnabled(): Int
     private external fun nativeBluetoothCodecPrefs(): String?
     private external fun nativeOutputSettingsGeneration(): Long

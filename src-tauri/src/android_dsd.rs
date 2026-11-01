@@ -716,6 +716,27 @@ mod jni_exports {
             .unwrap_or(std::ptr::null_mut())
     }
 
+    /// Why a DSD file whose raw-slot frame rate is `frame_rate` (DSD bit rate / 32) must not be sent natively because of
+    /// the settings (the shared `player_dsd::native_policy` decision), or null.
+    #[no_mangle]
+    pub extern "system" fn Java_com_moemusicplayer_mediaindex_DsdBridge_nativeNativeBlockedReason<
+        'local,
+    >(
+        env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        frame_rate: jni::sys::jint,
+    ) -> jni::sys::jstring {
+        let dsd_rate = u32::try_from(frame_rate)
+            .unwrap_or(0)
+            .saturating_mul(player_dsd::raw::SLOT_BITS);
+        match crate::android_output::native_output_blocked(dsd_rate)
+            .and_then(|reason| env.new_string(reason).ok())
+        {
+            Some(value) => value.into_raw(),
+            None => std::ptr::null_mut(),
+        }
+    }
+
     /// The cover of a remote track (`moeremote://…`) as the file's own picture bytes, or null. Blocks on the server, so
     /// the service calls it from a worker thread after the track has started.
     #[no_mangle]

@@ -258,6 +258,13 @@ impl ExclusiveBackend {
             }
             Err(DopOpenError::Audio(error)) => return Err(LoadError::Audio(error)),
         };
+        if let Some(reason) = player_dsd::native_policy::native_output_blocked(
+            self.config.dsd.settings().no_native_dsd256,
+            info.dsd_rate,
+        ) {
+            self.dop_fallback = Some(reason.to_owned());
+            return Ok(None);
+        }
         let frame = info.frame_at(position);
         if frame > 0 {
             source.seek_to_frame(frame).map_err(LoadError::Audio)?;
@@ -588,6 +595,18 @@ impl ExclusiveBackend {
     }
 }
 
+/// `noNativeDsd256` flipped while DoP is on and the current track is, or may be, a DSD256 one carried as DoP or
+/// refused for the setting: the track is opened again. A track that already plays as DoP at another rate stays.
+fn dsd256_route_changed(track: Option<&Track>, before: DsdSettings, after: DsdSettings) -> bool {
+    before.no_native_dsd256 != after.no_native_dsd256
+        && after.dop
+        && track.is_none_or(|track| {
+            track
+                .dop
+                .is_none_or(|info| info.dsd_rate == player_dsd::native_policy::DSD256_RATE_HZ)
+        })
+}
+
 impl AudioBackend for ExclusiveBackend {
     fn probe(&self) -> Option<crate::TrackProbe> {
         Some(crate::rodio_backend::decoder_probe(Arc::clone(
@@ -782,7 +801,10 @@ impl AudioBackend for ExclusiveBackend {
             backend.set_dsd_settings(settings)?;
             // DoP on or off, or another PCM rate, changes what a DSD track asks of the device: the retry rule's
             // `settingChanged` trigger (the gain does not, so dragging it opens nothing).
-            if is_dsd_track && (before.dop != after.dop || before.output_rate != after.output_rate)
+            if is_dsd_track
+                && (before.dop != after.dop
+                    || before.output_rate != after.output_rate
+                    || dsd256_route_changed(self.track.as_ref(), before, after))
             {
                 self.retry_trigger(Trigger::SettingChanged, None);
             }
@@ -793,6 +815,7 @@ impl AudioBackend for ExclusiveBackend {
         // DoP on but the device refused it and the track fell back to converted PCM (a track playing as DoP does not
         // use the rate).
         let route_changed = before.dop != after.dop
+            || dsd256_route_changed(self.track.as_ref(), before, after)
             || (before.output_rate != after.output_rate
                 && self.track.as_ref().is_some_and(|track| track.dop.is_none()));
         if !route_changed || self.released.is_some() {
@@ -1225,10 +1248,14 @@ mod tests {
     /// A stereo DSD64 DSF of `bytes` bytes per channel with a deterministic bit pattern; returns the file and the
     /// per-channel bytes (MSB-first, as the stream hands them out).
     fn write_dsf(name: &str, bytes: usize) -> (PathBuf, Vec<u8>, Vec<u8>) {
+        write_dsf_at(name, bytes, 2_822_400)
+    }
+
+    fn write_dsf_at(name: &str, bytes: usize, rate: u32) -> (PathBuf, Vec<u8>, Vec<u8>) {
         let left: Vec<u8> = (0..bytes).map(|i| (i * 37 + 11) as u8).collect();
         let right: Vec<u8> = (0..bytes).map(|i| (i * 91 + 5) as u8).collect();
         let image = player_dsd::testing::build_dsf(
-            2_822_400,
+            rate,
             bytes as u64 * 8,
             4096,
             false,
@@ -1257,6 +1284,7 @@ mod tests {
     fn dop_on(rig: &Rig) {
         rig.backend.config.dsd.set(crate::DsdSettings {
             dop: true,
+            no_native_dsd256: false,
             ..Default::default()
         });
     }
@@ -1403,6 +1431,59 @@ mod tests {
             rig.capture.opened.lock().unwrap().as_slice(),
             [format(176_400, 2, Container::Int16)]
         );
+    }
+
+    #[test]
+    fn dsd256_is_converted_to_pcm_when_native_output_is_switched_off_for_it() {
+        let (path, _, _) = write_dsf_at("dop-256-off", 30_000, 11_289_600);
+        let formats = vec![
+            format(705_600, 2, Container::Int24In32),
+            format(176_400, 2, Container::Int16),
+        ];
+        // Allowed: DSD256 goes out as DoP at 705.6 kHz.
+        let mut allowed = rig(formats.clone());
+        dop_on(&allowed);
+        allowed.backend.load(&path).unwrap();
+        allowed.backend.play().unwrap();
+        let exclusive = allowed
+            .backend
+            .resampling_info()
+            .unwrap()
+            .exclusive
+            .unwrap();
+        assert_eq!(exclusive.dop_dsd_rate, Some(11_289_600));
+        // Switched off for DSD256: the shared policy sends it through the PCM converter and says why.
+        let mut blocked = rig(formats);
+        blocked.backend.config.dsd.set(crate::DsdSettings {
+            dop: true,
+            no_native_dsd256: true,
+            ..Default::default()
+        });
+        blocked.backend.load(&path).unwrap();
+        blocked.backend.play().unwrap();
+        let exclusive = blocked
+            .backend
+            .resampling_info()
+            .unwrap()
+            .exclusive
+            .unwrap();
+        assert_eq!(exclusive.dop_dsd_rate, None);
+        assert_eq!(
+            exclusive.dop_fallback.as_deref(),
+            Some("DSD256 不使用原生輸出（依設定）")
+        );
+        // DSD64 is not affected by the setting.
+        let (path64, _, _) = write_dsf("dop-64-unaffected", 30_000);
+        let mut small = rig(vec![format(176_400, 2, Container::Int24In32)]);
+        small.backend.config.dsd.set(crate::DsdSettings {
+            dop: true,
+            no_native_dsd256: true,
+            ..Default::default()
+        });
+        small.backend.load(&path64).unwrap();
+        small.backend.play().unwrap();
+        let exclusive = small.backend.resampling_info().unwrap().exclusive.unwrap();
+        assert_eq!(exclusive.dop_dsd_rate, Some(2_822_400));
     }
 
     #[test]
@@ -2186,6 +2267,7 @@ mod tests {
         rig.backend
             .set_dsd_settings(crate::DsdSettings {
                 dop: false,
+                no_native_dsd256: false,
                 ..Default::default()
             })
             .unwrap();
@@ -2271,6 +2353,7 @@ mod tests {
         rig.backend
             .set_dsd_settings(crate::DsdSettings {
                 dop: true,
+                no_native_dsd256: false,
                 output_rate: 352_800,
                 ..Default::default()
             })

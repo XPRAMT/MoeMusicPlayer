@@ -4,6 +4,7 @@
 //! - [`dsf`]: the DSF reader.
 //! - [`convert`]: the DSD→PCM conversion core (table-lookup decimation plus halfband stages).
 //! - [`raw`]: a DSF as the raw 32-bit slots of native DSD over USB (ADR 0049).
+//! - [`native_policy`]: when a track must not go out natively (DSD256 setting, both platforms).
 //! - [`gain`]: the gain curve both platforms share (dB→linear, per-frame easing).
 //! - [`reader`]: the seekable, delay-compensated PCM reader on top of it; [`wav`] serves it as a float WAV file.
 //!
@@ -17,6 +18,7 @@ pub(crate) mod filters;
 pub mod gain;
 #[cfg(feature = "id3")]
 pub mod id3;
+pub mod native_policy;
 pub mod raw;
 pub mod reader;
 pub mod stream;

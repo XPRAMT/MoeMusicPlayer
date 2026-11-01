@@ -45,7 +45,7 @@ internal object DsdPassthroughRules {
      * (they read the file and the USB descriptors): the setting, a DSD track, a load scheme that can be carried (a
      * local or remote DSF or WavPack-DSD file; whether the file itself is stereo DSD64/128/256 is the file plan's
      * answer), the exclusive mode, a USB device the mode plays on ([routedToUsb]), its permission, the file, the device
-     * (the rate, the RAW_DATA alt).
+     * (the rate, the RAW_DATA alt). [settingReason] is the settings' veto for the file's rate (`dsd.noNativeDsd256`, decided by the shared Rust `native_policy`); it comes after the file and before the device.
      */
     fun decide(
         featureOn: Boolean,
@@ -55,6 +55,7 @@ internal object DsdPassthroughRules {
         routedToUsb: Boolean,
         permitted: Boolean,
         filePlan: () -> FilePlan,
+        settingReason: (Int) -> String? = { null },
         deviceReason: (Int) -> String?,
     ): Decision {
         if (!featureOn || !isDsd) return Decision.Off
@@ -64,6 +65,7 @@ internal object DsdPassthroughRules {
         if (!permitted) return Decision.Pcm("未取得 USB 權限")
         val plan = filePlan()
         plan.reason?.let { return Decision.Pcm(it) }
+        settingReason(plan.rate)?.let { return Decision.Pcm(it) }
         deviceReason(plan.rate)?.let { return Decision.Pcm(it) }
         return Decision.Raw(plan.rate)
     }

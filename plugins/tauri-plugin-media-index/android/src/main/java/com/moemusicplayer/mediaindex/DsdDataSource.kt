@@ -34,6 +34,9 @@ object DsdBridge {
      */
     @JvmStatic external fun nativeRawPlan(path: String): String?
 
+    /** Why a file with this raw-slot frame rate (DSD bit rate / 32) must not play natively by the settings (the shared Rust `native_policy`), or null. */
+    @JvmStatic external fun nativeNativeBlockedReason(frameRate: Int): String?
+
     /** Length in bytes of the virtual WAV file, or -1 for an unknown handle. */
     @JvmStatic external fun nativeLength(handle: Long): Long
 

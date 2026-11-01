@@ -4,7 +4,8 @@
 //! reads it over JNI when it is created and before every load, so the choice applies with no Activity or WebView. A
 //! change made on the settings page is also pushed to a running service through the plugin (`setAudioOutputPreference`).
 //! The USB exclusive switch (`androidUsbExclusive`, ADR 0047) travels the same way (`setUsbExclusive`), and so does the
-//! DSD native passthrough switch (`dsd.nativePassthrough`, ADR 0049, `setDsdPassthrough`) when it flips.
+//! DSD native passthrough switch (`dsd.nativePassthrough`, ADR 0049, `setDsdPassthrough`) when it flips; the
+//! `dsd.noNativeDsd256` switch (DSD256 plays as PCM) flips through the same push.
 //!
 //! Every output setter whose value changed also bumps [`OUTPUT_SETTINGS_GENERATION`] (a save that stores the same
 //! value again, such as the DSD gain slider saving the whole DSD settings, leaves it alone). The service reads the generation in each round of its
@@ -95,6 +96,31 @@ pub(crate) fn dsd_passthrough_changed(before: bool, after: bool) -> bool {
 /// The switch as the service reads it: -1 not known yet (keep what it has), 0 off, 1 on.
 pub(crate) fn dsd_passthrough_state() -> i8 {
     DSD_PASSTHROUGH.load(Ordering::Relaxed)
+}
+
+/// The `dsd.noNativeDsd256` switch for the service (never send DSD256 natively): -1 until the settings were read.
+static NO_NATIVE_DSD256: AtomicI8 = AtomicI8::new(-1);
+
+/// Remember the switch for the service (at startup and whenever the user changes it). A flip bumps the generation, so
+/// the service decides the playing DSD track again like for the passthrough switch.
+pub(crate) fn set_no_native_dsd256(enabled: bool) {
+    if NO_NATIVE_DSD256.swap(i8::from(enabled), Ordering::Relaxed) != i8::from(enabled) {
+        bump_generation();
+    }
+}
+
+/// The switch as the service reads it: -1 not known yet (treated as off), 0 off, 1 on.
+pub(crate) fn no_native_dsd256_state() -> i8 {
+    NO_NATIVE_DSD256.load(Ordering::Relaxed)
+}
+
+/// Why a DSD track of this 1-bit rate must not be sent natively (the shared `player_dsd::native_policy` decision with
+/// the current switch), or `None`.
+pub(crate) fn native_output_blocked(dsd_rate_hz: u32) -> Option<&'static str> {
+    player_dsd::native_policy::native_output_blocked(
+        NO_NATIVE_DSD256.load(Ordering::Relaxed) == 1,
+        dsd_rate_hz,
+    )
 }
 
 /// The hidden real-mixer-rate switch for the service (`androidRealMixerRate`, ADR 0048): -1 until the settings were read.
@@ -240,6 +266,15 @@ mod jni_exports {
         super::output_settings_generation() as jni::sys::jlong
     }
 
+    /// `PlaybackService.nativeDsdNoNative256Enabled()`: -1 while the settings have not been read, else 0 or 1.
+    #[no_mangle]
+    pub extern "system" fn Java_com_moemusicplayer_mediaindex_PlaybackService_nativeDsdNoNative256Enabled(
+        _env: JNIEnv,
+        _service: JObject,
+    ) -> jni::sys::jint {
+        jni::sys::jint::from(super::no_native_dsd256_state())
+    }
+
     /// `PlaybackService.nativeDsdPassthroughEnabled()`: -1 while the settings have not been read, else 0 or 1.
     #[no_mangle]
     pub extern "system" fn Java_com_moemusicplayer_mediaindex_PlaybackService_nativeDsdPassthroughEnabled(
@@ -294,6 +329,18 @@ mod tests {
         assert_eq!(bumps(|| set_dsd_passthrough(true)), 1);
         assert_eq!(bumps(|| set_dsd_passthrough(true)), 0);
 
+        set_no_native_dsd256(false);
+        assert_eq!(bumps(|| set_no_native_dsd256(false)), 0);
+        assert_eq!(bumps(|| set_no_native_dsd256(true)), 1);
+        assert_eq!(bumps(|| set_no_native_dsd256(true)), 0);
+        assert_eq!(
+            native_output_blocked(11_289_600),
+            Some("DSD256 不使用原生輸出（依設定）")
+        );
+        assert_eq!(native_output_blocked(5_644_800), None);
+        set_no_native_dsd256(false);
+        assert_eq!(native_output_blocked(11_289_600), None);
+
         set_bluetooth_rate_follow(false);
         assert_eq!(bumps(|| set_bluetooth_rate_follow(false)), 0);
         assert_eq!(bumps(|| set_bluetooth_rate_follow(true)), 1);
@@ -308,6 +355,7 @@ mod tests {
         // Back to "not read yet" for the tests that check the sentinels.
         USB_EXCLUSIVE.store(-1, Ordering::Relaxed);
         DSD_PASSTHROUGH.store(-1, Ordering::Relaxed);
+        NO_NATIVE_DSD256.store(-1, Ordering::Relaxed);
         BLUETOOTH_RATE_FOLLOW.store(-1, Ordering::Relaxed);
     }
 

@@ -6,6 +6,7 @@ import {
   DSD_GAIN_STEP_DB,
   DSD_DEFAULT_NATIVE_BYTE_ORDER,
   DSD_DEFAULT_NATIVE_PASSTHROUGH,
+  DSD_DEFAULT_NO_NATIVE_DSD256,
   DSD_OUTPUT_RATES_HZ,
   formatDsdGain,
   formatDsdOutputRate,
@@ -14,7 +15,7 @@ import {
 } from '../src/lib/dsd-settings.js';
 
 test('DSD settings are repaired to the supported ranges', () => {
-  const rest = { dop: false, nativePassthrough: false, nativeByteOrder: 'a' };
+  const rest = { dop: false, nativePassthrough: false, noNativeDsd256: false, nativeByteOrder: 'a' };
   assert.deepEqual(normalizeDsdSettings({ gainDb: 4, outputRateHz: 352_800 }), { gainDb: 4, outputRateHz: 352_800, ...rest });
   assert.deepEqual(normalizeDsdSettings({ gainDb: 40, outputRateHz: 192_000 }), { gainDb: 6, outputRateHz: 176_400, ...rest });
   assert.deepEqual(normalizeDsdSettings({ gainDb: -3, outputRateHz: 44_100 }), { gainDb: 0, outputRateHz: 176_400, ...rest });
@@ -41,8 +42,17 @@ test('native passthrough is off and byte order a by default; only a real true an
     outputRateHz: 176_400,
     dop: true,
     nativePassthrough: true,
+    noNativeDsd256: false,
     nativeByteOrder: 'b',
   });
+});
+
+test('noNativeDsd256 is off by default and only a real true turns it on', () => {
+  assert.equal(DSD_DEFAULT_NO_NATIVE_DSD256, false);
+  assert.equal(normalizeDsdSettings({}).noNativeDsd256, false, 'an old file has no key');
+  assert.equal(normalizeDsdSettings({ noNativeDsd256: true }).noNativeDsd256, true);
+  assert.equal(normalizeDsdSettings({ noNativeDsd256: 'yes' }).noNativeDsd256, false);
+  assert.equal(normalizeDsdSettings({ noNativeDsd256: 1 }).noNativeDsd256, false);
 });
 
 test('DSD options and labels', () => {
@@ -55,4 +65,23 @@ test('DSD options and labels', () => {
   assert.equal(formatDsdOutputRate(352_800), '352.8 kHz');
   assert.equal(formatDsdName(2_822_400), 'DSD64');
   assert.equal(formatDsdName(11_289_600), 'DSD256');
+});
+
+test('the DSD settings blocks use the shared spacing, heading and font rules', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+  assert.match(css, /--font-body:\s*14px;/);
+  assert.match(css, /--settings-section-gap:\s*24px;/);
+  assert.match(css, /\.resampling-option-copy strong\s*\{\s*font-size:\s*var\(--font-body\);/);
+  assert.match(css, /\.dsd-setting-label strong,\s*\.dsd-setting-label output\s*\{\s*font-size:\s*var\(--font-body\);/);
+  assert.match(css, /\.settings-subsection\s*\{[^}]*gap:\s*var\(--settings-item-gap\);[^}]*margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\)/);
+  const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
+  const block = app.slice(app.indexOf('aria-label={tr("DSD 轉 PCM")}'), app.indexOf("{:else if settingsSection === 'now-playing'}"));
+  assert.match(block, /<h3>\{tr\("DSD 轉 PCM"\)\}<\/h3>/);
+  assert.match(block, /<h3>\{tr\("DSD 原生輸出"\)\}<\/h3>/);
+  assert.doesNotMatch(block, /style=|改變輸出取樣率/);
+  // The new checkbox is disabled (shared 50% look) while loading or while its native option is off, on both platforms.
+  assert.match(block, /noNativeDsd256[\s\S]*?disabled=\{dsdSettingsState === 'loading' \|\| !dsdSettings\.dop\}/);
+  assert.match(block, /disabled=\{dsdSettingsState === 'loading' \|\| !dsdSettings\.nativePassthrough\}/);
+  assert.equal((block.match(/ui-disabled-look/g) ?? []).length, 2);
 });

@@ -38,7 +38,7 @@
   let viewportWidth = $state(0);
   let viewportHeight = $state(0);
   let devicePixelRatio = $state(1);
-  let cardTextHeight = $state(getAlbumCardTextHeight(13, 12));
+  let cardTextHeight = $state(getAlbumCardTextHeight(14, 12));
   let scrollTop = $state(0);
   let scrollPositionRestored = $state(false);
   let restoreFrame: number | null = null;

@@ -22,13 +22,13 @@ test('physical album spacing converts to CSS pixels at the active display scale'
 });
 
 test('album card content ends at its measured height so following card gap is exactly 40 physical pixels', () => {
-  const textHeight = getAlbumCardTextHeight(13, 12);
-  assert.equal(textHeight, 43);
+  const textHeight = getAlbumCardTextHeight(14, 12);
+  assert.ok(Math.abs(textHeight - 44.4) < 1e-9, 'body 14 px: 8 + 14 * 1.4 + 12 * 1.4');
   const cardHeight = 168 + textHeight;
   const rowHeight = cardHeight + physicalPixelsToCssPixels(40, 2.5);
-  const textContentHeight = 8 + 13 * 1.4 + 12 * 1.4;
-  assert.equal(cardHeight, 168 + textContentHeight);
-  assert.equal((rowHeight - cardHeight) * 2.5, 40);
+  const textContentHeight = 8 + 14 * 1.4 + 12 * 1.4;
+  assert.ok(Math.abs(cardHeight - (168 + textContentHeight)) < 1e-9);
+  assert.ok(Math.abs((rowHeight - cardHeight) * 2.5 - 40) < 1e-9);
 });
 
 test('album title groups become full-width virtual rows and restart the card grid', () => {

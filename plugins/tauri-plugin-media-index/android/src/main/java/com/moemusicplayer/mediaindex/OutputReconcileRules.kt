@@ -16,6 +16,8 @@ internal object OutputReconcileRules {
         val bluetoothRateFollow: Boolean?,
         /** The codec priority list prefs as the JSON string Rust holds (`{"enabled","order"}`). */
         val bluetoothCodecPrefs: String?,
+        /** `dsd.noNativeDsd256`: a flip decides the playing DSD track again like the passthrough switch. */
+        val dsdNoNative256: Boolean? = null,
     )
 
     /** What the service applied; null: never applied in this service (any known desired value differs). */
@@ -25,6 +27,7 @@ internal object OutputReconcileRules {
         val dsdPassthrough: Boolean?,
         val bluetoothRateFollow: Boolean?,
         val bluetoothCodecPrefs: String?,
+        val dsdNoNative256: Boolean? = null,
     )
 
     enum class Change {
@@ -40,7 +43,11 @@ internal object OutputReconcileRules {
         val preference = desired.preference
         if (preference is PreferenceReading.Known && preference.preference != applied.preference) add(Change.OUTPUT_PREFERENCE)
         if (desired.usbExclusive != null && desired.usbExclusive != applied.usbExclusive) add(Change.USB_EXCLUSIVE)
-        if (desired.dsdPassthrough != null && desired.dsdPassthrough != applied.dsdPassthrough) add(Change.DSD_PASSTHROUGH)
+        if ((desired.dsdPassthrough != null && desired.dsdPassthrough != applied.dsdPassthrough) ||
+            (desired.dsdNoNative256 != null && desired.dsdNoNative256 != applied.dsdNoNative256)
+        ) {
+            add(Change.DSD_PASSTHROUGH)
+        }
         if (desired.bluetoothRateFollow != null && desired.bluetoothRateFollow != applied.bluetoothRateFollow) {
             add(Change.BLUETOOTH_RATE_FOLLOW)
         }

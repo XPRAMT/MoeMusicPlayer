@@ -42,6 +42,7 @@ internal object DsdPassthrough {
                 routedToUsb = route is UsbExclusiveRules.Route.Exclusive,
                 permitted = usb != null && device != null && usb.hasPermission(device),
                 filePlan = { DsdPassthroughRules.parseFilePlan(rawPlanJson) },
+                settingReason = { rate -> DsdBridge.nativeNativeBlockedReason(rate) },
                 deviceReason = { rate ->
                     val raw = if (usb != null && device != null) UsbExclusiveEngine.descriptorsOf(usb, device) else null
                     if (raw == null) "無法讀取 USB 描述元" else UsbExclusiveNative.nativeSupportsDsd(raw, rate)
