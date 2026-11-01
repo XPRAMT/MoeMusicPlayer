@@ -938,7 +938,9 @@ fn a_seek_buffering_snapshot_keeps_playing_without_flipping_resume_or_counting_t
     let reports = Arc::new(Mutex::new(Vec::<bool>::new()));
     let sink_reports = Arc::clone(&reports);
     harness.actor_mut().resume_reported.set(true);
-    harness.actor_mut().resume_sink = Some(Arc::new(move |playing| sink_reports.lock().unwrap().push(playing)));
+    harness.actor_mut().resume_sink = Some(Arc::new(move |playing| {
+        sink_reports.lock().unwrap().push(playing)
+    }));
     let start = Instant::now();
     harness.actor_mut().meter.observe(&native, start);
 
@@ -950,23 +952,47 @@ fn a_seek_buffering_snapshot_keeps_playing_without_flipping_resume_or_counting_t
     .expect("Kotlin buffering snapshot fixture");
     let buffering = event.snapshot.expect("snapshot");
     assert_eq!(buffering.state, "buffering");
-    harness.actor_mut().observe_snapshot(buffering.clone(), start + Duration::from_millis(100));
+    harness
+        .actor_mut()
+        .observe_snapshot(buffering.clone(), start + Duration::from_millis(100));
     let published = harness.actor().publish_snapshot();
-    assert!(published.is_playing, "buffering after a seek keeps the play button on pause");
+    assert!(
+        published.is_playing,
+        "buffering after a seek keeps the play button on pause"
+    );
     assert_eq!(published.state, "buffering");
-    assert!(reports.lock().unwrap().is_empty(), "resumePlayback must not flip during a seek");
+    assert!(
+        reports.lock().unwrap().is_empty(),
+        "resumePlayback must not flip during a seek"
+    );
 
     // Buffering for a second, then playing again from 4000.
-    let resumed = NativePlaybackSnapshot { state: "playing".into(), ..buffering.clone() };
-    harness.actor_mut().observe_snapshot(resumed.clone(), start + Duration::from_millis(1_100));
+    let resumed = NativePlaybackSnapshot {
+        state: "playing".into(),
+        ..buffering.clone()
+    };
+    harness
+        .actor_mut()
+        .observe_snapshot(resumed.clone(), start + Duration::from_millis(1_100));
     harness.actor_mut().observe_snapshot(
-        NativePlaybackSnapshot { position_ms: 4_200, ..resumed },
+        NativePlaybackSnapshot {
+            position_ms: 4_200,
+            ..resumed
+        },
         start + Duration::from_millis(1_300),
     );
-    let counted = harness.actor().meter.totals.get(&fixture.first).map_or(0, |total| total.played_ms);
+    let counted = harness
+        .actor()
+        .meter
+        .totals
+        .get(&fixture.first)
+        .map_or(0, |total| total.played_ms);
     // 100 ms playing before the seek + 200 ms after it; the 1000 ms of buffering in between is not counted.
     assert_eq!(counted, 300, "buffering time is not listening time");
-    assert!(reports.lock().unwrap().is_empty(), "still playing: nothing to record");
+    assert!(
+        reports.lock().unwrap().is_empty(),
+        "still playing: nothing to record"
+    );
 }
 #[test]
 fn a_newer_choice_of_track_takes_over_from_a_load_that_is_still_awaited() {
@@ -1006,8 +1032,15 @@ fn a_newer_choice_of_track_takes_over_from_a_load_that_is_still_awaited() {
     let started = Instant::now();
     let (mut actor, result) = handle.join().expect("actor action thread");
     assert_eq!(result.err().as_deref(), Some(SUPERSEDED_MESSAGE));
-    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
-    assert!(answer.try_recv().is_err(), "the newer request is still to be handled");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        answer.try_recv().is_err(),
+        "the newer request is still to be handled"
+    );
     // Nothing of the stale load was committed.
     assert!(actor.current_track.is_none());
     assert!(actor.queue.is_none());
@@ -1015,12 +1048,16 @@ fn a_newer_choice_of_track_takes_over_from_a_load_that_is_still_awaited() {
     // The service is told the stale load is not wanted (so a file it is still checking is not switched to).
     let cancel = harness.fake.next_command();
     assert_eq!(cancel.op, "cancel_load");
-    assert_eq!(cancel.target_command_id.as_deref(), Some(stale_load.command_id.as_str()));
+    assert_eq!(
+        cancel.target_command_id.as_deref(),
+        Some(stale_load.command_id.as_str())
+    );
     // The stale load is acknowledged late: it is ignored.
     harness.fake.ack(&stale_load);
 
-    let Ok(ActorRequest::Command { request_id, action, .. }) =
-        actor.next_request(Duration::from_millis(10))
+    let Ok(ActorRequest::Command {
+        request_id, action, ..
+    }) = actor.next_request(Duration::from_millis(10))
     else {
         panic!("the newer request was kept for the actor");
     };
@@ -1028,14 +1065,20 @@ fn a_newer_choice_of_track_takes_over_from_a_load_that_is_still_awaited() {
     let handle = perform_on_thread(actor, move |actor| actor.handle_action("local", action));
     let load = harness.fake.next_command();
     assert_eq!(load.op, "load");
-    assert_eq!(load.track_id.as_deref(), Some(fixture.second.to_string().as_str()));
+    assert_eq!(
+        load.track_id.as_deref(),
+        Some(fixture.second.to_string().as_str())
+    );
     harness.fake.ack(&load);
     let capabilities = harness.fake.next_command();
     assert_eq!(capabilities.op, "set_capabilities");
     harness.fake.ack(&capabilities);
     let (actor, result) = handle.join().expect("actor action thread");
     assert!(result.is_ok(), "{:?}", result.err());
-    assert_eq!(actor.current_track.as_ref().map(|track| track.id), Some(fixture.second));
+    assert_eq!(
+        actor.current_track.as_ref().map(|track| track.id),
+        Some(fixture.second)
+    );
 }
 
 #[test]
@@ -1577,6 +1620,15 @@ fn a_choice_of_the_user_ends_the_walk_before_its_next_entry() {
     );
 }
 
+/// `open_external` prunes the process-wide external registry down to its own queue, so the tests that open files
+/// from another app run one at a time: otherwise one test's prune removes the other's tracks mid-test.
+fn external_registry_guard() -> std::sync::MutexGuard<'static, ()> {
+    static GUARD: Mutex<()> = Mutex::new(());
+    GUARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn external_entry(
     name: &str,
     title: &str,
@@ -1605,6 +1657,7 @@ fn external_entry(
 
 #[test]
 fn a_file_another_app_opened_plays_at_once_as_the_current_entry_of_its_folders_queue() {
+    let _registry = external_registry_guard();
     let temporary = TemporaryDatabase::new();
     let mut seed_db = temporary.open();
     let fixture = seed_library(&mut seed_db);
@@ -1673,6 +1726,7 @@ fn a_file_another_app_opened_plays_at_once_as_the_current_entry_of_its_folders_q
 
 #[test]
 fn a_file_the_service_refuses_leaves_the_playing_queue_and_forgets_the_new_tracks() {
+    let _registry = external_registry_guard();
     let temporary = TemporaryDatabase::new();
     let mut seed_db = temporary.open();
     let fixture = seed_library(&mut seed_db);
