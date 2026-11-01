@@ -580,13 +580,14 @@ class PlaybackService : MediaSessionService() {
                     // A DSD track is played natively (raw slots to the USB device, ADR 0049) or converted to PCM; the
                     // decision is made here, where the route, the permission and the device's descriptors are known.
                     val isDsd = metadata.optBoolean("dsd", false)
+                    val rawPlanJson = precomputedRawPlans.remove(commandId)
                     val dsdDecision = DsdPassthrough.decide(
                         this,
                         readDsdPassthrough() ?: false,
                         uri,
                         isDsd,
                         outputRouter?.currentPreference(),
-                        precomputedRawPlans.remove(commandId),
+                        rawPlanJson,
                     )
                     val loadUri = (dsdDecision as? DsdPassthroughRules.Decision.Raw)
                         ?.let { DsdPassthroughRules.rawUriOf(uri) } ?: uri
@@ -604,6 +605,20 @@ class PlaybackService : MediaSessionService() {
                     val mediaItem = mediaItemBuilder.build()
                     // The same track through the PCM converter, for when the native output cannot be used.
                     dsdPcmFallbackItem = if (nativeDsd) mediaItemBuilder.setUri(Uri.parse(uri)).build() else null
+                    // Both forms of a DSD track, so an output change during it can switch between them (ADR 0049).
+                    playingDsd = if (isDsd) {
+                        PlayingDsd(
+                            commandId = commandId,
+                            uri = uri,
+                            bits = metadata.optInt("bitsPerSample", 0),
+                            pcmItem = mediaItemBuilder.setUri(Uri.parse(uri)).build(),
+                            rawItem = DsdPassthroughRules.rawUriOf(uri)?.let { mediaItemBuilder.setUri(Uri.parse(it)).build() },
+                            rawPlan = rawPlanJson,
+                            nativeForm = nativeDsd,
+                        )
+                    } else {
+                        null
+                    }
                     // Each track gets its own chance on the USB exclusive output, with its own bit depth (ADR 0047).
                     UsbExclusiveEngine.newTrack(
                         UsbExclusiveRules.sourceOf(
@@ -665,6 +680,7 @@ class PlaybackService : MediaSessionService() {
                     player.stop()
                     player.clearMediaItems()
                     UsbExclusiveEngine.release("已停止播放")
+                    playingDsd = null
                     stopped = true
                     ack.put("snapshot", snapshot(player))
                     sendAck(ack)
@@ -714,10 +730,116 @@ class PlaybackService : MediaSessionService() {
         val reason = UsbExclusiveEngine.trackFallback ?: "USB 獨佔輸出無法使用"
         dsdPcmFallbackItem = null
         UsbExclusiveEngine.dsdPassthroughFailed(reason)
+        playingDsd = playingDsd?.copy(nativeForm = false)
         android.util.Log.w("MoeMediaIndex", "DSD passthrough: reloading the track through the PCM converter: $reason")
         player.setMediaItem(item, player.currentPosition.coerceAtLeast(0L))
         player.prepare()
         return true
+    }
+
+    /** The DSD track that is loaded, in both forms (PCM converter and raw slots), with its file plan once read. */
+    private data class PlayingDsd(
+        val commandId: String,
+        val uri: String,
+        val bits: Int,
+        val pcmItem: MediaItem,
+        val rawItem: MediaItem?,
+        val rawPlan: String?,
+        /** The form the player was last given (main thread); the engine's source follows on the playback thread. */
+        val nativeForm: Boolean,
+    )
+
+    private var playingDsd: PlayingDsd? = null
+
+    /**
+     * The output or the passthrough setting changed under the track that plays (ADR 0049): a DSD track is decided
+     * again as at its load. When the way it plays changes (the USB exclusive output became usable, or went away while
+     * it played natively, or the user flipped `dsd.nativePassthrough`) it is reloaded in the other form at its
+     * position, play or pause kept; otherwise only the card's reason is updated. The file plan (a round trip for a
+     * remote file) is read on the preflight thread when the load did not read it; a plan that cannot be read (the
+     * server is unreachable) keeps the track as it plays.
+     */
+    private fun reconsiderDsd() {
+        val dsd = playingDsd ?: return
+        val featureOn = readDsdPassthrough() ?: false
+        val needsPlan = dsd.rawPlan == null && DsdPassthroughRules.wantsFilePlan(
+            featureOn, true, Uri.parse(dsd.uri).scheme, UsbExclusiveEngine.enabled,
+        )
+        if (!needsPlan) {
+            applyDsdDecision(dsd, featureOn)
+            return
+        }
+        try {
+            preflightExecutor.execute {
+                val plan = try {
+                    DsdPassthrough.readFilePlan(Uri.parse(dsd.uri))
+                } catch (_: Throwable) {
+                    null
+                }
+                mainHandler.post {
+                    val now = playingDsd
+                    if (serviceDestroyed || now == null || now.commandId != dsd.commandId) return@post
+                    val withPlan = now.copy(rawPlan = plan)
+                    playingDsd = withPlan
+                    applyDsdDecision(withPlan, readDsdPassthrough() ?: false)
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            applyDsdDecision(dsd, featureOn)
+        }
+    }
+
+    private fun applyDsdDecision(dsd: PlayingDsd, featureOn: Boolean) {
+        val player = exoPlayer ?: return
+        // A load on its way decides for itself; a track that is over or stopped has nothing to switch.
+        if (pendingLoadAck != null || stopped) return
+        if (player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE) return
+        val decision = DsdPassthrough.decide(
+            this, featureOn, dsd.uri, true, outputRouter?.currentPreference(), dsd.rawPlan,
+        )
+        val nativeNow = dsd.nativeForm
+        val position = player.currentPosition.coerceAtLeast(0L)
+        when (val action = DsdPassthroughRules.reconsider(nativeNow, decision)) {
+            DsdPassthroughRules.Reconsider.ToRaw -> {
+                val raw = dsd.rawItem ?: return
+                android.util.Log.i("MoeMediaIndex", "DSD passthrough: possible now, reloading the track natively at $position ms")
+                // A raw load that fails (the server, the device) goes on through the converter (onPlayerError).
+                dsdPcmFallbackItem = dsd.pcmItem
+                switchDsdForm(player, raw, position, UsbExclusiveRules.sourceOf(dsd.bits, true, true), null)
+            }
+            is DsdPassthroughRules.Reconsider.ToPcm -> {
+                android.util.Log.i(
+                    "MoeMediaIndex",
+                    "DSD passthrough: ${action.reason?.let { "no longer possible ($it)" } ?: "turned off"}, " +
+                        "reloading through the PCM converter at $position ms",
+                )
+                dsdPcmFallbackItem = null
+                switchDsdForm(player, dsd.pcmItem, position, UsbExclusiveRules.sourceOf(dsd.bits, true, false), action.reason)
+            }
+            is DsdPassthroughRules.Reconsider.Keep -> UsbExclusiveEngine.dsdReason = action.reason
+        }
+        reportSnapshot()
+    }
+
+    /**
+     * Main thread. Reload the playing DSD track in its other form at [position], play or pause as it is. The output
+     * provider decides by [UsbExclusiveEngine.source] whether a carrier output must be the USB one (raw slots never go to
+     * an AudioTrack, [DsdPassthroughRules.mustFail]); so the new [source] is set on the playback thread by a player
+     * message sent after [ExoPlayer.setMediaItem]: it runs after the playback thread replaced the item (the renderers of
+     * the old form are disabled first), never while the old form may still open an output (a stalled or retired output
+     * re-created with the new source could hand the raw slots to an AudioTrack).
+     */
+    private fun switchDsdForm(
+        player: ExoPlayer,
+        item: MediaItem,
+        position: Long,
+        source: UsbExclusiveRules.Source,
+        pcmReason: String?,
+    ) {
+        playingDsd = playingDsd?.copy(nativeForm = source.nativeDsd)
+        player.setMediaItem(item, position)
+        player.createMessage { _, _ -> UsbExclusiveEngine.newTrack(source, pcmReason) }.send()
+        player.prepare()
     }
 
     private val preparedArtworkBytes = HashMap<String, ByteArray>()
@@ -1413,6 +1535,7 @@ class PlaybackService : MediaSessionService() {
                 (if (change.newOutput) "re-creating the output now" else "the output stays") +
                 (if (change.handBack) ", device handed back" else ""),
         )
+        reconsiderDsd()
     }
 
     private fun describeWish(wish: UsbExclusiveRules.Wish): String =
@@ -1522,6 +1645,15 @@ class PlaybackService : MediaSessionService() {
                 UsbExclusiveEngine.setEnabled(enabled)
             }
             service.autoAskUsbPermission("mode")
+        }
+
+        /**
+         * Main thread. The user flipped `dsd.nativePassthrough` (ADR 0049; Rust stored it before the push): the DSD
+         * track that plays is decided again now and reloaded in its other form at its position, play or pause kept.
+         * A service that is not running reads the switch at its next load.
+         */
+        internal fun applyDsdPassthrough() {
+            activeInstance?.reconsiderDsd()
         }
 
         /**

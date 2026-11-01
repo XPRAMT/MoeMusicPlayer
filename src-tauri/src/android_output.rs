@@ -3,8 +3,8 @@
 //! `settings.json` keeps the choice (`androidOutputDevice`); this module holds a copy for the Media3 service, which
 //! reads it over JNI when it is created and before every load, so the choice applies with no Activity or WebView. A
 //! change made on the settings page is also pushed to a running service through the plugin (`setAudioOutputPreference`).
-//! The USB exclusive switch (`androidUsbExclusive`, ADR 0047) travels the same way (`setUsbExclusive`); the DSD native
-//! passthrough switch (`dsd.nativePassthrough`, ADR 0049) is only read by the service before each load.
+//! The USB exclusive switch (`androidUsbExclusive`, ADR 0047) travels the same way (`setUsbExclusive`), and so does the
+//! DSD native passthrough switch (`dsd.nativePassthrough`, ADR 0049, `setDsdPassthrough`) when it flips.
 
 use std::sync::atomic::{AtomicI8, Ordering};
 use std::sync::RwLock;
@@ -51,9 +51,15 @@ pub(crate) fn usb_exclusive_state() -> i8 {
 static DSD_PASSTHROUGH: AtomicI8 = AtomicI8::new(-1);
 
 /// Remember the DSD native passthrough switch for the service (at startup and whenever the user changes it). The
-/// service reads it before every load, so a change applies from the next track on.
+/// service reads it before every load and when it decides the playing DSD track again after a push.
 pub(crate) fn set_dsd_passthrough(enabled: bool) {
     DSD_PASSTHROUGH.store(i8::from(enabled), Ordering::Relaxed);
+}
+
+/// Whether a save of the DSD settings flipped the passthrough switch, so the playing track is decided again. The gain
+/// slider saves the same settings on every step and must not reload the track.
+pub(crate) fn dsd_passthrough_changed(before: bool, after: bool) -> bool {
+    before != after
 }
 
 /// The switch as the service reads it: -1 not known yet (keep what it has), 0 off, 1 on.
@@ -251,5 +257,14 @@ mod tests {
         assert_eq!(dsd_passthrough_state(), 1);
         set_dsd_passthrough(false);
         assert_eq!(dsd_passthrough_state(), 0);
+    }
+
+    #[test]
+    fn only_a_flip_of_the_passthrough_switch_decides_the_playing_track_again() {
+        // A gain or output-rate change saves the switch unchanged.
+        assert!(!dsd_passthrough_changed(true, true));
+        assert!(!dsd_passthrough_changed(false, false));
+        assert!(dsd_passthrough_changed(false, true));
+        assert!(dsd_passthrough_changed(true, false));
     }
 }

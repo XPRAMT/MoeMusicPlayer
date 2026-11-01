@@ -930,6 +930,19 @@ class MediaIndexPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /**
+     * The DSD native passthrough switch flipped (ADR 0049; Rust holds the new value, the service reads it over JNI):
+     * the playing DSD track is decided again at once. A service that is not running reads it at its next load.
+     */
+    @Command
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+    fun setDsdPassthrough(invoke: Invoke) {
+        activity.runOnUiThread {
+            PlaybackService.applyDsdPassthrough()
+            invoke.resolve(JSObject())
+        }
+    }
+
     /** The Bluetooth sample-rate follow switch changed (ADR 0051); the playback service reads it at every load too. */
     @Command
     @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])

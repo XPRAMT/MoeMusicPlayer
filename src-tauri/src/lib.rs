@@ -8538,9 +8538,11 @@ fn taskbar_lyrics_monitors() -> Vec<serde_json::Value> {
 }
 
 /// Persist the DSD gain and output rate, then apply them to the running player: the gain eases in smoothly while a
-/// track plays; a new output rate restarts a playing DSD track from its position.
+/// track plays; a new output rate restarts a playing DSD track from its position. On Android a change of the native
+/// passthrough switch is pushed to the playback service, which decides the DSD track that plays again (ADR 0049).
 #[tauri::command]
 async fn settings_set_dsd(
+    app: AppHandle,
     state: State<'_, AppState>,
     gain_db: f32,
     output_rate_hz: u32,
@@ -8564,9 +8566,11 @@ async fn settings_set_dsd(
         ),
     }
     .normalized();
+    let mut passthrough_before = current.native_passthrough;
     let saved = state
         .settings
         .update(|settings| {
+            passthrough_before = settings.dsd.native_passthrough;
             settings.dsd = requested;
             Ok(())
         })
@@ -8575,10 +8579,27 @@ async fn settings_set_dsd(
     #[cfg(target_os = "android")]
     {
         android_dsd::set_gain_db(saved.gain_db);
-        // The playback service reads these when it loads a track (ADR 0049): nothing to push to a track that plays.
+        // The byte order is read when a track loads (ADR 0049): it applies from the next track.
         android_dsd::set_native_byte_order(saved.native_byte_order);
         android_output::set_dsd_passthrough(saved.native_passthrough);
+        // The gain slider calls this command too: only a flip of the switch decides the playing track again.
+        if android_output::dsd_passthrough_changed(passthrough_before, saved.native_passthrough) {
+            let payload = serde_json::json!({ "enabled": saved.native_passthrough });
+            // A service that is not running reads the switch when it loads; a failed push applies at the next load.
+            let pushed = tauri::async_runtime::spawn_blocking(move || {
+                app.media_index()
+                    .audio_output("setDsdPassthrough", payload)
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+            if let Err(error) = pushed {
+                eprintln!("無法把 DSD 直通設定交給 Android 播放服務：{error}");
+            }
+        }
     }
+    #[cfg(not(target_os = "android"))]
+    let _ = (app, passthrough_before);
     #[cfg(target_os = "windows")]
     {
         if let Some(service) = state.playback.as_ref() {

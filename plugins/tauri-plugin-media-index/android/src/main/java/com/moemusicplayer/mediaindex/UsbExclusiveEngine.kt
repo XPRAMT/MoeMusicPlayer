@@ -77,6 +77,7 @@ internal object UsbExclusiveEngine {
     /**
      * Why the DSD track being loaded plays as PCM although native passthrough is on (the card shows it as
      * 「DSD 直通無法使用：…」), null when it plays natively, the setting is off or the track is not DSD (ADR 0049).
+     * An output or setting change during the track sets it again as the output now is.
      */
     @Volatile var dsdReason: String? = null
 

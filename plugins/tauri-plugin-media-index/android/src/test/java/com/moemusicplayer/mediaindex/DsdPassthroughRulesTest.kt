@@ -291,4 +291,42 @@ class DsdPassthroughRulesTest {
             assertFalse(processor.javaClass.simpleName, processor.isActive)
         }
     }
+
+    @Test
+    fun anOutputChangeDuringADsdTrackSwitchesItsFormOrOnlyItsReason() {
+        // A USB DAC attached while the track plays converted: it goes native at once, not on the next track.
+        assertEquals(DsdPassthroughRules.Reconsider.ToRaw, DsdPassthroughRules.reconsider(false, decide()))
+        // The device unplugged while it plays natively: back through the converter, with the new reason.
+        assertEquals(
+            DsdPassthroughRules.Reconsider.ToPcm("沒有 USB 音訊裝置"),
+            DsdPassthroughRules.reconsider(true, decide(routedToUsb = false)),
+        )
+        // Still converted, the reason follows the output as it is now (never 「不是獨佔模式」 while exclusive).
+        assertEquals(
+            DsdPassthroughRules.Reconsider.Keep("未取得 USB 權限"),
+            DsdPassthroughRules.reconsider(false, decide(permitted = false)),
+        )
+        assertEquals(
+            DsdPassthroughRules.Reconsider.Keep("不是獨佔模式"),
+            DsdPassthroughRules.reconsider(false, decide(exclusive = false)),
+        )
+        assertEquals(DsdPassthroughRules.Reconsider.Keep(null), DsdPassthroughRules.reconsider(true, decide()))
+    }
+
+    @Test
+    fun flippingTheSettingDuringADsdTrackSwitchesItsFormAtOnceWithoutAReasonForOff() {
+        // Turned on while the track plays converted and the DAC can take it: native now, not from the next track.
+        assertEquals(DsdPassthroughRules.Reconsider.ToRaw, DsdPassthroughRules.reconsider(false, decide(featureOn = true)))
+        // Turned on but the output cannot take it: it stays converted and the card says why.
+        assertEquals(
+            DsdPassthroughRules.Reconsider.Keep("不是獨佔模式"),
+            DsdPassthroughRules.reconsider(false, decide(featureOn = true, exclusive = false)),
+        )
+        // Turned off while it plays natively: back through the converter, and the card says nothing (the user chose it).
+        assertEquals(DsdPassthroughRules.Reconsider.ToPcm(null), DsdPassthroughRules.reconsider(true, decide(featureOn = false)))
+        // Turned off while it plays converted: it goes on, and an old 「無法使用」 reason is cleared.
+        assertEquals(DsdPassthroughRules.Reconsider.Keep(null), DsdPassthroughRules.reconsider(false, decide(featureOn = false)))
+        // A non-DSD track is never switched (it is not reconsidered, and its decision is Off).
+        assertEquals(DsdPassthroughRules.Reconsider.Keep(null), DsdPassthroughRules.reconsider(false, decide(isDsd = false)))
+    }
 }

@@ -68,6 +68,34 @@ internal object DsdPassthroughRules {
         return Decision.Raw(plan.rate)
     }
 
+    /** What the playing DSD track does when the output changed under it ([reconsider]). */
+    sealed class Reconsider {
+        /** Reload it as raw slots at the position it is at (the USB exclusive output just became usable). */
+        object ToRaw : Reconsider()
+
+        /**
+         * Reload it through the PCM converter at its position; [reason] goes on the card (null when the user turned
+         * the setting off: that is no failure to report).
+         */
+        data class ToPcm(val reason: String?) : Reconsider()
+
+        /** It goes on as it is; the card's reason becomes [reason] (null: nothing to say). */
+        data class Keep(val reason: String?) : Reconsider()
+    }
+
+    /**
+     * The load-time [decide] again, for the track that plays, after the output or the setting changed (a USB device
+     * attached or unplugged, permission granted, the mode or the device switched, `dsd.nativePassthrough` flipped):
+     * [nativeNow] is how it plays now. A change of the way it plays reloads it; otherwise only the card's reason
+     * follows the new state, so it never keeps a reason of the old one (「不是獨佔模式」 while exclusive plays). The
+     * setting turned off says nothing on the card (the user chose it).
+     */
+    fun reconsider(nativeNow: Boolean, decision: Decision): Reconsider = when (decision) {
+        is Decision.Raw -> if (nativeNow) Reconsider.Keep(null) else Reconsider.ToRaw
+        is Decision.Pcm -> if (nativeNow) Reconsider.ToPcm(decision.reason) else Reconsider.Keep(decision.reason)
+        Decision.Off -> if (nativeNow) Reconsider.ToPcm(null) else Reconsider.Keep(null)
+    }
+
     /**
      * The raw-slots form of a load URI, or null for anything else: `moedsd:///…` becomes `moedsdraw:///…`, `moewv:///…`
      * becomes `moewvraw:///…` and `moeremote://…` becomes `moeremoteraw://…` (the rest unchanged).
