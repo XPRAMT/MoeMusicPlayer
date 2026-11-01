@@ -397,7 +397,6 @@ export interface AndroidUsbExclusiveRoute {
 /** The explanation panel's state for the real mixer rate (ADR 0048), from Kotlin `MixerRateRules.panelState`. */
 export interface AndroidMixerRateSourceStatus {
   state:
-    | 'tripped'
     | 'rootActive'
     | 'shizukuActive'
     | 'shizukuNeedsPermission'

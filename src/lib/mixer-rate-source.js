@@ -20,7 +20,6 @@ export function mixerRateSummary(status) {
   switch (status.state) {
     case 'rootActive': return tr('系統取樣率：以 root 讀取實際值');
     case 'shizukuActive': return tr('系統取樣率：以 Shizuku 讀取實際值');
-    case 'tripped': return tr('系統取樣率：已暫停讀取實際值（音訊服務異常）');
     case 'disabled': return tr('系統取樣率：已停用讀取實際值');
     default: return tr('系統取樣率：Android 提供的串流值（可能與實際不同）');
   }
@@ -84,12 +83,6 @@ export function mixerRatePanel(status) {
           button('recheck', tr('重新檢查'), false),
         ],
       };
-    case 'tripped':
-      return {
-        state: status.state, summary, title,
-        paragraphs: [tr('讀取實際取樣率後不久，Android 的音訊服務出現異常，為了安全，本次執行期間不再讀取，改用 Android 提供的串流值。重新啟動本程式後會恢復。')],
-        buttons: [],
-      };
     case 'disabled':
       return {
         state: status.state, summary, title,
@@ -113,7 +106,7 @@ export function mixerRatePanel(status) {
 
 /**
  * Whether the 「前往授權」 entry under 「裝置」 is shown: only while a permission is missing (no root, and no authorized
- * Shizuku), hidden once one is granted. 「tripped」 and 「disabled」 have nothing to grant, so no entry either.
+ * Shizuku), hidden once one is granted. 「disabled」 has nothing to grant, so no entry either.
  * @param {MixerRateSourceStatus | null} status
  */
 export function mixerRateEntryVisible(status) {
@@ -123,8 +116,8 @@ export function mixerRateEntryVisible(status) {
 
 /**
  * Whether the explanation panel closes by itself: root or Shizuku became available, so there is nothing left to grant
- * (the global rule: permission UI only while a permission is missing). Not for 「tripped」 and 「disabled」, which
- * can only be opened by hand and keep their 「關閉」 button.
+ * (the global rule: permission UI only while a permission is missing). Not for 「disabled」, which can only be
+ * opened by hand and keeps its 「關閉」 button.
  * @param {MixerRateSourceStatus | null} status
  */
 export function mixerPanelShouldClose(status) {

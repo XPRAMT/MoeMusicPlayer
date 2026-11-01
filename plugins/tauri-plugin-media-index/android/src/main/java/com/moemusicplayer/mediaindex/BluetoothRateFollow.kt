@@ -212,9 +212,6 @@ internal class BluetoothRateFollow private constructor(context: Context) {
         if (enabled && changed && attachedA2dp.isNotEmpty()) outputs.refresh("a2dp devices changed")
     }
 
-    /** An audio-server symptom (any thread). */
-    fun symptom(what: String) = controller.symptom(what)
-
     /** The service ends: the original rates are put back on the worker thread, which then stops. */
     fun shutdown() {
         BluetoothCodecWatch.onAnnounced = null
@@ -242,7 +239,7 @@ internal class BluetoothRateFollow private constructor(context: Context) {
                 RootAccess.probe(MixerRateConfig.ROOT_SILENT_TIMEOUT_MS)
             }
             return MixerRateRules.selectSource(
-                RootAccess.state, ShizukuAccess.state(appContext), true, true, false,
+                RootAccess.state, ShizukuAccess.state(appContext), true, true,
             )
         }
 

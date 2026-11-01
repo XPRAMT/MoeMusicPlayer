@@ -14,12 +14,6 @@ internal object BluetoothCodecChoiceConfig {
     /** One privileged helper process is given this long. */
     const val COMMAND_TIMEOUT_MS = 8_000L
 
-    /** This many failed calls in a row stop the feature for the rest of the process. */
-    const val FAILURES_TO_TRIP = 3
-
-    /** An audio-server symptom this soon after a switch stops the feature for the rest of the process. */
-    const val BREAKER_WINDOW_MS = 8_000L
-
     /** How long a failure text stays in the settings page's status. */
     const val ERROR_VISIBLE_MS = 12_000L
 
@@ -192,7 +186,6 @@ internal object BluetoothCodecChoiceRules {
     enum class SkipReason(val wire: String) {
         DISABLED("the switch or the code switch is off"),
         UNSUPPORTED("needs Android 13 or newer"),
-        BREAKER("the circuit breaker stopped the feature"),
         NO_SOURCE("neither root nor an authorized Shizuku"),
         NO_STORED_ORDER("no stored order yet, the headset's own codec stays"),
         NO_OFFERS("the headset supports none of the listed codecs"),
@@ -212,7 +205,6 @@ internal object BluetoothCodecChoiceRules {
         val killSwitchCode: Boolean,
         val settingEnabled: Boolean,
         val androidSupported: Boolean,
-        val breakerTripped: Boolean,
         val source: MixerRateRules.Source,
         val stored: List<String>?,
         val choices: BluetoothCodecChoices?,
@@ -221,7 +213,6 @@ internal object BluetoothCodecChoiceRules {
 
     fun plan(input: Input): Plan = when {
         !input.killSwitchCode -> Plan.Skip(SkipReason.DISABLED)
-        input.breakerTripped -> Plan.Skip(SkipReason.BREAKER)
         !input.androidSupported -> Plan.Skip(SkipReason.UNSUPPORTED)
         input.source == MixerRateRules.Source.PLATFORM -> Plan.Skip(SkipReason.NO_SOURCE)
         input.choices == null -> Plan.NeedOffers
@@ -298,14 +289,13 @@ internal interface BluetoothCodecChoiceEnvironment {
  * The Bluetooth codec priority list (ADR 0052). With the switch on, the first codec of the one stored order that the
  * headset supports is applied when the headset connects, when the switch is turned on and when the user reorders;
  * with it off nothing is applied and the codec in use before the first switch is put back (only while it is still the
- * one we set). Everything runs on the scheduler's own thread, rate-limited and coalesced, behind a circuit breaker;
- * nothing blocks playback.
+ * one we set). Everything runs on the scheduler's own thread, rate-limited and coalesced; a failure is logged and
+ * the next trigger tries again (no circuit breaker); nothing blocks playback.
  */
 internal class BluetoothCodecChoiceController(
     private val env: BluetoothCodecChoiceEnvironment,
     private val store: BluetoothCodecStore,
     private val scheduler: BluetoothRateScheduler,
-    private val breaker: BluetoothRateBreaker = sharedBreaker,
 ) {
     private val lock = Any()
     private val wanted = LinkedHashMap<String, BluetoothCodecChoiceRules.Trigger>()
@@ -432,7 +422,6 @@ internal class BluetoothCodecChoiceController(
                 killSwitchCode = BluetoothCodecChoiceConfig.ENABLED,
                 settingEnabled = prefs.enabled,
                 androidSupported = env.supported(),
-                breakerTripped = breaker.tripped,
                 source = source,
                 stored = prefs.order,
                 choices = choices,
@@ -522,26 +511,15 @@ internal class BluetoothCodecChoiceController(
         else -> "unexpected answer"
     }
 
-    /** Runs the helper once with the breaker around it. */
+    /** Runs the helper once. A failure is only logged by the caller: the next trigger tries again (no breaker). */
     private fun call(backend: BluetoothRateBackend, helper: BluetoothRateRules.HelperRequest): BluetoothRateRules.HelperResult {
-        synchronized(breaker) { breaker.switchStarted() }
         val result = try {
             backend.run(helper, BluetoothCodecChoiceConfig.COMMAND_TIMEOUT_MS)
         } catch (error: Exception) {
             BluetoothRateRules.HelperResult.Failed(error.toString())
         }
-        val ok = result is BluetoothRateRules.HelperResult.CodecSwitched || result is BluetoothRateRules.HelperResult.Codecs
-        synchronized(breaker) {
-            if (PrivilegedRunnerErrors.isRunnerBug(result)) breaker.switchIgnored() else breaker.switchEnded(env.nowMs(), ok)
-        }
-        if (breaker.tripped) env.log("bluetooth codec: disabled for this process, ${breaker.reason}")
+        if (PrivilegedRunnerErrors.isRunnerBug(result)) env.log("bluetooth codec: the privileged runner failed, not the device")
         return result
-    }
-
-    /** An audio-server symptom (a sink or player error, any thread). */
-    fun symptom(what: String) {
-        val tripped = synchronized(breaker) { breaker.symptom(env.nowMs(), what) }
-        if (tripped) env.log("bluetooth codec: disabled for this process, ${breaker.reason}")
     }
 
     /** Put the original codecs back on the controller's thread (the switch was turned off). */
@@ -552,7 +530,7 @@ internal class BluetoothCodecChoiceController(
     /** Scheduler thread (public for the unit tests). A codec the user changed meanwhile is not overwritten. */
     fun restoreNow(why: String) {
         val saved = store.all()
-        if (saved.isEmpty() || breaker.tripped) return
+        if (saved.isEmpty()) return
         val source = env.source()
         val backend = env.backend(source) ?: return
         for ((address, codecs) in saved) {
@@ -576,10 +554,5 @@ internal class BluetoothCodecChoiceController(
 
     companion object {
         const val FAILURE_TEXT = "無法切換藍牙編碼"
-
-        /** Process-wide: a tripped breaker outlives a restarted playback service. */
-        val sharedBreaker = BluetoothRateBreaker(BluetoothCodecChoiceConfig.BREAKER_WINDOW_MS, BluetoothCodecChoiceConfig.FAILURES_TO_TRIP)
-
-        val breakerTripped: Boolean get() = sharedBreaker.tripped
     }
 }

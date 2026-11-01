@@ -15,8 +15,9 @@ import java.util.concurrent.TimeUnit
  * incident (audioserver aborted about 2 s after a flinger dump): the dump runs on its own thread, at most once per
  * track creation or route change (the first run at once; while the track is not in the dump yet it retries at the short
  * [MixerRateConfig.RETRY_BACKOFF_MS] delays), lookups never closer than [MixerRateConfig.MIN_GAP_MS] (requests in
- * between are coalesced), at most [MixerRateConfig.MAX_RUNS_PER_WINDOW] runs a minute, never while the USB exclusive output or native DSD owns the device, never when a kill switch
- * is off, and an audio-server symptom soon after a dump stops it for the rest of the process.
+ * between are coalesced), at most [MixerRateConfig.MAX_RUNS_PER_WINDOW] runs a minute, never while the USB exclusive
+ * output or native DSD owns the device, and never when a kill switch is off. There is no circuit breaker (the user
+ * treats that incident as an exception): a failed dump is logged and the next trigger tries again within these limits.
  */
 internal class MixerRateLookup(
     context: Context,
@@ -38,11 +39,13 @@ internal class MixerRateLookup(
 
     @Volatile private var track: WeakReference<AudioTrack>? = null
     @Volatile private var routeKey: Int? = null
+    /** Set by [requestForFollow], taken by the next run that starts: that run needs a flinger value. */
+    @Volatile private var followWanted = false
 
     /**
-     * Called (on the lookup thread) when a fresh `dumpsys media.audio_flinger` run gave the track's mixer thread rate:
-     * the port id and the rate. Only the flinger value is passed on (the Bluetooth rate follow, ADR 0051); a
-     * `media.metrics` value or the platform value never is.
+     * Called (on the lookup thread) when a `dumpsys media.audio_flinger` run gave the track's mixer thread rate, or a
+     * cached flinger value of the same track and route was used: the port id and the rate. Only the flinger value is
+     * passed on (the Bluetooth rate follow, ADR 0051); a `media.metrics` value or the platform value never is.
      */
     @Volatile var onFlingerRate: ((portId: Int, rate: Int) -> Unit)? = null
 
@@ -78,20 +81,23 @@ internal class MixerRateLookup(
         request(current, routeKey)
     }
 
+    /**
+     * The Bluetooth rate follow was turned on while the playing track has no known system mixer rate (ADR 0051): look
+     * the current track up once now, under the same [DumpGate] and [MixerRateRules.mayDump] rules. A cached flinger
+     * value is passed on to [onFlingerRate] without a dump; a cached unknown or `media.metrics` value is dumped again
+     * once. Nothing happens without a track.
+     */
+    fun requestForFollow() {
+        val current = track?.get() ?: return
+        followWanted = true
+        request(current, routeKey)
+    }
+
     fun shutdown() {
         executor.shutdownNow()
     }
 
-    /** An audio-server symptom (called from the player and routing callbacks, any thread). */
-    fun symptom(what: String) {
-        val tripped = synchronized(breaker) { breaker.symptom(SystemClock.elapsedRealtime(), what) }
-        if (tripped) {
-            Log.w(TAG, "mixer rate lookup disabled for this process: ${breaker.reason}")
-            setLookup(MixerRateRules.Lookup.NotUsed)
-        }
-    }
-
-    private fun allowed() = MixerRateConfig.PRIVILEGED_LOOKUP_ENABLED && settingEnabled() && !breaker.tripped
+    private fun allowed() = MixerRateConfig.PRIVILEGED_LOOKUP_ENABLED && settingEnabled()
 
     private fun schedule(delayMs: Long, replace: Boolean = false) {
         try {
@@ -116,9 +122,10 @@ internal class MixerRateLookup(
         val rootState = currentRoot()
         val shizuku = ShizukuAccess.state(appContext)
         val source = MixerRateRules.selectSource(
-            rootState, shizuku, MixerRateConfig.PRIVILEGED_LOOKUP_ENABLED, settingEnabled(), breaker.tripped,
+            rootState, shizuku, MixerRateConfig.PRIVILEGED_LOOKUP_ENABLED, settingEnabled(),
         )
         if (source == MixerRateRules.Source.PLATFORM || audioTrack == null) {
+            followWanted = false
             synchronized(gate) { gate.abort() }
             setLookup(MixerRateRules.Lookup.NotUsed)
             return
@@ -126,13 +133,16 @@ internal class MixerRateLookup(
         if (!synchronized(gate) { gate.begin(SystemClock.elapsedRealtime()) }) return
         val portId = portIdOf(audioTrack)
         val key = portId?.let { cache.key(it, routeKey) }
+        // The follow's request is taken by the first run that knows the track (no port id yet: a retry comes).
+        val forFollow = key != null && followWanted
+        if (forFollow) followWanted = false
         var rate: Int? = null
         var fromFlinger = false
-        var cached = false
-        if (key != null && cache.has(key)) {
+        val hit = key?.let { cache.lookup(it, forFollow) }
+        if (hit != null) {
             // Already looked up (or already given up) for this track and route: no dump.
-            rate = cache.get(key)
-            cached = true
+            rate = hit.rate
+            fromFlinger = hit.dump == MixerRateRules.Dump.FLINGER
         } else if (portId != null) {
             if (!MixerRateRules.mayDump(source, usbOutputActive(), UsbExclusiveEngine.source.nativeDsd, portId)) {
                 synchronized(gate) { gate.abort() }
@@ -143,27 +153,25 @@ internal class MixerRateLookup(
                 val found = dump(source, portId)
                 rate = found?.first
                 fromFlinger = found?.second == MixerRateRules.Dump.FLINGER
+                if (found != null && key != null) {
+                    cache.put(key, found.first, found.second)
+                    Log.i(TAG, "mixer rate of port $portId via ${source.wire} (${found.second.name.lowercase()}): ${found.first}")
+                }
             } catch (error: Exception) {
                 Log.w(TAG, "mixer rate lookup failed: $error")
                 if (source == MixerRateRules.Source.ROOT) RootAccess.forget()
             }
         }
+        val cached = hit != null
         // No port id yet counts as "not found yet": the track may not have reported it, so the lookup retries.
         val next = synchronized(gate) { gate.finish(SystemClock.elapsedRealtime(), rate != null || cached) }
-        if (breaker.tripped) {
-            setLookup(MixerRateRules.Lookup.NotUsed)
-            return
-        }
         if (rate != null) {
-            if (!cached && key != null) {
-                cache.put(key, rate)
-                Log.i(TAG, "mixer rate of port $portId via ${source.wire}: $rate")
-            }
             setLookup(MixerRateRules.Lookup.Found(rate, source))
+            // A cached flinger value is passed on too: the follow may have been turned on after the dump (ADR 0051).
             if (fromFlinger && portId != null) onFlingerRate?.invoke(portId, rate)
         } else if (next.gaveUp || cached) {
             if (key != null && !cached) {
-                cache.put(key, null)
+                cache.put(key, null, null)
                 Log.i(TAG, "mixer rate of port $portId via ${source.wire}: unknown")
             }
             setLookup(MixerRateRules.Lookup.Failed)
@@ -171,29 +179,12 @@ internal class MixerRateLookup(
         next.delayMs?.let { schedule(it) }
     }
 
-    /** One run: the dumps of [MixerRateConfig.DUMP_ORDER] until one gives the rate (with the dump that gave it), stopping at a tripped breaker. */
+    /** One run: the dumps of [MixerRateConfig.DUMP_ORDER] until one gives the rate (with the dump that gave it). */
     private fun dump(source: MixerRateRules.Source, portId: Int): Pair<Int, MixerRateRules.Dump>? {
         for (which in MixerRateConfig.DUMP_ORDER) {
-            if (breaker.tripped) return null
             val service = if (which == MixerRateRules.Dump.FLINGER) "media.audio_flinger" else "media.metrics"
-            synchronized(breaker) { breaker.dumpStarted() }
-            val result = try {
-                if (source == MixerRateRules.Source.ROOT) {
-                    RootAccess.dumpsys(service, MixerRateConfig.DUMP_TIMEOUT_MS, MixerRateConfig.DUMP_MAX_BYTES)
-                } else {
-                    ShizukuAccess.dumpsys(service, MixerRateConfig.DUMP_TIMEOUT_MS, MixerRateConfig.DUMP_MAX_BYTES)
-                }
-            } catch (error: Exception) {
-                synchronized(breaker) { breaker.dumpEnded(SystemClock.elapsedRealtime(), error.toString()) }
-                throw error
-            }
-            // Only a short or failed output is read for the death text: a full dump may mention such words in its logs.
-            val errorText = result.stderr + (if (result.stdout.length < SHORT_OUTPUT) result.stdout else "")
-            synchronized(breaker) { breaker.dumpEnded(SystemClock.elapsedRealtime(), errorText) }
-            if (breaker.tripped) {
-                Log.w(TAG, "mixer rate lookup disabled for this process: ${breaker.reason}")
-                return null
-            }
+            val result = runDumpsys(source, service)
+            if (result.stderr.isNotBlank()) Log.w(TAG, "dumpsys $service: ${result.stderr.trim().take(200)}")
             if (result.timedOut) {
                 Log.w(TAG, "dumpsys $service timed out")
                 continue
@@ -219,40 +210,29 @@ internal class MixerRateLookup(
 
     companion object {
         private const val TAG = "MoeMediaIndex"
-        private const val SHORT_OUTPUT = 2048
 
         /** `AudioTrack.MetricsConstants.PORT_ID` (API 29); the key is used directly so the call links on older systems. */
         private const val PORT_ID_KEY = "android.media.audiotrack.portId"
 
-        /** Process-wide: a tripped breaker outlives a restarted playback service. */
-        private val breaker = DumpBreaker(MixerRateConfig.BREAKER_WINDOW_MS)
+        /** Process-wide: a restarted playback service does not dump a known track again. */
         private val cache = MixerRateCache()
 
-        val breakerTripped: Boolean get() = breaker.tripped
+        private fun runDumpsys(source: MixerRateRules.Source, service: String) =
+            if (source == MixerRateRules.Source.ROOT) {
+                RootAccess.dumpsys(service, MixerRateConfig.DUMP_TIMEOUT_MS, MixerRateConfig.DUMP_MAX_BYTES)
+            } else {
+                ShizukuAccess.dumpsys(service, MixerRateConfig.DUMP_TIMEOUT_MS, MixerRateConfig.DUMP_MAX_BYTES)
+            }
 
         /**
-         * One more `dumpsys [service]` behind this lookup's circuit breaker (ADR 0048 safety; the A2DP output list of
-         * ADR 0051): null when the breaker is tripped, the dump timed out or it reported a dead audio server.
+         * One more privileged `dumpsys [service]` with this lookup's timeout and size cap (the A2DP output list of ADR
+         * 0051): null without a privileged source or when the dump timed out.
          */
-        fun guardedDumpsys(source: MixerRateRules.Source, service: String): String? {
-            if (breaker.tripped || source == MixerRateRules.Source.PLATFORM) return null
-            synchronized(breaker) { breaker.dumpStarted() }
-            val result = try {
-                if (source == MixerRateRules.Source.ROOT) {
-                    RootAccess.dumpsys(service, MixerRateConfig.DUMP_TIMEOUT_MS, MixerRateConfig.DUMP_MAX_BYTES)
-                } else {
-                    ShizukuAccess.dumpsys(service, MixerRateConfig.DUMP_TIMEOUT_MS, MixerRateConfig.DUMP_MAX_BYTES)
-                }
-            } catch (error: Exception) {
-                synchronized(breaker) { breaker.dumpEnded(SystemClock.elapsedRealtime(), error.toString()) }
-                throw error
-            }
-            val errorText = result.stderr + (if (result.stdout.length < SHORT_OUTPUT) result.stdout else "")
-            synchronized(breaker) { breaker.dumpEnded(SystemClock.elapsedRealtime(), errorText) }
-            if (breaker.tripped || result.timedOut) return null
-            return result.stdout
+        fun privilegedDumpsys(source: MixerRateRules.Source, service: String): String? {
+            if (source == MixerRateRules.Source.PLATFORM) return null
+            val result = runDumpsys(source, service)
+            return if (result.timedOut) null else result.stdout
         }
-        val breakerReason: String? get() = breaker.reason
 
         /** The track's port id in AudioFlinger (its metrics), or null when unknown. */
         fun portIdOf(track: AudioTrack): Int? {
@@ -273,10 +253,10 @@ internal object MixerRatePanel {
         val root = RootAccess.state
         val shizuku = ShizukuAccess.state(context)
         val panel = MixerRateRules.panelState(
-            root, shizuku, MixerRateConfig.PRIVILEGED_LOOKUP_ENABLED, settingEnabled, MixerRateLookup.breakerTripped,
+            root, shizuku, MixerRateConfig.PRIVILEGED_LOOKUP_ENABLED, settingEnabled,
         )
         val source = MixerRateRules.selectSource(
-            root, shizuku, MixerRateConfig.PRIVILEGED_LOOKUP_ENABLED, settingEnabled, MixerRateLookup.breakerTripped,
+            root, shizuku, MixerRateConfig.PRIVILEGED_LOOKUP_ENABLED, settingEnabled,
         )
         return MixerRateRules.panelJson(panel, root, shizuku, ShizukuAccess.installed(context), source)
             .put("rootOptIn", MixerRatePrefs.rootOptIn(context))

@@ -12,7 +12,7 @@ const status = (state, extra = {}) => ({
   ...extra,
 });
 
-const STATES = ['none', 'shizukuNotRunning', 'shizukuDenied', 'shizukuNeedsPermission', 'shizukuActive', 'rootActive', 'tripped', 'disabled'];
+const STATES = ['none', 'shizukuNotRunning', 'shizukuDenied', 'shizukuNeedsPermission', 'shizukuActive', 'rootActive', 'disabled'];
 
 test('every state has a title, text and a summary line', () => {
   for (const state of STATES) {
@@ -51,11 +51,23 @@ test('denied for good points to the Shizuku app, not to a request', () => {
   assert.equal(panel.buttons[0].action, 'openShizuku');
 });
 
-test('granted states only offer a re-check, and a tripped or disabled lookup offers nothing', () => {
+test('granted states only offer a re-check, and a disabled lookup offers nothing', () => {
   assert.deepEqual(mixerRatePanel(status('rootActive')).buttons.map((b) => b.action), ['recheck']);
   assert.deepEqual(mixerRatePanel(status('shizukuActive')).buttons.map((b) => b.action), ['recheck']);
-  assert.deepEqual(mixerRatePanel(status('tripped')).buttons, []);
   assert.deepEqual(mixerRatePanel(status('disabled')).buttons, []);
+});
+
+test('there is no circuit-breaker state any more: no text says the lookup stopped until a restart', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../src/lib/mixer-rate-source.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /tripped/);
+  assert.doesNotMatch(source, /重新啟動本程式後會恢復/);
+  assert.doesNotMatch(source, /已暫停讀取實際值/);
+  const kotlin = await readFile(
+    new URL('../plugins/tauri-plugin-media-index/android/src/main/java/com/moemusicplayer/mediaindex/MixerRateRules.kt', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(kotlin, /TRIPPED|DumpBreaker/);
 });
 
 test('the summary names the source in use', () => {
@@ -71,7 +83,7 @@ test('the settings entry shows only while root and an authorized Shizuku are bot
   for (const state of ['none', 'shizukuNotRunning', 'shizukuDenied', 'shizukuNeedsPermission']) {
     assert.equal(mixerRateEntryVisible(status(state)), true, state);
   }
-  for (const state of ['rootActive', 'shizukuActive', 'tripped', 'disabled']) {
+  for (const state of ['rootActive', 'shizukuActive', 'disabled']) {
     assert.equal(mixerRateEntryVisible(status(state)), false, state);
   }
 });
@@ -91,7 +103,7 @@ test('the one panel names all three features that need root or Shizuku and no bu
 test('the panel closes by itself once root or Shizuku is available, and only then', () => {
   assert.equal(mixerPanelShouldClose(status('rootActive')), true);
   assert.equal(mixerPanelShouldClose(status('shizukuActive')), true);
-  for (const state of ['none', 'shizukuNotRunning', 'shizukuDenied', 'shizukuNeedsPermission', 'tripped', 'disabled']) {
+  for (const state of ['none', 'shizukuNotRunning', 'shizukuDenied', 'shizukuNeedsPermission', 'disabled']) {
     assert.equal(mixerPanelShouldClose(status(state)), false, state);
   }
   assert.equal(mixerPanelShouldClose(null), false);

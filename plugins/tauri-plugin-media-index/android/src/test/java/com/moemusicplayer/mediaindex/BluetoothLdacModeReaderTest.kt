@@ -61,13 +61,12 @@ class BluetoothLdacModeReaderTest {
     @Test
     fun onlyLdacWithASourceAndNoKnownModeIsRead() {
         val ldac = BluetoothCodecRules.CODEC_LDAC
-        assertTrue(BluetoothLdacModeRules.wanted(ldac, false, true, true, false))
-        assertFalse(BluetoothLdacModeRules.wanted(1, false, true, true, false))
-        assertFalse(BluetoothLdacModeRules.wanted(null, false, true, true, false))
-        assertFalse("known since the last announcement", BluetoothLdacModeRules.wanted(ldac, true, true, true, false))
-        assertFalse("no root or Shizuku", BluetoothLdacModeRules.wanted(ldac, false, true, false, false))
-        assertFalse("before Android 13", BluetoothLdacModeRules.wanted(ldac, false, false, true, false))
-        assertFalse("stopped after failures", BluetoothLdacModeRules.wanted(ldac, false, true, true, true))
+        assertTrue(BluetoothLdacModeRules.wanted(ldac, false, true, true))
+        assertFalse(BluetoothLdacModeRules.wanted(1, false, true, true))
+        assertFalse(BluetoothLdacModeRules.wanted(null, false, true, true))
+        assertFalse("known since the last announcement", BluetoothLdacModeRules.wanted(ldac, true, true, true))
+        assertFalse("no root or Shizuku", BluetoothLdacModeRules.wanted(ldac, false, true, false))
+        assertFalse("before Android 13", BluetoothLdacModeRules.wanted(ldac, false, false, true))
     }
 
     @Test
@@ -140,20 +139,20 @@ class BluetoothLdacModeReaderTest {
     }
 
     @Test
-    fun repeatedFailuresStopTheReadingForTheProcess() {
+    fun repeatedFailuresNeverStopTheReading() {
+        // No circuit breaker (user decision): every announcement or track change reads again (rate-limited).
         val f = fixture { HelperResult.Failed("profile-proxy: refused") }
         val scheduler = FakeScheduler()
         val reader = BluetoothLdacModeReader(f, scheduler)
-        repeat(BluetoothLdacModeConfig.FAILURES_TO_STOP) {
+        repeat(5) {
             f.now += 10_000L
             reader.request(address)
             scheduler.runAll()
         }
-        assertEquals(BluetoothLdacModeConfig.FAILURES_TO_STOP, f.backend.calls.size)
+        assertEquals(5, f.backend.calls.size)
         assertTrue(f.modes.isEmpty())
         f.now += 10_000L
         reader.request(address)
-        assertTrue(scheduler.tasks.isEmpty())
-        assertEquals(BluetoothLdacModeConfig.FAILURES_TO_STOP, f.backend.calls.size)
+        assertEquals(1, scheduler.tasks.size)
     }
 }

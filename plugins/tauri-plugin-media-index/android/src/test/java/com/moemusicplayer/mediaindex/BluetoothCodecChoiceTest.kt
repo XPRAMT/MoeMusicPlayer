@@ -96,9 +96,8 @@ class BluetoothCodecChoiceTest {
         trigger: Trigger = Trigger.USER,
         enabled: Boolean = true,
         source: MixerRateRules.Source = MixerRateRules.Source.ROOT,
-        tripped: Boolean = false,
         supported: Boolean = true,
-    ) = BluetoothCodecChoiceRules.Input(true, enabled, supported, tripped, source, stored, choices, trigger)
+    ) = BluetoothCodecChoiceRules.Input(true, enabled, supported, source, stored, choices, trigger)
 
     @Test fun thePlanSwitchesToTheTargetUnlessItIsAlreadyInUse() {
         assertEquals(Plan.Switch("t4"), BluetoothCodecChoiceRules.plan(input()))
@@ -108,10 +107,9 @@ class BluetoothCodecChoiceTest {
         )
     }
 
-    @Test fun nothingHappensWhenTheSwitchIsOffWithoutASourceOrAfterTheBreaker() {
+    @Test fun nothingHappensWhenTheSwitchIsOffOrWithoutASource() {
         assertEquals(Plan.Skip(SkipReason.DISABLED), BluetoothCodecChoiceRules.plan(input(enabled = false)))
         assertEquals(Plan.Skip(SkipReason.NO_SOURCE), BluetoothCodecChoiceRules.plan(input(source = MixerRateRules.Source.PLATFORM)))
-        assertEquals(Plan.Skip(SkipReason.BREAKER), BluetoothCodecChoiceRules.plan(input(tripped = true)))
         assertEquals(Plan.Skip(SkipReason.UNSUPPORTED), BluetoothCodecChoiceRules.plan(input(supported = false)))
     }
 
@@ -192,7 +190,7 @@ class BluetoothCodecChoiceTest {
             override fun reportFailure(address: String, text: String?) { failures.add(text) }
             override fun log(message: String) { logs.add(message) }
         }
-        val controller = BluetoothCodecChoiceController(env, store, scheduler, BluetoothRateBreaker(8_000, 3))
+        val controller = BluetoothCodecChoiceController(env, store, scheduler)
     }
 
     private val headsetChoices = BluetoothCodecChoices("t1", listOf(offer("t4"), offer("t1")), local)
@@ -232,12 +230,13 @@ class BluetoothCodecChoiceTest {
         assertEquals(listOf<String?>(BluetoothCodecChoiceController.FAILURE_TEXT), f.failures)
     }
 
-    @Test fun threeFailedCallsInARowStopTheFeature() {
+    @Test fun failedCallsInARowNeverStopTheFeature() {
+        // No circuit breaker (user decision): every trigger tries again.
         val f = Fixture(FakeBackend { HelperResult.Failed("denied") })
         f.known[address] = headsetChoices
-        repeat(3) { f.controller.process(address, Trigger.USER) }
-        assertEquals(Plan.Skip(SkipReason.BREAKER), f.controller.process(address, Trigger.USER))
-        assertEquals(3, f.backend.calls.size)
+        repeat(4) { f.controller.process(address, Trigger.USER) }
+        assertEquals(Plan.Switch("t4"), f.controller.process(address, Trigger.USER))
+        assertEquals(5, f.backend.calls.size)
     }
 
     @Test fun withTheSwitchOffNothingIsCalled() {

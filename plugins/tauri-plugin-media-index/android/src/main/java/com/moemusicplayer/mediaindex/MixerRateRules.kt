@@ -32,9 +32,6 @@ internal object MixerRateConfig {
     const val MAX_RUNS_PER_WINDOW = 30
     const val RUN_WINDOW_MS = 60_000L
 
-    /** An audio-server symptom this soon after a dump trips the circuit breaker. */
-    const val BREAKER_WINDOW_MS = 8_000L
-
     /** One `dumpsys` is given this long, and its output is read up to this size. */
     const val DUMP_TIMEOUT_MS = 6_000L
     const val DUMP_MAX_BYTES = 4 * 1024 * 1024
@@ -44,7 +41,10 @@ internal object MixerRateConfig {
     const val ROOT_SILENT_TIMEOUT_MS = 3_000L
 }
 
-/** Pure rules of the lookup (ADR 0048): which source, when a dump may run, the breaker and the panel state. */
+/**
+ * Pure rules of the lookup (ADR 0048): which source, when a dump may run and the panel state. There is no circuit
+ * breaker: a failed dump is logged and the next trigger tries again within the [DumpGate] limits.
+ */
 internal object MixerRateRules {
     enum class Dump { FLINGER, METRICS }
 
@@ -66,16 +66,15 @@ internal object MixerRateRules {
 
     /**
      * The source for the next lookup. Root first, then a Shizuku that is running and permitted; otherwise the platform
-     * value. A tripped breaker or either kill switch means the platform value, whatever else is available.
+     * value. Either kill switch means the platform value, whatever else is available.
      */
     fun selectSource(
         root: RootState,
         shizuku: ShizukuState,
         killSwitchCode: Boolean,
         settingEnabled: Boolean,
-        breakerTripped: Boolean,
     ): Source = when {
-        !killSwitchCode || !settingEnabled || breakerTripped -> Source.PLATFORM
+        !killSwitchCode || !settingEnabled -> Source.PLATFORM
         root == RootState.AVAILABLE -> Source.ROOT
         shizuku == ShizukuState.GRANTED -> Source.SHIZUKU
         else -> Source.PLATFORM
@@ -108,19 +107,10 @@ internal object MixerRateRules {
         Lookup.NotUsed, Lookup.Failed -> Resolved(platformRate, platformRate?.let { Source.PLATFORM })
     }
 
-    /** Text an audio-server death leaves in a `dumpsys` result (or its error stream). */
-    fun looksLikeServerDeath(output: String): Boolean {
-        val lower = output.lowercase()
-        return lower.contains("server died") || lower.contains("deadobject") || lower.contains("dead object") ||
-            lower.contains("failure from system") || lower.contains("can't find service")
-    }
-
     // ---- the settings panel (ADR 0039 convention: explanation first) ---------------------------------------------
 
     /** The state the explanation panel shows. */
     enum class Panel(val wire: String) {
-        /** The circuit breaker stopped the lookup for this process. */
-        TRIPPED("tripped"),
         ROOT_ACTIVE("rootActive"),
         SHIZUKU_ACTIVE("shizukuActive"),
         /** Shizuku runs and can be asked. */
@@ -140,10 +130,8 @@ internal object MixerRateRules {
         shizuku: ShizukuState,
         killSwitchCode: Boolean,
         settingEnabled: Boolean,
-        breakerTripped: Boolean,
     ): Panel = when {
         !killSwitchCode || !settingEnabled -> Panel.DISABLED
-        breakerTripped -> Panel.TRIPPED
         root == RootState.AVAILABLE -> Panel.ROOT_ACTIVE
         shizuku == ShizukuState.GRANTED -> Panel.SHIZUKU_ACTIVE
         shizuku == ShizukuState.NEEDS_PERMISSION -> Panel.SHIZUKU_NEEDS_PERMISSION
@@ -278,60 +266,40 @@ internal class DumpGate(
 }
 
 /**
- * The circuit breaker (ADR 0048 safety): once an audio-server symptom shows within [windowMs] after a dump, or a dump
- * itself reports a dead audio server, the privileged lookup stays off for the rest of the process. Pure.
+ * The rates found for tracks, by port id and route, with the dump that gave each, so a track is dumped once (a failed
+ * lookup is remembered too, as an entry without a rate). Thread-safe: the lookup thread reads and writes it.
  */
-internal class DumpBreaker(private val windowMs: Long) {
-    var tripped = false
-        private set
-    var reason: String? = null
-        private set
-    private var lastDumpEndMs: Long? = null
-    private var dumpRunning = false
-
-    fun dumpStarted() {
-        dumpRunning = true
-    }
-
-    /** A dump ended; its output (or error text) may already say the audio server is gone. */
-    fun dumpEnded(nowMs: Long, output: String?) {
-        dumpRunning = false
-        lastDumpEndMs = nowMs
-        if (output != null && MixerRateRules.looksLikeServerDeath(output)) trip("the dump reported a dead audio server")
-    }
-
-    /** A symptom (a sink error, a player error, the playing track's route lost). True when it tripped the breaker. */
-    fun symptom(nowMs: Long, what: String): Boolean {
-        if (tripped) return false
-        val last = lastDumpEndMs
-        val soon = dumpRunning || (last != null && nowMs - last in 0..windowMs)
-        if (!soon) return false
-        trip("$what within ${windowMs} ms of a dump")
-        return true
-    }
-
-    private fun trip(why: String) {
-        if (tripped) return
-        tripped = true
-        reason = why
-    }
-}
-
-/** The rates found for tracks, by port id and route, so a track is dumped once (a failed lookup is remembered too). */
 internal class MixerRateCache {
-    private val entries = HashMap<String, Int?>()
+    /** [rate] null: the lookup gave up; [dump]: which dump gave [rate] (null with a null rate). */
+    data class Entry(val rate: Int?, val dump: MixerRateRules.Dump?)
+
+    private val entries = HashMap<String, Entry>()
 
     fun key(portId: Int, routeKey: Int?): String = "$portId/${routeKey ?: -1}"
 
-    fun has(key: String): Boolean = entries.containsKey(key)
-
-    fun get(key: String): Int? = entries[key]
-
-    fun put(key: String, rate: Int?) {
-        // The cache only needs the live tracks: keep it small.
-        if (entries.size >= 16) entries.clear()
-        entries[key] = rate
+    /**
+     * The entry to use instead of a dump, or null when a dump is due. [forFollow]: the Bluetooth rate follow was just
+     * turned on and needs a flinger value (ADR 0051), so an unknown or a `media.metrics` entry does not count and the
+     * key is looked up again once (the entry is dropped, so the retries of that lookup dump too and its result is
+     * stored anew); a flinger entry is used as it is.
+     */
+    @Synchronized
+    fun lookup(key: String, forFollow: Boolean = false): Entry? {
+        val entry = entries[key] ?: return null
+        if (forFollow && (entry.rate == null || entry.dump != MixerRateRules.Dump.FLINGER)) {
+            entries.remove(key)
+            return null
+        }
+        return entry
     }
 
+    @Synchronized
+    fun put(key: String, rate: Int?, dump: MixerRateRules.Dump?) {
+        // The cache only needs the live tracks: keep it small.
+        if (entries.size >= 16 && key !in entries) entries.clear()
+        entries[key] = Entry(rate, if (rate == null) null else dump)
+    }
+
+    @Synchronized
     fun clear() = entries.clear()
 }

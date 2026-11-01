@@ -72,13 +72,12 @@ class BluetoothRateRulesTest {
         setting: Boolean = true,
         supported: Boolean = true,
         source: MixerRateRules.Source = MixerRateRules.Source.ROOT,
-        tripped: Boolean = false,
         address: String? = "AA:BB:CC:DD:EE:FF",
         usb: Boolean = false,
         dsd: Boolean = false,
         systemHz: Int? = 44_100,
         state: BluetoothCodecState? = BluetoothCodecState(4, 2, ldac),
-    ) = BluetoothRateRules.Input(code, setting, supported, source, tripped, address, usb, dsd, systemHz, state)
+    ) = BluetoothRateRules.Input(code, setting, supported, source, address, usb, dsd, systemHz, state)
 
     @Test fun aSwitchIsPlannedWhenTheSystemRunsAtAnotherRate() {
         assertEquals(Plan.Ask, BluetoothRateRules.plan(input()))
@@ -103,7 +102,6 @@ class BluetoothRateRulesTest {
         fun reason(i: BluetoothRateRules.Input) = (BluetoothRateRules.plan(i) as Plan.Skip).reason
         assertEquals(SkipReason.DISABLED, reason(input(setting = false)))
         assertEquals(SkipReason.DISABLED, reason(input(code = false)))
-        assertEquals(SkipReason.BREAKER, reason(input(tripped = true)))
         assertEquals(SkipReason.UNSUPPORTED, reason(input(supported = false)))
         assertEquals(SkipReason.NOT_BLUETOOTH, reason(input(address = null)))
         assertEquals(SkipReason.USB_EXCLUSIVE, reason(input(usb = true)))
@@ -174,30 +172,6 @@ class BluetoothRateRulesTest {
         assertTrue(BluetoothRateRules.parseResult("RESULT OK 1 2") is HelperResult.Failed)
         assertTrue(BluetoothRateRules.parseResult("RESULT WHAT") is HelperResult.Failed)
         assertTrue(BluetoothRateRules.parseResult("Exception in thread main") is HelperResult.Failed)
-    }
-
-    // ---- the breaker -------------------------------------------------------------------------------------------
-
-    @Test fun threeFailuresInARowTripTheBreakerAndASuccessResetsTheCount() {
-        val breaker = BluetoothRateBreaker(8_000, 3)
-        breaker.switchStarted(); breaker.switchEnded(0, false)
-        breaker.switchStarted(); breaker.switchEnded(10, false)
-        breaker.switchStarted(); breaker.switchEnded(20, true)
-        breaker.switchStarted(); breaker.switchEnded(30, false)
-        breaker.switchStarted(); breaker.switchEnded(40, false)
-        assertFalse(breaker.tripped)
-        breaker.switchStarted(); breaker.switchEnded(50, false)
-        assertTrue(breaker.tripped)
-    }
-
-    @Test fun aSymptomSoonAfterASwitchTripsButALateOneDoesNot() {
-        val breaker = BluetoothRateBreaker(8_000, 3)
-        assertFalse(breaker.symptom(0, "player error"))
-        breaker.switchStarted(); breaker.switchEnded(1_000, true)
-        assertFalse(breaker.symptom(20_000, "player error"))
-        assertFalse(breaker.tripped)
-        assertTrue(breaker.symptom(5_000, "audio sink error"))
-        assertTrue(breaker.tripped)
     }
 
     @Test

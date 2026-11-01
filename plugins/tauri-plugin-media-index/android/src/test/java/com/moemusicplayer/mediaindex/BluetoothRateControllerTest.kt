@@ -58,8 +58,7 @@ class BluetoothRateControllerTest {
             }
             override fun log(message: String) { logs.add(message) }
         }
-        val breaker = BluetoothRateBreaker(8_000, 3)
-        val controller = BluetoothRateController(env, store, scheduler, breaker)
+        val controller = BluetoothRateController(env, store, scheduler)
     }
 
     private fun request(hz: Int?, address: String? = this.address, usb: Boolean = false, dsd: Boolean = false, port: Int? = null, load: Long? = null) =
@@ -198,21 +197,26 @@ class BluetoothRateControllerTest {
         assertTrue(f.backend.calls.isEmpty())
     }
 
-    @Test fun aFailureLeavesEverythingAsIsAndThreeInARowStopTheFeature() {
-        val f = Fixture(FakeBackend { HelperResult.Failed("SecurityException") })
+    @Test fun aFailureLeavesEverythingAsIsAndTheNextTriggerTriesAgain() {
+        var fail = true
+        val f = Fixture(FakeBackend { request -> if (fail) HelperResult.Failed("SecurityException") else ok(2, rateOf(request)) })
         f.state = BluetoothCodecState(4, 2, ldac)
-        repeat(3) { f.controller.process(request(44_100)) }
+        // No circuit breaker (user decision): failures in a row never stop the feature.
+        repeat(5) { f.controller.process(request(44_100)) }
         assertTrue(f.store.saved.isEmpty())
-        assertTrue(f.breaker.tripped)
+        assertEquals(5, f.backend.calls.size)
+        fail = false
         f.controller.process(request(44_100))
-        assertEquals(3, f.backend.calls.size)
+        assertEquals(6, f.backend.calls.size)
+        assertEquals(BluetoothRateRules.SavedRate(2, 1), f.store.saved[address])
     }
 
-    @Test fun aTimeoutCountsAsAFailure() {
+    @Test fun aTimeoutSavesNothingAndIsTriedAgain() {
         val f = Fixture(FakeBackend { HelperResult.TimedOut })
         f.controller.process(request(44_100))
         assertTrue(f.store.saved.isEmpty())
-        assertFalse(f.breaker.tripped)
+        f.controller.process(request(44_100))
+        assertEquals(2, f.backend.calls.size)
     }
 
     @Test fun anUnconfirmedChangeIsStillRemembered() {
@@ -388,12 +392,16 @@ class BluetoothRateControllerTest {
         assertEquals(BluetoothRateRules.SavedRate(2, 1), f.store.saved[address])
     }
 
-    @Test fun aTrippedBreakerStopsRestoresToo() {
-        val f = Fixture(FakeBackend { ok(1, 2) })
+    @Test fun aFailedRestoreStaysSavedAndIsTriedAgainNextTime() {
+        var fail = true
+        val f = Fixture(FakeBackend { if (fail) HelperResult.Failed("SecurityException") else ok(1, 2) })
+        f.state = BluetoothCodecState(4, 1, ldac)
         f.store.put(address, BluetoothRateRules.SavedRate(2, 1))
-        f.breaker.switchStarted(); f.breaker.switchEnded(0, true)
-        assertTrue(f.breaker.symptom(1_000, "player error"))
+        repeat(4) { f.controller.restoreNow("off", null) }
+        assertEquals(4, f.backend.calls.size)
+        assertEquals(BluetoothRateRules.SavedRate(2, 1), f.store.saved[address])
+        fail = false
         f.controller.restoreNow("off", null)
-        assertTrue(f.backend.calls.isEmpty())
+        assertTrue(f.store.saved.isEmpty())
     }
 }

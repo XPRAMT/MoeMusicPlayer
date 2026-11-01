@@ -166,7 +166,7 @@ internal class BluetoothPauseGuard(private val windowMs: Long, private val maxPe
 /**
  * The static rates of the outputs that can reach an A2DP device, read from one privileged `dumpsys media.audio_policy`
  * when a headset connects, the route changes or the follow is switched on (never per track), behind its own rate limit
- * and the mixer lookup's circuit breaker (ADR 0048). Null rates: not known (no privileged source, a failure, a dump
+ * and with the mixer lookup's timeout and size cap (ADR 0048). Null rates: not known (no privileged source, a failure, a dump
  * that lists none).
  */
 internal class A2dpOutputRates(context: Context) {
@@ -223,7 +223,7 @@ internal class A2dpOutputRates(context: Context) {
             return
         }
         val text = try {
-            MixerRateLookup.guardedDumpsys(source, "media.audio_policy")
+            MixerRateLookup.privilegedDumpsys(source, "media.audio_policy")
         } catch (error: Exception) {
             Log.w(TAG, "a2dp outputs: dump failed ($why): $error")
             null

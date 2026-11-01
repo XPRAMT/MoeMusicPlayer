@@ -284,19 +284,6 @@ class PlaybackService : MediaSessionService() {
                 eventTime: AnalyticsListener.EventTime,
                 audioTrackConfig: AudioSink.AudioTrackConfig,
             ) = router.onTrackReleased()
-
-            // An audio sink or player error soon after a privileged dump trips the lookup's circuit breaker (ADR 0048).
-            override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
-                router.mixerLookup.symptom("audio sink error")
-                bluetoothRate?.symptom("audio sink error")
-                bluetoothCodec?.symptom("audio sink error")
-            }
-
-            override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: androidx.media3.common.PlaybackException) {
-                router.mixerLookup.symptom("player error")
-                bluetoothRate?.symptom("player error")
-                bluetoothCodec?.symptom("player error")
-            }
         })
         // Bluetooth sample-rate follow (ADR 0051): saved original rates of an earlier run go back when the setting is off.
         bluetoothRate = BluetoothRateFollow.create(this).also { follow ->
@@ -1664,7 +1651,9 @@ class PlaybackService : MediaSessionService() {
             val service = activeInstance
             if (service != null) {
                 service.bluetoothRate?.setEnabled(enabled)
+                // No mixer rate known for this track yet: read it once now (DumpGate and mayDump rules apply).
                 if (enabled) service.lastSystemRate?.let { (port, hz) -> service.requestBluetoothRate(port, hz) }
+                    ?: service.outputRouter?.mixerLookup?.requestForFollow()
             } else if (!enabled) {
                 BluetoothRateFollow.restoreWithoutService(context)
             }

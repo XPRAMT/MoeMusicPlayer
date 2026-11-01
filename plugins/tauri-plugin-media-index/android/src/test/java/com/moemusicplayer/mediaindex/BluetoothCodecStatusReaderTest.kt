@@ -39,7 +39,7 @@ class BluetoothCodecStatusReaderTest {
             override fun store(address: String, state: HelperResult.State) { stored.add(state); known.add(address) }
             override fun log(message: String) {}
         }
-        val reader = BluetoothCodecStatusReader(env, scheduler, BluetoothRateBreaker(8_000, 3))
+        val reader = BluetoothCodecStatusReader(env, scheduler)
     }
 
     private val state = HelperResult.State(4, 8, 15, listOf(1003, 0, 0, 0))
@@ -73,8 +73,7 @@ class BluetoothCodecStatusReaderTest {
 
     @Test fun aFailedReadIsRetriedWithAGrowingWaitAndThenStops() {
         val f = Fixture(FakeBackend { HelperResult.Failed("no") })
-        // A breaker that tolerates the four tries of this test.
-        val reader = BluetoothCodecStatusReader(f.env, f.scheduler, BluetoothRateBreaker(8_000, 10))
+        val reader = f.reader
         reader.request(address)
         val waits = ArrayList<Long>()
         while (f.scheduler.tasks.isNotEmpty()) {
@@ -112,7 +111,7 @@ class BluetoothCodecStatusReaderTest {
 
     @Test fun aFailedForcedRefreshDoesNotLoopForever() {
         val f = Fixture(FakeBackend { HelperResult.Failed("no") })
-        val reader = BluetoothCodecStatusReader(f.env, f.scheduler, BluetoothRateBreaker(8_000, 10))
+        val reader = f.reader
         f.known.add(address)
         reader.request(address, force = true)
         var runs = 0
@@ -132,21 +131,19 @@ class BluetoothCodecStatusReaderTest {
         assertTrue(f.stored.isEmpty())
     }
 
-    @Test fun aRunnerBugIsNotCountedAgainstTheBreaker() {
-        val f = Fixture(FakeBackend { HelperResult.Failed("java.lang.IllegalArgumentException: process hasn't exited") })
-        val breaker = BluetoothRateBreaker(8_000, 3)
-        val reader = BluetoothCodecStatusReader(f.env, f.scheduler, breaker)
-        reader.request(address)
-        while (f.scheduler.tasks.isNotEmpty()) f.scheduler.runNext()
-        assertFalse(breaker.tripped)
-        // Real failures trip it after three.
-        val g = Fixture(FakeBackend { HelperResult.Failed("denied") })
-        val real = BluetoothRateBreaker(8_000, 3)
-        val realReader = BluetoothCodecStatusReader(g.env, g.scheduler, real)
-        realReader.request(address)
-        while (g.scheduler.tasks.isNotEmpty()) g.scheduler.runNext()
-        assertTrue(real.tripped)
-        assertEquals(3, g.backend.calls.size)
+    @Test fun failuresNeverStopTheReadingForTheProcess() {
+        // No circuit breaker (user decision): after the backoff ran out, the next trigger (a connection, a route change,
+        // a track load) reads again, whatever failed before.
+        val f = Fixture(FakeBackend { HelperResult.Failed("denied") })
+        repeat(3) {
+            f.reader.request(address, rearm = true)
+            while (f.scheduler.tasks.isNotEmpty()) f.scheduler.runNext()
+        }
+        assertEquals(12, f.backend.calls.size)
+        f.backend.answer = { state }
+        f.reader.request(address, rearm = true)
+        f.scheduler.runNext()
+        assertEquals(listOf(state), f.stored)
     }
 
     @Test fun theReadStateBecomesTheCodecJsonOfThePathLine() {

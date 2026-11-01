@@ -89,26 +89,14 @@ class BoundedProcessTest {
         assertEquals(100, result.stdout.length)
     }
 
-    @Test fun theRunnerBugIsRecognisedAndNotCountedByTheBreaker() {
+    @Test fun theRunnerBugIsRecognised() {
         assertTrue(PrivilegedRunnerErrors.isRunnerBug("java.lang.IllegalArgumentException: process hasn't exited"))
         assertTrue(PrivilegedRunnerErrors.isRunnerBug("java.lang.IllegalThreadStateException"))
         assertFalse(PrivilegedRunnerErrors.isRunnerBug("timeout at step adapter"))
         assertFalse(PrivilegedRunnerErrors.isRunnerBug(null as String?))
-        val breaker = BluetoothRateBreaker(8_000, 3)
-        repeat(5) {
-            breaker.switchStarted()
-            breaker.switchIgnored()
-        }
-        assertFalse(breaker.tripped)
-        // Real failures still trip it.
-        repeat(3) {
-            breaker.switchStarted()
-            breaker.switchEnded(0, false)
-        }
-        assertTrue(breaker.tripped)
     }
 
-    @Test fun theControllersLeaveTheirBreakersAloneOnARunnerBug() {
+    @Test fun aRunnerBugResultIsToldApartFromADeviceFailure() {
         val runnerBug = BluetoothRateRules.HelperResult.Failed("java.lang.IllegalArgumentException: process hasn't exited")
         assertTrue(PrivilegedRunnerErrors.isRunnerBug(runnerBug))
         assertFalse(PrivilegedRunnerErrors.isRunnerBug(BluetoothRateRules.HelperResult.Failed("denied")))

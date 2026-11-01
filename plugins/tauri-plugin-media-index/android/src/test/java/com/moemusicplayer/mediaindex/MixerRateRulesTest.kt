@@ -11,8 +11,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MixerRateRulesTest {
-    private fun select(root: RootState, shizuku: ShizukuState, code: Boolean = true, setting: Boolean = true, tripped: Boolean = false) =
-        MixerRateRules.selectSource(root, shizuku, code, setting, tripped)
+    private fun select(root: RootState, shizuku: ShizukuState, code: Boolean = true, setting: Boolean = true) =
+        MixerRateRules.selectSource(root, shizuku, code, setting)
 
     @Test fun rootComesFirstThenAGrantedShizukuThenThePlatformValue() {
         assertEquals(Source.ROOT, select(RootState.AVAILABLE, ShizukuState.GRANTED))
@@ -24,10 +24,9 @@ class MixerRateRulesTest {
         assertEquals(Source.PLATFORM, select(RootState.UNAVAILABLE, ShizukuState.DENIED))
     }
 
-    @Test fun killSwitchesAndATrippedBreakerForcePlatform() {
+    @Test fun killSwitchesForcePlatform() {
         assertEquals(Source.PLATFORM, select(RootState.AVAILABLE, ShizukuState.GRANTED, code = false))
         assertEquals(Source.PLATFORM, select(RootState.AVAILABLE, ShizukuState.GRANTED, setting = false))
-        assertEquals(Source.PLATFORM, select(RootState.AVAILABLE, ShizukuState.GRANTED, tripped = true))
     }
 
     @Test fun noDumpWhenUsbOrDsdOwnsTheDeviceOrThereIsNoPort() {
@@ -50,16 +49,9 @@ class MixerRateRulesTest {
         assertNull(MixerRateRules.resolve(null, MixerRateRules.Lookup.NotUsed).source)
     }
 
-    @Test fun serverDeathTextIsRecognised() {
-        assertTrue(MixerRateRules.looksLikeServerDeath("Failure from system: DeadObjectException"))
-        assertTrue(MixerRateRules.looksLikeServerDeath("AudioFlinger server died!"))
-        assertTrue(MixerRateRules.looksLikeServerDeath("Can't find service: media.audio_flinger"))
-        assertFalse(MixerRateRules.looksLikeServerDeath("Output thread 0x1, name AudioOut_1"))
-    }
-
     @Test fun panelStatesFollowThePriority() {
-        fun p(root: RootState, s: ShizukuState, setting: Boolean = true, tripped: Boolean = false) =
-            MixerRateRules.panelState(root, s, true, setting, tripped)
+        fun p(root: RootState, s: ShizukuState, setting: Boolean = true) =
+            MixerRateRules.panelState(root, s, true, setting)
         assertEquals(Panel.ROOT_ACTIVE, p(RootState.AVAILABLE, ShizukuState.NOT_INSTALLED))
         assertEquals(Panel.SHIZUKU_ACTIVE, p(RootState.UNKNOWN, ShizukuState.GRANTED))
         assertEquals(Panel.SHIZUKU_NEEDS_PERMISSION, p(RootState.UNKNOWN, ShizukuState.NEEDS_PERMISSION))
@@ -67,7 +59,6 @@ class MixerRateRulesTest {
         assertEquals(Panel.SHIZUKU_NOT_RUNNING, p(RootState.UNKNOWN, ShizukuState.NOT_RUNNING))
         assertEquals(Panel.SHIZUKU_NOT_RUNNING, p(RootState.UNKNOWN, ShizukuState.TOO_OLD))
         assertEquals(Panel.NONE, p(RootState.UNKNOWN, ShizukuState.NOT_INSTALLED))
-        assertEquals(Panel.TRIPPED, p(RootState.AVAILABLE, ShizukuState.GRANTED, tripped = true))
         assertEquals(Panel.DISABLED, p(RootState.AVAILABLE, ShizukuState.GRANTED, setting = false))
     }
 
@@ -191,40 +182,54 @@ class MixerRateRulesTest {
         assertEquals(0L, gate.request(100))
     }
 
-    @Test fun aSymptomSoonAfterADumpTripsTheBreakerAndALateOneDoesNot() {
-        val soon = DumpBreaker(8_000)
-        soon.dumpStarted()
-        soon.dumpEnded(1_000, "")
-        assertFalse(soon.symptom(20_000, "late"))
-        assertFalse(soon.tripped)
-        assertTrue(soon.symptom(5_000, "player error"))
-        assertTrue(soon.tripped)
-        val none = DumpBreaker(8_000)
-        assertFalse(none.symptom(1_000, "no dump yet"))
+    @Test fun noPanelStateSaysTheLookupStoppedForTheProcess() {
+        // There is no circuit breaker any more (user decision): no state stands for it.
+        assertEquals(
+            listOf("rootActive", "shizukuActive", "shizukuNeedsPermission", "shizukuDenied", "shizukuNotRunning", "none", "disabled"),
+            Panel.values().map { it.wire },
+        )
     }
 
-    @Test fun aSymptomDuringADumpTrips() {
-        val breaker = DumpBreaker(8_000)
-        breaker.dumpStarted()
-        assertTrue(breaker.symptom(1, "sink error"))
-    }
-
-    @Test fun aDeadServerInTheDumpOutputTripsAtOnce() {
-        val breaker = DumpBreaker(8_000)
-        breaker.dumpStarted()
-        breaker.dumpEnded(10, "Failure from system")
-        assertTrue(breaker.tripped)
-    }
-
-    @Test fun theCacheRemembersFailuresToo() {
+    @Test fun theCacheRemembersFailuresTooAndWhichDumpGaveTheRate() {
         val cache = MixerRateCache()
         val key = cache.key(214, 44)
-        assertFalse(cache.has(key))
-        cache.put(key, null)
-        assertTrue(cache.has(key))
-        assertNull(cache.get(key))
-        assertFalse(cache.has(cache.key(214, 45)))
-        cache.put(key, 96000)
-        assertEquals(96000, cache.get(key))
+        assertNull(cache.lookup(key))
+        cache.put(key, null, null)
+        assertEquals(MixerRateCache.Entry(null, null), cache.lookup(key))
+        assertNull(cache.lookup(cache.key(214, 45)))
+        cache.put(key, 96000, MixerRateRules.Dump.FLINGER)
+        assertEquals(MixerRateCache.Entry(96000, MixerRateRules.Dump.FLINGER), cache.lookup(key))
+    }
+
+    @Test fun forTheFollowAFlingerEntryIsUsedAsItIs() {
+        val cache = MixerRateCache()
+        val key = cache.key(214, 44)
+        cache.put(key, 96000, MixerRateRules.Dump.FLINGER)
+        assertEquals(MixerRateCache.Entry(96000, MixerRateRules.Dump.FLINGER), cache.lookup(key, forFollow = true))
+        assertEquals(MixerRateCache.Entry(96000, MixerRateRules.Dump.FLINGER), cache.lookup(key))
+    }
+
+    @Test fun forTheFollowAnUnknownOrMetricsEntryIsLookedUpAgainOnce() {
+        val cache = MixerRateCache()
+        val unknown = cache.key(214, 44)
+        cache.put(unknown, null, null)
+        assertNull(cache.lookup(unknown, forFollow = true))
+        // dropped: the retries of that lookup dump too, until a new result is stored
+        assertNull(cache.lookup(unknown))
+        cache.put(unknown, 48000, MixerRateRules.Dump.FLINGER)
+        assertEquals(48000, cache.lookup(unknown)?.rate)
+
+        val metrics = cache.key(215, 44)
+        cache.put(metrics, 44100, MixerRateRules.Dump.METRICS)
+        assertEquals(44100, cache.lookup(metrics)?.rate)
+        assertNull(cache.lookup(metrics, forFollow = true))
+        assertNull(cache.lookup(metrics))
+    }
+
+    @Test fun anUnknownRateIsNeverStoredWithADump() {
+        val cache = MixerRateCache()
+        val key = cache.key(1, null)
+        cache.put(key, null, MixerRateRules.Dump.FLINGER)
+        assertEquals(MixerRateCache.Entry(null, null), cache.lookup(key))
     }
 }

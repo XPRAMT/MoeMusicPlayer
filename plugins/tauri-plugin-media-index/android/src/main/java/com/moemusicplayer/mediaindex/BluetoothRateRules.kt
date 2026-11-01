@@ -22,12 +22,6 @@ internal object BluetoothRateConfig {
 
     /** One privileged helper process is given this long. */
     const val COMMAND_TIMEOUT_MS = 8_000L
-
-    /** This many failed calls in a row stop the feature for the rest of the process. */
-    const val FAILURES_TO_TRIP = 3
-
-    /** An audio-server symptom this soon after a switch stops the feature for the rest of the process. */
-    const val BREAKER_WINDOW_MS = 8_000L
 }
 
 /** The codec of an A2DP device as the Bluetooth stack announced it, in plain values. */
@@ -95,7 +89,6 @@ internal object BluetoothRateRules {
     enum class SkipReason(val wire: String) {
         DISABLED("the setting or the code switch is off"),
         NO_SOURCE("neither root nor an authorized Shizuku"),
-        BREAKER("the circuit breaker stopped the feature"),
         NOT_BLUETOOTH("the track does not go to an A2DP device"),
         USB_EXCLUSIVE("the USB exclusive output plays the track"),
         DSD("DSD track"),
@@ -119,7 +112,6 @@ internal object BluetoothRateRules {
         val settingEnabled: Boolean,
         val androidSupported: Boolean,
         val source: MixerRateRules.Source,
-        val breakerTripped: Boolean,
         /** The A2DP device's address the track goes to; null: not an A2DP route. */
         val address: String?,
         val usbExclusive: Boolean,
@@ -130,7 +122,6 @@ internal object BluetoothRateRules {
 
     fun plan(input: Input): Plan = when {
         !input.killSwitchCode || !input.settingEnabled -> Plan.Skip(SkipReason.DISABLED)
-        input.breakerTripped -> Plan.Skip(SkipReason.BREAKER)
         !input.androidSupported -> Plan.Skip(SkipReason.UNSUPPORTED)
         input.address == null -> Plan.Skip(SkipReason.NOT_BLUETOOTH)
         input.usbExclusive -> Plan.Skip(SkipReason.USB_EXCLUSIVE)
@@ -333,7 +324,7 @@ internal object BluetoothRateRules {
     const val HELPER_CLASS = "com.moemusicplayer.mediaindex.BluetoothRateHelper"
 }
 
-/** Failures that come from the way the privileged process is run, not from the device (never counted by a breaker). */
+/** Failures that come from the way the privileged process is run, not from the device (logged as such). */
 internal object PrivilegedRunnerErrors {
     /** The text of a Shizuku remote process asked for its exit value while it still runs, or the JDK's own exception. */
     fun isRunnerBug(text: String?): Boolean =
@@ -341,55 +332,6 @@ internal object PrivilegedRunnerErrors {
 
     fun isRunnerBug(result: BluetoothRateRules.HelperResult): Boolean =
         result is BluetoothRateRules.HelperResult.Failed && isRunnerBug(result.reason)
-}
-
-/**
- * The circuit breaker of the Bluetooth rate follow (ADR 0051): [failuresToTrip] failed calls in a row, or an audio
- * symptom within [windowMs] after a switch, stop the feature for the rest of the process. Pure.
- */
-internal class BluetoothRateBreaker(private val windowMs: Long, private val failuresToTrip: Int) {
-    var tripped = false
-        private set
-    var reason: String? = null
-        private set
-    private var failures = 0
-    private var lastSwitchEndMs: Long? = null
-    private var switchRunning = false
-
-    fun switchStarted() {
-        switchRunning = true
-    }
-
-    /** A call that ended for a reason that says nothing about the device (a bug of the runner): counted as nothing. */
-    fun switchIgnored() {
-        switchRunning = false
-    }
-
-    fun switchEnded(nowMs: Long, ok: Boolean) {
-        switchRunning = false
-        lastSwitchEndMs = nowMs
-        if (ok) {
-            failures = 0
-        } else if (++failures >= failuresToTrip) {
-            trip("$failures failed calls in a row")
-        }
-    }
-
-    /** A sink error, a player error: true when it tripped the breaker. */
-    fun symptom(nowMs: Long, what: String): Boolean {
-        if (tripped) return false
-        val last = lastSwitchEndMs
-        val soon = switchRunning || (last != null && nowMs - last in 0..windowMs)
-        if (!soon) return false
-        trip("$what within ${windowMs} ms of a switch")
-        return true
-    }
-
-    private fun trip(why: String) {
-        if (tripped) return
-        tripped = true
-        reason = why
-    }
 }
 
 /** Where the saved rates live (SharedPreferences on the device). */
@@ -451,7 +393,6 @@ internal class BluetoothRateController(
     private val env: BluetoothRateEnvironment,
     private val store: BluetoothRateStore,
     private val scheduler: BluetoothRateScheduler,
-    private val breaker: BluetoothRateBreaker = sharedBreaker,
 ) {
     private val lock = Any()
     private var latest: BluetoothRateRequest? = null
@@ -498,7 +439,7 @@ internal class BluetoothRateController(
 
     /**
      * Before a track starts (ADR 0051): switch to the PREDICTED system mixer rate in [request] on the controller's
-     * thread (same spacing, guards, breaker and per-load count as a flinger value), then call [done] on that thread
+     * thread (same spacing, guards and per-load count as a flinger value), then call [done] on that thread
      * whatever happened. The flinger value that follows checks the guess.
      */
     fun prePlay(request: BluetoothRateRequest, done: () -> Unit) {
@@ -571,7 +512,6 @@ internal class BluetoothRateController(
                 settingEnabled = env.settingEnabled(),
                 androidSupported = env.androidSupported(),
                 source = source,
-                breakerTripped = breaker.tripped,
                 address = address,
                 usbExclusive = request.usbExclusive,
                 dsd = request.dsd,
@@ -634,29 +574,18 @@ internal class BluetoothRateController(
         return false
     }
 
-    /** Runs the helper once with the breaker around it. */
+    /** Runs the helper once. A failure is only logged by the caller: the next trigger tries again (no breaker). */
     private fun call(
         backend: BluetoothRateBackend,
         helper: BluetoothRateRules.HelperRequest,
     ): BluetoothRateRules.HelperResult {
-        synchronized(breaker) { breaker.switchStarted() }
         val result = try {
             backend.run(helper, BluetoothRateConfig.COMMAND_TIMEOUT_MS)
         } catch (error: Exception) {
             BluetoothRateRules.HelperResult.Failed(error.toString())
         }
-        val ok = result is BluetoothRateRules.HelperResult.Switched || result is BluetoothRateRules.HelperResult.State
-        synchronized(breaker) {
-            if (PrivilegedRunnerErrors.isRunnerBug(result)) breaker.switchIgnored() else breaker.switchEnded(env.nowMs(), ok)
-        }
-        if (breaker.tripped) env.log("bluetooth rate: disabled for this process, ${breaker.reason}")
+        if (PrivilegedRunnerErrors.isRunnerBug(result)) env.log("bluetooth rate: the privileged runner failed, not the device")
         return result
-    }
-
-    /** An audio-server symptom (a sink or player error, any thread). */
-    fun symptom(what: String) {
-        val tripped = synchronized(breaker) { breaker.symptom(env.nowMs(), what) }
-        if (tripped) env.log("bluetooth rate: disabled for this process, ${breaker.reason}")
     }
 
     /**
@@ -670,7 +599,7 @@ internal class BluetoothRateController(
     /** Scheduler thread (public for the unit tests). [only]: the addresses to look at, null for every saved one. */
     fun restoreNow(why: String, only: Set<String>?) {
         val saved = store.all()
-        if (saved.isEmpty() || breaker.tripped) return
+        if (saved.isEmpty()) return
         val source = env.source()
         val backend = env.backend(source) ?: return
         for ((address, rates) in saved) {
@@ -723,13 +652,5 @@ internal class BluetoothRateController(
         if (gone.isNotEmpty()) restoreAll("device disconnected", gone)
         val back = saved.keys.filterTo(HashSet()) { it in attached }
         if (!settingOn && back.isNotEmpty()) restoreAll("follow is off", back)
-    }
-
-    companion object {
-        /** Process-wide: a tripped breaker outlives a restarted playback service. */
-        val sharedBreaker = BluetoothRateBreaker(BluetoothRateConfig.BREAKER_WINDOW_MS, BluetoothRateConfig.FAILURES_TO_TRIP)
-
-        /** For the settings page: whether the breaker stopped the feature. */
-        val breakerTripped: Boolean get() = sharedBreaker.tripped
     }
 }

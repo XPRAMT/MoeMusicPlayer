@@ -66,9 +66,9 @@ internal class AudioOutputRouter(
         val previous = routedDevice
         routedDevice = router.routedDevice
         mixerRate = readMixerRate()
-        // The playing track lost its route: a possible audio-server symptom (ADR 0048 safety).
+        // The playing track lost its route: nothing to look up until it has one again (logged only, ADR 0048).
         val track = observedTrack?.get()
-        if (previous != null && routedDevice == null && track != null && playing(track)) mixerLookup.symptom("track route lost")
+        if (previous != null && routedDevice == null && track != null && playing(track)) Log.w(TAG, "the playing track lost its route")
         else if (track != null) mixerLookup.request(track, routedDevice?.id)
     }
 

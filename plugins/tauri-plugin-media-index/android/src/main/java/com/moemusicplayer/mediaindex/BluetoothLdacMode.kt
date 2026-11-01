@@ -10,9 +10,6 @@ internal object BluetoothLdacModeConfig {
 
     /** One privileged helper process is given this long. */
     const val COMMAND_TIMEOUT_MS = 8_000L
-
-    /** This many failed reads in a row stop the reading for the rest of the process. */
-    const val FAILURES_TO_STOP = 3
 }
 
 /** Pure rules of the LDAC bitrate-mode read. */
@@ -21,8 +18,8 @@ internal object BluetoothLdacModeRules {
      * Whether the privileged read is worth doing: the stack announced LDAC for the address, the mode is not known since
      * the last announcement, and a root / Shizuku source exists. Without a source nothing is read and nothing is shown.
      */
-    fun wanted(codecType: Int?, known: Boolean, supported: Boolean, hasSource: Boolean, stopped: Boolean): Boolean =
-        supported && hasSource && !stopped && !known && codecType == BluetoothCodecRules.CODEC_LDAC
+    fun wanted(codecType: Int?, known: Boolean, supported: Boolean, hasSource: Boolean): Boolean =
+        supported && hasSource && !known && codecType == BluetoothCodecRules.CODEC_LDAC
 
     /** The mode (`codecSpecific1`) of a helper answer, or null when the answer has none. */
     fun modeOf(result: BluetoothRateRules.HelperResult): Long? =
@@ -49,7 +46,7 @@ internal interface BluetoothLdacModeEnvironment {
  * Reads LDAC's bitrate mode (`codecSpecific1`) through the privileged helper (root or an authorized Shizuku;
  * `getCodecSpecific1` is not callable by an app). It runs on the scheduler's own thread, never on the main or playback
  * thread, is triggered by a codec announcement or a track change while the codec is LDAC (never polled), is
- * rate-limited and coalesced, and stops for the process after repeated failures.
+ * rate-limited and coalesced; a failed read is logged and the next trigger reads again (no circuit breaker).
  */
 internal class BluetoothLdacModeReader(
     private val env: BluetoothLdacModeEnvironment,
@@ -59,12 +56,10 @@ internal class BluetoothLdacModeReader(
     private val pending = LinkedHashSet<String>()
     private var scheduled = false
     private var lastStartMs: Long? = null
-    private var failures = 0
-    @Volatile private var stopped = false
 
     /** A codec announcement or a track change (any thread; only memory is read here). */
     fun request(address: String) {
-        if (stopped || !env.supported() || env.codecType(address) != BluetoothCodecRules.CODEC_LDAC || env.known(address)) return
+        if (!env.supported() || env.codecType(address) != BluetoothCodecRules.CODEC_LDAC || env.known(address)) return
         val delay = synchronized(lock) {
             pending.add(address)
             if (scheduled) return
@@ -96,7 +91,7 @@ internal class BluetoothLdacModeReader(
             val backend = if (source == MixerRateRules.Source.PLATFORM) null else env.backend(source)
             for (address in addresses) {
                 val wanted = BluetoothLdacModeRules.wanted(
-                    env.codecType(address), env.known(address), env.supported(), backend != null, stopped,
+                    env.codecType(address), env.known(address), env.supported(), backend != null,
                 )
                 if (!wanted || backend == null) continue
                 read(backend, address)
@@ -114,7 +109,6 @@ internal class BluetoothLdacModeReader(
         }
         val mode = BluetoothLdacModeRules.modeOf(result)
         if (mode != null) {
-            failures = 0
             env.store(address, mode)
             env.log("bluetooth ldac mode: codecSpecific1=$mode")
             return
@@ -122,10 +116,7 @@ internal class BluetoothLdacModeReader(
         // A non-LDAC answer (the headset switched codec meanwhile) is not a failure of the helper.
         if (result is BluetoothRateRules.HelperResult.State && result.codecType != BluetoothCodecRules.CODEC_LDAC) return
         if (PrivilegedRunnerErrors.isRunnerBug(result)) {
-            env.log("bluetooth ldac mode: read failed in the runner, not counted")
-        } else if (++failures >= BluetoothLdacModeConfig.FAILURES_TO_STOP) {
-            stopped = true
-            env.log("bluetooth ldac mode: stopped for this process after $failures failed reads")
+            env.log("bluetooth ldac mode: read failed in the privileged runner, not the device")
         } else {
             val why = (result as? BluetoothRateRules.HelperResult.Failed)?.reason ?: "no mode in the answer"
             env.log("bluetooth ldac mode: read failed, $why")

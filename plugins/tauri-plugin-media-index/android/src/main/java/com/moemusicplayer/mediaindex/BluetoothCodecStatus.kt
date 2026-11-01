@@ -9,9 +9,6 @@ internal object BluetoothCodecStatusConfig {
 
     /** One privileged helper process is given this long. */
     const val COMMAND_TIMEOUT_MS = 8_000L
-
-    const val FAILURES_TO_TRIP = 3
-    const val BREAKER_WINDOW_MS = 8_000L
 }
 
 /** What the reader needs from the device; a fake in the unit tests. */
@@ -34,12 +31,12 @@ internal interface BluetoothCodecStatusEnvironment {
  * A2DP route, at every track load, when the output page asks, at a connection or route change, and after a codec
  * change nobody confirmed. A read that fails is retried with a growing wait ([BluetoothCodecStatusConfig.BACKOFF_MS]);
  * a known codec is never read (except a forced refresh). Everything runs on the scheduler's own thread; a failure of
- * the runner itself is not counted against the breaker. Without a source nothing is read and nothing is guessed.
+ * the runner itself is logged as such; there is no circuit breaker. Without a source nothing is read and nothing is
+ * guessed.
  */
 internal class BluetoothCodecStatusReader(
     private val env: BluetoothCodecStatusEnvironment,
     private val scheduler: BluetoothRateScheduler,
-    private val breaker: BluetoothRateBreaker = sharedBreaker,
 ) {
     private val lock = Any()
     private val attempts = HashMap<String, Int>()
@@ -78,24 +75,15 @@ internal class BluetoothCodecStatusReader(
             synchronized(lock) { attempts.remove(address) }
             return
         }
-        if (breaker.tripped) return
         val source = env.source()
         if (source == MixerRateRules.Source.PLATFORM) return
         val backend = env.backend(source) ?: return
-        synchronized(breaker) { breaker.switchStarted() }
         val result = try {
             backend.run(BluetoothRateRules.HelperRequest.State(address), BluetoothCodecStatusConfig.COMMAND_TIMEOUT_MS)
         } catch (error: Exception) {
             BluetoothRateRules.HelperResult.Failed(error.toString())
         }
-        val ok = result is BluetoothRateRules.HelperResult.State
-        synchronized(breaker) {
-            if (PrivilegedRunnerErrors.isRunnerBug(result)) breaker.switchIgnored() else breaker.switchEnded(env.nowMs(), ok)
-        }
-        if (breaker.tripped) {
-            env.log("bluetooth codec status: disabled for this process, ${breaker.reason}")
-            return
-        }
+        if (PrivilegedRunnerErrors.isRunnerBug(result)) env.log("bluetooth codec status: the privileged runner failed, not the device")
         if (result is BluetoothRateRules.HelperResult.State) {
             synchronized(lock) { attempts.remove(address) }
             env.store(address, result)
@@ -107,10 +95,5 @@ internal class BluetoothCodecStatusReader(
         env.log("bluetooth codec status: read $next failed, $why")
         // The next try waits longer; a forced refresh that failed is not retried forever either.
         enqueue(address, force, reset = false)
-    }
-
-    companion object {
-        /** Process-wide, like the other breakers. */
-        val sharedBreaker = BluetoothRateBreaker(BluetoothCodecStatusConfig.BREAKER_WINDOW_MS, BluetoothCodecStatusConfig.FAILURES_TO_TRIP)
     }
 }

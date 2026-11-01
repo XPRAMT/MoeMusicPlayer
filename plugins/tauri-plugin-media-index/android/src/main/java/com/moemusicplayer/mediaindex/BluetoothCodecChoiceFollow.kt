@@ -95,8 +95,6 @@ internal class BluetoothCodecChoiceFollow private constructor(context: Context) 
         for (address in attachedA2dp) controller.ensureChoices(address)
     }
 
-    fun symptom(what: String) = controller.symptom(what)
-
     /** The service ends. The codec we set stays (that is the point of the list); only the worker stops. */
     fun shutdown() {
         BluetoothCodecWatch.onChoicesAnnounced = null
