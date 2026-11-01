@@ -1076,6 +1076,7 @@ impl AndroidActor {
         // A failed statistics read leaves the round unplanned: the walk then wraps to the current round's start.
         let _ = self.prepare_next_round();
         let Some(queue) = self.queue.as_ref() else {
+            self.signal_queue_ended(request_id);
             return Ok(self.publish_snapshot());
         };
         let mut walk = NaturalWalk::new(queue.len(), queue.cursor(), queue.repeat_mode());
@@ -1127,7 +1128,32 @@ impl AndroidActor {
         self.meter.seal_segment(&self.native, Instant::now());
         self.checkpoint_position(true)?;
         self.flush_statistics()?;
+        self.signal_queue_ended(request_id);
         Ok(self.publish_snapshot())
+    }
+
+    /// Nothing follows the track that ended (no queue, its last entry without a repeat, or no following entry could be
+    /// started): the service hands the USB exclusive device back to Android now (ADR 0047), as Windows releases its
+    /// exclusive output at the end of the queue (ADR 0020). Not when a choice of the user is waiting: that choice is
+    /// what happens next. The actor runs one request at a time, so the player still rests at that end here. Sent
+    /// without waiting for the acknowledgement; a lost one only leaves the claim until the next pause or stop.
+    fn signal_queue_ended(&mut self, request_id: &str) {
+        if self.choosing_request_waits() {
+            return;
+        }
+        let command = self.new_command(
+            request_id,
+            "queue_ended",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let _ = self.commands.try_send(command);
     }
 
     /// The duration of the current track as the snapshot reports it (the player's, else the library's).

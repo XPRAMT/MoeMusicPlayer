@@ -240,9 +240,8 @@ class PlaybackService : MediaSessionService() {
                     }
                 }
                 if (playbackState == Player.STATE_ENDED) {
-                    // The last entry of the queue ended: the USB exclusive output goes back to Android now. With a
-                    // next entry Rust loads it at once and the claim goes on through it (ADR 0047).
-                    if (!queueCapabilities.canNext) UsbExclusiveEngine.idle("佇列已播完")
+                    // The claim goes on here: Rust decides what follows (the next entry, the same one again for
+                    // Repeat One) and sends queue_ended when nothing does (ADR 0047).
                     reportEndedOnce()
                 }
                 reportSnapshot()
@@ -667,6 +666,13 @@ class PlaybackService : MediaSessionService() {
                     player.clearMediaItems()
                     UsbExclusiveEngine.release("已停止播放")
                     stopped = true
+                    ack.put("snapshot", snapshot(player))
+                    sendAck(ack)
+                }
+                "queue_ended" -> {
+                    // Rust found nothing to play after the track that ended: the USB exclusive output goes back to
+                    // Android now (ADR 0047). A load or play since then claims it again.
+                    UsbExclusiveEngine.idle("佇列已播完")
                     ack.put("snapshot", snapshot(player))
                     sendAck(ack)
                 }
