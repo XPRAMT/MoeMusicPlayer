@@ -4,8 +4,13 @@
 //!
 //! Two things keep exclusive mode from getting in the way:
 //! - A track the device cannot take (in use, exclusive control not allowed, a Bluetooth endpoint, no usable format)
-//!   plays through a shared-mode `RodioBackend` instead, and the reason is reported next to the output status. The
-//!   next track tries exclusive mode again.
+//!   plays through a shared-mode `RodioBackend` instead, and the reason is reported next to the output status. When
+//!   exclusive mode is tried again comes only from the shared retry rule (`player_output_rules`): after a resume, a
+//!   new track, a setting change or a device notification (device list, default device, a device freed or plugged
+//!   back in; Windows has no notice that another program let an exclusive device go), one try per trigger, device
+//!   notifications settled and capped at three failures in a row, no polling. A try keeps the shared fallback
+//!   playing while the exclusive stream opens and switches only once it is open (a short silence at the switch is
+//!   accepted); a failed try leaves the fallback untouched.
 //! - Loading a track while no stream is open does not open one: the device is first taken by `play()`, so a track that
 //!   is only loaded (e.g. the session restored at start-up) never holds it. Pausing closes the stream at once; at the
 //!   end of the queue the worker asks for [`AudioBackend::release_output`], which closes it as soon as the device has
@@ -17,10 +22,11 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use player_output_rules::{Action, FailureClass, RetryTracker, Trigger, MAX_AUTO_FAILURES};
 use rodio::{SampleRate, Source};
 
 use super::dop::{DopOpenError, DopSource, DopTrackInfo};
-use super::endpoint::Endpoint;
+use super::endpoint::{classify_open_failure, Endpoint};
 use super::format::Negotiated;
 use super::session::{Route, SampleSource, Session};
 use crate::mirror::MixSource;
@@ -30,9 +36,14 @@ use crate::rodio_backend::{
     default_output_device_id, open_decoder_with, AudioDecoder, DEFAULT_DEVICE_POLL_INTERVAL,
 };
 use crate::{
-    AudioBackend, AudioError, DsdSettings, DseeHxState, ExclusiveInfo, OutputStatus,
-    ResamplingConfig, ResamplingConversion, ResamplingInfo, ResamplingMode,
+    AudioBackend, AudioError, DsdSettings, DseeHxState, ExclusiveInfo, ExclusiveRetryState,
+    OutputStatus, ResamplingConfig, ResamplingConversion, ResamplingInfo, ResamplingMode,
 };
+
+/// Milliseconds on a monotonic clock (replaceable in tests).
+type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+/// Whether an endpoint (`None` = the system default) is there; `None` = unknown.
+type TargetProbe = Arc<dyn Fn(Option<&str>) -> Option<bool> + Send + Sync>;
 
 /// Builds the endpoint on the render thread (WASAPI objects must stay on the thread that made them).
 pub(crate) type EndpointFactory = Arc<dyn Fn() -> Result<Box<dyn Endpoint>, String> + Send + Sync>;
@@ -63,10 +74,24 @@ struct Released {
     finished: bool,
 }
 
+/// The device or its format negotiation refused exclusive mode: why (for the user) and whether it may go away by itself
+/// (for the retry rule, see `classify_open_failure`).
+struct DeviceFailure {
+    reason: String,
+    class: FailureClass,
+}
+
+impl DeviceFailure {
+    fn new(reason: String) -> Self {
+        let class = classify_open_failure(&reason);
+        Self { reason, class }
+    }
+}
+
 /// Why opening a track in exclusive mode failed.
 enum LoadError {
     /// The device or its format negotiation (worth falling back to shared mode).
-    Device(String),
+    Device(DeviceFailure),
     /// The file or the conversion (shared mode would fail the same way).
     Audio(AudioError),
 }
@@ -83,6 +108,18 @@ pub(crate) struct ExclusiveBackend {
     /// The shared-mode backend playing the current track, and why exclusive mode could not.
     fallback: Option<Box<dyn AudioBackend>>,
     fallback_reason: Option<String>,
+    /// Whether `fallback_reason` may go away by itself (`None` while no fallback plays).
+    fallback_class: FailureClass,
+    /// The shared retry rule deciding when a track in the fallback tries exclusive mode again.
+    retry: RetryTracker,
+    /// The device-notification generation the retry rule last saw (separate from `seen_device_generation`, which
+    /// belongs to following the system default).
+    retry_seen_generation: u64,
+    /// Counts device notifications (replaceable in tests).
+    device_generation: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// Whether the endpoint exclusive mode is aimed at is there right now; `None` = unknown (replaceable in tests).
+    target_probe: TargetProbe,
+    clock: Clock,
     /// DoP is on but the current DSD track plays as converted PCM, and why.
     dop_fallback: Option<String>,
     /// The end of the queue asked for the device to be let go once the track has finished playing.
@@ -114,7 +151,9 @@ impl ExclusiveBackend {
             crate::rodio_backend::RodioBackend::new_fallback(Arc::clone(&fallback_config))
                 .map(|backend| Box::new(backend) as Box<dyn AudioBackend>)
         });
-        Self::with_factories(config, factory, fallback_factory, device)
+        let mut backend = Self::with_factories(config, factory, fallback_factory, device);
+        backend.target_probe = Arc::new(super::endpoint::endpoint_present);
+        backend
     }
 
     pub(crate) fn with_factories(
@@ -133,6 +172,15 @@ impl ExclusiveBackend {
             released: None,
             fallback: None,
             fallback_reason: None,
+            fallback_class: FailureClass::None,
+            retry: RetryTracker::new(),
+            retry_seen_generation: crate::device_notify::device_change_generation(),
+            device_generation: Arc::new(crate::device_notify::device_change_generation),
+            target_probe: Arc::new(|_| None),
+            clock: {
+                let epoch = Instant::now();
+                Arc::new(move || epoch.elapsed().as_millis() as u64)
+            },
             dop_fallback: None,
             release_requested: false,
             finished_since: None,
@@ -282,7 +330,7 @@ impl ExclusiveBackend {
                 self.volume,
                 true,
             )
-            .map_err(LoadError::Device)?;
+            .map_err(|reason| LoadError::Device(DeviceFailure::new(reason)))?;
             self.session = Some(session);
         }
         let session = self.session.as_ref().expect("session was just opened");
@@ -310,8 +358,9 @@ impl ExclusiveBackend {
         &mut self,
         path: &Path,
         position: Duration,
-        reason: String,
+        failure: DeviceFailure,
     ) -> Result<Option<Duration>, AudioError> {
+        let DeviceFailure { reason, class } = failure;
         self.close_session();
         // If the shared fallback fails too, the message carries both reasons.
         let both = |error: AudioError| {
@@ -328,7 +377,106 @@ impl ExclusiveBackend {
         };
         self.fallback = Some(backend);
         self.fallback_reason = Some(reason);
+        self.fallback_class = class;
+        // Only device notifications from now on are triggers for this fallback.
+        self.retry_seen_generation = (self.device_generation)();
         Ok(duration)
+    }
+
+    /// A trigger of the shared retry rule arrived while the track plays in the shared fallback.
+    fn retry_trigger(&mut self, trigger: Trigger, target_present: Option<bool>) {
+        if self.fallback.is_none() {
+            return;
+        }
+        let now = (self.clock)();
+        self.retry
+            .on_trigger(trigger, now, self.fallback_class, target_present, false);
+        self.poll_retry();
+    }
+
+    /// Ask the retry rule whether to try exclusive mode now, and do it (called from the worker's periodic status check
+    /// and right after a trigger; a `Defer` is simply asked again at the next check).
+    fn poll_retry(&mut self) {
+        // A track that has played to its end is left alone: the next track is the trigger that counts.
+        if self
+            .fallback
+            .as_ref()
+            .is_none_or(|fallback| fallback.is_empty())
+            || self.retry.poll((self.clock)()) != Action::RetryNow
+        {
+            return;
+        }
+        let ok = self.retry_exclusive();
+        self.retry.on_attempt(ok, (self.clock)());
+    }
+
+    /// Build before switching: open the exclusive stream while the shared fallback keeps playing; only once it is open
+    /// stop the fallback and continue where it had got to, playing or paused as it was. A failed open leaves the
+    /// fallback alone and updates the reason.
+    fn retry_exclusive(&mut self) -> bool {
+        let (Some(path), Some(fallback)) = (
+            self.track.as_ref().map(|track| track.path.clone()),
+            self.fallback.as_ref(),
+        ) else {
+            return false;
+        };
+        let opened_at = fallback.position();
+        let dop_fallback = self.dop_fallback.take();
+        match self.open_exclusive(&path, opened_at) {
+            Ok(_) => {}
+            Err(error) => {
+                // A file or conversion error after the stream opened would leave it open: the fallback plays on.
+                self.close_session();
+                self.dop_fallback = dop_fallback;
+                match error {
+                    LoadError::Device(DeviceFailure { reason, class }) => {
+                        self.fallback_reason = Some(reason);
+                        self.fallback_class = class;
+                    }
+                    LoadError::Audio(error) => {
+                        eprintln!("[audio] exclusive retry could not open the track: {error}");
+                    }
+                }
+                return false;
+            }
+        }
+        let mut fallback = self
+            .fallback
+            .take()
+            .expect("the fallback was checked above");
+        let reached = fallback.position();
+        let _ = fallback.stop();
+        drop(fallback);
+        self.fallback_reason = None;
+        self.fallback_class = FailureClass::None;
+        self.released = None;
+        self.release_requested = false;
+        self.finished_since = None;
+        if reached > opened_at {
+            // The fallback played on while the stream opened: continue from where it got to.
+            if let Err(error) = self.seek(reached) {
+                eprintln!("[audio] exclusive retry could not move to {reached:?}: {error}");
+            }
+        }
+        if self.paused {
+            // Paused: the device is not held; `play()` opens it again where the track is.
+            self.release();
+        } else if let Some(session) = self.session.as_ref() {
+            session.control.paused.store(false, Ordering::Release);
+        }
+        true
+    }
+
+    /// What the UI is told about trying exclusive mode again (only while the fallback plays).
+    fn retry_state(&self) -> Option<ExclusiveRetryState> {
+        self.fallback.as_ref()?;
+        Some(match self.fallback_class {
+            FailureClass::Permanent => ExclusiveRetryState::Permanent,
+            _ if self.retry.auto_failures_in_row() >= MAX_AUTO_FAILURES => {
+                ExclusiveRetryState::Exhausted
+            }
+            _ => ExclusiveRetryState::Waiting,
+        })
     }
 
     /// Load (or reopen) a track: exclusive mode first, the shared fallback when the device cannot take it.
@@ -336,7 +484,7 @@ impl ExclusiveBackend {
         match self.open_exclusive(path, position) {
             Ok(duration) => Ok(duration),
             Err(LoadError::Audio(error)) => Err(error),
-            Err(LoadError::Device(reason)) => self.use_fallback(path, position, reason),
+            Err(LoadError::Device(failure)) => self.use_fallback(path, position, failure),
         }
     }
 
@@ -389,6 +537,10 @@ impl ExclusiveBackend {
     fn reset_for_load(&mut self) {
         self.fallback = None;
         self.fallback_reason = None;
+        self.fallback_class = FailureClass::None;
+        // A new track is the retry rule's `newTrack` trigger: its first open (on load through an open stream, or on
+        // the first `play()`) is that trigger's one try, so the rule starts over for it.
+        self.retry = RetryTracker::new();
         self.dop_fallback = None;
         self.released = None;
         self.release_requested = false;
@@ -425,8 +577,23 @@ impl AudioBackend for ExclusiveBackend {
     }
 
     fn play(&mut self) -> Result<(), AudioError> {
-        if let Some(backend) = self.fallback.as_mut() {
-            return backend.play();
+        if self.fallback.is_some() {
+            // Continuing from the shared fallback is the retry rule's `resume` trigger. `paused` is cleared first so a
+            // successful try starts the exclusive stream playing instead of letting the device go again.
+            let resuming = self.paused;
+            self.paused = false;
+            if resuming {
+                self.retry_trigger(Trigger::Resume, None);
+            }
+            if let Some(backend) = self.fallback.as_mut() {
+                if let Err(error) = backend.play() {
+                    self.paused = resuming;
+                    return Err(error);
+                }
+                return Ok(());
+            }
+            // Back in exclusive mode, already playing.
+            return Ok(());
         }
         if let Some(released) = self.released.take() {
             let Some(path) = self.track.as_ref().map(|track| track.path.clone()) else {
@@ -438,7 +605,9 @@ impl AudioBackend for ExclusiveBackend {
                 return Err(error);
             }
             if let Some(backend) = self.fallback.as_mut() {
-                return backend.play();
+                backend.play()?;
+                self.paused = false;
+                return Ok(());
             }
         }
         let (Some(session), Some(_)) = (self.session.as_ref(), self.track.as_ref()) else {
@@ -453,6 +622,7 @@ impl AudioBackend for ExclusiveBackend {
 
     fn pause(&mut self) -> Result<(), AudioError> {
         if let Some(backend) = self.fallback.as_mut() {
+            self.paused = true;
             return backend.pause();
         }
         self.paused = true;
@@ -472,6 +642,8 @@ impl AudioBackend for ExclusiveBackend {
         }
         // Stopping gives the device back to other programs.
         self.fallback_reason = None;
+        self.fallback_class = FailureClass::None;
+        self.retry = RetryTracker::new();
         self.released = None;
         self.track = None;
         self.paused = true;
@@ -555,14 +727,28 @@ impl AudioBackend for ExclusiveBackend {
     fn set_dsd_settings(&mut self, settings: DsdSettings) -> Result<(), AudioError> {
         let before = self.config.dsd.settings();
         self.config.dsd.set(settings);
-        if let Some(backend) = self.fallback.as_mut() {
-            return backend.set_dsd_settings(settings);
-        }
-        // The gain is followed live by the PCM sources; DoP on or off, or another PCM output rate, needs the current
-        // DSD track opened again (where it is, in the state it is in).
         let after = self.config.dsd.settings();
-        let route_changed =
-            before.dop != after.dop || (!after.dop && before.output_rate != after.output_rate);
+        let is_dsd_track = self
+            .track
+            .as_ref()
+            .is_some_and(|track| crate::dsd::is_dsd_path(&track.path));
+        if let Some(backend) = self.fallback.as_mut() {
+            backend.set_dsd_settings(settings)?;
+            // DoP on or off, or another PCM rate, changes what a DSD track asks of the device: the retry rule's
+            // `settingChanged` trigger (the gain does not, so dragging it opens nothing).
+            if is_dsd_track && (before.dop != after.dop || before.output_rate != after.output_rate)
+            {
+                self.retry_trigger(Trigger::SettingChanged, None);
+            }
+            return Ok(());
+        }
+        // The gain is followed live by the PCM sources. DoP on or off needs the current DSD track opened again (where
+        // it is, in the state it is in); so does another PCM output rate whenever the track plays as PCM: DoP off, or
+        // DoP on but the device refused it and the track fell back to converted PCM (a track playing as DoP does not
+        // use the rate).
+        let route_changed = before.dop != after.dop
+            || (before.output_rate != after.output_rate
+                && self.track.as_ref().is_some_and(|track| track.dop.is_none()));
         if !route_changed || self.released.is_some() {
             return Ok(());
         }
@@ -623,6 +809,7 @@ impl AudioBackend for ExclusiveBackend {
         if let Some(backend) = self.fallback.as_ref() {
             let mut info = backend.resampling_info()?;
             info.exclusive_fallback = self.fallback_reason.clone();
+            info.exclusive_retry = self.retry_state();
             return Some(info);
         }
         let session = self.session.as_ref()?;
@@ -656,6 +843,7 @@ impl AudioBackend for ExclusiveBackend {
                 dop_fallback: self.dop_fallback.clone(),
             }),
             exclusive_fallback: None,
+            exclusive_retry: None,
         })
     }
 
@@ -664,8 +852,22 @@ impl AudioBackend for ExclusiveBackend {
         if !self.config.exclusive() || self.config.primary_device() != self.device {
             return OutputStatus::DefaultDeviceChanged;
         }
-        if let Some(backend) = self.fallback.as_mut() {
-            return backend.output_status();
+        if self.fallback.is_some() {
+            // The worker's periodic status check is where the retry rule is asked (no timer of its own): a device
+            // notification since the last look is the `devicesChanged` trigger (re-plug, default moved, device freed),
+            // with whether the target endpoint is there now; otherwise a deferred try may have come due.
+            let generation = (self.device_generation)();
+            if generation != self.retry_seen_generation {
+                self.retry_seen_generation = generation;
+                let present = (self.target_probe)(self.device.as_deref());
+                self.retry_trigger(Trigger::DevicesChanged, present);
+            } else {
+                self.poll_retry();
+            }
+            if let Some(backend) = self.fallback.as_mut() {
+                return backend.output_status();
+            }
+            // Back in exclusive mode: the checks below apply to the new stream.
         }
         if let Some(reason) = self
             .session
@@ -678,7 +880,7 @@ impl AudioBackend for ExclusiveBackend {
         // shared-mode backend does the same; an exclusive stream is bound to the endpoint it opened).
         if self.device.is_none() && self.session.is_some() {
             let now = Instant::now();
-            let generation = crate::device_notify::device_change_generation();
+            let generation = (self.device_generation)();
             if generation != self.seen_device_generation
                 || now.duration_since(self.last_default_check) >= self.default_poll
             {
@@ -807,6 +1009,7 @@ mod tests {
                 dsee_output_rate: None,
                 exclusive: None,
                 exclusive_fallback: None,
+                exclusive_retry: None,
             })
         }
     }
@@ -817,15 +1020,52 @@ mod tests {
         /// The formats the fake device takes right now (change it to make the device refuse or accept).
         accepts: Arc<std::sync::Mutex<Vec<StreamFormat>>>,
         shared: Arc<SharedLog>,
+        /// When set, opening the endpoint fails with this reason (the device in use, unplugged, ...).
+        refuse: Arc<std::sync::Mutex<Option<String>>>,
+        /// Times an exclusive open was tried (the endpoint factory was called).
+        opens: Arc<std::sync::atomic::AtomicUsize>,
+        /// The fake device-notification generation, clock (ms) and target presence.
+        generation: Arc<std::sync::atomic::AtomicU64>,
+        clock: Arc<std::sync::atomic::AtomicU64>,
+        present: Arc<std::sync::Mutex<Option<bool>>>,
+    }
+
+    impl Rig {
+        /// Windows sent a device notification.
+        fn device_event(&self) {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+
+        fn at(&self, ms: u64) {
+            self.clock.store(ms, Ordering::Release);
+        }
+
+        fn opens(&self) -> usize {
+            self.opens.load(Ordering::Acquire)
+        }
+
+        fn retry_state(&self) -> Option<ExclusiveRetryState> {
+            self.backend
+                .resampling_info()
+                .and_then(|info| info.exclusive_retry)
+        }
     }
 
     fn rig(accepts: Vec<StreamFormat>) -> Rig {
         let capture = Arc::new(Capture::default());
         let accepts = Arc::new(std::sync::Mutex::new(accepts));
         let shared = Arc::new(SharedLog::default());
+        let refuse = Arc::new(std::sync::Mutex::new(None::<String>));
+        let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let device_capture = Arc::clone(&capture);
         let device_accepts = Arc::clone(&accepts);
+        let device_refuse = Arc::clone(&refuse);
+        let device_opens = Arc::clone(&opens);
         let factory: EndpointFactory = Arc::new(move || {
+            device_opens.fetch_add(1, Ordering::AcqRel);
+            if let Some(reason) = device_refuse.lock().unwrap().clone() {
+                return Err(reason);
+            }
             Ok(Box::new(FakeEndpoint {
                 accepts: device_accepts.lock().unwrap().clone(),
                 capture: Arc::clone(&device_capture),
@@ -844,11 +1084,27 @@ mod tests {
         let mut backend = ExclusiveBackend::with_factories(config, factory, fallback, None);
         // No real device lookups in unit tests (the tests run in parallel threads).
         backend.default_probe = Arc::new(|| None);
+        let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let present = Arc::new(std::sync::Mutex::new(None::<bool>));
+        let fake_generation = Arc::clone(&generation);
+        backend.device_generation = Arc::new(move || fake_generation.load(Ordering::Acquire));
+        backend.seen_device_generation = 0;
+        backend.retry_seen_generation = 0;
+        let fake_clock = Arc::clone(&clock);
+        backend.clock = Arc::new(move || fake_clock.load(Ordering::Acquire));
+        let fake_present = Arc::clone(&present);
+        backend.target_probe = Arc::new(move |_| *fake_present.lock().unwrap());
         Rig {
             backend,
             capture,
             accepts,
             shared,
+            refuse,
+            opens,
+            generation,
+            clock,
+            present,
         }
     }
 
@@ -1609,6 +1865,212 @@ mod tests {
         assert!(info.exclusive.is_some() && info.exclusive_fallback.is_none());
         assert!(rig.backend.fallback.is_none());
         assert_eq!(rig.capture.opened.lock().unwrap().len(), 1);
+    }
+
+    /// A 10 s track playing in the shared fallback because the device was in use (a transient reason).
+    fn in_use_fallback(name: &str) -> Rig {
+        let (path, _) = write_wav(name, 44_100, 441_000);
+        let mut rig = rig(vec![format(44_100, 2, Container::Int24In32)]);
+        *rig.refuse.lock().unwrap() =
+            Some(crate::exclusive::endpoint::DEVICE_IN_USE_TEXT.to_owned());
+        rig.backend.load(&path).unwrap();
+        rig.backend.play().unwrap();
+        assert!(rig.backend.fallback.is_some());
+        assert_eq!(rig.opens(), 1);
+        assert_eq!(rig.retry_state(), Some(ExclusiveRetryState::Waiting));
+        rig
+    }
+
+    fn shared_calls(rig: &Rig) -> Vec<String> {
+        rig.shared.calls.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn a_device_event_moves_the_fallback_track_back_to_exclusive_mode() {
+        let mut rig = in_use_fallback("retry-event");
+        // The other program let go, but the device is unplugged right now: an absent target is not tried.
+        *rig.refuse.lock().unwrap() = None;
+        *rig.present.lock().unwrap() = Some(false);
+        rig.at(0);
+        rig.device_event();
+        assert_eq!(rig.backend.output_status(), OutputStatus::Healthy);
+        rig.at(600);
+        rig.backend.output_status();
+        assert_eq!(rig.opens(), 1, "an absent target is not tried");
+        // Plugged back in.
+        *rig.present.lock().unwrap() = Some(true);
+        rig.at(1_000);
+        rig.device_event();
+        rig.backend.output_status();
+        assert_eq!(rig.opens(), 1, "a device notification settles first");
+        rig.at(1_500);
+        assert_eq!(rig.backend.output_status(), OutputStatus::Healthy);
+        assert_eq!(rig.opens(), 2);
+        assert!(rig.backend.fallback.is_none());
+        let info = rig.backend.resampling_info().unwrap();
+        assert!(info.exclusive.is_some());
+        assert_eq!(
+            (info.exclusive_fallback, info.exclusive_retry),
+            (None, None)
+        );
+        assert_eq!(shared_calls(&rig).last().map(String::as_str), Some("stop"));
+        assert!(
+            rig.backend.position() >= Duration::from_secs(5),
+            "continues where the fallback was"
+        );
+        wait_until("exclusive playback to continue", || {
+            rig.backend.position() > Duration::from_millis(5_100)
+        });
+    }
+
+    #[test]
+    fn a_failed_retry_leaves_the_fallback_playing_without_a_gap() {
+        let mut rig = in_use_fallback("retry-fails");
+        rig.at(0);
+        rig.device_event();
+        rig.backend.output_status();
+        rig.at(500);
+        rig.backend.output_status();
+        assert_eq!(rig.opens(), 2, "one try after the settle time");
+        assert!(rig.backend.fallback.is_some());
+        let calls = shared_calls(&rig);
+        assert_eq!(calls.len(), 2, "the fallback was not touched: {calls:?}");
+        assert_eq!(calls[1], "play");
+        let info = rig.backend.resampling_info().unwrap();
+        assert!(info.exclusive_fallback.unwrap().contains("使用"));
+        assert_eq!(info.exclusive_retry, Some(ExclusiveRetryState::Waiting));
+        assert_eq!(rig.backend.position(), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn resuming_from_the_fallback_tries_exclusive_mode_once() {
+        let mut rig = in_use_fallback("retry-resume");
+        rig.backend.pause().unwrap();
+        rig.backend.play().unwrap();
+        assert_eq!(rig.opens(), 2, "the resume is one try");
+        rig.backend.play().unwrap();
+        for at in [0, 600, 2_000, 5_000] {
+            rig.at(at);
+            rig.backend.output_status();
+        }
+        assert_eq!(rig.opens(), 2, "no polling, and playing on is not a resume");
+        rig.backend.pause().unwrap();
+        rig.backend.play().unwrap();
+        assert_eq!(rig.opens(), 3, "another resume is another trigger");
+        assert_eq!(
+            &shared_calls(&rig)[1..],
+            ["play", "pause", "play", "play", "pause", "play"]
+        );
+    }
+
+    #[test]
+    fn a_permanent_reason_waits_for_a_setting_or_a_new_track_not_for_device_events() {
+        let (path, _, _) = write_dsf("retry-permanent", 30_000);
+        let (other, _) = write_wav("retry-permanent-next", 44_100, 2_000);
+        let mut rig = rig(Vec::new());
+        rig.backend.load(&path).unwrap();
+        rig.backend.play().unwrap();
+        assert_eq!(rig.opens(), 1);
+        assert_eq!(rig.retry_state(), Some(ExclusiveRetryState::Permanent));
+        rig.at(0);
+        rig.device_event();
+        rig.backend.output_status();
+        rig.at(600);
+        rig.backend.output_status();
+        assert_eq!(
+            rig.opens(),
+            1,
+            "a device event does not retry a format the device refuses"
+        );
+        rig.backend
+            .set_dsd_settings(crate::DsdSettings {
+                output_rate: 352_800,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rig.opens(), 2, "a setting change tries again");
+        rig.backend.load(&other).unwrap();
+        rig.backend.play().unwrap();
+        assert_eq!(rig.opens(), 3, "a new track tries again");
+    }
+
+    #[test]
+    fn a_burst_of_four_device_notifications_is_one_try() {
+        let mut rig = in_use_fallback("retry-burst");
+        for at in [0, 30, 60, 100] {
+            rig.at(at);
+            rig.device_event();
+            rig.backend.output_status();
+        }
+        rig.at(499);
+        rig.backend.output_status();
+        assert_eq!(rig.opens(), 1);
+        for at in [500, 520, 900, 3_000] {
+            rig.at(at);
+            rig.backend.output_status();
+        }
+        assert_eq!(rig.opens(), 2, "one try for the whole burst");
+    }
+
+    #[test]
+    fn after_three_automatic_failures_only_a_user_trigger_tries_again() {
+        let mut rig = in_use_fallback("retry-exhausted");
+        for (index, base) in [0_u64, 2_000, 4_000].into_iter().enumerate() {
+            rig.at(base);
+            rig.device_event();
+            rig.backend.output_status();
+            rig.at(base + 500);
+            rig.backend.output_status();
+            assert_eq!(rig.opens(), index + 2);
+        }
+        assert_eq!(rig.retry_state(), Some(ExclusiveRetryState::Exhausted));
+        rig.at(6_000);
+        rig.device_event();
+        rig.backend.output_status();
+        for at in [6_500, 9_000] {
+            rig.at(at);
+            rig.backend.output_status();
+        }
+        assert_eq!(
+            rig.opens(),
+            4,
+            "device notifications stop after three failures"
+        );
+        rig.backend.pause().unwrap();
+        rig.backend.play().unwrap();
+        assert_eq!(rig.opens(), 5, "a resume still tries");
+        assert_eq!(rig.retry_state(), Some(ExclusiveRetryState::Waiting));
+    }
+
+    /// DoP is on but the device refuses it, so the DSD track plays as converted PCM: another PCM rate reopens it.
+    #[test]
+    fn changing_the_pcm_rate_reopens_a_dop_fallback_track() {
+        let (path, _, _) = write_dsf("dop-rate", 400_000);
+        let mut rig = rig(vec![
+            format(176_400, 2, Container::Int16),
+            format(352_800, 2, Container::Int16),
+        ]);
+        dop_on(&rig);
+        rig.backend.load(&path).unwrap();
+        rig.backend.play().unwrap();
+        let info = rig.backend.resampling_info().unwrap();
+        assert_eq!(info.output_rate, 176_400);
+        assert!(info.exclusive.unwrap().dop_fallback.is_some());
+        rig.backend
+            .set_dsd_settings(crate::DsdSettings {
+                dop: true,
+                output_rate: 352_800,
+                ..Default::default()
+            })
+            .unwrap();
+        let info = rig.backend.resampling_info().unwrap();
+        assert_eq!(info.output_rate, 352_800);
+        assert!(info.exclusive.unwrap().dop_fallback.is_some());
+        assert_eq!(
+            rig.capture.opened.lock().unwrap().last(),
+            Some(&format(352_800, 2, Container::Int16))
+        );
+        assert!(!rig.backend.paused, "still playing");
     }
 
     #[test]

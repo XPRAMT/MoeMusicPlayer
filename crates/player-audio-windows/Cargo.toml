@@ -8,6 +8,7 @@ license = "PolyForm-Noncommercial-1.0.0"
 player-core = { path = "../player-core" }
 player-dsd = { path = "../player-dsd" }
 player-formats = { path = "../player-formats" }
+player-output-rules = { path = "../player-output-rules" }
 player-wavpack = { path = "../player-wavpack" }
 
 [dev-dependencies]

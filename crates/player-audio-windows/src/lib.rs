@@ -201,6 +201,32 @@ pub struct ResamplingInfo {
     /// Exclusive mode is on but could not play this track (the device is in use, does not allow exclusive control,
     /// takes no usable format); it plays in shared mode instead, and this says why.
     pub exclusive_fallback: Option<String>,
+    /// Set with `exclusive_fallback`: when exclusive mode is tried again (the shared retry rule, `player_output_rules`).
+    pub exclusive_retry: Option<ExclusiveRetryState>,
+}
+
+/// Whether a track playing in the shared fallback will be moved back to exclusive mode by itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExclusiveRetryState {
+    /// The reason may go away (device in use, not allowed, unplugged): the next device notification, resume, new track
+    /// or setting change tries again.
+    Waiting,
+    /// Three tries caused by device notifications failed in a row: only a resume, a new track or a setting change tries
+    /// again.
+    Exhausted,
+    /// The device cannot take this track (no usable format): only a new track or a setting change tries again.
+    Permanent,
+}
+
+impl ExclusiveRetryState {
+    /// The wire name (camelCase, like the neighbouring status fields).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ExclusiveRetryState::Waiting => "waiting",
+            ExclusiveRetryState::Exhausted => "exhausted",
+            ExclusiveRetryState::Permanent => "permanent",
+        }
+    }
 }
 
 /// The exclusive-mode stream as opened for the current track (ADR 0020).
@@ -3409,6 +3435,7 @@ mod tests {
                 dsee_output_rate: None,
                 exclusive: None,
                 exclusive_fallback: None,
+                exclusive_retry: None,
             })
         }
         fn output_status(&mut self) -> OutputStatus {

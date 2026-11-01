@@ -4,7 +4,56 @@
 
 use std::time::Duration;
 
+use player_output_rules::FailureClass;
+
 use super::format::{FormatProbe, StreamFormat};
+
+/// The reasons an exclusive open can fail with, as the user reads them. They are also what [`classify_open_failure`]
+/// recognises, so each text is written in one place only.
+pub(crate) const DEVICE_IN_USE_TEXT: &str = "這個裝置正被其他程式使用，請關閉占用它的程式後再試。";
+pub(crate) const EXCLUSIVE_NOT_ALLOWED_TEXT: &str =
+    "這個裝置沒有允許應用程式取得獨佔控制：請在 Windows 音效設定的裝置內容 → 進階，勾選「允許應用程式取得這個裝置的獨佔控制權」。";
+pub(crate) const UNSUPPORTED_FORMAT_TEXT: &str = "這個裝置不接受這個格式。";
+pub(crate) const DEVICE_INVALIDATED_TEXT: &str = "裝置已中斷連線。";
+pub(crate) const DEVICE_NOT_FOUND_PREFIX: &str = "找不到播放裝置";
+pub(crate) const UNALIGNED_BUFFER_TEXT: &str = "無法以對齊的緩衝區開啟裝置。";
+/// Written by `Session::start_route` (session.rs) when the render thread does not report back in time.
+const OPEN_TIMEOUT_FRAGMENT: &str = "開啟裝置逾時";
+/// Every "the device does not take this format" text (session.rs: no usable PCM format, no 24-bit DoP format) says
+/// this.
+const REFUSES_FORMAT_FRAGMENT: &str = "不接受";
+
+/// Whether an exclusive open that failed with `reason` may succeed later without a change on our side (the shared
+/// retry rule, `player_output_rules`):
+///
+/// | reason                                   | class     | why                                                  |
+/// |------------------------------------------|-----------|------------------------------------------------------|
+/// | device in use (AUDCLNT_E_DEVICE_IN_USE)  | transient | the other program may let it go                      |
+/// | exclusive control not allowed            | transient | the user may tick the box in the Windows settings    |
+/// | device invalidated / endpoint not found  | transient | it may be plugged back in                            |
+/// | open timeout                             | transient | the driver may answer next time                      |
+/// | no usable format, DoP format refused     | permanent | the same track on the same device fails the same way |
+/// | buffer cannot be aligned                 | permanent | a driver property                                    |
+/// | anything else                            | transient | unknown: the automatic tries are capped anyway       |
+///
+/// Bluetooth endpoints would be permanent, but nothing tells an exclusive open apart as Bluetooth today; they end up
+/// in one of the rows above by the error Windows gives.
+pub(crate) fn classify_open_failure(reason: &str) -> FailureClass {
+    let transient = [
+        DEVICE_IN_USE_TEXT,
+        EXCLUSIVE_NOT_ALLOWED_TEXT,
+        DEVICE_INVALIDATED_TEXT,
+        DEVICE_NOT_FOUND_PREFIX,
+        OPEN_TIMEOUT_FRAGMENT,
+    ];
+    if transient.iter().any(|text| reason.contains(text)) {
+        return FailureClass::Transient;
+    }
+    if reason.contains(REFUSES_FORMAT_FRAGMENT) || reason.contains(UNALIGNED_BUFFER_TEXT) {
+        return FailureClass::Permanent;
+    }
+    FailureClass::Transient
+}
 
 /// An opened exclusive stream, driven by the render thread.
 pub(crate) trait RenderStream {
@@ -25,7 +74,7 @@ pub(crate) trait Endpoint: FormatProbe {
 }
 
 #[cfg(windows)]
-pub(crate) use real::WasapiEndpoint;
+pub(crate) use real::{endpoint_present, WasapiEndpoint};
 
 #[cfg(windows)]
 mod real {
@@ -50,18 +99,34 @@ mod real {
     pub(crate) fn error_text(error: &WasapiError) -> String {
         if let WasapiError::Windows(inner) = error {
             let code = inner.code().0 as u32;
+            // How each text is classified for the retry rule: `classify_open_failure` above.
             return match code {
-                AUDCLNT_E_DEVICE_IN_USE => "這個裝置正被其他程式使用，請關閉占用它的程式後再試。".to_owned(),
+                AUDCLNT_E_DEVICE_IN_USE => super::DEVICE_IN_USE_TEXT.to_owned(),
                 AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED => {
-                    "這個裝置沒有允許應用程式取得獨佔控制：請在 Windows 音效設定的裝置內容 → 進階，勾選「允許應用程式取得這個裝置的獨佔控制權」。"
-                        .to_owned()
+                    super::EXCLUSIVE_NOT_ALLOWED_TEXT.to_owned()
                 }
-                AUDCLNT_E_UNSUPPORTED_FORMAT => "這個裝置不接受這個格式。".to_owned(),
-                AUDCLNT_E_DEVICE_INVALIDATED => "裝置已中斷連線。".to_owned(),
+                AUDCLNT_E_UNSUPPORTED_FORMAT => super::UNSUPPORTED_FORMAT_TEXT.to_owned(),
+                AUDCLNT_E_DEVICE_INVALIDATED => super::DEVICE_INVALIDATED_TEXT.to_owned(),
                 _ => format!("{error}"),
             };
         }
         format!("{error}")
+    }
+
+    /// Whether the endpoint exclusive mode is aimed at (`None` = the system default) is there and active right now;
+    /// `None` when Windows cannot be asked. Asked once per device notification while a track plays in the shared
+    /// fallback, through the same enumerator `WasapiEndpoint::new` opens it with.
+    pub(crate) fn endpoint_present(id: Option<&str>) -> Option<bool> {
+        let _ = wasapi::initialize_mta();
+        let enumerator = DeviceEnumerator::new().ok()?;
+        let device = match id {
+            Some(id) => enumerator.get_device(id.strip_prefix("wasapi:").unwrap_or(id)),
+            None => enumerator.get_default_device(&Direction::Render),
+        };
+        Some(
+            device
+                .is_ok_and(|device| matches!(device.get_state(), Ok(wasapi::DeviceState::Active))),
+        )
     }
 
     fn windows_code(error: &WasapiError) -> Option<u32> {
@@ -109,7 +174,9 @@ mod real {
                 Some(id) => enumerator.get_device(id.strip_prefix("wasapi:").unwrap_or(id)),
                 None => enumerator.get_default_device(&Direction::Render),
             }
-            .map_err(|error| format!("找不到播放裝置：{}", error_text(&error)))?;
+            .map_err(|error| {
+                format!("{}：{}", super::DEVICE_NOT_FOUND_PREFIX, error_text(&error))
+            })?;
             let probe_client = device
                 .get_iaudioclient()
                 .map_err(|error| error_text(&error))?;
@@ -180,7 +247,7 @@ mod real {
                     Err(error) => return Err(error_text(&error)),
                 }
             }
-            Err("無法以對齊的緩衝區開啟裝置。".to_owned())
+            Err(super::UNALIGNED_BUFFER_TEXT.to_owned())
         }
     }
 
@@ -338,6 +405,46 @@ pub(crate) mod fake {
 
         fn start(&mut self) -> Result<(), String> {
             Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use player_output_rules::FailureClass;
+
+    use super::*;
+
+    #[test]
+    fn open_failures_are_classified_for_the_retry_rule() {
+        let transient = [
+            DEVICE_IN_USE_TEXT.to_owned(),
+            EXCLUSIVE_NOT_ALLOWED_TEXT.to_owned(),
+            DEVICE_INVALIDATED_TEXT.to_owned(),
+            format!("{DEVICE_NOT_FOUND_PREFIX}：元素找不到。"),
+            "開啟裝置逾時。".to_owned(),
+            "something Windows said".to_owned(),
+        ];
+        for reason in &transient {
+            assert_eq!(
+                classify_open_failure(reason),
+                FailureClass::Transient,
+                "{reason}"
+            );
+        }
+        let permanent = [
+            UNSUPPORTED_FORMAT_TEXT,
+            UNALIGNED_BUFFER_TEXT,
+            // The texts session.rs writes when negotiation finds nothing.
+            "這個裝置不接受任何可用的格式。",
+            "這個裝置不接受 24-bit 176400 Hz 的 DoP 格式。",
+        ];
+        for reason in permanent {
+            assert_eq!(
+                classify_open_failure(reason),
+                FailureClass::Permanent,
+                "{reason}"
+            );
         }
     }
 }

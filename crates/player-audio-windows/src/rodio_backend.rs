@@ -835,6 +835,7 @@ impl AudioBackend for RodioBackend {
             dsee_notice: self.track.dsee_notice.clone(),
             exclusive: None,
             exclusive_fallback: None,
+            exclusive_retry: None,
             dsee_output_rate: (self.track.dsee_state == DseeHxState::Active)
                 .then(|| self.track.playback_rate.map(SampleRate::get))
                 .flatten(),
