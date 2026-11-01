@@ -733,7 +733,7 @@
 
 {#if playingRows.length > 0 && !s.exclusive}
   {@const rowsShown = matrixRows}
-  <section class="channel-matrix-panel" aria-label={tr('聲道映射')}>
+  <section class="channel-matrix-panel settings-subsection" aria-label={tr('聲道映射')}>
     <div class="settings-panel-header">
       <div>
         <h3>{tr('聲道映射')}</h3>
@@ -804,7 +804,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    margin: 0 0 12px;
+    margin: 0 0 var(--settings-item-gap);
   }
 
   .output-presets-label {
@@ -881,12 +881,6 @@
   .icon-step {
     min-width: 30px;
     padding-inline: 0;
-  }
-
-  .channel-matrix-panel {
-    display: grid;
-    gap: 10px;
-    margin-top: 18px;
   }
 
   .channel-matrix-scroll {

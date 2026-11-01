@@ -85,3 +85,14 @@ test('the DSD settings blocks use the shared spacing, heading and font rules', a
   assert.match(block, /disabled=\{dsdSettingsState === 'loading' \|\| !dsdSettings\.nativePassthrough\}/);
   assert.equal((block.match(/ui-disabled-look/g) ?? []).length, 2);
 });
+
+test('settings spacing uses the shared tokens, no hard-coded px', async () => {
+  const { readFileSync } = await import('node:fs');
+  const out = readFileSync(new URL('../src/lib/OutputDevicesSettings.svelte', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+  assert.match(out, /\.output-presets\s*\{[^}]*margin:\s*0 0 var\(--settings-item-gap\);/);
+  assert.match(out, /<section class="channel-matrix-panel settings-subsection"/);
+  assert.match(out, /\.output-mode\s*\{[^}]*margin:\s*0 0 calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\);/);
+  assert.doesNotMatch(out, /\.channel-matrix-panel\s*\{/);
+  assert.match(css, /taskbar-lyrics-monitor-row\s*\{\s*margin-top:\s*var\(--settings-item-gap\);/);
+});
