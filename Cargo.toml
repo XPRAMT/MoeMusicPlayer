@@ -15,6 +15,7 @@ members = [
     "crates/player-zh",
     "crates/player-lyrics-rules",
     "crates/player-lyrics-native",
+    "crates/player-output-rules",
     "crates/player-platform-windows",
     "crates/player-audio-windows",
     "crates/player-tags",
