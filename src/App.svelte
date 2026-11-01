@@ -4799,9 +4799,9 @@
                     onchange={(event) => commitAlbumCardMaxWidth(Number(event.currentTarget.value))}
                   />
                 </label>
-                <label class="lyrics-preference-toggle track-grouping-setting">
+                <label class="settings-check track-grouping-setting">
                   <input type="checkbox" checked={groupingEnabled} aria-label={tr("啟用分組模式")} onchange={(event) => setGroupingEnabled(event.currentTarget.checked)} />
-                  <span><strong>{tr("啟用分組模式")}</strong><small>{tr("啟用後可能增加載入時間")}</small></span>
+                  <span class="settings-check-copy"><strong>{tr("啟用分組模式")}</strong><small>{tr("啟用後可能增加載入時間")}</small></span>
                 </label>
                 <div class="track-text-overflow-setting" role="group" aria-label={tr("欄位文字不足時的隱藏方式")}>
                   <button class="soft-button" class:is-active={trackTextOverflowMode === 'middle'} type="button" aria-pressed={trackTextOverflowMode === 'middle'} onclick={() => persistTrackColumnSettings({ textOverflowMode: 'middle' })}>{tr("隱藏中段")}</button>
@@ -4823,7 +4823,7 @@
                       onpointerup={finishTrackColumnOrderPointer}
                       onpointercancel={cancelTrackColumnOrderPointer}
                     >
-                      <label class="track-column-setting-label">
+                      <label class="settings-check-inline">
                         <input
                           type="checkbox"
                           checked={preference.visible}
@@ -4852,14 +4852,14 @@
                   </div>
                 </div>
                 <div class="resampling-stack" role="group" aria-label={tr("DSEE HX")}>
-                  <label class="resampling-option">
+                  <label class="settings-check">
                     <input
                       type="checkbox"
                       checked={dseeHx}
                       disabled={dseeHxState === 'loading' || dseeHxState === 'saving'}
                       onchange={(event) => setDseeHx(event.currentTarget.checked)}
                     />
-                    <span class="resampling-option-copy">
+                    <span class="settings-check-copy">
                       <strong>{tr("啟用 DSEE HX")}</strong>
                       <small>{tr("串流透過 Sony Music Center 濾鏡處理，需要先安裝 Sony Music Center，播放器載入 'C:\\Program Files (x86)\\Sony\\Music Center\\Sony.Earth\\OmgDseeHxFilter.ax'，本專案不會散佈這個檔案。48 kHz 及以下的雙聲道音樂自動套用DSEE HX效果，高於 48 kHz 或非雙聲道不處理。")}</small>
                     </span>
@@ -4921,56 +4921,56 @@
                     </div>
                   </div>
                   {#if capabilities?.platform !== 'android'}
-                    <label class="resampling-option">
+                    <label class="settings-check">
                       <input
                         type="checkbox"
                         checked={dsdSettings.dop}
                         disabled={dsdSettingsState === 'loading'}
                         onchange={(event) => setDsdSettings({ dop: event.currentTarget.checked })}
                       />
-                      <span class="resampling-option-copy">
+                      <span class="settings-check-copy">
                         <strong>{tr("使用 DoP 輸出 DSD（獨佔模式）")}</strong>
                         <small>{outputExclusive
                           ? tr("DSD 以 DoP 原樣送給 DAC，不轉成 PCM；上面的增益與輸出取樣率、播放器音量都不再適用，音量請在 DAC 或擴大機調整。裝置必須接受 24-bit 的 DoP 取樣率（DSD64 為 176.4 kHz，DSD128 為 352.8 kHz，DSD256 為 705.6 kHz），否則該曲自動改為轉換成 PCM。只支援雙聲道 DSD64、DSD128、DSD256。")
                           : tr("DoP 只在獨佔模式下使用；請先在上方「模式」選擇獨佔優先。")}</small>
                       </span>
                     </label>
-                    <label class="resampling-option ui-disabled-look" aria-disabled={dsdSettingsState === 'loading' || !dsdSettings.dop}>
+                    <label class="settings-check">
                       <input
                         type="checkbox"
                         checked={dsdSettings.noNativeDsd256}
                         disabled={dsdSettingsState === 'loading' || !dsdSettings.dop}
                         onchange={(event) => setDsdSettings({ noNativeDsd256: event.currentTarget.checked })}
                       />
-                      <span class="resampling-option-copy">
+                      <span class="settings-check-copy">
                         <strong>{tr("DSD256 不使用原生輸出")}</strong>
                         <small>{tr("DSD256 在部分裝置無法以原生方式播放；勾選後 DSD256 改為轉成 PCM，DSD64、DSD128 不受影響。")}</small>
                       </span>
                     </label>
                   {/if}
                   {#if capabilities?.platform === 'android'}
-                    <label class="resampling-option">
+                    <label class="settings-check">
                       <input
                         type="checkbox"
                         checked={dsdSettings.nativePassthrough}
                         disabled={dsdSettingsState === 'loading'}
                         onchange={(event) => setDsdSettings({ nativePassthrough: event.currentTarget.checked })}
                       />
-                      <span class="resampling-option-copy">
+                      <span class="settings-check-copy">
                         <strong>{tr("DSD 直通（獨佔模式）")}</strong>
                         <small>{outputExclusive
                           ? tr("DSD 檔直接送到 USB 音訊裝置，不轉成 PCM；上面的增益與輸出取樣率、播放器音量都不再適用，音量請在音響或擴大機調整。只支援雙聲道 DSD64、DSD128、DSD256 的 DSF 與 WavPack-DSD；音響必須提供對應的取樣率，否則該曲自動改為轉換成 PCM。")
                           : tr("DSD 直通只在獨佔模式下使用；請先在上方「模式」選擇獨佔優先。")}</small>
                       </span>
                     </label>
-                    <label class="resampling-option ui-disabled-look" aria-disabled={dsdSettingsState === 'loading' || !dsdSettings.nativePassthrough}>
+                    <label class="settings-check">
                       <input
                         type="checkbox"
                         checked={dsdSettings.noNativeDsd256}
                         disabled={dsdSettingsState === 'loading' || !dsdSettings.nativePassthrough}
                         onchange={(event) => setDsdSettings({ noNativeDsd256: event.currentTarget.checked })}
                       />
-                      <span class="resampling-option-copy">
+                      <span class="settings-check-copy">
                         <strong>{tr("DSD256 不使用原生輸出")}</strong>
                         <small>{tr("DSD256 在部分裝置無法以原生方式播放；勾選後 DSD256 改為轉成 PCM，DSD64、DSD128 不受影響。")}</small>
                       </span>
@@ -5072,9 +5072,9 @@
                       withHideWhenPaused
                     >
                       {#snippet enable()}
-                        <label class="lyrics-preference-toggle">
+                        <label class="settings-check">
                           <input type="checkbox" checked={taskbarLyricsSettings.enabled} onchange={(event) => setTaskbarLyricsSettings({ enabled: event.currentTarget.checked })} />
-                          <span><strong>{tr("啟用")}</strong><small>{tr("在工作列空白處繪製目前播放的歌詞")}</small></span>
+                          <span class="settings-check-copy"><strong>{tr("啟用")}</strong><small>{tr("在工作列空白處繪製目前播放的歌詞")}</small></span>
                         </label>
                       {/snippet}
                       {#snippet position()}
@@ -5144,9 +5144,9 @@
                     {/if}
                       {/snippet}
                       {#snippet enable()}
-                        <label class="lyrics-preference-toggle">
+                        <label class="settings-check">
                           <input type="checkbox" checked={floatingLyricsSettings.enabled} onchange={(event) => setFloatingLyricsSettings({ enabled: event.currentTarget.checked })} />
-                          <span><strong>{tr("啟用")}</strong><small>{tr("可以和工作列歌詞同時開啟")}</small></span>
+                          <span class="settings-check-copy"><strong>{tr("啟用")}</strong><small>{tr("可以和工作列歌詞同時開啟")}</small></span>
                         </label>
                       {/snippet}
                       {#snippet position()}

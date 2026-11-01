@@ -16,6 +16,9 @@
   --font-display: 20px;
   --settings-item-gap: 8px;
   --settings-section-gap: 24px;
+  --settings-card-padding: 10px;
+  --settings-card-radius: 9px;
+  --settings-check-line: 1.4;
   --panel: #131313;
   --panel-soft: #212121;
   --divider-width: 1px;
@@ -739,8 +742,8 @@ input:focus-visible {
   border-radius: 0;
   background: transparent;
 }
-.quick-settings-controls { display: grid; gap: 16px; }
-.quick-settings-group { display: grid; min-width: 0; gap: var(--settings-item-gap); scroll-margin-top: 12px; }
+.quick-settings-controls { display: grid; gap: var(--settings-item-gap); }
+.quick-settings-group { scroll-margin-top: 12px; }
 .quick-settings-group h3 { margin: 0; color: var(--text); font-size: var(--font-title); }
 .quick-settings-group-heading .outline-button { min-height: 32px; padding: 0 9px; font-size: var(--font-caption); }
 .quick-settings-group .settings-preference-status { margin: 0; }
@@ -2754,11 +2757,17 @@ input:focus-visible {
 /* A titled block inside a settings panel (header, then its controls): the distance to the block above is
    --settings-section-gap in total (the panel's own gap is part of it), and the header sits --settings-item-gap above
    its controls like any other pair of neighbours. */
-.settings-subsection {
+.settings-subsection,
+.quick-settings-group {
   display: grid;
   min-width: 0;
   gap: var(--settings-item-gap);
   margin-top: calc(var(--settings-section-gap) - var(--settings-item-gap));
+}
+
+.settings-subsection:first-child,
+.quick-settings-group:first-child {
+  margin-top: 0;
 }
 
 .settings-panel-header h3 {
@@ -2842,19 +2851,20 @@ input:focus-visible {
 .lyrics-preference-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--settings-item-gap);
 }
 
-.lyrics-preference-toggle,
+/* Settings card: the one box of a checkbox card (.settings-check), a slider card and any other boxed setting. */
+.settings-card,
+.settings-check,
 .lyrics-preference-range {
   display: flex;
   min-width: 0;
-  min-height: 58px;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: var(--settings-card-padding);
+  padding: var(--settings-card-padding);
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: var(--settings-card-radius);
   background: rgba(var(--text-rgb), 0.02);
 }
 
@@ -2884,25 +2894,6 @@ input:focus-visible {
   margin-top: 12px;
 }
 
-.lyrics-preference-toggle input.taskbar-lyrics-color {
-  width: 44px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: transparent;
-  cursor: pointer;
-}
-
-.lyrics-preference-toggle input {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 auto;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
-.lyrics-preference-toggle > span,
 .lyrics-preference-range > span {
   display: flex;
   min-width: 0;
@@ -2913,18 +2904,8 @@ input:focus-visible {
   font-size: var(--font-caption);
 }
 
-.lyrics-preference-toggle > span {
-  flex-direction: column;
-}
-
-.lyrics-preference-toggle strong,
 .lyrics-preference-range strong {
   font-weight: 600;
-}
-
-.lyrics-preference-toggle small {
-  color: var(--muted);
-  font-size: var(--font-caption);
 }
 
 .lyrics-preference-range {
@@ -3058,59 +3039,78 @@ input:focus-visible {
   bottom: -5px;
 }
 
-.track-column-setting-label {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 9px;
-  color: var(--text);
-  font-size: var(--font-body);
+.settings-check {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
   cursor: pointer;
 }
 
-.track-column-setting-label input {
-  width: 15px;
-  height: 15px;
+.settings-check:not(:has(small)) {
+  align-items: center;
+}
+
+.settings-check:has(input:checked) {
+  border-color: var(--accent);
+}
+
+/* A card with a colour picker after its text. */
+.settings-check:has(> .taskbar-lyrics-color) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.settings-check > input.taskbar-lyrics-color {
+  width: 44px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* Every checkbox is the body font size tall; in a card with a description it sits on the first line of the name. */
+.settings-check > input[type='checkbox'],
+.settings-check-inline > input[type='checkbox'] {
+  width: var(--font-body);
+  height: var(--font-body);
+  flex: 0 0 auto;
   margin: 0;
   accent-color: var(--accent);
 }
 
-.resampling-option {
+.settings-check:has(small) > input[type='checkbox'] {
+  margin-top: calc((var(--font-body) * var(--settings-check-line) - var(--font-body)) / 2);
+}
+
+.settings-check-copy {
   display: grid;
-  min-width: 0;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  gap: 10px;
-  padding: 11px 12px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: rgba(var(--text-rgb), 0.02);
-  cursor: pointer;
-}
-
-.resampling-option:has(input:checked) {
-  border-color: var(--accent);
-}
-
-.resampling-option input {
-  margin: 2px 0 0;
-  accent-color: var(--accent);
-}
-
-.resampling-option-copy {
-  display: grid;
-  gap: 4px;
+  gap: calc(var(--settings-item-gap) / 2);
   min-width: 0;
 }
 
-.resampling-option-copy strong {
+.settings-check-copy strong {
   font-size: var(--font-body);
+  font-weight: 500;
+  line-height: var(--settings-check-line);
 }
 
-.resampling-option-copy small {
+.settings-check-copy small {
   color: var(--muted);
   font-size: var(--font-caption);
   line-height: 1.5;
+}
+
+/* The checkbox in a line of other controls (toolbar, list row, dialog row): no box, same checkbox and name sizes. */
+.settings-check-inline {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--settings-item-gap);
+  color: var(--text);
+  font-size: var(--font-body);
+  cursor: pointer;
 }
 
 .resampling-status {
@@ -3700,12 +3700,6 @@ input:focus-visible {
   font-size: var(--font-caption);
 }
 
-.configured-source-actions label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .configured-source-state {
   flex: 0 1 auto;
   align-items: flex-end;
@@ -3965,6 +3959,8 @@ input:focus-visible {
    rules keep only what is not opacity or cursor (a grey text colour); `button.` outranks a component's scoped
    `cursor: pointer`. */
 .ui-disabled-look:disabled,
+.settings-check:has(> input:disabled),
+.settings-check-inline:has(> input:disabled),
 .ui-disabled-look[aria-disabled="true"],
 .soft-button:disabled,
 .player-dock .navigation-control:disabled,

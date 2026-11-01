@@ -626,7 +626,7 @@
   <button type="button" class="soft-button" use:appTooltip={tr('把目前的設定存到選取的方案（不含音量）')} onclick={() => void savePreset()}>{tr('存入')}</button>
   <button type="button" class="soft-button" disabled={s.presets[s.selectedSlot] === null} use:appTooltip={tr('清除選取的方案')} onclick={() => void clearPreset()}>{tr('清除')}</button>
   {#if playingRows.length > 1}
-    <label class="output-sync">
+    <label class="settings-check-inline output-sync">
       <input type="checkbox" checked={s.volumeSync} onchange={(event) => void setVolumeSync(event.currentTarget.checked)} />
       <span use:appTooltip={tr('調整其中一台的音量時，其他裝置依原本的比例跟著調整')}>{tr('音量同步')}</span>
     </label>
@@ -826,12 +826,7 @@
   }
 
   .output-sync {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
     margin-left: auto;
-    font-size: var(--font-caption);
-    cursor: pointer;
   }
 
   .output-device-controls {

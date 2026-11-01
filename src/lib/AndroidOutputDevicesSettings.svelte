@@ -590,28 +590,28 @@
   </p>
 {/if}
 
-<label class="bluetooth-rate-follow">
+<label class="settings-check">
   <input
     type="checkbox"
     checked={btRate.enabled}
     disabled={btRate.busy}
     onchange={(event) => void setBluetoothRateFollow(event.currentTarget.checked)}
   />
-  <span>
+  <span class="settings-check-copy">
     <strong>{tr('藍牙取樣率跟隨系統')}</strong>
     <small>{tr('系統混音器（audio_flinger）的取樣率改變時，把藍牙編碼的取樣率改成相同或最接近的值（需要 root 或 Shizuku）。')}</small>
   </span>
 </label>
 {#if btRate.failure}<p class="source-error-message" role="alert">{btRate.failure}</p>{/if}
 
-<label class="bluetooth-rate-follow">
+<label class="settings-check">
     <input
       type="checkbox"
       checked={btCodec.custom}
       disabled={btCodec.busy}
       onchange={(event) => void setBluetoothCodecCustom(event.currentTarget.checked)}
     />
-    <span>
+    <span class="settings-check-copy">
       <strong>{tr('自訂藍牙編碼順序')}</strong>
       <small>{tr('連線與調整順序時，依下列順序使用耳機支援的第一個編碼；關閉時只記住順序，不會切換耳機的編碼。')}</small>
     </span>
@@ -634,7 +634,7 @@
           onpointerup={codecPointerUp}
           onpointercancel={codecPointerCancel}
         >
-          <span class="track-column-setting-label">
+          <span class="settings-check-inline">
             <span>{row.name}</span>
             {#if row.active}<small class="bluetooth-codec-tag is-active">{tr('使用中')}</small>{/if}
             {#if row.unsupported}<small class="bluetooth-codec-tag">{tr('此耳機不支援')}</small>{/if}
@@ -707,23 +707,6 @@
 
   .output-device-permission {
     margin-left: 8px;
-  }
-
-  .bluetooth-rate-follow {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    margin: 0 0 10px;
-    cursor: pointer;
-  }
-
-  .bluetooth-rate-follow span {
-    display: grid;
-    gap: 2px;
-  }
-
-  .bluetooth-rate-follow small {
-    opacity: 0.75;
   }
 
   .bluetooth-codec-list {

@@ -252,10 +252,10 @@
       <h2 id="{idPrefix}backup-export-title">{tr("匯出備份")}</h2>
       <p>{tr("選擇要放進備份壓縮檔的內容。")}</p>
       <div class="backup-picks">
-        <label class="backup-check"><input type="checkbox" bind:checked={pick.library} /><span>{tr("曲庫資料庫")}</span></label>
-        <label class="backup-check"><input type="checkbox" bind:checked={pick.settings} /><span>{tr("設定")}</span></label>
-        <label class="backup-check"><input type="checkbox" bind:checked={pick.accounts} disabled={accountCount === 0} /><span>{tr("帳號（遠端伺服器，含密碼）")}</span></label>
-        <label class="backup-check"><input type="checkbox" bind:checked={pick.favourites} /><span>{tr("我的最愛清單")}</span></label>
+        <label class="settings-check"><input type="checkbox" bind:checked={pick.library} /><span class="settings-check-copy"><strong>{tr("曲庫資料庫")}</strong></span></label>
+        <label class="settings-check"><input type="checkbox" bind:checked={pick.settings} /><span class="settings-check-copy"><strong>{tr("設定")}</strong></span></label>
+        <label class="settings-check"><input type="checkbox" bind:checked={pick.accounts} disabled={accountCount === 0} /><span class="settings-check-copy"><strong>{tr("帳號（遠端伺服器，含密碼）")}</strong></span></label>
+        <label class="settings-check"><input type="checkbox" bind:checked={pick.favourites} /><span class="settings-check-copy"><strong>{tr("我的最愛清單")}</strong></span></label>
       </div>
       {#if accountCount === 0}
         <p class="backup-note">{tr("尚未新增遠端伺服器帳號。")}</p>
@@ -295,8 +295,6 @@
 
 <style>
   .backup-picks { display: grid; gap: 8px; }
-  .backup-check { display: flex; align-items: center; gap: 8px; }
-  .backup-check input { accent-color: var(--accent); }
   .backup-note { opacity: 0.75; font-size: 0.9em; }
   .backup-field { display: grid; gap: 4px; font-size: 0.9em; }
   .backup-field > span { opacity: 0.75; }

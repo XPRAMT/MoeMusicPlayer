@@ -543,7 +543,7 @@
     {#if compareActive && prefs.mode === 'overlay'}
       <button type="button" class="sg-button" class:is-active={!showB} disabled={prefs.difference} onclick={() => (showB = !showB)}>{showB ? 'A+B' : tr('只看 A')}</button>
       <label class="sg-inline">{tr("B 透明度")} <input type="range" min="0" max="1" step="0.05" value={prefs.opacityB} disabled={prefs.difference} oninput={(e) => updatePrefs({ opacityB: Number(e.currentTarget.value) })} /></label>
-      <label class="sg-inline"><input type="checkbox" checked={prefs.difference} onchange={(e) => updatePrefs({ difference: e.currentTarget.checked })} /> {tr("差異圖（B − A）")}</label>
+      <label class="settings-check-inline"><input type="checkbox" checked={prefs.difference} onchange={(e) => updatePrefs({ difference: e.currentTarget.checked })} /> {tr("差異圖（B − A）")}</label>
     {/if}
     <label class="sg-inline">{tr("配色")}
         <select value={settings.colormap} onchange={(e) => updateSettings({ colormap: e.currentTarget.value })}>

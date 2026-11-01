@@ -492,7 +492,7 @@ test('the settings page reads the output mode from the Android list and shows th
   assert.match(app, /<AndroidOutputDevicesSettings onExclusiveChange=\{\(value\) => \(outputExclusive = value\)\} \/>/);
   assert.match(component, /\$effect\(\(\) => \{\s*onExclusiveChange\(usbExclusive\.enabled\);/);
   // The checkbox: Android only, the DoP checkbox's markup, the two texts by mode, saved through settings_set_dsd.
-  const block = app.slice(app.indexOf("{#if capabilities?.platform === 'android'}\n                    <label class=\"resampling-option\">"));
+  const block = app.slice(app.indexOf("{#if capabilities?.platform === 'android'}\n                    <label class=\"settings-check\">"));
   assert.ok(block.length > 0, 'the Android DSD checkbox is there');
   const checkbox = block.slice(0, block.indexOf('</label>'));
   assert.match(checkbox, /<strong>\{tr\("DSD 直通（獨佔模式）"\)\}<\/strong>/);

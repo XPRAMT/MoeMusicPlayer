@@ -128,13 +128,13 @@
       withAnimation={false}
     >
       {#snippet displayExtra()}
-        <label class="lyrics-preference-toggle">
+        <label class="settings-check">
           <input type="checkbox" checked={lyrics.showRomanization} onchange={(event) => onLyricsChange({ showRomanization: event.currentTarget.checked }, true)} />
-          <span><strong>{tr("顯示羅馬拼音")}</strong><small>{tr("在每行原文下方顯示拼音")}</small></span>
+          <span class="settings-check-copy"><strong>{tr("顯示羅馬拼音")}</strong><small>{tr("在每行原文下方顯示拼音")}</small></span>
         </label>
-        <label class="lyrics-preference-toggle">
+        <label class="settings-check">
           <input type="checkbox" checked={lyrics.simplifiedToTraditional} onchange={(event) => onLyricsChange({ simplifiedToTraditional: event.currentTarget.checked }, true)} />
-          <span><strong>{tr("簡體轉繁體")}</strong><small>{tr("播放時把整首歌詞轉成繁體字形，不改用詞，也不另存檔案")}</small></span>
+          <span class="settings-check-copy"><strong>{tr("簡體轉繁體")}</strong><small>{tr("播放時把整首歌詞轉成繁體字形，不改用詞，也不另存檔案")}</small></span>
         </label>
       {/snippet}
       {#snippet sizeExtra()}

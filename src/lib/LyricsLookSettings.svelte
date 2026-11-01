@@ -68,15 +68,15 @@
   <h3 id="{idPrefix}-display-heading">{tr("顯示")}</h3>
   {@render displayNotice?.()}
   {@render enable?.()}
-  <label class="lyrics-preference-toggle">
+  <label class="settings-check">
     <input type="checkbox" checked={settings.showTranslation} onchange={(event) => onChange({ showTranslation: event.currentTarget.checked })} />
-    <span><strong>{tr("顯示譯文")}</strong><small>{tr("在每行原文下方顯示翻譯")}</small></span>
+    <span class="settings-check-copy"><strong>{tr("顯示譯文")}</strong><small>{tr("在每行原文下方顯示翻譯")}</small></span>
   </label>
   {@render displayExtra?.()}
   {#if withHideWhenPaused}
-    <label class="lyrics-preference-toggle">
+    <label class="settings-check">
       <input type="checkbox" checked={settings.hideWhenPaused ?? true} onchange={(event) => onChange({ hideWhenPaused: event.currentTarget.checked })} />
-      <span><strong>{tr("暫停時隱藏")}</strong><small>{tr("暫停或停止播放時淡出歌詞，繼續播放時再顯示")}</small></span>
+      <span class="settings-check-copy"><strong>{tr("暫停時隱藏")}</strong><small>{tr("暫停或停止播放時淡出歌詞，繼續播放時再顯示")}</small></span>
     </label>
   {/if}
   {#if withAnimation}
@@ -157,9 +157,9 @@
     </div>
   </div>
   {#if withColor}
-    <label class="lyrics-preference-toggle">
+    <label class="settings-check">
       <input type="checkbox" checked={settings.useCustomColor} onchange={(event) => onChange({ useCustomColor: event.currentTarget.checked })} />
-      <span><strong>{tr("自訂顏色")}</strong><small>{autoColorHint}</small></span>
+      <span class="settings-check-copy"><strong>{tr("自訂顏色")}</strong><small>{autoColorHint}</small></span>
       <input
         class="taskbar-lyrics-color"
         type="color"

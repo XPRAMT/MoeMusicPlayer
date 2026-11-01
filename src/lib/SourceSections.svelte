@@ -57,7 +57,7 @@
       <div class="configured-source-copy"><strong>{displayPlaylistName(row.displayName)}</strong><small class="configured-source-location" use:appTooltip={displayWindowsPath(row.location)}>{displayWindowsPath(row.location)}</small></div>
       <div class="configured-source-actions">
         {#if removable === 'source'}
-          <label><input type="checkbox" checked={row.enabled} {disabled} onchange={(event) => onToggle(row, event.currentTarget.checked)} />{tr("啟用")}</label>
+          <label class="settings-check-inline"><input type="checkbox" checked={row.enabled} {disabled} onchange={(event) => onToggle(row, event.currentTarget.checked)} />{tr("啟用")}</label>
           <button class="text-button" type="button" {disabled} onclick={() => onRemove(row)}>{tr("移除")}</button>
         {:else}
           <button class="text-button" type="button" {disabled} onclick={() => onRemoveExcluded(row)}>{tr("移除")}</button>

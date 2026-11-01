@@ -692,7 +692,7 @@
             <button class="soft-button" type="button" disabled={form.host.trim() === ''} onclick={openSharePicker}>{tr('選擇資料夾')}</button>
           </div>
         </div>
-        <label class="remote-check"><input type="checkbox" bind:checked={form.useHttp} /><span>{tr("使用未加密的 http（不建議）")}</span></label>
+        <label class="settings-check"><input type="checkbox" bind:checked={form.useHttp} /><span class="settings-check-copy"><strong>{tr("使用未加密的 http（不建議）")}</strong></span></label>
         {#if form.pin && !form.useHttp}
           <div class="remote-field">
             <span>{tr("信任的憑證（SHA-256）")}</span>
@@ -709,7 +709,7 @@
         <input type="text" class="secret-input" bind:value={form.password} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder={form.hasPassword && !form.clearPassword ? tr('已儲存；留空表示不變') : ''} disabled={form.clearPassword} />
       </label>
       {#if form.hasPassword}
-        <label class="remote-check"><input type="checkbox" bind:checked={form.clearPassword} /><span>{tr("移除已儲存的密碼")}</span></label>
+        <label class="settings-check"><input type="checkbox" bind:checked={form.clearPassword} /><span class="settings-check-copy"><strong>{tr("移除已儲存的密碼")}</strong></span></label>
       {/if}
       {#if form.protocol === 'smb'}
         <div class="remote-field">
@@ -828,7 +828,6 @@
   .remote-port { flex: 0 0 96px; }
   .remote-protocol { display: flex; gap: 8px; }
   .remote-fingerprint { font-family: ui-monospace, monospace; word-break: break-all; white-space: normal; }
-  .remote-check { display: flex; align-items: center; gap: 8px; font-size: 0.9em; }
   .remote-picked { flex: 1 1 auto; min-width: 0; padding: 7px 10px; border-radius: 8px; border: 1px solid rgb(127 127 127 / 0.4); background: rgb(127 127 127 / 0.1); overflow-wrap: anywhere; }
   .remote-picked.is-empty { opacity: 0.55; }
   .remote-ok { color: var(--status-success, #5fcf8f); }

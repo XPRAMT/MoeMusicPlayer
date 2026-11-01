@@ -72,9 +72,9 @@ test('the DSD settings blocks use the shared spacing, heading and font rules', a
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
   assert.match(css, /--font-body:\s*14px;/);
   assert.match(css, /--settings-section-gap:\s*24px;/);
-  assert.match(css, /\.resampling-option-copy strong\s*\{\s*font-size:\s*var\(--font-body\);/);
+  assert.match(css, /\.settings-check-copy strong\s*\{\s*font-size:\s*var\(--font-body\);/);
   assert.match(css, /\.dsd-setting-label strong,\s*\.dsd-setting-label output\s*\{\s*font-size:\s*var\(--font-body\);/);
-  assert.match(css, /\.settings-subsection\s*\{[^}]*gap:\s*var\(--settings-item-gap\);[^}]*margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\)/);
+  assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{[^}]*gap:\s*var\(--settings-item-gap\);[^}]*margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\)/);
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
   const block = app.slice(app.indexOf('aria-label={tr("DSD 轉 PCM")}'), app.indexOf("{:else if settingsSection === 'now-playing'}"));
   assert.match(block, /<h3>\{tr\("DSD 轉 PCM"\)\}<\/h3>/);
@@ -83,7 +83,7 @@ test('the DSD settings blocks use the shared spacing, heading and font rules', a
   // The new checkbox is disabled (shared 50% look) while loading or while its native option is off, on both platforms.
   assert.match(block, /noNativeDsd256[\s\S]*?disabled=\{dsdSettingsState === 'loading' \|\| !dsdSettings\.dop\}/);
   assert.match(block, /disabled=\{dsdSettingsState === 'loading' \|\| !dsdSettings\.nativePassthrough\}/);
-  assert.equal((block.match(/ui-disabled-look/g) ?? []).length, 2);
+  assert.match(css, /\.settings-check:has\(> input:disabled\)/, 'a card with a disabled checkbox takes the shared disabled look');
 });
 
 test('settings spacing uses the shared tokens, no hard-coded px', async () => {
@@ -95,4 +95,29 @@ test('settings spacing uses the shared tokens, no hard-coded px', async () => {
   assert.match(out, /\.output-mode\s*\{[^}]*margin:\s*0 0 calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\);/);
   assert.doesNotMatch(out, /\.channel-matrix-panel\s*\{/);
   assert.match(css, /taskbar-lyrics-monitor-row\s*\{\s*margin-top:\s*var\(--settings-item-gap\);/);
+});
+
+test('every checkbox uses the shared settings-check styles, sized by the body font', async () => {
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+  const old = /resampling-option|lyrics-preference-toggle|backup-check|remote-check|track-column-setting-label|bluetooth-rate-follow/;
+  assert.doesNotMatch(css, old);
+  for (const name of ['App.svelte', ...readdirSync(new URL('../src/lib/', import.meta.url)).filter((f) => f.endsWith('.svelte')).map((f) => `lib/${f}`)]) {
+    assert.doesNotMatch(readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8'), old, name);
+  }
+  assert.doesNotMatch(css, /min-height:\s*58px/);
+  assert.match(css, /--settings-card-padding:\s*10px;/);
+  assert.match(css, /\.settings-check > input\[type='checkbox'\],\s*\.settings-check-inline > input\[type='checkbox'\]\s*\{\s*width:\s*var\(--font-body\);\s*height:\s*var\(--font-body\);/);
+  const card = /\.settings-card,\s*\.settings-check,\s*\.lyrics-preference-range\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+  assert.match(card, /padding:\s*var\(--settings-card-padding\)/);
+  assert.match(card, /border-radius:\s*var\(--settings-card-radius\)/);
+  assert.doesNotMatch(card.replace('1px solid', ''), /\d+px/);
+  const copy = /\.settings-check-copy[^{]*\{([^}]*)\}/g;
+  assert.doesNotMatch([...css.matchAll(copy)].map((m) => m[1]).join(''), /\d+px/);
+  // The checkbox sits on the first line of its name by the shared line height, not by a pixel offset.
+  assert.match(css, /\.settings-check:has\(small\) > input\[type='checkbox'\]\s*\{\s*margin-top:\s*calc\(\(var\(--font-body\) \* var\(--settings-check-line\) - var\(--font-body\)\) \/ 2\);/);
+  assert.match(css, /\.lyrics-preference-grid\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);
+  // Lyrics-page blocks use the same block spacing as the output page.
+  assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{/);
+  assert.match(css, /\.quick-settings-controls\s*\{\s*display:\s*grid;\s*gap:\s*var\(--settings-item-gap\);/);
 });
