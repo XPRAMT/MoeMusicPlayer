@@ -258,6 +258,12 @@ impl FakeNative {
         }
     }
 
+    /// Nothing follows the track that ended: the actor tells the service to hand the USB device back (ADR 0047).
+    fn queue_ended(&self) {
+        assert_eq!(self.next_command().op, "queue_ended");
+        self.no_command();
+    }
+
     fn ack(&mut self, command: &NativeCommand) {
         let serialized_command = serde_json::to_value(command).expect("command JSON DTO");
         assert_eq!(serialized_command["kind"], "command");
@@ -1338,7 +1344,7 @@ fn a_seek_to_the_end_with_nothing_to_go_on_to_rests_at_the_end_without_an_error(
     }
     let (actor, result) = handle.join().expect("seek thread");
     let snapshot = result.expect("a seek to the end is not an error");
-    harness.fake.no_command();
+    harness.fake.queue_ended();
     harness.actor = Some(actor);
     assert_eq!(snapshot.state, "ended");
     assert_eq!(snapshot.position_ms, 8_000);
@@ -1414,6 +1420,7 @@ fn after_a_seek_to_the_end_the_service_ended_event_does_not_walk_again() {
     let (actor, result) = handle.join().expect("seek thread");
     let snapshot = result.expect("a seek to the end is not an error");
     harness.actor = Some(actor);
+    harness.fake.queue_ended();
     assert_eq!(snapshot.state, "ended");
     assert!(snapshot.last_error.is_none(), "{:?}", snapshot.last_error);
 
@@ -1470,7 +1477,7 @@ fn when_every_entry_fails_the_player_rests_at_the_end_and_the_last_failure_is_re
     }
     let (actor, result) = handle.join().expect("walk thread");
     assert!(result.is_ok(), "{:?}", result.err());
-    harness.fake.no_command();
+    harness.fake.queue_ended();
     harness.actor = Some(actor);
     let snapshot = harness.actor().publish_snapshot();
     assert_eq!(snapshot.state, "ended");
@@ -1506,7 +1513,7 @@ fn repeat_one_retries_only_the_same_track_and_repeat_off_stops_after_the_last_en
     harness.fake.refuse_load(&attempt, "Cannot open the file");
     let (actor, result) = handle.join().expect("walk thread");
     assert!(result.is_ok());
-    harness.fake.no_command();
+    harness.fake.queue_ended();
     assert_eq!(actor.publish_snapshot().state, "ended");
 
     // Repeat-off at the last entry: nothing to try, an ordinary end without a notice.
@@ -1523,7 +1530,7 @@ fn repeat_one_retries_only_the_same_track_and_repeat_off_stops_after_the_last_en
     let handle = perform_on_thread(actor, |actor| actor.navigate("end", true, true));
     let (actor, result) = handle.join().expect("walk thread");
     assert!(result.is_ok());
-    harness.fake.no_command();
+    harness.fake.queue_ended();
     let snapshot = actor.publish_snapshot();
     assert_eq!(snapshot.state, "ended");
     assert!(snapshot.start_failure.is_none());
