@@ -38,8 +38,9 @@ class FloatOutputTest {
         val chain = FloatAwareAudioProcessorChain()
         val defaults = DefaultAudioSink.DefaultAudioProcessorChain()
         val processors = chain.audioProcessors
-        assertEquals(defaults.audioProcessors.size + 1, processors.size)
-        assertTrue(processors.last() is ToFloatPcmAudioProcessor)
+        assertEquals(defaults.audioProcessors.size + 2, processors.size)
+        assertTrue(processors[processors.size - 2] is ToFloatPcmAudioProcessor)
+        assertTrue(processors.last() is DsdGainAudioProcessor)
         val parameters = PlaybackParameters(1.5f, 1f)
         defaults.applyPlaybackParameters(parameters)
         assertEquals(parameters, chain.applyPlaybackParameters(parameters))

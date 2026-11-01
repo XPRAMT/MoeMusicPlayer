@@ -12,8 +12,11 @@
 //! A DSD URI is served like this. The Kotlin
 //! `DsdDataSource` opens that URI through the JNI exports below and reads it as a WAV file of 32-bit float PCM at
 //! 176.4 kHz, which `player_dsd` converts on demand (the same converter Windows plays through). ExoPlayer seeks by
-//! byte position, and the reader seeks exactly. The gain is shared by every open stream, so changing it in the
-//! settings eases in while a track plays. 352.8 kHz is not offered on Android: `AudioTrack` tops out at 192 kHz.
+//! byte position, and the reader seeks exactly. The conversion runs at a fixed 0 dB: Media3 prebuffers many seconds of
+//! the converted PCM, so a gain multiplied in here would be heard that late. The DSD gain (`dsd.gainDb`) is applied at
+//! the output stage instead, by the Kotlin `DsdGainAudioProcessor`, which reads it through `nativeDsdGainDb` and eases
+//! it with the curve Windows uses (`player_dsd::gain`; only where the gain is applied differs). 352.8 kHz is not
+//! offered on Android: `AudioTrack` tops out at 192 kHz.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -231,9 +234,20 @@ fn gain() -> &'static Arc<AtomicU32> {
     GAIN.get_or_init(|| Arc::new(AtomicU32::new(3.0_f32.to_bits())))
 }
 
-/// Set the DSD gain (dB) every open stream follows.
+/// Set the DSD gain (dB) the output-stage processor follows.
 pub(crate) fn set_gain_db(gain_db: f32) {
     gain().store(gain_db.to_bits(), Ordering::Relaxed);
+}
+
+/// The DSD gain (dB) now set; the Kotlin `DsdGainAudioProcessor` reads it for every buffer it plays.
+pub(crate) fn gain_db() -> f32 {
+    f32::from_bits(gain().load(Ordering::Relaxed))
+}
+
+/// The gain of the DSD→PCM conversion itself: always 0 dB, the setting is applied at the output stage (see the
+/// module documentation).
+fn conversion_gain() -> Arc<AtomicU32> {
+    Arc::new(AtomicU32::new(0.0_f32.to_bits()))
 }
 
 #[derive(Default)]
@@ -260,7 +274,7 @@ fn open_dsf(path: &Path) -> Result<Served, String> {
     let file = File::open(path).map_err(|error| format!("無法開啟 DSD 檔案：{error}"))?;
     let dsf = DsfReader::open(BufReader::with_capacity(256 * 1024, file))
         .map_err(|error| error.to_string())?;
-    let reader = DsdPcmReader::new(dsf, ANDROID_DSD_OUTPUT_RATE, Arc::clone(gain()))
+    let reader = DsdPcmReader::new(dsf, ANDROID_DSD_OUTPUT_RATE, conversion_gain())
         .map_err(|error| error.to_string())?;
     Ok(Served::Dsd(Box::new(DsdWavStream::new(reader))))
 }
@@ -443,7 +457,7 @@ fn open_wavpack(path: &Path) -> Result<Served, String> {
         let reader = DsdPcmReader::new(
             Box::new(stream) as Box<dyn player_dsd::stream::DsdStream>,
             ANDROID_DSD_OUTPUT_RATE,
-            Arc::clone(gain()),
+            conversion_gain(),
         )
         .map_err(|error| error.to_string())?;
         return Ok(Served::DsdWavPack(Box::new(DsdWavStream::new(reader))));
@@ -481,7 +495,7 @@ fn open_remote(uri: &str) -> Result<Served, String> {
                 Box::new(RemoteStreamAdapter(file.reader)) as Box<dyn player_wavpack::ReadSeek>,
             ))
             .map_err(|error| error.to_string())?;
-            let reader = DsdPcmReader::new(dsf, ANDROID_DSD_OUTPUT_RATE, Arc::clone(gain()))
+            let reader = DsdPcmReader::new(dsf, ANDROID_DSD_OUTPUT_RATE, conversion_gain())
                 .map_err(|error| error.to_string())?;
             Ok(Served::DsdRemote(Box::new(DsdWavStream::new(reader))))
         }
@@ -509,7 +523,7 @@ fn open_remote(uri: &str) -> Result<Served, String> {
                 let reader = DsdPcmReader::new(
                     Box::new(stream) as Box<dyn player_dsd::stream::DsdStream>,
                     ANDROID_DSD_OUTPUT_RATE,
-                    Arc::clone(gain()),
+                    conversion_gain(),
                 )
                 .map_err(|error| error.to_string())?;
                 return Ok(Served::DsdWavPack(Box::new(DsdWavStream::new(reader))));
@@ -732,6 +746,15 @@ mod jni_exports {
             Some(array) => array.into_raw(),
             None => std::ptr::null_mut(),
         }
+    }
+
+    /// The DSD gain setting in dB, for the output-stage processor (the conversion itself runs at 0 dB).
+    #[no_mangle]
+    pub extern "system" fn Java_com_moemusicplayer_mediaindex_DsdBridge_nativeDsdGainDb(
+        _env: JNIEnv,
+        _class: JClass,
+    ) -> jni::sys::jfloat {
+        gain_db()
     }
 
     #[no_mangle]
@@ -1010,7 +1033,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_starts_at_the_current_shared_gain() {
+    fn a_converted_stream_is_fixed_at_0_db_whatever_the_gain_setting() {
         let path = write_dsf("gain");
         let peak_of_new_stream = |gain_db: f32| {
             set_gain_db(gain_db);
@@ -1020,17 +1043,27 @@ mod tests {
             // A position on a frame boundary of the data section (8 bytes per stereo frame after the 44-byte header).
             let middle = 44 + (total - 44) / 16 * 8;
             let count = read(handle, middle, &mut buffer).unwrap();
+            // A change while the stream is open does not reach it either.
+            set_gain_db(gain_db + 6.0);
+            let later = read(handle, middle, &mut buffer[..]).unwrap();
+            assert_eq!(later, count);
             close(handle);
             buffer[..count]
                 .chunks_exact(4)
                 .map(|b| f32::from_le_bytes(b.try_into().unwrap()).abs())
                 .fold(0.0_f32, f32::max)
         };
-        let quiet = peak_of_new_stream(0.0);
-        let loud = peak_of_new_stream(6.0);
+        let at_0 = peak_of_new_stream(0.0);
+        let at_6 = peak_of_new_stream(6.0);
+        let at_minus_12 = peak_of_new_stream(-12.0);
+        assert!(at_0 > 0.1, "{at_0}");
+        // The 1 kHz tone at -12 dBFS (0.25) comes out unscaled.
+        assert!((at_0 - 0.25).abs() < 0.02, "{at_0}");
+        assert_eq!(at_0, at_6);
+        assert_eq!(at_0, at_minus_12);
+        // The setting is still there for the output stage.
+        assert_eq!(gain_db(), -6.0);
         set_gain_db(3.0);
-        assert!(quiet > 0.1, "{quiet}");
-        assert!((loud / quiet - 1.995).abs() < 0.05, "{quiet} -> {loud}");
         let _ = std::fs::remove_file(path);
     }
 

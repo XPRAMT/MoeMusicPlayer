@@ -47,6 +47,12 @@ object DsdBridge {
 
     /** The cover picture bytes of a `moeremote://` track, or null. Blocks on the server: call it from a worker thread. */
     @JvmStatic external fun nativeRemoteCover(uri: String): ByteArray?
+
+    /**
+     * The DSD gain setting in dB (`dsd.gainDb`). The converter runs at 0 dB; [DsdGainAudioProcessor] applies this at the
+     * output stage and reads it for every buffer.
+     */
+    @JvmStatic external fun nativeDsdGainDb(): Float
 }
 
 const val DSD_URI_SCHEME = "moedsd"

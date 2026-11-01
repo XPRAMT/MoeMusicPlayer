@@ -6,11 +6,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use crate::convert::{ConversionPlan, DsdPcmConverter};
+use crate::gain::{db_to_linear, smoothing_coefficient, step};
 use crate::stream::{DsdError, DsdInfo, DsdStream, DSD_IDLE_BYTE};
 
-/// Time constant of the gain smoothing: when the gain setting changes while a track plays, the gain eases to the new
-/// value instead of jumping.
-const GAIN_SMOOTHING_SECONDS: f64 = 0.3;
 /// Bytes per channel read from the stream per refill (one DSF block).
 const READ_BYTES: usize = 4096;
 /// Idle-pattern bytes per channel fed after the end of the stream to flush the filters; far more than the filters'
@@ -39,7 +37,9 @@ pub struct DsdPcmReader<S: DsdStream> {
     flushed_bytes: usize,
     in_buf: Vec<Vec<u8>>,
     chan_out: Vec<Vec<f32>>,
-    /// Target gain in dB (`f32` bits), shared so it can change while playing.
+    /// Target gain in dB (`f32` bits), shared so it can change while playing. The curve and constants are the shared
+    /// ones of [`crate::gain`]; Windows applies the gain here, Android passes a fixed 0 dB and applies the same curve
+    /// at its output stage (only where the gain is applied differs).
     gain_target: Arc<AtomicU32>,
     /// Linear gain applied now; eases toward the target.
     gain_now: f32,
@@ -70,8 +70,7 @@ impl<S: DsdStream> DsdPcmReader<S> {
         let total_frames = info.samples_per_channel / plan.ratio as u64;
         let converter = DsdPcmConverter::new(plan, channels, 0.0);
         let gain_now = db_to_linear(f32::from_bits(gain_db_target.load(Ordering::Relaxed)));
-        let gain_smoothing =
-            (1.0 - (-1.0 / (GAIN_SMOOTHING_SECONDS * f64::from(out_rate))).exp()) as f32;
+        let gain_smoothing = smoothing_coefficient(out_rate);
         Ok(Self {
             stream,
             info,
@@ -148,12 +147,7 @@ impl<S: DsdStream> DsdPcmReader<S> {
             let target = db_to_linear(f32::from_bits(self.gain_target.load(Ordering::Relaxed)));
             for frame in skip..skip + take {
                 // One-pole smoothing toward the target gain (a no-op once they match).
-                if self.gain_now != target {
-                    self.gain_now += (target - self.gain_now) * self.gain_smoothing;
-                    if (target - self.gain_now).abs() < 1e-6 {
-                        self.gain_now = target;
-                    }
-                }
+                self.gain_now = step(self.gain_now, target, self.gain_smoothing);
                 for channel in &self.chan_out {
                     out.push(channel[frame as usize] * self.gain_now);
                 }
@@ -180,8 +174,4 @@ impl<S: DsdStream> DsdPcmReader<S> {
         self.flushed_bytes = 0;
         Ok(())
     }
-}
-
-fn db_to_linear(db: f32) -> f32 {
-    10_f32.powf(db / 20.0)
 }
