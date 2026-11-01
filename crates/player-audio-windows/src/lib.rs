@@ -73,14 +73,6 @@ pub fn process_started_utc_ms(pid: u32) -> Result<Option<i64>, String> {
 const COMMAND_CAPACITY: usize = 64;
 const EVENT_CAPACITY: usize = 128;
 const POSITION_POLL_INTERVAL: Duration = Duration::from_millis(40);
-/// Delays between output rebuild attempts after a stream is lost. The last
-/// delay repeats while no output device is available.
-const OUTPUT_RECOVERY_RETRY_DELAYS: [Duration; 4] = [
-    Duration::from_millis(200),
-    Duration::from_millis(500),
-    Duration::from_millis(1_000),
-    Duration::from_millis(2_000),
-];
 /// A lost stream that was playing resumes playing only if the outage was
 /// shorter than this; longer outages come back paused.
 const OUTPUT_RESUME_PLAYBACK_GRACE: Duration = Duration::from_secs(10);
@@ -690,6 +682,8 @@ struct PlayerInner {
     worker_exited: Mutex<Receiver<()>>,
     /// Shared with the native backend factory; `None` for injected backends.
     resampling: Option<Arc<ResamplingConfig>>,
+    /// While the output is being rebuilt after a failed rebuild: when it is tried again (written by the worker).
+    output_retry: Arc<Mutex<Option<output_devices::OutputRetryState>>>,
     /// Numbers the loads asked for, so the worker can drop one that a newer choice replaced.
     loads: player_core::LoadCounter,
 }
@@ -852,7 +846,9 @@ impl PlayerHandle {
     /// drops it, creates a new one, and restores the current track, position,
     /// volume, and play/pause intent. While creation fails (no output device)
     /// the snapshot shows a recoverable `OutputDevice` error and the worker
-    /// retries in the background and on the next play/load command.
+    /// tries again by the shared retry rule (`player_output_rules`): on a device
+    /// notification while an output device is there, and on every play/load
+    /// command; never on a timer ([`output_retry_state`](Self::output_retry_state)).
     pub fn with_recoverable_backend_factory<F>(factory: F) -> Result<Self, AudioError>
     where
         F: FnMut() -> Result<Box<dyn AudioBackend>, AudioError> + Send + 'static,
@@ -878,6 +874,7 @@ impl PlayerHandle {
         let loads = player_core::LoadCounter::new();
         let worker_loads = loads.clone();
         let (exit_tx, exit_rx) = mpsc::sync_channel::<()>(0);
+        let output_retry = Arc::clone(&source.retry_state);
         let worker = thread::Builder::new()
             .name("moe-audio-player".to_owned())
             .spawn(move || {
@@ -904,6 +901,7 @@ impl PlayerHandle {
                 worker: Mutex::new(Some(worker)),
                 worker_exited: Mutex::new(exit_rx),
                 resampling,
+                output_retry,
                 loads,
             }),
         })
@@ -1088,6 +1086,16 @@ impl PlayerHandle {
             config.set_exclusive(exclusive);
         }
         self.enqueue_with_ack(Command::SetOutputMode)
+    }
+
+    /// While no output could be rebuilt (no device, the device failed to open): when the rebuild is tried again, by
+    /// the shared retry rule. `None` while an output plays.
+    pub fn output_retry_state(&self) -> Option<output_devices::OutputRetryState> {
+        *self
+            .inner
+            .output_retry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// What every chosen device is doing right now (playing, opening, lost and why).
@@ -1290,10 +1298,49 @@ impl Drop for PlayerInner {
 
 type BackendFactory = Box<dyn FnMut() -> Result<Box<dyn AudioBackend>, AudioError> + Send>;
 
+/// Counts device notifications (replaceable in tests).
+type DeviceGeneration = Arc<dyn Fn() -> u64 + Send + Sync>;
+/// Whether there is an output device to rebuild on right now; `None` = unknown (replaceable in tests).
+type OutputPresence = Arc<dyn Fn() -> Option<bool> + Send + Sync>;
+/// Milliseconds on a monotonic clock for the retry rule (replaceable in tests).
+type RetryClock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
 struct BackendSource {
     factory: BackendFactory,
     /// Only factories that can be called again support output recovery.
     recoverable: bool,
+    device_generation: DeviceGeneration,
+    output_presence: OutputPresence,
+    clock: RetryClock,
+    /// Where the worker publishes the rebuild's retry state (read by [`PlayerHandle::output_retry_state`]).
+    retry_state: Arc<Mutex<Option<output_devices::OutputRetryState>>>,
+}
+
+fn real_device_generation() -> DeviceGeneration {
+    #[cfg(windows)]
+    {
+        Arc::new(device_notify::device_change_generation)
+    }
+    #[cfg(not(windows))]
+    {
+        Arc::new(|| 0)
+    }
+}
+
+fn real_output_presence() -> OutputPresence {
+    #[cfg(windows)]
+    {
+        Arc::new(|| Some(rodio_backend::default_output_device_id().is_some()))
+    }
+    #[cfg(not(windows))]
+    {
+        Arc::new(|| None)
+    }
+}
+
+fn real_retry_clock() -> RetryClock {
+    let epoch = Instant::now();
+    Arc::new(move || epoch.elapsed().as_millis() as u64)
 }
 
 impl BackendSource {
@@ -1308,6 +1355,10 @@ impl BackendSource {
                 None => Err(AudioError::BackendUnavailable),
             }),
             recoverable: false,
+            device_generation: real_device_generation(),
+            output_presence: real_output_presence(),
+            clock: real_retry_clock(),
+            retry_state: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1318,7 +1369,25 @@ impl BackendSource {
         Self {
             factory: Box::new(factory),
             recoverable: true,
+            device_generation: real_device_generation(),
+            output_presence: real_output_presence(),
+            clock: real_retry_clock(),
+            retry_state: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Replace the device-notification counter, the presence probe and the clock (tests).
+    #[cfg(test)]
+    fn watching(
+        mut self,
+        device_generation: DeviceGeneration,
+        output_presence: OutputPresence,
+        clock: RetryClock,
+    ) -> Self {
+        self.device_generation = device_generation;
+        self.output_presence = output_presence;
+        self.clock = clock;
+        self
     }
 
     fn create(&mut self) -> Result<Box<dyn AudioBackend>, AudioError> {
@@ -1332,8 +1401,6 @@ struct OutputRecovery {
     position: Duration,
     volume: f32,
     lost_at: Instant,
-    attempts: usize,
-    next_attempt_at: Instant,
 }
 
 impl OutputRecovery {
@@ -1343,16 +1410,7 @@ impl OutputRecovery {
             position,
             volume,
             lost_at: now,
-            attempts: 0,
-            next_attempt_at: now,
         }
-    }
-
-    fn schedule_retry(&mut self, now: Instant) {
-        let delay =
-            OUTPUT_RECOVERY_RETRY_DELAYS[self.attempts.min(OUTPUT_RECOVERY_RETRY_DELAYS.len() - 1)];
-        self.attempts = self.attempts.saturating_add(1);
-        self.next_attempt_at = now + delay;
     }
 }
 
@@ -1365,6 +1423,9 @@ enum RecoveryTrigger {
 struct OutputSupervisor {
     source: BackendSource,
     recovery: Option<OutputRecovery>,
+    /// The shared retry rule for a rebuild that failed: tried again on a device notification (when an output device
+    /// is there), a play or a load, never on a timer.
+    retry: output_devices::OutputRetry,
     unrecoverable_failure_reported: bool,
     /// Last mode requested through `SetResampling`; applied to every rebuilt
     /// backend before its track is restored.
@@ -1379,6 +1440,7 @@ fn worker_loop(
     accounting: Arc<PlaybackAccountingShared>,
     loads: player_core::LoadCounter,
 ) {
+    let mut retry = output_devices::OutputRetry::new((source.device_generation)());
     let mut backend = match source.create() {
         Ok(mut backend) => {
             if let Err(error) = backend.set_volume(1.0) {
@@ -1390,20 +1452,19 @@ fn worker_loop(
             }
         }
         Err(error) => {
+            record_rebuild_failure(&mut retry, &error);
             set_error(&snapshot, &events, error);
             None
         }
     };
     let mut current_path: Option<PathBuf> = None;
     let mut meter = PlaybackMeter::new(Arc::clone(&accounting));
-    let initial_recovery = (backend.is_none() && source.recoverable).then(|| {
-        let now = Instant::now();
-        let mut recovery = OutputRecovery::new(PlaybackState::Empty, Duration::ZERO, 1.0, now);
-        recovery.schedule_retry(now);
-        recovery
-    });
+    // No output at start: rebuilt on the next device notification (or play / load), by the shared retry rule.
+    let initial_recovery = (backend.is_none() && source.recoverable)
+        .then(|| OutputRecovery::new(PlaybackState::Empty, Duration::ZERO, 1.0, Instant::now()));
     let mut supervisor = OutputSupervisor {
         source,
+        retry,
         recovery: initial_recovery,
         unrecoverable_failure_reported: false,
         resampling_mode: None,
@@ -1731,14 +1792,13 @@ fn supervise_output(
             current.volume,
             now,
         ));
-    }
-
-    if supervisor
-        .recovery
-        .as_ref()
-        .is_some_and(|recovery| Instant::now() >= recovery.next_attempt_at)
-    {
-        let _ = attempt_output_recovery(
+        // The rebuild itself is the change and runs at once; only after it fails does the shared retry rule decide
+        // when to try again. Notifications up to now belong to this loss.
+        supervisor.retry.clear();
+        supervisor
+            .retry
+            .sync_generation((supervisor.source.device_generation)());
+        let outcome = attempt_output_recovery(
             RecoveryTrigger::Background,
             supervisor,
             backend,
@@ -1747,7 +1807,69 @@ fn supervise_output(
             snapshot,
             events,
         );
+        if let Err(error) = outcome {
+            record_rebuild_failure(&mut supervisor.retry, &error);
+        }
+        publish_rebuild_retry(supervisor);
+        return;
     }
+
+    if supervisor.recovery.is_none() {
+        return;
+    }
+    // Waiting for an output: a device notification since the last look is the rule's `devicesChanged` trigger, with
+    // whether an output device is there now (asked only then); otherwise a deferred try may have come due. This check
+    // is the worker's existing status poll; there is no timer.
+    let now = (supervisor.source.clock)();
+    let generation = (supervisor.source.device_generation)();
+    let presence = Arc::clone(&supervisor.source.output_presence);
+    supervisor
+        .retry
+        .observe_devices(generation, now, || presence());
+    if supervisor.retry.due(now) {
+        let outcome = attempt_output_recovery(
+            RecoveryTrigger::Background,
+            supervisor,
+            backend,
+            current_path,
+            meter,
+            snapshot,
+            events,
+        );
+        let now = (supervisor.source.clock)();
+        supervisor.retry.attempted(
+            now,
+            outcome.map_err(|error| {
+                let reason = error.to_string();
+                let class = output_devices::classify_shared_open_failure(&reason);
+                (reason, class)
+            }),
+        );
+        if supervisor.recovery.is_none() {
+            supervisor.retry.clear();
+        }
+        publish_rebuild_retry(supervisor);
+    }
+}
+
+/// A rebuild failed outside a try the rule allowed (the first rebuild after a loss, the start without a device).
+fn record_rebuild_failure(retry: &mut output_devices::OutputRetry, error: &AudioError) {
+    let reason = error.to_string();
+    let class = output_devices::classify_shared_open_failure(&reason);
+    retry.record_failure(reason, class);
+}
+
+/// Tell [`PlayerHandle::output_retry_state`] what the rebuild waits for.
+fn publish_rebuild_retry(supervisor: &OutputSupervisor) {
+    let state = supervisor
+        .recovery
+        .as_ref()
+        .and_then(|_| supervisor.retry.state());
+    *supervisor
+        .source
+        .retry_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
 }
 
 /// Create a new backend on the current default device and restore the
@@ -1769,9 +1891,7 @@ fn attempt_output_recovery(
     let mut restored = match supervisor.source.create() {
         Ok(restored) => restored,
         Err(error) => {
-            if let Some(recovery) = supervisor.recovery.as_mut() {
-                recovery.schedule_retry(Instant::now());
-            }
+            // The caller reports the failure to the retry rule.
             let current = read_snapshot(snapshot);
             if current.last_error.as_ref() != Some(&error) {
                 set_error(snapshot, events, error.clone());
@@ -1867,7 +1987,16 @@ fn handle_command_during_recovery(
         | Command::Load(_, _)
         | Command::LoadAndPlay(_, _)
         | Command::LoadPreservingPlayback(_, _) => {
-            attempt_output_recovery(
+            // A play is the rule's `resume` trigger, a load its `newTrack`: user triggers try at once, every time,
+            // and reset the count of automatic failures.
+            let trigger = if matches!(command, Command::Play) {
+                player_output_rules::Trigger::Resume
+            } else {
+                player_output_rules::Trigger::NewTrack
+            };
+            let now = (supervisor.source.clock)();
+            supervisor.retry.trigger(trigger, now, None);
+            let outcome = attempt_output_recovery(
                 RecoveryTrigger::Command,
                 supervisor,
                 backend,
@@ -1875,7 +2004,18 @@ fn handle_command_during_recovery(
                 meter,
                 snapshot,
                 events,
-            )?;
+            );
+            let now = (supervisor.source.clock)();
+            match &outcome {
+                Ok(()) => supervisor.retry.clear(),
+                Err(error) => {
+                    let reason = error.to_string();
+                    let class = output_devices::classify_shared_open_failure(&reason);
+                    supervisor.retry.attempted(now, Err((reason, class)));
+                }
+            }
+            publish_rebuild_retry(supervisor);
+            outcome?;
             handle_command(command, backend, current_path, meter, snapshot, events)
         }
         Command::Pause => {
@@ -3330,7 +3470,15 @@ mod tests {
     #[derive(Default)]
     struct OutputScript {
         created: std::sync::atomic::AtomicUsize,
+        /// Every call of the factory, including the failed ones.
+        opens: std::sync::atomic::AtomicUsize,
         available: AtomicBool,
+        /// The presence probe says a device is there although opening it fails (in use, not ready).
+        listed: AtomicBool,
+        /// Device notifications so far.
+        generation: std::sync::atomic::AtomicU64,
+        /// Added to the real time on the retry rule's clock, to skip ahead.
+        skipped_ms: std::sync::atomic::AtomicU64,
         seek_times_out: AtomicBool,
         inject: Mutex<Option<OutputStatus>>,
         calls: Mutex<Vec<String>>,
@@ -3339,6 +3487,25 @@ mod tests {
     impl OutputScript {
         fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
+        }
+
+        /// A device notification (plug, unplug, default moved).
+        fn notify(&self) {
+            self.generation.fetch_add(1, Ordering::SeqCst);
+        }
+
+        /// A device appears: it opens from now on, and Windows says so.
+        fn plug_in(&self) {
+            self.available.store(true, Ordering::SeqCst);
+            self.notify();
+        }
+
+        fn skip(&self, ms: u64) {
+            self.skipped_ms.fetch_add(ms, Ordering::SeqCst);
+        }
+
+        fn opens(&self) -> usize {
+            self.opens.load(Ordering::SeqCst)
         }
 
         fn inject(&self, status: OutputStatus) {
@@ -3449,8 +3616,10 @@ mod tests {
     }
 
     fn scripted_player(script: &Arc<OutputScript>) -> PlayerHandle {
-        let script = Arc::clone(script);
-        PlayerHandle::with_recoverable_backend_factory(move || {
+        let factory_script = Arc::clone(script);
+        let source = BackendSource::recoverable(move || {
+            let script = &factory_script;
+            script.opens.fetch_add(1, Ordering::SeqCst);
             if !script.available.load(Ordering::SeqCst) {
                 return Err(AudioError::OutputDevice(
                     "no default output device".to_owned(),
@@ -3459,13 +3628,28 @@ mod tests {
             let id = script.created.fetch_add(1, Ordering::SeqCst) + 1;
             Ok(Box::new(ScriptedBackend {
                 id,
-                script: Arc::clone(&script),
+                script: Arc::clone(script),
                 loaded: false,
                 position: Duration::ZERO,
                 resampling: ResamplingMode::default(),
             }) as Box<dyn AudioBackend>)
-        })
-        .expect("worker should start")
+        });
+        let (generation, presence, clock) =
+            (Arc::clone(script), Arc::clone(script), Arc::clone(script));
+        let epoch = Instant::now();
+        let source = source.watching(
+            Arc::new(move || generation.generation.load(Ordering::SeqCst)),
+            Arc::new(move || {
+                Some(
+                    presence.available.load(Ordering::SeqCst)
+                        || presence.listed.load(Ordering::SeqCst),
+                )
+            }),
+            Arc::new(move || {
+                epoch.elapsed().as_millis() as u64 + clock.skipped_ms.load(Ordering::SeqCst)
+            }),
+        );
+        PlayerHandle::spawn(source, None).expect("worker should start")
     }
 
     fn available_script() -> Arc<OutputScript> {
@@ -3676,7 +3860,7 @@ mod tests {
             .unwrap();
         assert!(started.elapsed() < Duration::from_millis(500));
 
-        script.available.store(true, Ordering::SeqCst);
+        script.plug_in();
         wait_until("background recovery", || {
             // `2:play` is the last call of the restore; the state alone is
             // already Playing while the rebuild is still in progress.
@@ -3778,8 +3962,12 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(500));
         player.request_set_volume(0.3).unwrap().wait(ACK).unwrap();
         assert_eq!(player.snapshot().volume, 0.3);
+        assert_eq!(
+            player.output_retry_state(),
+            Some(output_devices::OutputRetryState::Waiting)
+        );
 
-        script.available.store(true, Ordering::SeqCst);
+        script.plug_in();
         wait_until("background recovery", || {
             // `2:play` is the last call of the restore; the state alone is
             // already Playing while the rebuild is still in progress.
@@ -3795,6 +3983,128 @@ mod tests {
             );
         }
         assert_eq!(player.snapshot().last_error, None);
+        assert_eq!(player.output_retry_state(), None);
+    }
+
+    /// Lose the output of a playing track while opening fails: the rebuild right at the loss fails too.
+    fn lose_output_while_opening_fails(script: &Arc<OutputScript>) -> PlayerHandle {
+        let player = scripted_player(script);
+        wait_for(&player, PlaybackState::Empty);
+        player
+            .request_load_and_play(PathBuf::from("song.flac"))
+            .unwrap()
+            .wait(ACK)
+            .unwrap();
+        script.available.store(false, Ordering::SeqCst);
+        script.listed.store(true, Ordering::SeqCst);
+        script.inject(OutputStatus::Lost("device removed".to_owned()));
+        wait_for(&player, PlaybackState::Error);
+        wait_until("the rebuild at the loss", || script.opens() == 2);
+        player
+    }
+
+    /// Let the worker's status checks run for `ms` of real time.
+    fn settle(ms: u64) {
+        thread::sleep(Duration::from_millis(ms));
+    }
+
+    #[test]
+    fn a_failed_rebuild_is_not_retried_on_a_timer() {
+        let script = Arc::new(OutputScript::default());
+        script.available.store(true, Ordering::SeqCst);
+        let player = lose_output_while_opening_fails(&script);
+        // Far past the old 2 s retry delays, without any notification: nothing is tried.
+        script.skip(60_000);
+        settle(300);
+        assert_eq!(script.opens(), 2);
+        assert_eq!(
+            player.output_retry_state(),
+            Some(output_devices::OutputRetryState::Waiting)
+        );
+        // The device comes back and Windows says so: one rebuild, and the track plays on.
+        script.plug_in();
+        wait_until("rebuild on the notification", || {
+            script.created.load(Ordering::SeqCst) == 2
+                && script.calls().contains(&"2:play".to_owned())
+        });
+        assert_eq!(script.opens(), 3);
+        assert_eq!(player.output_retry_state(), None);
+    }
+
+    #[test]
+    fn four_notifications_in_100_ms_rebuild_once() {
+        let script = Arc::new(OutputScript::default());
+        script.available.store(true, Ordering::SeqCst);
+        let _player = lose_output_while_opening_fails(&script);
+        for _ in 0..4 {
+            script.notify();
+            settle(25);
+        }
+        wait_until("one try after the burst", || script.opens() == 3);
+        script.skip(5_000);
+        settle(300);
+        assert_eq!(script.opens(), 3, "the burst is one try");
+    }
+
+    #[test]
+    fn a_failed_rebuild_is_retried_once_per_device_event_and_once_per_play() {
+        let script = Arc::new(OutputScript::default());
+        script.available.store(true, Ordering::SeqCst);
+        let player = lose_output_while_opening_fails(&script);
+        script.notify();
+        script.skip(1_000);
+        wait_until("try on the notification", || script.opens() == 3);
+        script.skip(5_000);
+        settle(200);
+        assert_eq!(script.opens(), 3);
+        let play = player.request_play().unwrap().wait(ACK);
+        assert!(matches!(play, Err(AudioError::OutputDevice(_))), "{play:?}");
+        assert_eq!(script.opens(), 4, "a play tries at once");
+        script.skip(5_000);
+        settle(200);
+        assert_eq!(script.opens(), 4, "and only once");
+    }
+
+    #[test]
+    fn three_automatic_rebuild_failures_stop_until_a_play() {
+        let script = Arc::new(OutputScript::default());
+        script.available.store(true, Ordering::SeqCst);
+        let player = lose_output_while_opening_fails(&script);
+        for expected in 3..=5 {
+            script.notify();
+            script.skip(2_000);
+            wait_until("automatic try", || script.opens() == expected);
+        }
+        assert_eq!(
+            player.output_retry_state(),
+            Some(output_devices::OutputRetryState::Exhausted)
+        );
+        script.notify();
+        script.skip(2_000);
+        settle(300);
+        assert_eq!(script.opens(), 5, "the fourth notification tries nothing");
+        // A play is a user trigger: it tries, and device events count again afterwards.
+        let _ = player.request_play().unwrap().wait(ACK);
+        assert_eq!(script.opens(), 6);
+        assert_eq!(
+            player.output_retry_state(),
+            Some(output_devices::OutputRetryState::Waiting)
+        );
+        script.notify();
+        script.skip(2_000);
+        wait_until("automatic try after the reset", || script.opens() == 7);
+    }
+
+    #[test]
+    fn no_device_listed_means_a_notification_tries_nothing() {
+        let script = Arc::new(OutputScript::default());
+        script.available.store(true, Ordering::SeqCst);
+        let _player = lose_output_while_opening_fails(&script);
+        script.listed.store(false, Ordering::SeqCst);
+        script.notify();
+        script.skip(2_000);
+        settle(300);
+        assert_eq!(script.opens(), 2, "no output device: nothing to open");
     }
 
     #[test]
@@ -3824,7 +4134,7 @@ mod tests {
         let script = Arc::new(OutputScript::default());
         let player = scripted_player(&script);
         wait_for(&player, PlaybackState::Error);
-        script.available.store(true, Ordering::SeqCst);
+        script.plug_in();
         wait_for(&player, PlaybackState::Empty);
         player
             .request_load_and_play(PathBuf::from("song.flac"))

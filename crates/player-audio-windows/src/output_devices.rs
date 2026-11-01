@@ -24,8 +24,180 @@ pub enum DeviceState {
     Playing,
     /// Being opened (or reopened after it dropped out).
     Opening,
-    /// Could not be opened or stopped responding; opening is retried every few seconds.
+    /// Could not be opened or stopped responding; [`OutputDeviceStatus::retry`] says when it is opened again.
     Lost,
+}
+
+/// Whether a failed output change (a device that could not be opened, a stream that was lost) is tried again by
+/// itself. The timing is the shared retry rule's (`player_output_rules`): no timer, one try per trigger.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputRetryState {
+    /// The reason may go away (device unplugged, in use, not ready): the next device notification, resume, new track
+    /// or setting change tries again.
+    Waiting,
+    /// Three tries caused by device notifications failed in a row: only a resume, a new track or a setting change
+    /// tries again.
+    Exhausted,
+    /// Fails the same way until something changes: only a new track or a setting change tries again.
+    Permanent,
+}
+
+impl OutputRetryState {
+    /// The wire name (camelCase, like the neighbouring status fields).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OutputRetryState::Waiting => "waiting",
+            OutputRetryState::Exhausted => "exhausted",
+            OutputRetryState::Permanent => "permanent",
+        }
+    }
+}
+
+/// The shared-mode open failure for a chosen device that is not plugged in (also what [`classify_shared_open_failure`]
+/// recognises).
+pub(crate) const DEVICE_NOT_FOUND_TEXT: &str = "找不到這個裝置";
+
+/// Whether a shared-mode open that failed with `reason` may succeed later without a change on our side:
+///
+/// | reason                                         | class     | why                                          |
+/// |------------------------------------------------|-----------|----------------------------------------------|
+/// | device not found / no default device           | transient | it may be plugged in                         |
+/// | open timeout, device in use, invalidated       | transient | the driver or the other program may let go   |
+/// | stream configuration not supported             | permanent | the same device refuses the same format      |
+/// | anything else                                  | transient | unknown: the automatic tries are capped      |
+pub(crate) fn classify_shared_open_failure(reason: &str) -> player_output_rules::FailureClass {
+    use player_output_rules::FailureClass;
+    let lower = reason.to_lowercase();
+    if lower.contains("not supported by the device") || lower.contains("unsupported format") {
+        return FailureClass::Permanent;
+    }
+    FailureClass::Transient
+}
+
+/// One failed output change and the shared retry rule deciding when to try it again. The caller feeds it the time,
+/// the device-notification generation and the user triggers; it never runs a timer of its own.
+#[derive(Clone, Debug)]
+pub(crate) struct OutputRetry {
+    tracker: player_output_rules::RetryTracker,
+    /// The device-notification generation last looked at.
+    seen_generation: u64,
+    failure: player_output_rules::FailureClass,
+    reason: Option<String>,
+}
+
+impl OutputRetry {
+    pub(crate) fn new(generation: u64) -> Self {
+        Self {
+            tracker: player_output_rules::RetryTracker::new(),
+            seen_generation: generation,
+            failure: player_output_rules::FailureClass::None,
+            reason: None,
+        }
+    }
+
+    pub(crate) fn failed(&self) -> bool {
+        self.failure != player_output_rules::FailureClass::None
+    }
+
+    pub(crate) fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+
+    /// The change failed outside a try the rule allowed (the change itself): remember why and wait for a trigger.
+    pub(crate) fn record_failure(
+        &mut self,
+        reason: String,
+        class: player_output_rules::FailureClass,
+    ) {
+        self.failure = class;
+        self.reason = Some(reason);
+    }
+
+    /// The change is in place: nothing to retry, and the rule starts over for the next failure.
+    pub(crate) fn clear(&mut self) {
+        self.tracker = player_output_rules::RetryTracker::new();
+        self.failure = player_output_rules::FailureClass::None;
+        self.reason = None;
+    }
+
+    /// Device notifications seen so far no longer count as triggers (the change was just made).
+    pub(crate) fn sync_generation(&mut self, generation: u64) {
+        self.seen_generation = generation;
+    }
+
+    /// A trigger of the rule (resume, new track, setting change, ...). Ignored while nothing failed.
+    pub(crate) fn trigger(
+        &mut self,
+        trigger: player_output_rules::Trigger,
+        now_ms: u64,
+        target_present: Option<bool>,
+    ) {
+        if self.failed() {
+            self.tracker
+                .on_trigger(trigger, now_ms, self.failure, target_present, false);
+        }
+    }
+
+    /// Called from the existing status check: a new device-notification generation is the `devicesChanged` trigger,
+    /// with whether the target is there now (`probe` is only asked then, never on every check).
+    pub(crate) fn observe_devices(
+        &mut self,
+        generation: u64,
+        now_ms: u64,
+        probe: impl FnOnce() -> Option<bool>,
+    ) {
+        if generation == self.seen_generation {
+            return;
+        }
+        self.seen_generation = generation;
+        if self.failed() {
+            let present = probe();
+            self.trigger(
+                player_output_rules::Trigger::DevicesChanged,
+                now_ms,
+                present,
+            );
+        }
+    }
+
+    /// Whether the rule allows a try now.
+    pub(crate) fn due(&self, now_ms: u64) -> bool {
+        self.failed() && self.tracker.poll(now_ms) == player_output_rules::Action::RetryNow
+    }
+
+    /// The try that [`due`](Self::due) allowed has finished.
+    pub(crate) fn attempted(
+        &mut self,
+        now_ms: u64,
+        outcome: Result<(), (String, player_output_rules::FailureClass)>,
+    ) {
+        match outcome {
+            Ok(()) => {
+                self.tracker.on_attempt(true, now_ms);
+                self.clear();
+            }
+            Err((reason, class)) => {
+                self.tracker.on_attempt(false, now_ms);
+                self.record_failure(reason, class);
+            }
+        }
+    }
+
+    /// What the settings page is told (`None` while nothing failed).
+    pub(crate) fn state(&self) -> Option<OutputRetryState> {
+        use player_output_rules::FailureClass;
+        match self.failure {
+            FailureClass::None => None,
+            FailureClass::Permanent => Some(OutputRetryState::Permanent),
+            FailureClass::Transient
+                if self.tracker.auto_failures_in_row()
+                    >= player_output_rules::MAX_AUTO_FAILURES =>
+            {
+                Some(OutputRetryState::Exhausted)
+            }
+            FailureClass::Transient => Some(OutputRetryState::Waiting),
+        }
+    }
 }
 
 /// The settings page's view of one chosen device (`id: None` is the system default).
@@ -40,6 +212,9 @@ pub struct OutputDeviceStatus {
     pub channels: Option<u16>,
     /// A mirror device whose rate differs from the track's (the rate is converted for it).
     pub converted: bool,
+    /// Set while the device could not be opened (a lost mirror, or the chosen main device while another one plays):
+    /// when it is tried again.
+    pub retry: Option<OutputRetryState>,
 }
 
 /// Where one output channel of a device takes its sound from.
@@ -594,5 +769,203 @@ mod tests {
         assert_eq!(out, [0.3, 0.0]);
         assert_eq!(mixer.device_channels(), 2);
         assert_eq!(mixer.source_channels(), 2);
+    }
+
+    mod retry {
+        use super::super::*;
+        use player_output_rules::{FailureClass, Trigger};
+
+        fn transient(reason: &str) -> (String, FailureClass) {
+            (reason.to_owned(), FailureClass::Transient)
+        }
+
+        /// A fake device list and an opener that succeeds only for a listed device, driven the way the backends drive
+        /// [`OutputRetry`]: the status check observes the generation, a due try opens.
+        struct FakeEnumerator {
+            listed: Vec<&'static str>,
+            generation: u64,
+            opens: usize,
+        }
+
+        impl FakeEnumerator {
+            fn plug(&mut self, id: &'static str) {
+                self.listed.push(id);
+                self.generation += 1;
+            }
+
+            /// One status check at `now`: returns whether the wanted device got opened.
+            fn check(&mut self, retry: &mut OutputRetry, wanted: &str, now: u64) -> bool {
+                let listed = self.listed.contains(&wanted);
+                retry.observe_devices(self.generation, now, || Some(listed));
+                if !retry.due(now) {
+                    return false;
+                }
+                self.opens += 1;
+                let outcome = if listed {
+                    Ok(())
+                } else {
+                    Err(transient(DEVICE_NOT_FOUND_TEXT))
+                };
+                let ok = outcome.is_ok();
+                retry.attempted(now, outcome);
+                ok
+            }
+        }
+
+        #[test]
+        fn the_chosen_device_coming_back_switches_to_it_once() {
+            let mut devices = FakeEnumerator {
+                listed: vec!["speakers"],
+                generation: 0,
+                opens: 0,
+            };
+            let mut retry = OutputRetry::new(0);
+            retry.record_failure(DEVICE_NOT_FOUND_TEXT.to_owned(), FailureClass::Transient);
+            assert_eq!(retry.state(), Some(OutputRetryState::Waiting));
+            // Nothing happens without a notification, however long it is checked: no timer.
+            for now in (0..20_000).step_by(40) {
+                assert!(!devices.check(&mut retry, "dac", now));
+            }
+            assert_eq!(devices.opens, 0);
+            // Another device comes: the chosen one is still absent, so nothing is tried or counted.
+            devices.plug("headset");
+            for now in (20_000..22_000).step_by(40) {
+                assert!(!devices.check(&mut retry, "dac", now));
+            }
+            assert_eq!(devices.opens, 0);
+            // The chosen device is plugged in: one try after the settle time, and it switches.
+            devices.plug("dac");
+            let switched_at = (22_000..25_000)
+                .step_by(40)
+                .find(|&now| devices.check(&mut retry, "dac", now))
+                .expect("switches back to the chosen device");
+            assert!(switched_at >= 22_000 + player_output_rules::SETTLE_MS);
+            assert_eq!(devices.opens, 1);
+            assert_eq!(retry.state(), None);
+            assert!(!retry.due(30_000));
+        }
+
+        #[test]
+        fn four_notifications_in_100_ms_are_one_try() {
+            let mut retry = OutputRetry::new(0);
+            retry.record_failure("in use".to_owned(), FailureClass::Transient);
+            let mut opens = 0;
+            let mut generation = 0;
+            let mut now = 10_000;
+            for _ in 0..4 {
+                generation += 1;
+                retry.observe_devices(generation, now, || Some(true));
+                now += 25;
+            }
+            for t in (now..now + 3_000).step_by(40) {
+                if retry.due(t) {
+                    opens += 1;
+                    retry.attempted(t, Err(transient("in use")));
+                }
+            }
+            assert_eq!(opens, 1);
+        }
+
+        #[test]
+        fn a_failed_open_is_retried_once_on_a_device_event_and_once_on_resume() {
+            let mut retry = OutputRetry::new(0);
+            retry.record_failure("in use".to_owned(), FailureClass::Transient);
+            let mut opens = 0;
+            let mut tick = |retry: &mut OutputRetry, from: u64| {
+                for t in (from..from + 2_000).step_by(40) {
+                    if retry.due(t) {
+                        opens += 1;
+                        retry.attempted(t, Err(transient("in use")));
+                    }
+                }
+            };
+            retry.observe_devices(1, 0, || Some(true));
+            tick(&mut retry, 0);
+            retry.trigger(Trigger::Resume, 5_000, None);
+            assert!(retry.due(5_000), "a resume tries at once");
+            tick(&mut retry, 5_000);
+            assert_eq!(opens, 2);
+        }
+
+        #[test]
+        fn three_automatic_failures_stop_until_a_user_trigger() {
+            let mut retry = OutputRetry::new(0);
+            retry.record_failure("in use".to_owned(), FailureClass::Transient);
+            let mut generation = 0;
+            let mut opens = 0;
+            for round in 0..5u64 {
+                generation += 1;
+                let at = round * 5_000;
+                retry.observe_devices(generation, at, || Some(true));
+                for t in (at..at + 3_000).step_by(40) {
+                    if retry.due(t) {
+                        opens += 1;
+                        retry.attempted(t, Err(transient("in use")));
+                    }
+                }
+            }
+            assert_eq!(opens, 3);
+            assert_eq!(retry.state(), Some(OutputRetryState::Exhausted));
+            assert_eq!(retry.reason(), Some("in use"), "the reason stays visible");
+            // A user trigger tries again and resets the count: device events count again afterwards.
+            retry.trigger(Trigger::NewTrack, 30_000, None);
+            assert!(retry.due(30_000));
+            retry.attempted(30_000, Err(transient("in use")));
+            assert_eq!(retry.state(), Some(OutputRetryState::Waiting));
+            retry.observe_devices(generation + 1, 32_000, || Some(true));
+            assert!(retry.due(32_500));
+        }
+
+        #[test]
+        fn a_permanent_failure_waits_for_a_setting_change_or_a_new_track() {
+            let reason = "The requested stream configuration is not supported by the device.";
+            let mut retry = OutputRetry::new(0);
+            retry.record_failure(reason.to_owned(), classify_shared_open_failure(reason));
+            assert_eq!(retry.state(), Some(OutputRetryState::Permanent));
+            retry.observe_devices(1, 0, || Some(true));
+            assert!(!retry.due(5_000));
+            retry.trigger(Trigger::Resume, 6_000, None);
+            assert!(!retry.due(6_000));
+            retry.trigger(Trigger::SettingChanged, 7_000, None);
+            assert!(retry.due(7_000));
+        }
+
+        #[test]
+        fn nothing_failed_means_no_trigger_counts() {
+            let mut retry = OutputRetry::new(0);
+            retry.trigger(Trigger::Resume, 0, None);
+            retry.observe_devices(3, 0, || panic!("not probed while nothing failed"));
+            assert!(!retry.due(10_000));
+            assert_eq!(retry.state(), None);
+        }
+
+        #[test]
+        fn shared_open_failures_are_classified() {
+            for transient in [
+                DEVICE_NOT_FOUND_TEXT,
+                "no default output device",
+                "opening the output device did not finish within 3000 ms",
+                "something nobody expected",
+            ] {
+                assert_eq!(
+                    classify_shared_open_failure(transient),
+                    FailureClass::Transient,
+                    "{transient}"
+                );
+            }
+            assert_eq!(
+                classify_shared_open_failure(
+                    "The requested stream configuration is not supported by the device."
+                ),
+                FailureClass::Permanent
+            );
+        }
+
+        #[test]
+        fn retry_states_have_camel_case_wire_names() {
+            assert_eq!(OutputRetryState::Waiting.as_str(), "waiting");
+            assert_eq!(OutputRetryState::Exhausted.as_str(), "exhausted");
+            assert_eq!(OutputRetryState::Permanent.as_str(), "permanent");
+        }
     }
 }

@@ -49,20 +49,24 @@ use crate::mirror::{
     JITTER_MARGIN_MS,
 };
 use crate::output_devices::{
-    active_devices, find_output_device, ChannelMixer, ChannelRoute, DeviceState,
-    OutputDeviceSetting, OutputDeviceStatus,
+    active_devices, classify_shared_open_failure, find_output_device, ChannelMixer, ChannelRoute,
+    DeviceState, OutputDeviceSetting, OutputDeviceStatus, OutputRetry, DEVICE_NOT_FOUND_TEXT,
 };
 use crate::resample::{needs_resampling, Resampled};
 use crate::{
     AudioBackend, AudioError, DsdOptions, DsdSettings, DseeHxState, OutputStatus, ResamplingConfig,
     ResamplingConversion, ResamplingInfo, ResamplingMode,
 };
+use player_output_rules::{FailureClass, Trigger};
 
 /// Upper bound for opening a WASAPI endpoint. A driver that hangs inside
 /// Activate/Initialize must not take the worker with it.
 const OUTPUT_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often the worker compares the opened endpoint with the system default.
 /// Device notifications (`device_notify`) trigger the check at once; this slow poll only covers a missed one.
+/// It is not a retry of a failed change (those follow only the shared retry rule's triggers): it notices that Windows
+/// moved the default when no notification arrives, which happens when `start_device_watch` could not register (it
+/// gives up silently) and the generation then never moves. The only timer left on the output path.
 pub(crate) const DEFAULT_DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// A running shared-mode stream pulls the mixer every few milliseconds; no
 /// pull for this long means the render thread is gone without an error.
@@ -86,14 +90,20 @@ pub(super) struct RodioBackend {
     dsee_enabled: bool,
     /// Windows-builtin only: the track rate the endpoint refused, and why.
     fallback: Option<OutputFallback>,
-    /// The device the main output was opened for (`None`: the system default).
-    opened_for: Option<String>,
+    /// The chosen main device the open output was asked for (`None`: the system default). The device actually
+    /// opened is `output.device_id`: when the chosen device is missing the stream runs on the system default, and
+    /// `primary_retry` goes back to the chosen one when it can.
+    requested_primary: Option<String>,
+    /// The shared retry rule for getting the main output onto the chosen device.
+    primary_retry: OutputRetry,
+    /// Milliseconds for the retry rule are counted from here.
+    epoch: Instant,
     /// Copies of the track for the other chosen devices.
     hub: Arc<MirrorHub>,
     mirrors: Vec<MirrorOutput>,
     pending: Vec<PendingMirror>,
-    /// Devices that failed to open or died, with the reason and when to try again.
-    failed: Vec<(OutputDeviceSetting, String, Instant)>,
+    /// Devices that failed to open or died, each with the reason and the retry rule deciding when to open it again.
+    failed: Vec<FailedMirror>,
     master_volume: f32,
     reported_status: Vec<OutputDeviceStatus>,
     /// Plays the tracks exclusive mode could not: it must not ask for a rebuild because exclusive mode is on.
@@ -124,12 +134,73 @@ impl Drop for MirrorOutput {
 struct PendingMirror {
     setting: OutputDeviceSetting,
     result: mpsc::Receiver<Result<MirrorOutput, String>>,
+    /// Set when this open is a retry the rule allowed; its outcome is reported back to it.
+    retry: Option<OutputRetry>,
+}
+
+/// A mirror device that could not be opened or died. It is opened again only when the shared retry rule says so
+/// (device notification, resume, new track, setting change), never on a timer.
+struct FailedMirror {
+    setting: OutputDeviceSetting,
+    retry: OutputRetry,
 }
 
 /// A mirror stream that pulled nothing for this long is treated as gone.
 const MIRROR_STALL_TIMEOUT: Duration = Duration::from_secs(3);
-/// How long a device that failed to open waits before the next attempt.
-const MIRROR_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
+/// What the main output has to do to be on the chosen device.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PrimaryPlan {
+    /// It is on the chosen device (or follows the system default as chosen).
+    Keep,
+    /// The choice changed since the output was opened: switch now (the change applies at once).
+    Switch,
+    /// The chosen device is missing or failed; the output plays on another device until the retry rule gets it back.
+    Return,
+}
+
+/// Compare the chosen main device with the one the output was asked for and the one actually opened.
+fn plan_primary(
+    wanted: Option<&str>,
+    requested: Option<&str>,
+    actual: Option<&str>,
+) -> PrimaryPlan {
+    if requested != wanted {
+        return PrimaryPlan::Switch;
+    }
+    match wanted {
+        Some(wanted) if actual != Some(wanted) => PrimaryPlan::Return,
+        _ => PrimaryPlan::Keep,
+    }
+}
+
+/// How a retry of the main device went.
+#[derive(Default)]
+struct ReopenOutcome {
+    /// The output was replaced (and a playing track restarted on it).
+    replaced: bool,
+    /// The chosen device could not be opened, and why.
+    failure: Option<(String, FailureClass)>,
+    /// The track could not be reopened on the new output.
+    track_error: Option<AudioError>,
+}
+
+/// The reason an open failed, as the settings page shows it.
+fn open_failure_reason(error: &AudioError) -> String {
+    match error {
+        AudioError::OutputDevice(message) => message.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Whether the device a setting names is plugged in right now (`None` id: whether there is a system default). Only
+/// asked after a device notification.
+fn device_present(id: Option<&str>) -> Option<bool> {
+    Some(match id {
+        Some(id) => find_output_device(id).is_some(),
+        None => default_output_device_id().is_some(),
+    })
+}
 
 struct OpenOutput {
     // The device sink owns CPAL's WASAPI stream and must outlive the player.
@@ -254,18 +325,19 @@ impl RodioBackend {
         let device = config.primary_device();
         let output = match requested {
             Some(rate) => {
-                match open_output_with_timeout(Some(rate), OUTPUT_OPEN_TIMEOUT, &device) {
+                match open_output_with_timeout(Some(rate), OUTPUT_OPEN_TIMEOUT, &device, false) {
                     Ok(output) => output,
                     Err(error) => {
                         let reason = error.to_string();
                         log_refused_rate(rate, &reason);
-                        let output = open_output_with_timeout(None, OUTPUT_OPEN_TIMEOUT, &device)?;
+                        let output =
+                            open_output_with_timeout(None, OUTPUT_OPEN_TIMEOUT, &device, false)?;
                         fallback = Some(OutputFallback { rate, reason });
                         output
                     }
                 }
             }
-            None => open_output_with_timeout(None, OUTPUT_OPEN_TIMEOUT, &device)?,
+            None => open_output_with_timeout(None, OUTPUT_OPEN_TIMEOUT, &device, false)?,
         };
         let mut track = TrackPlayer::new(output.sink.mixer().clone(), output.sample_rate);
         track.dsee_enabled = config.dsee_hx();
@@ -274,17 +346,30 @@ impl RodioBackend {
         let hub = MirrorHub::new();
         track.hub = Arc::clone(&hub);
         let now = Instant::now();
+        let generation = crate::device_notify::device_change_generation();
+        let mut primary_retry = OutputRetry::new(generation);
+        if plan_primary(
+            device.as_deref(),
+            device.as_deref(),
+            output.device_id.as_deref(),
+        ) == PrimaryPlan::Return
+        {
+            // The chosen device is not plugged in: the stream runs on the system default until a trigger finds it.
+            primary_retry.record_failure(DEVICE_NOT_FOUND_TEXT.to_owned(), FailureClass::Transient);
+        }
         let mut backend = Self {
             output: Some(output),
             track,
             last_device_check: now,
-            seen_device_generation: crate::device_notify::device_change_generation(),
+            seen_device_generation: generation,
             last_heartbeat: (0, now),
             config: Arc::clone(&config),
             mode,
             dsee_enabled: config.dsee_hx(),
             fallback,
-            opened_for: device,
+            requested_primary: device,
+            primary_retry,
+            epoch: now,
             hub,
             mirrors: Vec::new(),
             pending: Vec::new(),
@@ -293,7 +378,7 @@ impl RodioBackend {
             reported_status: Vec::new(),
             as_fallback: false,
         };
-        let _ = backend.apply_devices();
+        let _ = backend.apply_devices(false);
         Ok(backend)
     }
 
@@ -304,9 +389,143 @@ impl RodioBackend {
         Ok(backend)
     }
 
+    fn now_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
+    /// Ask the retry rule whether the main output may try the chosen device now, and do it. Called right after a
+    /// trigger and from the status check (a deferred try comes due there). Returns whether a playing track was
+    /// restarted on a new output; a track that could not be reopened is the error.
+    fn retry_primary_if_due(&mut self, resume: bool) -> Result<bool, AudioError> {
+        if !self.primary_retry.due(self.now_ms()) {
+            return Ok(false);
+        }
+        let outcome = self.reopen_primary(resume);
+        let now = self.now_ms();
+        self.primary_retry
+            .attempted(now, outcome.failure.map_or(Ok(()), Err));
+        self.publish_status();
+        match outcome.track_error {
+            Some(error) => Err(error),
+            None => Ok(outcome.replaced),
+        }
+    }
+
+    /// A trigger of the shared retry rule for the main device (resume, new track, setting change).
+    fn primary_trigger(&mut self, trigger: Trigger) {
+        if self.primary_plan() == PrimaryPlan::Keep {
+            self.primary_retry.clear();
+            return;
+        }
+        if !self.primary_retry.failed() {
+            // A changed choice that has not been tried yet.
+            self.primary_retry
+                .record_failure("正在切換到這個裝置".to_owned(), FailureClass::Transient);
+        }
+        let now = self.now_ms();
+        self.primary_retry.trigger(trigger, now, None);
+    }
+
+    /// Build before switching: open the chosen main device while the current output keeps playing; only once it is
+    /// open replace the output and continue the track where it was, playing or paused as it was. A failed open leaves
+    /// the current output alone. When the choice itself changed and the new device cannot be opened, the music goes
+    /// to the system default meanwhile (as a missing chosen device always has).
+    fn reopen_primary(&mut self, resume: bool) -> ReopenOutcome {
+        let wanted = self.config.primary_device();
+        let resume = if resume {
+            self.track.resume_point()
+        } else {
+            None
+        };
+        let mut outcome = ReopenOutcome::default();
+        let opened = match open_output_with_timeout(None, OUTPUT_OPEN_TIMEOUT, &wanted, true) {
+            Ok(output) => {
+                self.requested_primary = wanted.clone();
+                Some(output)
+            }
+            Err(error) => {
+                let reason = open_failure_reason(&error);
+                eprintln!("[audio] could not open the chosen output device: {reason}");
+                let class = classify_shared_open_failure(&reason);
+                outcome.failure = Some((reason, class));
+                if self.requested_primary != wanted && wanted.is_some() {
+                    let actual = self
+                        .output
+                        .as_ref()
+                        .and_then(|output| output.device_id.clone());
+                    if actual.is_some() && actual == default_output_device_id() {
+                        // Already on the system default: nothing to restart.
+                        self.requested_primary = wanted.clone();
+                        None
+                    } else {
+                        match open_output_with_timeout(None, OUTPUT_OPEN_TIMEOUT, &None, true) {
+                            Ok(output) => {
+                                self.requested_primary = wanted.clone();
+                                Some(output)
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "[audio] could not open the system default output either: {error}"
+                                );
+                                None
+                            }
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(output) = opened {
+            self.replace_output(output);
+            self.fallback = None;
+            if let Some(rate) = self.track.playback_rate.or(self.track.source_rate) {
+                if resume.is_some() {
+                    self.prepare_output_for(rate);
+                }
+            }
+            if let Some((path, position)) = resume {
+                outcome.replaced = true;
+                if let Err(error) = self.track.seek_by_reopening(&path, position) {
+                    outcome.track_error = Some(error);
+                }
+            }
+        }
+        outcome
+    }
+
+    /// Triggers of the shared retry rule for the mirror devices that failed.
+    fn mirror_trigger(&mut self, trigger: Trigger) {
+        let now = self.now_ms();
+        for failed in &mut self.failed {
+            failed.retry.trigger(trigger, now, None);
+        }
+    }
+
+    /// A user trigger (resume, new track): the main device and the failed mirrors may be tried again. `resume`: the
+    /// loaded track continues on a newly opened main output (not for a new track, which is attached afterwards).
+    fn user_trigger(&mut self, trigger: Trigger, resume: bool) -> Result<bool, AudioError> {
+        self.mirror_trigger(trigger);
+        self.retry_due_mirrors();
+        self.primary_trigger(trigger);
+        self.retry_primary_if_due(resume)
+    }
+
+    fn primary_plan(&self) -> PrimaryPlan {
+        let wanted = self.config.primary_device();
+        plan_primary(
+            wanted.as_deref(),
+            self.requested_primary.as_deref(),
+            self.output
+                .as_ref()
+                .and_then(|output| output.device_id.as_deref()),
+        )
+    }
+
     /// Bring the main output and the mirrors in line with the chosen devices. A change of the main device or of its
-    /// channel map restarts the loaded track at its position; everything else is applied live.
-    fn apply_devices(&mut self) -> Result<(), AudioError> {
+    /// channel map restarts the loaded track at its position; everything else is applied live. `setting_changed`: the
+    /// call is the retry rule's `settingChanged` trigger (every change from the settings page).
+    fn apply_devices(&mut self, setting_changed: bool) -> Result<(), AudioError> {
         let active = active_devices(&self.config.devices());
         let Some(primary) = active.first().cloned() else {
             return Ok(());
@@ -322,30 +541,15 @@ impl RodioBackend {
         self.track.map = primary.channel_map.clone();
 
         let mut restart = map_changed && self.track.path.is_some();
-        if self.opened_for != primary.id {
-            let resume = self.track.resume_point();
-            match open_output_with_timeout(None, OUTPUT_OPEN_TIMEOUT, &primary.id) {
-                Ok(output) => {
-                    self.replace_output(output);
-                    self.opened_for = primary.id.clone();
-                    self.fallback = None;
-                    if let Some(rate) = self.track.playback_rate.or(self.track.source_rate) {
-                        if resume.is_some() {
-                            self.prepare_output_for(rate);
-                        }
-                    }
-                    if let Some((path, position)) = resume {
-                        self.track.seek_by_reopening(&path, position)?;
-                        restart = false;
-                    }
-                }
-                Err(error) => {
-                    eprintln!("[audio] could not open the chosen output device: {error}");
-                    self.failed
-                        .retain(|(setting, _, _)| setting.id != primary.id);
-                }
+        if setting_changed {
+            // A failed open of the chosen main device is recorded and retried by the shared rule (the next device
+            // notification, resume, new track or setting change), never on a timer.
+            self.primary_trigger(Trigger::SettingChanged);
+            if self.retry_primary_if_due(true)? {
+                restart = false;
             }
         }
+        self.failed.retain(|failed| failed.setting.id != primary.id);
         if restart {
             if let Some((path, position)) = self.track.resume_point() {
                 self.track.seek_by_reopening(&path, position)?;
@@ -369,7 +573,8 @@ impl RodioBackend {
                 .any(|setting| setting.id == pending.setting.id)
         });
         self.failed
-            .retain(|(setting, _, _)| wanted.iter().any(|wanted| wanted.id == setting.id));
+            .retain(|failed| wanted.iter().any(|wanted| wanted.id == failed.setting.id));
+        let now = self.now_ms();
         for setting in &wanted {
             if let Some(mirror) = self
                 .mirrors
@@ -396,20 +601,23 @@ impl RodioBackend {
             if let Some(failed) = self
                 .failed
                 .iter_mut()
-                .find(|(failed, _, _)| failed.id == setting.id)
+                .find(|failed| failed.setting.id == setting.id)
             {
-                // Retry right away; a changed setting is a reason to look again.
-                failed.0 = setting.clone();
-                failed.2 = Instant::now() - MIRROR_RETRY_INTERVAL;
+                failed.setting = setting.clone();
+                if setting_changed {
+                    // A changed setting is the rule's `settingChanged` trigger: one try at once.
+                    failed.retry.trigger(Trigger::SettingChanged, now, None);
+                }
                 continue;
             }
-            self.start_mirror(setting.clone());
+            self.start_mirror(setting.clone(), None);
         }
+        self.retry_due_mirrors();
         self.publish_status();
         Ok(())
     }
 
-    fn start_mirror(&mut self, setting: OutputDeviceSetting) {
+    fn start_mirror(&mut self, setting: OutputDeviceSetting, retry: Option<OutputRetry>) {
         let (tx, rx) = mpsc::sync_channel(1);
         let hub = Arc::clone(&self.hub);
         let gain = self.master_volume;
@@ -423,14 +631,58 @@ impl RodioBackend {
             Ok(_) => self.pending.push(PendingMirror {
                 setting,
                 result: rx,
+                retry,
             }),
-            Err(error) => self
-                .failed
-                .push((setting, error.to_string(), Instant::now())),
+            Err(error) => self.mirror_failed(setting, retry, error.to_string()),
         }
     }
 
-    /// Install mirrors that finished opening, drop ones whose stream died and retry the failed ones.
+    /// A mirror could not be opened or died: keep the reason and let the retry rule decide when to open it again.
+    /// `retry` is the rule's state when this was a try it allowed.
+    fn mirror_failed(
+        &mut self,
+        setting: OutputDeviceSetting,
+        retry: Option<OutputRetry>,
+        reason: String,
+    ) {
+        let class = classify_shared_open_failure(&reason);
+        let now = self.now_ms();
+        let retry = match retry {
+            Some(mut retry) => {
+                retry.attempted(now, Err((reason, class)));
+                retry
+            }
+            None => {
+                let mut retry = OutputRetry::new(crate::device_notify::device_change_generation());
+                retry.record_failure(reason, class);
+                retry
+            }
+        };
+        self.failed.push(FailedMirror { setting, retry });
+    }
+
+    /// Open again the failed mirrors the retry rule allows now. A device notification since a mirror last looked is
+    /// its `devicesChanged` trigger, with whether that device is plugged in.
+    fn retry_due_mirrors(&mut self) {
+        let generation = crate::device_notify::device_change_generation();
+        let now = self.now_ms();
+        let mut index = 0;
+        while index < self.failed.len() {
+            let failed = &mut self.failed[index];
+            let id = failed.setting.id.clone();
+            failed
+                .retry
+                .observe_devices(generation, now, || device_present(id.as_deref()));
+            if failed.retry.due(now) {
+                let failed = self.failed.remove(index);
+                self.start_mirror(failed.setting, Some(failed.retry));
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    /// Install mirrors that finished opening, drop ones whose stream died and retry the failed ones the rule allows.
     fn poll_mirrors(&mut self) {
         let mut index = 0;
         while index < self.pending.len() {
@@ -451,7 +703,7 @@ impl RodioBackend {
                     mirror.control.set_gain(self.master_volume);
                     self.mirrors.push(mirror);
                 }
-                Err(reason) => self.failed.push((pending.setting, reason, Instant::now())),
+                Err(reason) => self.mirror_failed(pending.setting, pending.retry, reason),
             }
         }
         let mut index = 0;
@@ -479,23 +731,14 @@ impl RodioBackend {
             match failure {
                 Some(reason) => {
                     let mirror = self.mirrors.remove(index);
-                    self.failed
-                        .push((mirror.setting.clone(), reason, Instant::now()));
+                    let setting = mirror.setting.clone();
                     dispose_mirror(mirror);
+                    self.mirror_failed(setting, None, reason);
                 }
                 None => index += 1,
             }
         }
-        let due: Vec<OutputDeviceSetting> = self
-            .failed
-            .iter()
-            .filter(|(_, _, since)| since.elapsed() >= MIRROR_RETRY_INTERVAL)
-            .map(|(setting, _, _)| setting.clone())
-            .collect();
-        for setting in due {
-            self.failed.retain(|(failed, _, _)| failed.id != setting.id);
-            self.start_mirror(setting);
-        }
+        self.retry_due_mirrors();
         self.publish_status();
     }
 
@@ -507,13 +750,24 @@ impl RodioBackend {
             let missing = wanted_primary
                 .as_deref()
                 .is_some_and(|wanted| output.device_id.as_deref() != Some(wanted));
+            let message = missing.then(|| match self.primary_retry.reason() {
+                Some(reason) if reason != DEVICE_NOT_FOUND_TEXT && self.primary_retry.failed() => {
+                    format!("無法開啟這個裝置（{reason}），目前改由其他裝置播放。")
+                }
+                _ => "找不到這個裝置，目前改由系統預設裝置播放。".to_owned(),
+            });
             status.push(OutputDeviceStatus {
                 id: wanted_primary.clone(),
                 state: DeviceState::Playing,
-                message: missing.then(|| "找不到這個裝置，目前改由系統預設裝置播放。".to_owned()),
+                message,
                 device_rate: Some(output.device_rate.get()),
                 channels: Some(output.sink.config().channel_count().get()),
                 converted: false,
+                retry: if missing {
+                    self.primary_retry.state()
+                } else {
+                    None
+                },
             });
         }
         let (_, track_rate) = self.hub.format();
@@ -525,26 +779,33 @@ impl RodioBackend {
                 device_rate: Some(mirror.rate_hz),
                 channels: Some(mirror.channels),
                 converted: mirror.rate_hz != track_rate,
+                retry: None,
             });
         }
         for pending in &self.pending {
             status.push(OutputDeviceStatus {
                 id: pending.setting.id.clone(),
                 state: DeviceState::Opening,
-                message: None,
+                // A retry keeps showing why the last open failed until this one is done.
+                message: pending
+                    .retry
+                    .as_ref()
+                    .and_then(|retry| retry.reason().map(str::to_owned)),
                 device_rate: None,
                 channels: None,
                 converted: false,
+                retry: None,
             });
         }
-        for (setting, reason, _) in &self.failed {
+        for failed in &self.failed {
             status.push(OutputDeviceStatus {
-                id: setting.id.clone(),
+                id: failed.setting.id.clone(),
                 state: DeviceState::Lost,
-                message: Some(reason.clone()),
+                message: failed.retry.reason().map(str::to_owned),
                 device_rate: None,
                 channels: None,
                 converted: false,
+                retry: failed.retry.state(),
             });
         }
         if status != self.reported_status {
@@ -582,6 +843,7 @@ impl RodioBackend {
                     Some(rate),
                     OUTPUT_OPEN_TIMEOUT,
                     &self.config.primary_device(),
+                    false,
                 ) {
                     Ok(output) => {
                         self.replace_output(output);
@@ -602,7 +864,12 @@ impl RodioBackend {
     /// Reopen with the device's mix format. On failure the current stream is
     /// kept; it still works, just at a different rate than preferred.
     fn reopen_mix(&mut self) -> bool {
-        match open_output_with_timeout(None, OUTPUT_OPEN_TIMEOUT, &self.config.primary_device()) {
+        match open_output_with_timeout(
+            None,
+            OUTPUT_OPEN_TIMEOUT,
+            &self.config.primary_device(),
+            false,
+        ) {
             Ok(output) => {
                 self.replace_output(output);
                 true
@@ -686,6 +953,11 @@ impl AudioBackend for RodioBackend {
 
     fn load(&mut self, path: &Path) -> Result<Option<Duration>, AudioError> {
         let decoder = open_decoder_with(path, &self.config.dsd)?;
+        // A new track is the retry rule's `newTrack` trigger: a missing chosen device or a failed mirror is tried
+        // once. The old track is not restarted on the new output; the new one is attached below.
+        if let Err(error) = self.user_trigger(Trigger::NewTrack, false) {
+            eprintln!("[audio] {error}");
+        }
         // A new load is a new track: its header is read again.
         self.track.dsee_probe.clear();
         let plan = self.plan_for(path, &decoder);
@@ -694,6 +966,11 @@ impl AudioBackend for RodioBackend {
     }
 
     fn play(&mut self) -> Result<(), AudioError> {
+        if self.track.paused && self.track.player.is_some() {
+            // Resuming is the retry rule's `resume` trigger. The track restarts on a newly opened device paused, so
+            // the play below starts it there.
+            self.user_trigger(Trigger::Resume, true)?;
+        }
         self.track.play()
     }
 
@@ -712,7 +989,7 @@ impl AudioBackend for RodioBackend {
 
     fn set_output_devices(&mut self, devices: Vec<OutputDeviceSetting>) -> Result<(), AudioError> {
         self.config.set_devices(devices);
-        self.apply_devices()
+        self.apply_devices(true)
     }
 
     fn seek(&mut self, position: Duration) -> Result<Duration, AudioError> {
@@ -887,6 +1164,37 @@ impl AudioBackend for RodioBackend {
         }
 
         let generation = crate::device_notify::device_change_generation();
+        // The chosen main device is missing or failed (the stream plays on another device): a device notification
+        // since the last look is the retry rule's `devicesChanged` trigger, with whether the chosen device is plugged
+        // in now; otherwise a deferred try may have come due. No timer: this check is the worker's status poll.
+        match (self.primary_plan(), self.primary_retry.failed()) {
+            (PrimaryPlan::Keep, true) => {
+                // Another reopen (a rate change) already landed on the chosen device.
+                self.primary_retry.clear();
+                self.publish_status();
+            }
+            (PrimaryPlan::Keep, false) | (_, true) => {}
+            (_, false) => {
+                // Another reopen (a rate change while the chosen device was gone) landed on the system default.
+                self.primary_retry
+                    .record_failure(DEVICE_NOT_FOUND_TEXT.to_owned(), FailureClass::Transient);
+                self.publish_status();
+            }
+        }
+        if self.primary_retry.failed() {
+            let wanted = self.config.primary_device();
+            let now_ms = self.now_ms();
+            self.primary_retry
+                .observe_devices(generation, now_ms, || device_present(wanted.as_deref()));
+            if let Err(error) = self.retry_primary_if_due(true) {
+                eprintln!("[audio] the track could not continue on the chosen device: {error}");
+            }
+        } else {
+            self.primary_retry.sync_generation(generation);
+        }
+        let Some(output) = self.output.as_ref() else {
+            return OutputStatus::Lost("output stream is closed".to_owned());
+        };
         if generation != self.seen_device_generation
             || now.duration_since(self.last_device_check) >= DEFAULT_DEVICE_POLL_INTERVAL
         {
@@ -916,10 +1224,12 @@ pub(crate) fn default_output_device_id() -> Option<String> {
 
 /// Open the default endpoint on a helper thread, giving up after `timeout`.
 /// `rate` requests a strict shared-mode rate; `None` uses the mix format.
+/// `only_chosen`: a chosen device that is missing is an error instead of the system default.
 fn open_output_with_timeout(
     rate: Option<SampleRate>,
     timeout: Duration,
     device: &Option<String>,
+    only_chosen: bool,
 ) -> Result<OpenOutput, AudioError> {
     let (result_tx, result_rx) = mpsc::sync_channel(1);
     let device = device.clone();
@@ -928,7 +1238,7 @@ fn open_output_with_timeout(
         .spawn(move || {
             // If the worker gave up, the send fails and the late stream is
             // dropped here instead of on the worker.
-            let _ = result_tx.send(open_output(rate, device.as_deref()));
+            let _ = result_tx.send(open_output(rate, device.as_deref(), only_chosen));
         })
         .map_err(|error| AudioError::OutputDevice(error.to_string()))?;
     match result_rx.recv_timeout(timeout) {
@@ -956,10 +1266,18 @@ fn stream_buffer_frames(rate: SampleRate) -> u32 {
     }
 }
 
-/// Open the chosen device, or the system default when none is chosen or the chosen one is gone.
-fn open_output(rate: Option<SampleRate>, chosen: Option<&str>) -> Result<OpenOutput, AudioError> {
+/// Open the chosen device, or the system default when none is chosen or the chosen one is gone (unless
+/// `only_chosen`: then a missing chosen device is an error, so a retry never restarts the track on the same default).
+fn open_output(
+    rate: Option<SampleRate>,
+    chosen: Option<&str>,
+    only_chosen: bool,
+) -> Result<OpenOutput, AudioError> {
     let chosen_device = chosen.and_then(find_output_device);
     if chosen.is_some() && chosen_device.is_none() {
+        if only_chosen {
+            return Err(AudioError::OutputDevice(DEVICE_NOT_FOUND_TEXT.to_owned()));
+        }
         eprintln!("[audio] the chosen output device was not found; using the system default");
     }
     let device = match chosen_device {
@@ -1766,6 +2084,49 @@ pub(crate) fn open_decoder_with(path: &Path, dsd: &DsdOptions) -> Result<AudioDe
 mod tests {
     use super::*;
     use std::num::NonZeroU16;
+
+    #[test]
+    fn the_main_output_plan_compares_the_chosen_device_with_the_opened_one() {
+        // Following the system default: whatever endpoint is open is right (the default-device check handles moves).
+        assert_eq!(
+            plan_primary(None, None, Some("speakers")),
+            PrimaryPlan::Keep
+        );
+        // The chosen device is open.
+        assert_eq!(
+            plan_primary(Some("dac"), Some("dac"), Some("dac")),
+            PrimaryPlan::Keep
+        );
+        // The chosen device was missing when the output opened: it plays on the default, the rule brings it back.
+        // (Before, the output remembered "opened for dac" and a setting change thought dac was already open.)
+        assert_eq!(
+            plan_primary(Some("dac"), Some("dac"), Some("speakers")),
+            PrimaryPlan::Return
+        );
+        // The choice changed: switch at once.
+        assert_eq!(
+            plan_primary(Some("headset"), Some("dac"), Some("dac")),
+            PrimaryPlan::Switch
+        );
+        assert_eq!(
+            plan_primary(None, Some("dac"), Some("dac")),
+            PrimaryPlan::Switch
+        );
+    }
+
+    #[test]
+    fn a_missing_chosen_device_is_a_transient_failure_with_its_own_text() {
+        assert_eq!(
+            classify_shared_open_failure(&open_failure_reason(&AudioError::OutputDevice(
+                DEVICE_NOT_FOUND_TEXT.to_owned()
+            ))),
+            FailureClass::Transient
+        );
+        assert_eq!(
+            open_failure_reason(&AudioError::OutputDevice(DEVICE_NOT_FOUND_TEXT.to_owned())),
+            DEVICE_NOT_FOUND_TEXT
+        );
+    }
 
     fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
