@@ -6,7 +6,8 @@
 //! The USB exclusive switch (`androidUsbExclusive`, ADR 0047) travels the same way (`setUsbExclusive`), and so does the
 //! DSD native passthrough switch (`dsd.nativePassthrough`, ADR 0049, `setDsdPassthrough`) when it flips.
 //!
-//! Every output setter also bumps [`OUTPUT_SETTINGS_GENERATION`]. The service reads the generation in each round of its
+//! Every output setter whose value changed also bumps [`OUTPUT_SETTINGS_GENERATION`] (a save that stores the same
+//! value again, such as the DSD gain slider saving the whole DSD settings, leaves it alone). The service reads the generation in each round of its
 //! command poll and, when it moved, compares what it applied with what is held here and re-applies only the
 //! differences (`PlaybackService.reconcileOutput`): a push that failed or found no service is applied within one poll.
 
@@ -39,10 +40,16 @@ pub(crate) fn preference_json(device: Option<&AndroidOutputDevice>) -> String {
 
 /// Remember the choice for the service (at startup and whenever the user changes it).
 pub(crate) fn set_preference(device: Option<&AndroidOutputDevice>) {
-    *PREFERENCE
+    let json = preference_json(device);
+    let mut stored = PREFERENCE
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(preference_json(device));
-    bump_generation();
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let changed = stored.as_deref() != Some(json.as_str());
+    *stored = Some(json);
+    drop(stored);
+    if changed {
+        bump_generation();
+    }
 }
 
 /// The remembered choice, or `None` when it is not known yet (the service then keeps what it has).
@@ -58,8 +65,9 @@ static USB_EXCLUSIVE: AtomicI8 = AtomicI8::new(-1);
 
 /// Remember the USB exclusive switch for the service (at startup and whenever the user changes it).
 pub(crate) fn set_usb_exclusive(enabled: bool) {
-    USB_EXCLUSIVE.store(i8::from(enabled), Ordering::Relaxed);
-    bump_generation();
+    if USB_EXCLUSIVE.swap(i8::from(enabled), Ordering::Relaxed) != i8::from(enabled) {
+        bump_generation();
+    }
 }
 
 /// The switch as the service reads it: -1 not known yet (keep what it has), 0 off, 1 on.
@@ -73,8 +81,9 @@ static DSD_PASSTHROUGH: AtomicI8 = AtomicI8::new(-1);
 /// Remember the DSD native passthrough switch for the service (at startup and whenever the user changes it). The
 /// service reads it before every load and when it decides the playing DSD track again after a push.
 pub(crate) fn set_dsd_passthrough(enabled: bool) {
-    DSD_PASSTHROUGH.store(i8::from(enabled), Ordering::Relaxed);
-    bump_generation();
+    if DSD_PASSTHROUGH.swap(i8::from(enabled), Ordering::Relaxed) != i8::from(enabled) {
+        bump_generation();
+    }
 }
 
 /// Whether a save of the DSD settings flipped the passthrough switch, so the playing track is decided again. The gain
@@ -108,8 +117,9 @@ static BLUETOOTH_RATE_FOLLOW: AtomicI8 = AtomicI8::new(-1);
 /// Remember the switch for the service (at startup and whenever the user changes it). The service reads it before
 /// every load.
 pub(crate) fn set_bluetooth_rate_follow(enabled: bool) {
-    BLUETOOTH_RATE_FOLLOW.store(i8::from(enabled), Ordering::Relaxed);
-    bump_generation();
+    if BLUETOOTH_RATE_FOLLOW.swap(i8::from(enabled), Ordering::Relaxed) != i8::from(enabled) {
+        bump_generation();
+    }
 }
 
 /// The switch as the service reads it: -1 not known yet (treated as off), 0 off, 1 on.
@@ -128,11 +138,16 @@ pub(crate) fn bluetooth_codec_prefs_json(enabled: bool, order: &[String]) -> Str
 
 /// Remember the switch and the order for the service (at startup and whenever the user changes either).
 pub(crate) fn set_bluetooth_codec_prefs(enabled: bool, order: &[String]) {
-    *BLUETOOTH_CODEC_PREFS
+    let json = bluetooth_codec_prefs_json(enabled, order);
+    let mut stored = BLUETOOTH_CODEC_PREFS
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some(bluetooth_codec_prefs_json(enabled, order));
-    bump_generation();
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let changed = stored.as_deref() != Some(json.as_str());
+    *stored = Some(json);
+    drop(stored);
+    if changed {
+        bump_generation();
+    }
 }
 
 /// The remembered prefs, or `None` when they are not known yet (the service then keeps the list inert).
@@ -239,8 +254,66 @@ mod jni_exports {
 mod tests {
     use super::*;
 
+    /// The statics are process-wide: the tests that set them run one at a time.
+    fn state_guard() -> std::sync::MutexGuard<'static, ()> {
+        static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        GUARD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn bumps(change: impl FnOnce()) -> u64 {
+        let before = output_settings_generation();
+        change();
+        output_settings_generation() - before
+    }
+
+    #[test]
+    fn a_setter_bumps_the_generation_only_when_the_value_changes() {
+        let _guard = state_guard();
+        let order = vec!["t4".to_owned(), "t1".to_owned()];
+        let other = vec!["t1".to_owned()];
+        let device = AndroidOutputDevice {
+            kind: "usb".to_owned(),
+            product_name: "DAC".to_owned(),
+            address: None,
+        };
+
+        set_preference(None);
+        assert_eq!(bumps(|| set_preference(None)), 0);
+        assert_eq!(bumps(|| set_preference(Some(&device))), 1);
+        assert_eq!(bumps(|| set_preference(Some(&device))), 0);
+
+        set_usb_exclusive(false);
+        assert_eq!(bumps(|| set_usb_exclusive(false)), 0);
+        assert_eq!(bumps(|| set_usb_exclusive(true)), 1);
+        assert_eq!(bumps(|| set_usb_exclusive(true)), 0);
+
+        set_dsd_passthrough(false);
+        assert_eq!(bumps(|| set_dsd_passthrough(false)), 0);
+        assert_eq!(bumps(|| set_dsd_passthrough(true)), 1);
+        assert_eq!(bumps(|| set_dsd_passthrough(true)), 0);
+
+        set_bluetooth_rate_follow(false);
+        assert_eq!(bumps(|| set_bluetooth_rate_follow(false)), 0);
+        assert_eq!(bumps(|| set_bluetooth_rate_follow(true)), 1);
+        assert_eq!(bumps(|| set_bluetooth_rate_follow(true)), 0);
+
+        set_bluetooth_codec_prefs(true, &order);
+        assert_eq!(bumps(|| set_bluetooth_codec_prefs(true, &order)), 0);
+        assert_eq!(bumps(|| set_bluetooth_codec_prefs(false, &order)), 1);
+        assert_eq!(bumps(|| set_bluetooth_codec_prefs(false, &other)), 1);
+        assert_eq!(bumps(|| set_bluetooth_codec_prefs(false, &other)), 0);
+
+        // Back to "not read yet" for the tests that check the sentinels.
+        USB_EXCLUSIVE.store(-1, Ordering::Relaxed);
+        DSD_PASSTHROUGH.store(-1, Ordering::Relaxed);
+        BLUETOOTH_RATE_FOLLOW.store(-1, Ordering::Relaxed);
+    }
+
     #[test]
     fn the_service_reads_null_for_the_system_default_and_the_identity_otherwise() {
+        let _guard = state_guard();
         assert_eq!(preference_json(None), "null");
         let device = AndroidOutputDevice {
             kind: "bluetooth".into(),
@@ -273,6 +346,7 @@ mod tests {
 
     #[test]
     fn the_usb_exclusive_switch_is_unknown_until_read() {
+        let _guard = state_guard();
         assert_eq!(usb_exclusive_state(), -1);
         let before = output_settings_generation();
         set_usb_exclusive(true);
@@ -287,6 +361,7 @@ mod tests {
 
     #[test]
     fn the_real_mixer_rate_switch_is_unknown_until_read() {
+        let _guard = state_guard();
         assert_eq!(real_mixer_rate_state(), -1);
         set_real_mixer_rate(false);
         assert_eq!(real_mixer_rate_state(), 0);
@@ -296,6 +371,7 @@ mod tests {
 
     #[test]
     fn the_dsd_passthrough_switch_is_unknown_until_read() {
+        let _guard = state_guard();
         assert_eq!(dsd_passthrough_state(), -1);
         let before = output_settings_generation();
         set_dsd_passthrough(true);
@@ -306,18 +382,6 @@ mod tests {
         assert_eq!(dsd_passthrough_state(), 1);
         set_dsd_passthrough(false);
         assert_eq!(dsd_passthrough_state(), 0);
-    }
-
-    /// The setters the other tests do not cover move the generation too (tests run in parallel: only "it grew").
-    #[test]
-    fn the_bluetooth_setters_bump_the_generation() {
-        let before = output_settings_generation();
-        set_bluetooth_rate_follow(true);
-        let after_follow = output_settings_generation();
-        assert!(after_follow > before);
-        assert_eq!(bluetooth_rate_follow_state(), 1);
-        set_bluetooth_codec_prefs(true, &["t1".to_owned()]);
-        assert!(output_settings_generation() > after_follow);
     }
 
     #[test]
