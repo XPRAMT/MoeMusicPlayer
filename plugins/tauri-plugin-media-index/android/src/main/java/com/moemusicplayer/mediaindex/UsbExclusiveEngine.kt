@@ -31,7 +31,10 @@ internal object UsbExclusiveNative {
     @JvmStatic external fun nativeRingEnd(ring: Long)
     @JvmStatic external fun nativeRingFailed(ring: Long): Boolean
     @JvmStatic external fun nativeRingUnderruns(ring: Long): Long
-    /** `{ ok, rate, channels, alt, subslotBytes, bits }` or `{ ok: false, reason }`. */
+    /**
+     * `{ ok, rate, channels, alt, subslotBytes, bits }` or `{ ok: false, reason, permanent }`: `permanent` when the
+     * descriptors refuse the format (Rust classifies it; Kotlin never matches the reason's text).
+     */
     @JvmStatic external fun nativeAttach(ring: Long, rate: Int, sourceBits: Int, dsd: Boolean, nativeDsd: Boolean): String?
     /** Null when it worked, else the reason. The same for the next three. */
     @JvmStatic external fun nativePlay(ring: Long): String?
@@ -68,8 +71,85 @@ internal object UsbExclusiveEngine {
     /** Called (any thread) when [held] changes. */
     @Volatile var onHeldChanged: (() -> Unit)? = null
 
-    /** Why the current track does not play on the USB output; cleared at every load. */
-    @Volatile var trackFallback: String? = null
+    /**
+     * Why the current track does not play on the USB output; cleared at every load, by a change of the setting or of
+     * the target device, and (a transient one) by a retry of the shared rule ([setFallback], [beginRetry]).
+     */
+    @Volatile var trackFallback: UsbExclusiveRules.TrackFallback? = null
+        private set
+
+    /** The one shared retry rule for this engine's transient fallbacks (`OutputRetryRules`, mirror of `player-output-rules`). */
+    private val retry = OutputRetryRules.RetryTracker()
+    private val retryLock = Any()
+
+    /**
+     * A retry cleared the fallback and retired the shared output; its outcome is not known yet. Success: the USB
+     * output's position advances ([retrySucceeded]); failure: a fallback is recorded again ([setFallback]), also one at
+     * play (the claim, the clock) after the attach worked, so a device that keeps failing reaches the rule's limit.
+     */
+    private var retryInFlight = false
+
+    /** Record why the track plays shared (any thread). A retry on its way failed with it. */
+    fun setFallback(fallback: UsbExclusiveRules.TrackFallback) = synchronized(retryLock) {
+        trackFallback = fallback
+        if (retryInFlight) {
+            retryInFlight = false
+            retry.onAttempt(false, SystemClock.elapsedRealtime())
+        }
+    }
+
+    /**
+     * The fallback no longer holds (the setting or the target device changed, a new load): the track gets a fresh
+     * chance. A user [trigger] also restarts the rule's count of automatic failures; null: not a trigger of the rule
+     * (a change of the target device, which the rule treats as a new chance itself).
+     */
+    fun clearFallback(trigger: OutputRetryRules.Trigger?) = synchronized(retryLock) {
+        trackFallback = null
+        retryInFlight = false
+        if (trigger != null && trigger.isUser) {
+            val now = SystemClock.elapsedRealtime()
+            retry.onTrigger(trigger, now, OutputRetryRules.FailureClass.NONE, null, false)
+            retry.onAttempt(true, now)
+        }
+    }
+
+    /** A trigger of the shared rule (main thread); [targetPresent]: the USB device of the route is attached. */
+    fun retryTrigger(trigger: OutputRetryRules.Trigger, nowMs: Long, targetPresent: Boolean) = synchronized(retryLock) {
+        retry.onTrigger(trigger, nowMs, UsbExclusiveRules.failureClass(trackFallback), targetPresent, false)
+    }
+
+    /** Whether the rule says to retry now (any thread, memory only: the command poll asks every round). */
+    fun retryDue(nowMs: Long): Boolean = synchronized(retryLock) {
+        !retryInFlight && trackFallback != null && retry.poll(nowMs) == OutputRetryRules.Action.RETRY_NOW
+    }
+
+    /**
+     * The rule said retry and the cheap checks passed (main thread): the fallback is cleared. With an output open the
+     * caller retires it now and the outcome comes later; without one there is nothing to cut and the next output decides.
+     */
+    fun beginRetry(nowMs: Long, hasOutput: Boolean) = synchronized(retryLock) {
+        trackFallback = null
+        if (hasOutput) retryInFlight = true else retry.onAttempt(true, nowMs)
+    }
+
+    /** The rule said retry but a cheap check failed (main thread): the shared track goes on, the attempt counts. */
+    fun retryRefused(fallback: UsbExclusiveRules.TrackFallback, nowMs: Long) = synchronized(retryLock) {
+        trackFallback = fallback
+        retry.onAttempt(false, nowMs)
+    }
+
+    /** The rule said retry but the route is not exclusive any more: the fallback is moot and is dropped. */
+    fun retryNotNeeded(nowMs: Long) = synchronized(retryLock) {
+        trackFallback = null
+        retry.onAttempt(true, nowMs)
+    }
+
+    /** The USB output's position advanced: a retry on its way worked (playback thread). */
+    fun retrySucceeded() = synchronized(retryLock) {
+        if (!retryInFlight) return@synchronized
+        retryInFlight = false
+        retry.onAttempt(true, SystemClock.elapsedRealtime())
+    }
 
     /** The source of the track being loaded (bits per sample, DSD), from the load command. */
     @Volatile var source = UsbExclusiveRules.Source(0, false)
@@ -97,10 +177,10 @@ internal object UsbExclusiveEngine {
         if (!value) release("已切換為共享模式")
     }
 
-    /** A new track is loaded: it gets its own chance on the USB output. */
+    /** A new track is loaded: it gets its own chance on the USB output (the rule's `newTrack` trigger). */
     fun newTrack(next: UsbExclusiveRules.Source, dsdPcmReason: String? = null) {
         source = next
-        trackFallback = null
+        clearFallback(OutputRetryRules.Trigger.NEW_TRACK)
         dsdReason = dsdPcmReason
     }
 
@@ -110,7 +190,7 @@ internal object UsbExclusiveEngine {
      */
     fun dsdPassthroughFailed(reason: String) {
         source = source.copy(nativeDsd = false)
-        trackFallback = null
+        clearFallback(OutputRetryRules.Trigger.NEW_TRACK)
         dsdReason = reason
     }
 
@@ -279,7 +359,10 @@ internal object UsbExclusiveEngine {
             put("enabled", enabled)
             put("active", active)
             put("state", state ?: JSONObject.NULL)
-            put("fallbackReason", trackFallback ?: JSONObject.NULL)
+            val fallback = trackFallback
+            put("fallbackReason", fallback?.reason ?: JSONObject.NULL)
+            // `waiting` / `exhausted` / `permanent` (null without a fallback): what the shared retry rule does next.
+            put("fallbackRetry", UsbExclusiveRules.retryState(fallback, synchronized(retryLock) { retry.autoFailuresInRow }) ?: JSONObject.NULL)
             // Native DSD (ADR 0049): the card says 「DSD 直通」; or why a DSD track plays as PCM although the setting is on.
             put("dsdNative", active && source.nativeDsd)
             put("dsdFallbackReason", dsdReason ?: JSONObject.NULL)

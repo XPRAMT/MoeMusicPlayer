@@ -20,6 +20,43 @@ internal object UsbExclusiveRules {
      */
     data class Source(val bits: Int, val dsd: Boolean, val nativeDsd: Boolean = false)
 
+    /** The reason shown when the USB device the route plays on may not be opened yet. */
+    const val NO_PERMISSION = "未取得 USB 權限"
+    const val NOT_PCM = "不是 PCM 音訊"
+    const val DESCRIPTORS_UNREADABLE = "無法讀取 USB 描述元"
+
+    /**
+     * Why the current track does not play on the USB output. [permanent]: the track itself cannot (not PCM, the
+     * descriptors refuse its rate, channel count or bit depth; Rust's attach answer says so too); it stays on the shared
+     * output until the setting, the track or the target device changes. Otherwise transient (an attach or play error,
+     * the device interrupted or not opened, the descriptors not read, no permission yet): the shared retry rule
+     * (`OutputRetryRules`) decides when the track tries the USB output again.
+     */
+    data class TrackFallback(val reason: String, val permanent: Boolean) {
+        companion object {
+            fun transient(reason: String) = TrackFallback(reason, false)
+            fun permanent(reason: String) = TrackFallback(reason, true)
+        }
+    }
+
+    /** The failure the shared retry rule sees for [fallback]. */
+    fun failureClass(fallback: TrackFallback?): OutputRetryRules.FailureClass = when {
+        fallback == null -> OutputRetryRules.FailureClass.NONE
+        fallback.permanent -> OutputRetryRules.FailureClass.PERMANENT
+        else -> OutputRetryRules.FailureClass.TRANSIENT
+    }
+
+    /**
+     * The retry state for the settings page (`exclusive.fallbackRetry`): null without a fallback, `permanent`, `exhausted`
+     * (transient, but [autoFailuresInRow] reached the rule's limit: only a user trigger retries) or `waiting`.
+     */
+    fun retryState(fallback: TrackFallback?, autoFailuresInRow: Int): String? = when {
+        fallback == null -> null
+        fallback.permanent -> "permanent"
+        autoFailuresInRow >= OutputRetryRules.MAX_AUTO_FAILURES -> "exhausted"
+        else -> "waiting"
+    }
+
     /** Everything the choice depends on, read by the provider when Media3 configures an output. */
     data class Facts(
         /** The output mode (`androidUsbExclusive`): true for 獨佔, false for 共享. */
@@ -30,10 +67,12 @@ internal object UsbExclusiveRules {
         val deviceAttached: Boolean,
         val permitted: Boolean,
         val encoding: Int,
-        /** Why this track already failed on the USB output (it then plays through Android until the next track). */
-        val trackFallback: String?,
+        /** Why this track already failed on the USB output (it plays through Android until a retry or the next track). */
+        val trackFallback: TrackFallback?,
         /** What the device's descriptors say about the format: null when it can take it, else why not. */
         val unsupported: String?,
+        /** [unsupported] is the descriptors' refusal (permanent), not a failure to read them (transient). */
+        val unsupportedPermanent: Boolean = true,
         // Only for the decision log: the format and the source the choice was made for.
         val rate: Int = 0,
         val channels: Int = 0,
@@ -44,8 +83,11 @@ internal object UsbExclusiveRules {
 
     sealed class Choice {
         object Usb : Choice()
-        /** The AudioTrack path; [reason] is shown when the user expected the USB output and it is not used. */
-        data class AudioTrack(val reason: String?) : Choice()
+        /**
+         * The AudioTrack path; [reason] is shown when the user expected the USB output and it is not used, [permanent]
+         * as in [TrackFallback].
+         */
+        data class AudioTrack(val reason: String?, val permanent: Boolean = false) : Choice()
     }
 
     fun isPcm(encoding: Int): Boolean = encoding == ENCODING_PCM_16BIT || encoding == ENCODING_PCM_FLOAT ||
@@ -60,11 +102,38 @@ internal object UsbExclusiveRules {
      */
     fun choose(facts: Facts): Choice = when {
         !facts.enabled || !usbChoice(facts.chosenKind) || !facts.deviceAttached -> Choice.AudioTrack(null)
-        !facts.permitted -> Choice.AudioTrack("未取得 USB 權限")
-        facts.trackFallback != null -> Choice.AudioTrack(facts.trackFallback)
-        !isPcm(facts.encoding) -> Choice.AudioTrack("不是 PCM 音訊")
-        facts.unsupported != null -> Choice.AudioTrack(facts.unsupported)
+        !facts.permitted -> Choice.AudioTrack(NO_PERMISSION)
+        // Permanent or transient, a fallback keeps the track shared; a transient one is cleared by a retry.
+        facts.trackFallback != null -> Choice.AudioTrack(facts.trackFallback.reason, facts.trackFallback.permanent)
+        !isPcm(facts.encoding) -> Choice.AudioTrack(NOT_PCM, permanent = true)
+        facts.unsupported != null -> Choice.AudioTrack(facts.unsupported, facts.unsupportedPermanent)
         else -> Choice.Usb
+    }
+
+    /** The fallback a [choice] records for the track (only when the user expected the USB output). */
+    fun fallbackOf(choice: Choice): TrackFallback? =
+        (choice as? Choice.AudioTrack)?.reason?.let { TrackFallback(it, choice.permanent) }
+
+    /** Whether a retry may take the device now (checked before the shared AudioTrack is retired). */
+    sealed class Precheck {
+        /** Permission held, the device attached, the descriptors take the format: the claim can go ahead. */
+        object Pass : Precheck()
+
+        /** The route is not exclusive now (shared mode, no USB device, …): nothing to retry. */
+        object NotExclusive : Precheck()
+
+        /** One of the checks failed: the track stays shared with [fallback], the shared track is not cut. */
+        data class Fail(val fallback: TrackFallback) : Precheck()
+    }
+
+    /**
+     * The three cheap checks before a retry retires the shared AudioTrack: [facts] as [choose] sees them, without the
+     * track's fallback. A claim that would fail must not cut the shared track (a failed claim retires it too).
+     */
+    fun precheck(facts: Facts): Precheck {
+        val choice = choose(facts.copy(trackFallback = null))
+        if (choice == Choice.Usb) return Precheck.Pass
+        return fallbackOf(choice)?.let { Precheck.Fail(it) } ?: Precheck.NotExclusive
     }
 
     /** Why [choose] decides as it does, in the same order, for the decision log. */
@@ -73,7 +142,8 @@ internal object UsbExclusiveRules {
         !usbChoice(facts.chosenKind) -> "chosen output is not USB (${facts.chosenKind}), shared"
         !facts.deviceAttached -> "no USB audio device attached for ${facts.chosenKind ?: "system default"}, shared"
         !facts.permitted -> "no USB permission"
-        facts.trackFallback != null -> "this track already fell back"
+        facts.trackFallback != null -> "this track already fell back" +
+            if (facts.trackFallback.permanent) " (permanent)" else " (transient, waiting for a retry)"
         !isPcm(facts.encoding) -> "encoding ${facts.encoding} is not linear PCM"
         facts.unsupported != null -> "the device cannot take the format"
         else -> "every check passed"
@@ -93,7 +163,7 @@ internal object UsbExclusiveRules {
             "chosen=${facts.chosenKind ?: "system default"} device=${facts.device} " +
             "deviceAttached=${facts.deviceAttached} permitted=${facts.permitted} " +
             "encoding=${facts.encoding} rate=${facts.rate} channels=${facts.channels} " +
-            "sourceBits=${facts.source.bits} dsd=${facts.source.dsd} nativeDsd=${facts.source.nativeDsd} trackFallback=${facts.trackFallback} " +
+            "sourceBits=${facts.source.bits} dsd=${facts.source.dsd} nativeDsd=${facts.source.nativeDsd} trackFallback=${facts.trackFallback?.reason} " +
             "unsupported=${facts.unsupported}"
     }
 

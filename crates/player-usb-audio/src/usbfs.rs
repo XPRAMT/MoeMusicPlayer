@@ -27,7 +27,7 @@ use crate::packets::PacketSizer;
 use crate::pcm::{self, Container};
 use crate::ring::{Cursor, Ring};
 use crate::uac::{self, ControlRequest};
-use crate::{AttachReply, EngineStatus};
+use crate::{AttachError, AttachReply, EngineStatus};
 
 /// Data URBs kept in flight and isochronous packets (microframes at high speed) per URB: 16 × 8 = 16 ms queued at
 /// high speed, enough to ride out a scheduling hiccup of the thread (no underrun in ADR 0046's runs).
@@ -55,7 +55,8 @@ pub enum Request {
         ring: Arc<Ring>,
         rate: u32,
         source: Source,
-        reply: SyncSender<Result<AttachReply, String>>,
+        /// A refusal of the descriptors is permanent ([`AttachError`]), anything else transient.
+        reply: SyncSender<Result<AttachReply, AttachError>>,
     },
     Play {
         ring: usize,
@@ -920,7 +921,7 @@ impl Runtime<'_> {
         ring: Arc<Ring>,
         rate: u32,
         source: Source,
-    ) -> Result<AttachReply, String> {
+    ) -> Result<AttachReply, AttachError> {
         // Native DSD: the ring's carrier is 4 channels of 16-bit PCM, the device gets two 32-bit slots per frame.
         let channels = if source.native_dsd {
             2
@@ -937,17 +938,18 @@ impl Runtime<'_> {
         };
         let (plan, container) = match chosen {
             Ok(chosen) => chosen,
-            Err(reason) => {
-                // The track plays through Android: the device must be Android's again for that.
-                let reason = reason.to_string();
+            Err(unsupported) => {
+                // The track plays through Android: the device must be Android's again for that. The descriptors
+                // refused the format, so this is permanent for the track (no retry on device events).
+                let refusal = AttachError::from(unsupported);
                 if !matches!(self.state, State::Unclaimed | State::Prepared { .. }) {
-                    self.fail(reason.clone());
+                    self.fail(refusal.reason.clone());
                 } else {
-                    self.error = Some(reason.clone());
+                    self.error = Some(refusal.reason.clone());
                     self.state = State::HandedBack;
                 }
                 ring.fail();
-                return Err(reason);
+                return Err(refusal);
             }
         };
         let format = StreamFormat {
@@ -1218,8 +1220,8 @@ pub fn run(fd: c_int, raw_descriptors: &[u8], requests: &Receiver<Request>, shar
 
 /// Answer a request the ended claim cannot carry out.
 fn reject(request: Request) {
-    fn gone<T>() -> Result<T, String> {
-        Err("USB 獨佔輸出已交還".to_owned())
+    fn gone<T, E: From<String>>() -> Result<T, E> {
+        Err(E::from("USB 獨佔輸出已交還".to_owned()))
     }
     match request {
         Request::Attach { reply, ring, .. } => {

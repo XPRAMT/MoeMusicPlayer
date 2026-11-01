@@ -32,8 +32,12 @@ pub(crate) fn source_of(bits: i32, dsd: bool, native_dsd: bool) -> Source {
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// The answer of an attach as the Kotlin output reads it.
-pub(crate) fn attach_json(answer: Result<player_usb_audio::AttachReply, String>) -> String {
+/// The answer of an attach as the Kotlin output reads it: `{ ok: true, … }` or `{ ok: false, reason, permanent }`.
+/// `permanent` (the descriptors cannot take the format) keeps the track on the shared output; a transient failure is
+/// retried by the shared retry rule, so Kotlin never classifies by the reason's text.
+pub(crate) fn attach_json(
+    answer: Result<player_usb_audio::AttachReply, player_usb_audio::AttachError>,
+) -> String {
     match answer {
         Ok(reply) => serde_json::json!({
             "ok": true,
@@ -43,7 +47,11 @@ pub(crate) fn attach_json(answer: Result<player_usb_audio::AttachReply, String>)
             "subslotBytes": reply.container.bytes,
             "bits": reply.container.bits,
         }),
-        Err(reason) => serde_json::json!({ "ok": false, "reason": reason }),
+        Err(error) => serde_json::json!({
+            "ok": false,
+            "reason": error.reason,
+            "permanent": error.permanent,
+        }),
     }
     .to_string()
 }
@@ -140,27 +148,31 @@ mod engine {
         lock(&LIVE).is_some()
     }
 
-    fn send<T>(
-        make: impl FnOnce(mpsc::SyncSender<Result<T, String>>) -> Request,
-    ) -> Result<T, String> {
+    /// Send one request and wait for its answer. The failures of the channel itself (no claim, the claim gone, no
+    /// answer in time) are plain reasons (`E::from`): for an attach they are transient.
+    fn send<T, E: From<String>>(
+        make: impl FnOnce(mpsc::SyncSender<Result<T, E>>) -> Request,
+    ) -> Result<T, E> {
         let (reply, answer) = mpsc::sync_channel(1);
         {
             let live = lock(&LIVE);
-            let live = live.as_ref().ok_or("USB 獨佔輸出未在執行")?;
+            let live = live
+                .as_ref()
+                .ok_or_else(|| E::from("USB 獨佔輸出未在執行".to_owned()))?;
             live.requests
                 .send(make(reply))
-                .map_err(|_| "USB 獨佔輸出已交還".to_owned())?;
+                .map_err(|_| E::from("USB 獨佔輸出已交還".to_owned()))?;
         }
         answer
             .recv_timeout(REQUEST_TIMEOUT)
-            .map_err(|_| "USB 音訊裝置沒有回應".to_owned())?
+            .map_err(|_| E::from("USB 音訊裝置沒有回應".to_owned()))?
     }
 
     pub(super) fn attach(
         ring: Arc<Ring>,
         rate: u32,
         source: Source,
-    ) -> Result<player_usb_audio::AttachReply, String> {
+    ) -> Result<player_usb_audio::AttachReply, player_usb_audio::AttachError> {
         let failed = Arc::clone(&ring);
         let answer = send(|reply| Request::Attach {
             ring,
@@ -404,7 +416,8 @@ mod jni_exports {
         ring_of(handle).map_or(0, |ring| ring.underruns() as jlong)
     }
 
-    /// Attach the ring to the device for `rate` (claim, alt, clock as needed); JSON `{ ok, … }` or `{ ok: false, reason }`.
+    /// Attach the ring to the device for `rate` (claim, alt, clock as needed); JSON `{ ok, … }` or
+    /// `{ ok: false, reason, permanent }` ([`super::attach_json`]).
     #[no_mangle]
     pub extern "system" fn Java_com_moemusicplayer_mediaindex_UsbExclusiveNative_nativeAttach(
         env: JNIEnv,
@@ -421,7 +434,7 @@ mod jni_exports {
                 rate.max(0) as u32,
                 source_of(source_bits, dsd != JNI_FALSE, native_dsd != JNI_FALSE),
             ),
-            None => Err("沒有輸出緩衝".to_owned()),
+            None => Err(player_usb_audio::AttachError::transient("沒有輸出緩衝")),
         };
         string(&env, &super::attach_json(answer))
     }
@@ -628,10 +641,20 @@ mod tests {
             ok,
             serde_json::json!({ "ok": true, "rate": 44100, "channels": 2, "alt": 6, "subslotBytes": 2, "bits": 16 })
         );
-        let refused: serde_json::Value =
-            serde_json::from_str(&attach_json(Err("USB 音訊裝置不支援 705600 Hz".into()))).unwrap();
+        let refused: serde_json::Value = serde_json::from_str(&attach_json(Err(
+            player_usb_audio::format::Unsupported::Channels(6).into(),
+        )))
+        .unwrap();
         assert_eq!(refused["ok"], false);
-        assert_eq!(refused["reason"], "USB 音訊裝置不支援 705600 Hz");
+        assert_eq!(refused["reason"], "USB 音訊裝置沒有 6 聲道的 PCM 格式");
+        assert_eq!(refused["permanent"], true);
+        // The device thread gone or not answering: transient, the shared retry rule may try again.
+        let gone: serde_json::Value = serde_json::from_str(&attach_json(Err(
+            player_usb_audio::AttachError::transient("USB 音訊裝置沒有回應"),
+        )))
+        .unwrap();
+        assert_eq!(gone["ok"], false);
+        assert_eq!(gone["permanent"], false);
     }
 
     fn sony() -> Vec<u8> {

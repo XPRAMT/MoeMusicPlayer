@@ -77,18 +77,23 @@ internal class UsbAudioOutput private constructor(
         return ring != 0L && attach()
     }
 
-    /** Attach the ring to the device (claim, alt and clock as needed); false with the reason as the track's fallback. */
+    /**
+     * Attach the ring to the device (claim, alt and clock as needed); false with the reason as the track's fallback,
+     * permanent when Rust says the descriptors refuse the format, else transient (retried by the shared rule).
+     */
     private fun attach(): Boolean {
         val answer = UsbExclusiveNative.nativeAttach(ring, config.sampleRate, source.bits, source.dsd, source.nativeDsd)
             ?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
         if (answer?.optBoolean("ok") == true) return true
-        fallBack(answer?.optString("reason")?.takeIf { it.isNotBlank() } ?: "USB 音訊裝置無法開始播放")
+        val reason = answer?.optString("reason")?.takeIf { it.isNotBlank() } ?: "USB 音訊裝置無法開始播放"
+        fallBack(UsbExclusiveRules.TrackFallback(reason, answer?.optBoolean("permanent", false) == true))
         return false
     }
 
-    private fun fallBack(reason: String) {
-        Log.w(TAG, "USB exclusive: falling back to Android: $reason")
-        UsbExclusiveEngine.trackFallback = reason
+    private fun fallBack(fallback: UsbExclusiveRules.TrackFallback) {
+        val kind = if (fallback.permanent) "permanent" else "transient"
+        Log.w(TAG, "USB exclusive: falling back to Android ($kind): ${fallback.reason}")
+        UsbExclusiveEngine.setFallback(fallback)
     }
 
     override fun play() {
@@ -99,10 +104,14 @@ internal class UsbAudioOutput private constructor(
         var error = UsbExclusiveNative.nativePlay(ring)
         if (error != null && !UsbExclusiveNative.nativeAlive()) {
             // The claim ended while this output was paused (a pause of the user gives the device back): claim again
-            // where the ring left off.
-            error = if (reopen() && attach()) UsbExclusiveNative.nativePlay(ring) else error
+            // where the ring left off. A failed attach recorded its own (classified) reason.
+            if (reopen()) {
+                if (!attach()) return
+                error = UsbExclusiveNative.nativePlay(ring)
+            }
         }
-        if (error != null) fallBack(error)
+        // A play error (the claim, the clock, the device gone) is transient: the shared retry rule decides.
+        if (error != null) fallBack(UsbExclusiveRules.TrackFallback.transient(error))
     }
 
     override fun pause() {
@@ -184,6 +193,8 @@ internal class UsbAudioOutput private constructor(
         val positionUs = UsbExclusiveRules.framesToUs(UsbExclusiveNative.nativePlayedFrames(ring), config.sampleRate)
         if (!advancingReported && playing && positionUs > 0) {
             advancingReported = true
+            // The device plays: a retry of the shared rule that led here worked.
+            UsbExclusiveEngine.retrySucceeded()
             val startedAt = System.currentTimeMillis() - positionUs / 1000
             listeners.forEach { it.onPositionAdvancing(startedAt) }
         }
@@ -197,7 +208,10 @@ internal class UsbAudioOutput private constructor(
         // Media3 now releases this output and opens the next one through the provider: that one is an AudioTrack.
         // A retired output or the shared mode (the user changed the mode or the device) is not a failure of
         // this track.
-        if (!retired && UsbExclusiveEngine.enabled && UsbExclusiveEngine.trackFallback == null) fallBack(engineError() ?: "USB 音訊裝置中斷")
+        // The device interrupted is transient: the shared retry rule decides when the track tries again.
+        if (!retired && UsbExclusiveEngine.enabled && UsbExclusiveEngine.trackFallback == null) {
+            fallBack(UsbExclusiveRules.TrackFallback.transient(engineError() ?: "USB 音訊裝置中斷"))
+        }
         return true
     }
 
@@ -311,6 +325,11 @@ internal class UsbAudioOutputProvider(
     /** The output handed to Media3 last and not released yet (ours or a wrapped AudioTrack). */
     @Volatile private var live: AudioOutput? = null
 
+    private data class LiveFormat(val encoding: Int, val rate: Int, val channels: Int)
+
+    /** The format of the output Media3 opened last: what a re-created output would be asked for. */
+    @Volatile private var liveFormat: LiveFormat? = null
+
     /** Media3 has an output open (a track is loaded). */
     val hasLiveOutput: Boolean
         get() = live != null
@@ -331,7 +350,7 @@ internal class UsbAudioOutputProvider(
         return if (MimeTypes.AUDIO_RAW == format.sampleMimeType) format.pcmEncoding else C.ENCODING_INVALID
     }
 
-    private fun decide(encoding: Int, rate: Int, channels: Int): Decision {
+    private fun decide(encoding: Int, rate: Int, channels: Int, ignoreFallback: Boolean = false): Decision {
         val wanted = preference()
         val manager = usb
         val device = manager?.let { UsbExclusiveEngine.findDevice(it, wanted) }
@@ -343,7 +362,7 @@ internal class UsbAudioOutputProvider(
             deviceAttached = device != null,
             permitted = permitted,
             encoding = encoding,
-            trackFallback = UsbExclusiveEngine.trackFallback,
+            trackFallback = if (ignoreFallback) null else UsbExclusiveEngine.trackFallback,
             unsupported = null,
             rate = rate,
             channels = channels,
@@ -355,8 +374,11 @@ internal class UsbAudioOutputProvider(
             return Decision(first, facts, manager, device)
         }
         val raw = UsbExclusiveEngine.descriptorsOf(manager, device)
+        // The descriptors' answer is permanent for this format; not reading them (or the check failing) is transient.
+        var permanent = true
         val unsupported = if (raw == null) {
-            "無法讀取 USB 描述元"
+            permanent = false
+            UsbExclusiveRules.DESCRIPTORS_UNREADABLE
         } else {
             try {
                 if (source.nativeDsd) {
@@ -365,21 +387,19 @@ internal class UsbAudioOutputProvider(
                     UsbExclusiveNative.nativeSupports(raw, rate, channels, source.bits, source.dsd)
                 }
             } catch (error: Throwable) {
+                permanent = false
                 error.message ?: "USB 獨佔輸出無法使用"
             }
         }
-        val checked = facts.copy(unsupported = unsupported)
+        val checked = facts.copy(unsupported = unsupported, unsupportedPermanent = permanent)
         return Decision(UsbExclusiveRules.choose(checked), checked, manager, device)
     }
 
     /** Logs [decision] (once per output config or output, never per write) and records the fallback reason. */
     private fun record(where: String, decision: Decision) {
         Log.i(TAG, UsbExclusiveRules.decisionLog(where, decision.facts, decision.choice))
-        val choice = decision.choice
         // Said only when the user expects the USB output (exclusive mode, a USB device to play on).
-        if (choice is UsbExclusiveRules.Choice.AudioTrack && choice.reason != null) {
-            UsbExclusiveEngine.trackFallback = choice.reason
-        }
+        UsbExclusiveRules.fallbackOf(decision.choice)?.let(UsbExclusiveEngine::setFallback)
     }
 
     /**
@@ -445,9 +465,10 @@ internal class UsbAudioOutputProvider(
         }
         if (DsdPassthroughRules.mustFail(UsbExclusiveEngine.source.nativeDsd, usbOutput != null)) {
             // The raw slots must never reach an AudioTrack. The service reloads the track through the PCM converter.
-            val reason = UsbExclusiveEngine.trackFallback ?: notUsbReason ?: "USB 獨佔輸出無法使用"
-            Log.w(TAG, "USB exclusive: native DSD output not possible, the track is reloaded as PCM: $reason")
-            UsbExclusiveEngine.trackFallback = reason
+            val fallback = UsbExclusiveEngine.trackFallback
+                ?: UsbExclusiveRules.TrackFallback.transient(notUsbReason ?: "USB 獨佔輸出無法使用")
+            Log.w(TAG, "USB exclusive: native DSD output not possible, the track is reloaded as PCM: ${fallback.reason}")
+            UsbExclusiveEngine.setFallback(fallback)
             throw AudioOutputProvider.InitializationException()
         }
         // Not ours (or it could not start): Android plays it, through an AudioTrack that a change can retire.
@@ -455,6 +476,7 @@ internal class UsbAudioOutputProvider(
             if (live === released) live = null
         }
         live = output
+        liveFormat = LiveFormat(config.encoding, config.sampleRate, Integer.bitCount(config.channelMask))
         return output
     }
 
@@ -468,7 +490,7 @@ internal class UsbAudioOutputProvider(
             UsbExclusiveEngine.ensureRunning(manager, device, facts)
         }
         if (!reopen()) {
-            UsbExclusiveEngine.trackFallback = "無法開啟 USB 音訊裝置"
+            UsbExclusiveEngine.setFallback(UsbExclusiveRules.TrackFallback.transient("無法開啟 USB 音訊裝置"))
             Log.w(TAG, "USB exclusive: openUsb → AudioTrack (無法開啟 USB 音訊裝置): ${device.deviceName}")
             return null
         }
@@ -478,7 +500,7 @@ internal class UsbAudioOutputProvider(
         if (output == null) {
             Log.w(
                 TAG,
-                "USB exclusive: openUsb → AudioTrack (${UsbExclusiveEngine.trackFallback}): attach failed; " +
+                "USB exclusive: openUsb → AudioTrack (${UsbExclusiveEngine.trackFallback?.reason}): attach failed; " +
                     "rate=${config.sampleRate} channels=$channels encoding=${config.encoding}",
             )
             return null
@@ -505,6 +527,19 @@ internal class UsbAudioOutputProvider(
             else -> return false
         }
         return true
+    }
+
+    /**
+     * Main thread. The cheap checks before a retry retires the output Media3 plays through (ADR 0047): the USB device
+     * the route plays on is attached, the app may open it and its descriptors take the live output's format, exactly
+     * as [getAudioOutput] will decide, without the track's fallback. Null when no output is open (nothing to cut).
+     */
+    fun precheck(): UsbExclusiveRules.Precheck? {
+        val format = liveFormat?.takeIf { live != null } ?: return null
+        val decision = decide(format.encoding, format.rate, format.channels, ignoreFallback = true)
+        val check = UsbExclusiveRules.precheck(decision.facts)
+        Log.i(TAG, "USB exclusive: retry precheck → ${check::class.simpleName}: ${UsbExclusiveRules.explain(decision.facts)}")
+        return check
     }
 
     /** The chosen output device as Android lists it now (null once the app holds it: it is not listed then). */

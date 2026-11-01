@@ -37,6 +37,46 @@ pub struct AttachReply {
     pub container: Container,
 }
 
+/// Why an attach failed, and whether trying again can help. `permanent`: the device's descriptors (or the clock
+/// ranges read from it earlier) cannot take this format at all ([`format::Unsupported`]); the track stays on the shared
+/// output until the setting, the track or the target device changes. Anything else (the device thread gone or not
+/// answering, a usbfs step failing) is transient: the shared retry rule (`player-output-rules`) may try it again.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttachError {
+    pub reason: String,
+    pub permanent: bool,
+}
+
+impl AttachError {
+    pub fn transient(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            permanent: false,
+        }
+    }
+
+    pub fn permanent(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            permanent: true,
+        }
+    }
+}
+
+/// A plain failure (a request the device thread could not carry out) is transient.
+impl From<String> for AttachError {
+    fn from(reason: String) -> Self {
+        Self::transient(reason)
+    }
+}
+
+/// The descriptors cannot take the format: permanent for this device and format.
+impl From<format::Unsupported> for AttachError {
+    fn from(unsupported: format::Unsupported) -> Self {
+        Self::permanent(unsupported.to_string())
+    }
+}
+
 /// What the exclusive output is doing, for the settings page (`android_audio_output_status` → `exclusive`) and the log.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +121,21 @@ pub struct EngineStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_descriptor_refusal_is_permanent_and_anything_else_transient() {
+        let refused: AttachError = format::Unsupported::Channels(6).into();
+        assert!(refused.permanent);
+        assert_eq!(refused.reason, "USB 音訊裝置沒有 6 聲道的 PCM 格式");
+        let rate: AttachError =
+            format::Unsupported::Plan(descriptors::PlanError::RateNotListed(705_600)).into();
+        assert!(rate.permanent);
+        assert!(AttachError::from(format::Unsupported::NoDsdAlt).permanent);
+        assert!(AttachError::from(format::Unsupported::Bits(Some(32))).permanent);
+        let gone: AttachError = "USB 音訊裝置沒有回應".to_owned().into();
+        assert!(!gone.permanent);
+        assert_eq!(gone.reason, "USB 音訊裝置沒有回應");
+    }
 
     #[test]
     fn the_status_is_camel_case_json() {

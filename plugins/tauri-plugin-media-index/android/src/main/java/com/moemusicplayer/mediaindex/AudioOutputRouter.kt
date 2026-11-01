@@ -52,6 +52,9 @@ internal class AudioOutputRouter(
     /** Called (main thread) after the attached devices or the device the app holds changed (ADR 0047). */
     var onDevicesChanged: (() -> Unit)? = null
 
+    /** Called (main thread) when the AudioTrack's route changed: the `routeChanged` trigger of the shared retry rule. */
+    var onRouteChanged: (() -> Unit)? = null
+
     private fun devicesChanged() {
         reconcile()
         onDevicesChanged?.invoke()
@@ -70,6 +73,7 @@ internal class AudioOutputRouter(
         val track = observedTrack?.get()
         if (previous != null && routedDevice == null && track != null && playing(track)) Log.w(TAG, "the playing track lost its route")
         else if (track != null) mixerLookup.request(track, routedDevice?.id)
+        onRouteChanged?.invoke()
     }
 
     private fun playing(track: AudioTrack): Boolean = try {

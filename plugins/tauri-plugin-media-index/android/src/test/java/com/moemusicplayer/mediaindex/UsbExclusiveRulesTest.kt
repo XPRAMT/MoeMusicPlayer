@@ -122,23 +122,104 @@ class UsbExclusiveRulesTest {
     }
 
     @Test
-    fun aFallbackSaysWhy() {
+    fun aFallbackSaysWhyAndWhetherARetryCanHelp() {
+        // No permission yet: transient (retried when the permission is granted).
         assertEquals(
-            UsbExclusiveRules.Choice.AudioTrack("未取得 USB 權限"),
+            UsbExclusiveRules.Choice.AudioTrack("未取得 USB 權限", permanent = false),
             UsbExclusiveRules.choose(usable.copy(permitted = false)),
         )
+        // A fallback of the track keeps it shared, with its own class.
         assertEquals(
-            UsbExclusiveRules.Choice.AudioTrack("USB 音訊裝置不支援 705600 Hz"),
-            UsbExclusiveRules.choose(usable.copy(trackFallback = "USB 音訊裝置不支援 705600 Hz")),
+            UsbExclusiveRules.Choice.AudioTrack("USB 音訊裝置不支援 705600 Hz", permanent = true),
+            UsbExclusiveRules.choose(usable.copy(trackFallback = UsbExclusiveRules.TrackFallback.permanent("USB 音訊裝置不支援 705600 Hz"))),
         )
         assertEquals(
-            UsbExclusiveRules.Choice.AudioTrack("不是 PCM 音訊"),
+            UsbExclusiveRules.Choice.AudioTrack("USB 音訊裝置中斷", permanent = false),
+            UsbExclusiveRules.choose(usable.copy(trackFallback = UsbExclusiveRules.TrackFallback.transient("USB 音訊裝置中斷"))),
+        )
+        // Not PCM and the descriptors' refusal: permanent.
+        assertEquals(
+            UsbExclusiveRules.Choice.AudioTrack("不是 PCM 音訊", permanent = true),
             UsbExclusiveRules.choose(usable.copy(encoding = 5)),
         )
         assertEquals(
-            UsbExclusiveRules.Choice.AudioTrack("USB 音訊裝置沒有 6 聲道的 PCM 格式"),
+            UsbExclusiveRules.Choice.AudioTrack("USB 音訊裝置沒有 6 聲道的 PCM 格式", permanent = true),
             UsbExclusiveRules.choose(usable.copy(unsupported = "USB 音訊裝置沒有 6 聲道的 PCM 格式")),
         )
+        // Descriptors that could not be read: transient.
+        assertEquals(
+            UsbExclusiveRules.Choice.AudioTrack("無法讀取 USB 描述元", permanent = false),
+            UsbExclusiveRules.choose(usable.copy(unsupported = "無法讀取 USB 描述元", unsupportedPermanent = false)),
+        )
+        assertEquals(
+            UsbExclusiveRules.TrackFallback.permanent("不是 PCM 音訊"),
+            UsbExclusiveRules.fallbackOf(UsbExclusiveRules.choose(usable.copy(encoding = 5))),
+        )
+        assertNull(UsbExclusiveRules.fallbackOf(UsbExclusiveRules.Choice.AudioTrack(null)))
+        assertNull(UsbExclusiveRules.fallbackOf(UsbExclusiveRules.Choice.Usb))
+    }
+
+    @Test
+    fun theFallbackClassFeedsTheSharedRetryRule() {
+        assertEquals(OutputRetryRules.FailureClass.NONE, UsbExclusiveRules.failureClass(null))
+        assertEquals(
+            OutputRetryRules.FailureClass.TRANSIENT,
+            UsbExclusiveRules.failureClass(UsbExclusiveRules.TrackFallback.transient("USB 音訊裝置中斷")),
+        )
+        assertEquals(
+            OutputRetryRules.FailureClass.PERMANENT,
+            UsbExclusiveRules.failureClass(UsbExclusiveRules.TrackFallback.permanent("不是 PCM 音訊")),
+        )
+        assertNull(UsbExclusiveRules.retryState(null, 0))
+        assertEquals("permanent", UsbExclusiveRules.retryState(UsbExclusiveRules.TrackFallback.permanent("x"), 0))
+        assertEquals("waiting", UsbExclusiveRules.retryState(UsbExclusiveRules.TrackFallback.transient("x"), 2))
+        assertEquals(
+            "exhausted",
+            UsbExclusiveRules.retryState(UsbExclusiveRules.TrackFallback.transient("x"), OutputRetryRules.MAX_AUTO_FAILURES),
+        )
+    }
+
+    @Test
+    fun aTransientFallbackIsRetriedByTheRuleAndAPermanentOneOnlyOnSettingOrTrack() {
+        val tracker = OutputRetryRules.RetryTracker()
+        val transient = UsbExclusiveRules.failureClass(UsbExclusiveRules.TrackFallback.transient("USB 音訊裝置中斷"))
+        // A device event: after the settle wait, once.
+        tracker.onTrigger(OutputRetryRules.Trigger.DEVICES_CHANGED, 0, transient, true, false)
+        assertEquals(OutputRetryRules.Action.defer(OutputRetryRules.SETTLE_MS), tracker.poll(0))
+        assertEquals(OutputRetryRules.Action.RETRY_NOW, tracker.poll(OutputRetryRules.SETTLE_MS))
+        tracker.onAttempt(false, OutputRetryRules.SETTLE_MS)
+        assertEquals(OutputRetryRules.Action.STOP, tracker.poll(OutputRetryRules.SETTLE_MS + 10))
+        // Resume (a user trigger): at once.
+        tracker.onTrigger(OutputRetryRules.Trigger.RESUME, 5_000, transient, true, false)
+        assertEquals(OutputRetryRules.Action.RETRY_NOW, tracker.poll(5_000))
+        // A permanent fallback is never retried on a device event, nor on resume.
+        val permanent = UsbExclusiveRules.failureClass(UsbExclusiveRules.TrackFallback.permanent("不是 PCM 音訊"))
+        tracker.onTrigger(OutputRetryRules.Trigger.DEVICES_CHANGED, 10_000, permanent, true, false)
+        assertEquals(OutputRetryRules.Action.STOP, tracker.poll(20_000))
+        tracker.onTrigger(OutputRetryRules.Trigger.RESUME, 30_000, permanent, true, false)
+        assertEquals(OutputRetryRules.Action.STOP, tracker.poll(30_000))
+    }
+
+    @Test
+    fun aRetryTakesTheDeviceOnlyWhenTheThreeChecksPass() {
+        // A transient fallback of the track is left out: the checks are about the device and the format.
+        val failed = usable.copy(trackFallback = UsbExclusiveRules.TrackFallback.transient("USB 音訊裝置中斷"))
+        assertEquals(UsbExclusiveRules.Precheck.Pass, UsbExclusiveRules.precheck(failed))
+        assertEquals(
+            UsbExclusiveRules.Precheck.Fail(UsbExclusiveRules.TrackFallback.transient("未取得 USB 權限")),
+            UsbExclusiveRules.precheck(failed.copy(permitted = false)),
+        )
+        assertEquals(
+            UsbExclusiveRules.Precheck.Fail(UsbExclusiveRules.TrackFallback.permanent("USB 音訊裝置不支援 705600 Hz")),
+            UsbExclusiveRules.precheck(failed.copy(unsupported = "USB 音訊裝置不支援 705600 Hz")),
+        )
+        assertEquals(
+            UsbExclusiveRules.Precheck.Fail(UsbExclusiveRules.TrackFallback.transient("無法讀取 USB 描述元")),
+            UsbExclusiveRules.precheck(failed.copy(unsupported = "無法讀取 USB 描述元", unsupportedPermanent = false)),
+        )
+        // Unplugged, or the route is no longer exclusive: nothing to retry.
+        assertEquals(UsbExclusiveRules.Precheck.NotExclusive, UsbExclusiveRules.precheck(failed.copy(deviceAttached = false)))
+        assertEquals(UsbExclusiveRules.Precheck.NotExclusive, UsbExclusiveRules.precheck(failed.copy(enabled = false)))
     }
 
     @Test
@@ -287,7 +368,14 @@ class UsbExclusiveRulesTest {
         )
         assertEquals("no USB audio device attached for usb, shared", UsbExclusiveRules.explain(facts.copy(deviceAttached = false)))
         assertEquals("no USB permission", UsbExclusiveRules.explain(facts.copy(permitted = false)))
-        assertEquals("this track already fell back", UsbExclusiveRules.explain(facts.copy(trackFallback = "x")))
+        assertEquals(
+            "this track already fell back (transient, waiting for a retry)",
+            UsbExclusiveRules.explain(facts.copy(trackFallback = UsbExclusiveRules.TrackFallback.transient("x"))),
+        )
+        assertEquals(
+            "this track already fell back (permanent)",
+            UsbExclusiveRules.explain(facts.copy(trackFallback = UsbExclusiveRules.TrackFallback.permanent("x"))),
+        )
         assertEquals("encoding 5 is not linear PCM", UsbExclusiveRules.explain(facts.copy(encoding = 5)))
     }
 

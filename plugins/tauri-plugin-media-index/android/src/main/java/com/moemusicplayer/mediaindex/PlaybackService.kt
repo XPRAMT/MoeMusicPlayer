@@ -221,6 +221,8 @@ class PlaybackService : MediaSessionService() {
                 // claim ends now. A pause for buffering keeps playWhenReady and never comes here; the next track of the
                 // queue does not either. The Bluetooth pre-play hold only delays a start and keeps the claim (ADR 0047).
                 if (!playWhenReady && prePlayHold == null) UsbExclusiveEngine.idle("已暫停")
+                // Pause → play: the `resume` trigger of the shared retry rule (a transient USB fallback tries again).
+                if (playWhenReady) usbRetryTrigger(OutputRetryRules.Trigger.RESUME)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -296,6 +298,8 @@ class PlaybackService : MediaSessionService() {
         readUsbExclusive()?.let(UsbExclusiveEngine::setEnabled)
         lastUsbDevices = readUsbDevices()
         router.onDevicesChanged = ::onDevicesChanged
+        // The AudioTrack's route changed: the `routeChanged` trigger of the shared retry rule.
+        router.onRouteChanged = { usbRetryTrigger(OutputRetryRules.Trigger.ROUTE_CHANGED) }
         router.start()
         // A USB audio device already attached and not permitted is asked for as soon as the service is up (foreground only).
         autoAskUsbPermission("service-start")
@@ -303,7 +307,9 @@ class PlaybackService : MediaSessionService() {
         BluetoothCodecWatch.ensure(this)
         // Bluetooth codec priority list (ADR 0052): the stored order applies when a headset connects.
         bluetoothCodec = BluetoothCodecChoiceFollow.create(this).also { follow ->
-            follow.start(readBluetoothCodecPrefs(), router.attachedA2dpAddresses())
+            val codecPrefs = readBluetoothCodecPrefs()
+            appliedCodecPrefs = codecPrefs
+            follow.start(codecPrefs, router.attachedA2dpAddresses())
         }
         val forwarding = QueueAwarePlayer(player)
         sessionPlayer = forwarding
@@ -339,6 +345,8 @@ class PlaybackService : MediaSessionService() {
         scheduleCommandPoll(0L)
         scheduleSnapshotSample()
         reportServiceReady()
+        // Whatever Rust holds now is applied (a push may have come before this service existed).
+        reconcileOutput("service start")
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -500,8 +508,89 @@ class PlaybackService : MediaSessionService() {
                     commandInFlight.set(false)
                 }
             }
+            pollOutputSettings()
+            pollUsbRetry()
             scheduleCommandPoll(if (playbackActive) ACTIVE_POLL_INTERVAL_MS else IDLE_POLL_INTERVAL_MS)
         }, delayMs)
+    }
+
+    /** The output settings generation this service reconciled last (-1: none yet); read on the poll thread. */
+    @Volatile private var reconciledGeneration = -1L
+    @Volatile private var reconcilePosted = false
+    @Volatile private var usbRetryPosted = false
+
+    /**
+     * Poll thread, every round. Rust moved the output settings generation (a setter ran): the main thread compares and
+     * re-applies only the differences ([reconcileOutput]), so a push that failed or found no service still applies
+     * within one poll. Memory only (one JNI read).
+     */
+    private fun pollOutputSettings() {
+        val generation = readOutputSettingsGeneration() ?: return
+        if (generation == reconciledGeneration || reconcilePosted) return
+        reconcilePosted = true
+        mainHandler.post {
+            reconcilePosted = false
+            if (!serviceDestroyed) reconcileOutput("settings generation $generation")
+        }
+    }
+
+    /**
+     * Poll thread, every round. The shared retry rule's waits (SETTLE 500 ms after an automatic trigger, MIN_GAP
+     * 1000 ms between attempts) are polled here: the command poll runs every 50 ms while playing and every 250 ms
+     * otherwise, fine enough for those waits, so no timer of its own is needed. Memory only.
+     */
+    private fun pollUsbRetry() {
+        if (usbRetryPosted || !UsbExclusiveEngine.retryDue(SystemClock.elapsedRealtime())) return
+        usbRetryPosted = true
+        mainHandler.post {
+            usbRetryPosted = false
+            if (!serviceDestroyed) runUsbRetry("shared retry rule")
+        }
+    }
+
+    /** The DSD passthrough switch as last applied (the load's decision or [reconsiderDsd]); null: never in this service. */
+    private var appliedDsdPassthrough: Boolean? = null
+
+    /** The Bluetooth codec priority list prefs as last applied; null: none read yet. */
+    private var appliedCodecPrefs: String? = null
+
+    /**
+     * Main thread. The service's self-reconcile: what Rust holds is compared with what this service applied, and only
+     * the differences go through the same idempotent `apply*` paths a push uses ([OutputReconcileRules.diff]). The
+     * generation is read before the values, so a change that lands in between is seen again at the next poll.
+     */
+    private fun reconcileOutput(why: String) {
+        val generation = readOutputSettingsGeneration()
+        val desired = OutputReconcileRules.Desired(
+            preference = readOutputPreference(),
+            usbExclusive = readUsbExclusive(),
+            dsdPassthrough = readDsdPassthrough(),
+            bluetoothRateFollow = readBluetoothRateFollowState(),
+            bluetoothCodecPrefs = readBluetoothCodecPrefs(),
+        )
+        val applied = OutputReconcileRules.Applied(
+            preference = outputRouter?.currentPreference(),
+            usbExclusive = UsbExclusiveEngine.enabled,
+            dsdPassthrough = appliedDsdPassthrough,
+            bluetoothRateFollow = bluetoothRate?.settingEnabled,
+            bluetoothCodecPrefs = appliedCodecPrefs,
+        )
+        if (generation != null) reconciledGeneration = generation
+        val changes = OutputReconcileRules.diff(desired, applied)
+        if (changes.isEmpty()) return
+        Log.i("MoeMediaIndex", "output reconcile ($why): applying again $changes")
+        for (change in changes) {
+            when (change) {
+                OutputReconcileRules.Change.OUTPUT_PREFERENCE ->
+                    (desired.preference as? PreferenceReading.Known)?.let { applyOutputPreference(it.preference) }
+                OutputReconcileRules.Change.USB_EXCLUSIVE -> desired.usbExclusive?.let { applyUsbExclusive(it) }
+                OutputReconcileRules.Change.DSD_PASSTHROUGH -> applyDsdPassthrough()
+                OutputReconcileRules.Change.BLUETOOTH_RATE_FOLLOW ->
+                    desired.bluetoothRateFollow?.let { applyBluetoothRateFollow(this, it) }
+                OutputReconcileRules.Change.BLUETOOTH_CODEC_PREFS ->
+                    applyBluetoothCodecPrefs(this, OutputReconcileRules.codecPrefsEnabled(desired.bluetoothCodecPrefs))
+            }
+        }
     }
 
     private fun scheduleSnapshotSample() {
@@ -568,9 +657,11 @@ class PlaybackService : MediaSessionService() {
                     // decision is made here, where the route, the permission and the device's descriptors are known.
                     val isDsd = metadata.optBoolean("dsd", false)
                     val rawPlanJson = precomputedRawPlans.remove(commandId)
+                    val dsdPassthrough = readDsdPassthrough()
+                    appliedDsdPassthrough = dsdPassthrough
                     val dsdDecision = DsdPassthrough.decide(
                         this,
-                        readDsdPassthrough() ?: false,
+                        dsdPassthrough ?: false,
                         uri,
                         isDsd,
                         outputRouter?.currentPreference(),
@@ -617,6 +708,8 @@ class PlaybackService : MediaSessionService() {
                     )
                     // The rate follow waits for the system mixer rate of the new track (ADR 0051); the codec status is read now.
                     bluetoothTrackLoaded()
+                    // The rest of the output settings (the codec list) as Rust holds them; the above are already applied.
+                    reconcileOutput("load")
                     endedEventLoadInstance = null
                     stopped = false
                     loadInstance = loadFence.begin(commandId, trackId)
@@ -714,7 +807,7 @@ class PlaybackService : MediaSessionService() {
     private fun retryDsdThroughPcm(player: ExoPlayer): Boolean {
         val item = dsdPcmFallbackItem ?: return false
         if (!UsbExclusiveEngine.source.nativeDsd) return false
-        val reason = UsbExclusiveEngine.trackFallback ?: "USB 獨佔輸出無法使用"
+        val reason = UsbExclusiveEngine.trackFallback?.reason ?: "USB 獨佔輸出無法使用"
         dsdPcmFallbackItem = null
         UsbExclusiveEngine.dsdPassthroughFailed(reason)
         playingDsd = playingDsd?.copy(nativeForm = false)
@@ -747,8 +840,10 @@ class PlaybackService : MediaSessionService() {
      * server is unreachable) keeps the track as it plays.
      */
     private fun reconsiderDsd() {
+        val reading = readDsdPassthrough()
+        appliedDsdPassthrough = reading
         val dsd = playingDsd ?: return
-        val featureOn = readDsdPassthrough() ?: false
+        val featureOn = reading ?: false
         val needsPlan = dsd.rawPlan == null && DsdPassthroughRules.wantsFilePlan(
             featureOn, true, Uri.parse(dsd.uri).scheme, UsbExclusiveEngine.enabled,
         )
@@ -1318,8 +1413,8 @@ class PlaybackService : MediaSessionService() {
      */
     private fun changeOutput(after: UsbExclusiveRules.Wish, what: String, apply: () -> Unit) {
         val before = UsbExclusiveRules.Wish(UsbExclusiveEngine.enabled, outputRouter?.currentPreference())
-        // The choice is made again for this track: an earlier fallback reason no longer holds.
-        if (before != after) UsbExclusiveEngine.trackFallback = null
+        // The choice is made again for this track: an earlier fallback reason no longer holds (`settingChanged`).
+        if (before != after) UsbExclusiveEngine.clearFallback(OutputRetryRules.Trigger.SETTING_CHANGED)
         // Stored first, so the output Media3 opens next is already chosen by the new state.
         apply()
         if (before != after) applyRoute(after, "$what changed (${describeWish(before)} → ${describeWish(after)})")
@@ -1483,11 +1578,13 @@ class PlaybackService : MediaSessionService() {
         lastUsbDevices = after
         val wish = UsbExclusiveRules.Wish(UsbExclusiveEngine.enabled, outputRouter?.currentPreference())
         if (!UsbExclusiveRules.usbDevicesChanged(wish, before, after)) {
+            // The same target: the `devicesChanged` trigger of the shared retry rule (a transient fallback may retry).
+            usbRetryTrigger(OutputRetryRules.Trigger.DEVICES_CHANGED)
             autoAskUsbPermission("attach")
             return
         }
         // Another device: the track gets a new chance on it.
-        UsbExclusiveEngine.trackFallback = null
+        UsbExclusiveEngine.clearFallback(null)
         applyRoute(wish, "USB audio devices changed (${before.map { it.key }} → ${after.map { it.key }})")
         autoAskUsbPermission("attach")
     }
@@ -1523,6 +1620,43 @@ class PlaybackService : MediaSessionService() {
                 (if (change.handBack) ", device handed back" else ""),
         )
         reconsiderDsd()
+    }
+
+    private fun currentWish() = UsbExclusiveRules.Wish(UsbExclusiveEngine.enabled, outputRouter?.currentPreference())
+
+    /**
+     * Main thread. A trigger of the shared retry rule (`OutputRetryRules`) for the track's USB fallback. A permanent
+     * fallback is only fed to the rule (which stops it on device events); a user trigger is due at once, an automatic
+     * one after the rule's settle wait ([pollUsbRetry]).
+     */
+    private fun usbRetryTrigger(trigger: OutputRetryRules.Trigger) {
+        if (UsbExclusiveEngine.trackFallback == null) return
+        val present = UsbExclusiveRules.target(currentWish(), readUsbDevices()) != null
+        UsbExclusiveEngine.retryTrigger(trigger, SystemClock.elapsedRealtime(), present)
+        runUsbRetry(trigger.wire)
+    }
+
+    /**
+     * Main thread. When the rule says retry: the transient fallback is cleared and the output re-created on the USB
+     * device ([applyRoute]) only after the cheap checks pass (permission held, the device attached, its descriptors take
+     * the format); otherwise the shared AudioTrack is not retired, since a failed claim would cut it too.
+     */
+    private fun runUsbRetry(what: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (!UsbExclusiveEngine.retryDue(now)) return
+        when (val check = usbOutputProvider?.precheck()) {
+            // No output open: nothing to cut, the next output decides without the fallback.
+            null -> UsbExclusiveEngine.beginRetry(now, hasOutput = false)
+            UsbExclusiveRules.Precheck.Pass -> {
+                UsbExclusiveEngine.beginRetry(now, hasOutput = true)
+                applyRoute(currentWish(), "USB exclusive retry ($what)")
+            }
+            UsbExclusiveRules.Precheck.NotExclusive -> UsbExclusiveEngine.retryNotNeeded(now)
+            is UsbExclusiveRules.Precheck.Fail -> {
+                Log.i("MoeMediaIndex", "USB exclusive retry ($what) not attempted: ${check.fallback.reason}")
+                UsbExclusiveEngine.retryRefused(check.fallback, now)
+            }
+        }
     }
 
     private fun describeWish(wish: UsbExclusiveRules.Wish): String =
@@ -1562,10 +1696,29 @@ class PlaybackService : MediaSessionService() {
     private external fun nativeDsdPassthroughEnabled(): Int
     private external fun nativeBluetoothRateFollowEnabled(): Int
     private external fun nativeBluetoothCodecPrefs(): String?
+    private external fun nativeOutputSettingsGeneration(): Long
 
     /** The Bluetooth codec priority list prefs (`{"enabled","order"}`, ADR 0052); null until the settings are read. */
     private fun readBluetoothCodecPrefs(): String? = try {
         nativeBluetoothCodecPrefs()
+    } catch (_: UnsatisfiedLinkError) {
+        null
+    }
+
+    /** The Bluetooth sample-rate follow switch, or null while the settings have not been read (for [reconcileOutput]). */
+    private fun readBluetoothRateFollowState(): Boolean? = try {
+        when (nativeBluetoothRateFollowEnabled()) {
+            1 -> true
+            0 -> false
+            else -> null
+        }
+    } catch (_: UnsatisfiedLinkError) {
+        null
+    }
+
+    /** The generation of the output settings Rust holds (`android_output.rs`), or null without the library. */
+    private fun readOutputSettingsGeneration(): Long? = try {
+        nativeOutputSettingsGeneration()
     } catch (_: UnsatisfiedLinkError) {
         null
     }
@@ -1650,9 +1803,11 @@ class PlaybackService : MediaSessionService() {
         internal fun applyBluetoothRateFollow(context: android.content.Context, enabled: Boolean) {
             val service = activeInstance
             if (service != null) {
+                // Idempotent (a push and the self-reconcile may both apply it): only turning it on reads the rate.
+                val wasOn = service.bluetoothRate?.settingEnabled == true
                 service.bluetoothRate?.setEnabled(enabled)
                 // No mixer rate known for this track yet: read it once now (DumpGate and mayDump rules apply).
-                if (enabled) service.lastSystemRate?.let { (port, hz) -> service.requestBluetoothRate(port, hz) }
+                if (enabled && !wasOn) service.lastSystemRate?.let { (port, hz) -> service.requestBluetoothRate(port, hz) }
                     ?: service.outputRouter?.mixerLookup?.requestForFollow()
             } else if (!enabled) {
                 BluetoothRateFollow.restoreWithoutService(context)
@@ -1667,7 +1822,11 @@ class PlaybackService : MediaSessionService() {
         internal fun applyBluetoothCodecPrefs(context: android.content.Context, enabled: Boolean) {
             val service = activeInstance
             if (service != null) {
-                service.bluetoothCodec?.prefsChanged(service.readBluetoothCodecPrefs())
+                // Idempotent (a push and the self-reconcile may both apply it): unchanged prefs do nothing.
+                val prefs = service.readBluetoothCodecPrefs()
+                if (prefs == service.appliedCodecPrefs) return
+                service.appliedCodecPrefs = prefs
+                service.bluetoothCodec?.prefsChanged(prefs)
             } else if (!enabled) {
                 BluetoothCodecChoiceFollow.restoreWithoutService(context)
             }
@@ -1678,14 +1837,20 @@ class PlaybackService : MediaSessionService() {
             activeInstance?.outputRouter?.mixerLookup?.recheck()
         }
 
-        /** Main thread. USB permission was just granted: the playing track tries the exclusive output again now. */
+        /**
+         * Main thread. USB permission was just granted: the `permissionGranted` trigger of the shared retry rule (a
+         * transient fallback such as 「未取得 USB 權限」 tries the exclusive output again now; a permanent one stays).
+         * Without a fallback the playing shared output moves to the USB device when the cheap checks pass.
+         */
         internal fun usbPermissionGranted() {
             val service = activeInstance ?: return
-            UsbExclusiveEngine.trackFallback = null
-            service.applyRoute(
-                UsbExclusiveRules.Wish(UsbExclusiveEngine.enabled, service.outputRouter?.currentPreference()),
-                "USB permission granted",
-            )
+            if (UsbExclusiveEngine.trackFallback != null) {
+                service.usbRetryTrigger(OutputRetryRules.Trigger.PERMISSION_GRANTED)
+                return
+            }
+            if (service.usbOutputProvider?.precheck() == UsbExclusiveRules.Precheck.Pass) {
+                service.applyRoute(service.currentWish(), "USB permission granted")
+            }
         }
 
         /** Main thread. The output devices for the settings page; [saved] is the choice in settings.json. */

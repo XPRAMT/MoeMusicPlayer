@@ -140,6 +140,9 @@ internal class BluetoothRateFollow private constructor(context: Context) {
         override fun switchSettled() = BluetoothPauseGuard.shared.switchSettled(SystemClock.elapsedRealtime())
     }
 
+    /** The setting as last applied ([setEnabled]), for the service's self-reconcile. */
+    val settingEnabled: Boolean get() = enabled
+
     /** Whether the follow is on (the setting and the code switch). */
     val active: Boolean get() = enabled && BluetoothRateConfig.ENABLED
 

@@ -7910,7 +7910,8 @@ async fn settings_set_android_output_device(
     {
         android_output::set_preference(saved.as_ref());
         let payload = serde_json::json!({ "preference": saved });
-        // A service that is not running reads the choice when it starts; a failed push is picked up at the next load.
+        // A service that is not running reads the choice when it starts; after a failed push the running service
+        // reconciles within one command poll (`android_output` generation).
         let pushed = tauri::async_runtime::spawn_blocking(move || {
             app.media_index()
                 .audio_output("setAudioOutputPreference", payload)
@@ -8017,9 +8018,9 @@ fn settings_get_android_usb_exclusive(state: State<'_, AppState>) -> Result<bool
         .map_err(|error| error.to_string())
 }
 
-/// Persist the Android USB exclusive switch (ADR 0047) and hand it to the playback service: on, the next output to
-/// the chosen USB audio device is driven by the app over usbfs; off, a device it holds is handed back at once. Kept
-/// (and harmless) on other platforms.
+/// Persist the Android USB exclusive switch (ADR 0047) and hand it to the playback service, where it applies to the
+/// track that plays at once: on, the output is re-created on the USB audio device the choice plays on and driven by the
+/// app over usbfs; off, a device it holds is handed back at once. Kept (and harmless) on other platforms.
 #[tauri::command]
 async fn settings_set_android_usb_exclusive(
     app: AppHandle,
@@ -8038,7 +8039,8 @@ async fn settings_set_android_usb_exclusive(
     {
         android_output::set_usb_exclusive(saved);
         let payload = serde_json::json!({ "enabled": saved });
-        // A service that is not running reads the switch when it starts; a failed push is picked up at the next load.
+        // A service that is not running reads the switch when it starts; after a failed push the running service
+        // reconciles within one command poll (`android_output` generation).
         let pushed = tauri::async_runtime::spawn_blocking(move || {
             app.media_index()
                 .audio_output("setUsbExclusive", payload)
@@ -8064,9 +8066,10 @@ fn settings_get_android_bluetooth_rate_follow(state: State<'_, AppState>) -> Res
         .map_err(|error| error.to_string())
 }
 
-/// Persist the Android Bluetooth sample-rate follow switch (ADR 0051) and hand it to the playback service: on, every
-/// track change moves the A2DP codec to the track's rate through root or Shizuku; off, the original rates are put
-/// back. Kept (and harmless) on other platforms.
+/// Persist the Android Bluetooth sample-rate follow switch (ADR 0051) and hand it to the playback service, where it
+/// applies at once: on, the A2DP codec is moved to the system mixer rate through root or Shizuku (read now for the
+/// track that plays, then at each track's mixer-rate reading); off, the original rates are put back. Kept (and
+/// harmless) on other platforms.
 #[tauri::command]
 async fn settings_set_android_bluetooth_rate_follow(
     app: AppHandle,
@@ -8085,7 +8088,8 @@ async fn settings_set_android_bluetooth_rate_follow(
     {
         android_output::set_bluetooth_rate_follow(saved);
         let payload = serde_json::json!({ "enabled": saved });
-        // A service that is not running reads the switch when it starts; a failed push is picked up at the next load.
+        // A service that is not running reads the switch when it starts; after a failed push the running service
+        // reconciles within one command poll (`android_output` generation).
         let pushed = tauri::async_runtime::spawn_blocking(move || {
             app.media_index()
                 .audio_output("setBluetoothRateFollow", payload)
@@ -8123,7 +8127,8 @@ fn settings_get_android_bluetooth_codec_order(
 }
 
 /// Hand the Bluetooth codec priority list prefs (ADR 0052) to the playback service: remembered for its JNI read and
-/// pushed so a running service applies them now. A service that is not running reads them when it starts.
+/// pushed so a running service applies them now. A service that is not running reads them when it starts; after a
+/// failed push the running service reconciles within one command poll (`android_output` generation).
 #[cfg(target_os = "android")]
 async fn push_bluetooth_codec_prefs(app: AppHandle, enabled: bool, order: &[String]) {
     android_output::set_bluetooth_codec_prefs(enabled, order);
@@ -8585,7 +8590,8 @@ async fn settings_set_dsd(
         // The gain slider calls this command too: only a flip of the switch decides the playing track again.
         if android_output::dsd_passthrough_changed(passthrough_before, saved.native_passthrough) {
             let payload = serde_json::json!({ "enabled": saved.native_passthrough });
-            // A service that is not running reads the switch when it loads; a failed push applies at the next load.
+            // A service that is not running reads the switch when it starts; after a failed push the running service
+            // reconciles within one command poll (`android_output` generation).
             let pushed = tauri::async_runtime::spawn_blocking(move || {
                 app.media_index()
                     .audio_output("setDsdPassthrough", payload)

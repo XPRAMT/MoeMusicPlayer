@@ -5,11 +5,29 @@
 //! change made on the settings page is also pushed to a running service through the plugin (`setAudioOutputPreference`).
 //! The USB exclusive switch (`androidUsbExclusive`, ADR 0047) travels the same way (`setUsbExclusive`), and so does the
 //! DSD native passthrough switch (`dsd.nativePassthrough`, ADR 0049, `setDsdPassthrough`) when it flips.
+//!
+//! Every output setter also bumps [`OUTPUT_SETTINGS_GENERATION`]. The service reads the generation in each round of its
+//! command poll and, when it moved, compares what it applied with what is held here and re-applies only the
+//! differences (`PlaybackService.reconcileOutput`): a push that failed or found no service is applied within one poll.
 
-use std::sync::atomic::{AtomicI8, Ordering};
+use std::sync::atomic::{AtomicI8, AtomicU64, Ordering};
 use std::sync::RwLock;
 
 use crate::settings::AndroidOutputDevice;
+
+/// Counts the changes of the output settings held here (device preference, USB exclusive, DSD passthrough, Bluetooth
+/// rate follow, Bluetooth codec prefs). Bumped after the value is stored (`Release`), read by the service before the
+/// values (`Acquire`): a generation it sees always comes with values at least that new.
+static OUTPUT_SETTINGS_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn bump_generation() {
+    OUTPUT_SETTINGS_GENERATION.fetch_add(1, Ordering::Release);
+}
+
+/// The generation the service compares with the one it last reconciled.
+pub(crate) fn output_settings_generation() -> u64 {
+    OUTPUT_SETTINGS_GENERATION.load(Ordering::Acquire)
+}
 
 /// The choice as JSON (`null`: the system default); `None` until the settings have been read in this process.
 static PREFERENCE: RwLock<Option<String>> = RwLock::new(None);
@@ -24,6 +42,7 @@ pub(crate) fn set_preference(device: Option<&AndroidOutputDevice>) {
     *PREFERENCE
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(preference_json(device));
+    bump_generation();
 }
 
 /// The remembered choice, or `None` when it is not known yet (the service then keeps what it has).
@@ -40,6 +59,7 @@ static USB_EXCLUSIVE: AtomicI8 = AtomicI8::new(-1);
 /// Remember the USB exclusive switch for the service (at startup and whenever the user changes it).
 pub(crate) fn set_usb_exclusive(enabled: bool) {
     USB_EXCLUSIVE.store(i8::from(enabled), Ordering::Relaxed);
+    bump_generation();
 }
 
 /// The switch as the service reads it: -1 not known yet (keep what it has), 0 off, 1 on.
@@ -54,6 +74,7 @@ static DSD_PASSTHROUGH: AtomicI8 = AtomicI8::new(-1);
 /// service reads it before every load and when it decides the playing DSD track again after a push.
 pub(crate) fn set_dsd_passthrough(enabled: bool) {
     DSD_PASSTHROUGH.store(i8::from(enabled), Ordering::Relaxed);
+    bump_generation();
 }
 
 /// Whether a save of the DSD settings flipped the passthrough switch, so the playing track is decided again. The gain
@@ -88,6 +109,7 @@ static BLUETOOTH_RATE_FOLLOW: AtomicI8 = AtomicI8::new(-1);
 /// every load.
 pub(crate) fn set_bluetooth_rate_follow(enabled: bool) {
     BLUETOOTH_RATE_FOLLOW.store(i8::from(enabled), Ordering::Relaxed);
+    bump_generation();
 }
 
 /// The switch as the service reads it: -1 not known yet (treated as off), 0 off, 1 on.
@@ -110,6 +132,7 @@ pub(crate) fn set_bluetooth_codec_prefs(enabled: bool, order: &[String]) {
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) =
         Some(bluetooth_codec_prefs_json(enabled, order));
+    bump_generation();
 }
 
 /// The remembered prefs, or `None` when they are not known yet (the service then keeps the list inert).
@@ -191,6 +214,17 @@ mod jni_exports {
         }
     }
 
+    /// `PlaybackService.nativeOutputSettingsGeneration()`: the generation of the output settings held here; the
+    /// service reads it before the values in every command poll round.
+    #[no_mangle]
+    pub extern "system" fn Java_com_moemusicplayer_mediaindex_PlaybackService_nativeOutputSettingsGeneration(
+        _env: JNIEnv,
+        _service: JObject,
+    ) -> jni::sys::jlong {
+        // A wrap would take longer than any process lives; the service only compares for inequality.
+        super::output_settings_generation() as jni::sys::jlong
+    }
+
     /// `PlaybackService.nativeDsdPassthroughEnabled()`: -1 while the settings have not been read, else 0 or 1.
     #[no_mangle]
     pub extern "system" fn Java_com_moemusicplayer_mediaindex_PlaybackService_nativeDsdPassthroughEnabled(
@@ -223,7 +257,12 @@ mod tests {
                 "address": "AA:BB:CC:DD:EE:FF"
             })
         );
+        let before = output_settings_generation();
         set_preference(Some(&device));
+        assert!(
+            output_settings_generation() > before,
+            "a device choice bumps the generation"
+        );
         assert_eq!(
             current_preference_json(),
             Some(preference_json(Some(&device)))
@@ -235,7 +274,12 @@ mod tests {
     #[test]
     fn the_usb_exclusive_switch_is_unknown_until_read() {
         assert_eq!(usb_exclusive_state(), -1);
+        let before = output_settings_generation();
         set_usb_exclusive(true);
+        assert!(
+            output_settings_generation() > before,
+            "the switch bumps the generation"
+        );
         assert_eq!(usb_exclusive_state(), 1);
         set_usb_exclusive(false);
         assert_eq!(usb_exclusive_state(), 0);
@@ -253,10 +297,27 @@ mod tests {
     #[test]
     fn the_dsd_passthrough_switch_is_unknown_until_read() {
         assert_eq!(dsd_passthrough_state(), -1);
+        let before = output_settings_generation();
         set_dsd_passthrough(true);
+        assert!(
+            output_settings_generation() > before,
+            "the switch bumps the generation"
+        );
         assert_eq!(dsd_passthrough_state(), 1);
         set_dsd_passthrough(false);
         assert_eq!(dsd_passthrough_state(), 0);
+    }
+
+    /// The setters the other tests do not cover move the generation too (tests run in parallel: only "it grew").
+    #[test]
+    fn the_bluetooth_setters_bump_the_generation() {
+        let before = output_settings_generation();
+        set_bluetooth_rate_follow(true);
+        let after_follow = output_settings_generation();
+        assert!(after_follow > before);
+        assert_eq!(bluetooth_rate_follow_state(), 1);
+        set_bluetooth_codec_prefs(true, &["t1".to_owned()]);
+        assert!(output_settings_generation() > after_follow);
     }
 
     #[test]
