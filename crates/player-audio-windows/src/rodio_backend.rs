@@ -62,12 +62,6 @@ use player_output_rules::{FailureClass, Trigger};
 /// Upper bound for opening a WASAPI endpoint. A driver that hangs inside
 /// Activate/Initialize must not take the worker with it.
 const OUTPUT_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
-/// How often the worker compares the opened endpoint with the system default.
-/// Device notifications (`device_notify`) trigger the check at once; this slow poll only covers a missed one.
-/// It is not a retry of a failed change (those follow only the shared retry rule's triggers): it notices that Windows
-/// moved the default when no notification arrives, which happens when `start_device_watch` could not register (it
-/// gives up silently) and the generation then never moves. The only timer left on the output path.
-pub(crate) const DEFAULT_DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// A running shared-mode stream pulls the mixer every few milliseconds; no
 /// pull for this long means the render thread is gone without an error.
 const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -82,6 +76,9 @@ pub(super) struct RodioBackend {
     track: TrackPlayer,
     last_device_check: Instant,
     seen_device_generation: u64,
+    /// Whether device notifications arrive (`device_notify::notifications_active`; replaceable in tests). Only
+    /// without them is the system default polled.
+    notifications_active: fn() -> bool,
     last_heartbeat: (u64, Instant),
     /// Shared with the backend factory so a rebuilt output starts in the
     /// current mode and, in Windows-builtin mode, at the current track's rate.
@@ -362,6 +359,7 @@ impl RodioBackend {
             track,
             last_device_check: now,
             seen_device_generation: generation,
+            notifications_active: crate::device_notify::notifications_active,
             last_heartbeat: (0, now),
             config: Arc::clone(&config),
             mode,
@@ -1195,9 +1193,12 @@ impl AudioBackend for RodioBackend {
         let Some(output) = self.output.as_ref() else {
             return OutputStatus::Lost("output stream is closed".to_owned());
         };
-        if generation != self.seen_device_generation
-            || now.duration_since(self.last_device_check) >= DEFAULT_DEVICE_POLL_INTERVAL
-        {
+        if crate::device_notify::default_check_due(
+            (self.notifications_active)(),
+            generation != self.seen_device_generation,
+            now.duration_since(self.last_device_check),
+            crate::device_notify::DEFAULT_DEVICE_POLL_INTERVAL,
+        ) {
             self.seen_device_generation = generation;
             self.last_device_check = now;
             if let (Some(opened), Some(default), true) = (

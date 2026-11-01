@@ -29,12 +29,11 @@ use super::dop::{DopOpenError, DopSource, DopTrackInfo};
 use super::endpoint::{classify_open_failure, Endpoint};
 use super::format::Negotiated;
 use super::session::{Route, SampleSource, Session};
+use crate::device_notify::DEFAULT_DEVICE_POLL_INTERVAL;
 use crate::mirror::MixSource;
 use crate::output_devices::ChannelMixer;
 use crate::resample::Resampled;
-use crate::rodio_backend::{
-    default_output_device_id, open_decoder_with, AudioDecoder, DEFAULT_DEVICE_POLL_INTERVAL,
-};
+use crate::rodio_backend::{default_output_device_id, open_decoder_with, AudioDecoder};
 use crate::{
     AudioBackend, AudioError, DsdSettings, DseeHxState, ExclusiveInfo, ExclusiveRetryState,
     OutputStatus, ResamplingConfig, ResamplingConversion, ResamplingInfo, ResamplingMode,
@@ -132,7 +131,10 @@ pub(crate) struct ExclusiveBackend {
     opened_default: Option<String>,
     last_default_check: Instant,
     seen_device_generation: u64,
+    /// Only while device notifications are not active (`device_notify::notifications_active`, replaceable in tests)
+    /// is the system default polled at this interval.
     default_poll: Duration,
+    notifications_active: Arc<dyn Fn() -> bool + Send + Sync>,
     volume: f32,
     paused: bool,
 }
@@ -189,6 +191,7 @@ impl ExclusiveBackend {
             last_default_check: Instant::now(),
             seen_device_generation: crate::device_notify::device_change_generation(),
             default_poll: DEFAULT_DEVICE_POLL_INTERVAL,
+            notifications_active: Arc::new(crate::device_notify::notifications_active),
             volume: 1.0,
             paused: true,
         }
@@ -881,9 +884,12 @@ impl AudioBackend for ExclusiveBackend {
         if self.device.is_none() && self.session.is_some() {
             let now = Instant::now();
             let generation = (self.device_generation)();
-            if generation != self.seen_device_generation
-                || now.duration_since(self.last_default_check) >= self.default_poll
-            {
+            if crate::device_notify::default_check_due(
+                (self.notifications_active)(),
+                generation != self.seen_device_generation,
+                now.duration_since(self.last_default_check),
+                self.default_poll,
+            ) {
                 self.seen_device_generation = generation;
                 self.last_default_check = now;
                 if let (Some(opened), Some(current)) =
@@ -2160,6 +2166,8 @@ mod tests {
         let probe_default = Arc::clone(&default);
         rig.backend.default_probe = Arc::new(move || probe_default.lock().unwrap().clone());
         rig.backend.default_poll = Duration::from_millis(50);
+        // The notification registration failed: the default is polled.
+        rig.backend.notifications_active = Arc::new(|| false);
         rig.backend.load(&path).unwrap();
         rig.backend.play().unwrap();
         assert_eq!(rig.backend.opened_default.as_deref(), Some("endpoint-A"));
@@ -2174,6 +2182,29 @@ mod tests {
         wait_until("the change to be noticed", || {
             rig.backend.output_status() == OutputStatus::DefaultDeviceChanged
         });
+    }
+
+    #[test]
+    fn with_device_notifications_the_default_is_not_polled_only_checked_after_a_notification() {
+        let (path, _) = write_wav("default-notified", 44_100, 441_000);
+        let mut rig = rig(vec![format(44_100, 2, Container::Int24In32)]);
+        let default = Arc::new(std::sync::Mutex::new(Some("endpoint-A".to_owned())));
+        let probe_default = Arc::clone(&default);
+        rig.backend.default_probe = Arc::new(move || probe_default.lock().unwrap().clone());
+        rig.backend.default_poll = Duration::from_millis(20);
+        rig.backend.notifications_active = Arc::new(|| true);
+        rig.backend.load(&path).unwrap();
+        rig.backend.play().unwrap();
+        // Windows moves the default but (in this test) the notification has not arrived yet: no timer looks.
+        *default.lock().unwrap() = Some("endpoint-B".to_owned());
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(rig.backend.output_status(), OutputStatus::Healthy);
+        // The notification arrives.
+        rig.generation.fetch_add(1, Ordering::AcqRel);
+        assert_eq!(
+            rig.backend.output_status(),
+            OutputStatus::DefaultDeviceChanged
+        );
     }
 
     #[test]

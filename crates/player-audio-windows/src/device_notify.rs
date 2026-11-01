@@ -2,9 +2,13 @@
 //! (`IMMNotificationClient`), so nothing has to poll for it. Every notification bumps a generation counter that the
 //! audio backends compare with the value they last saw, and calls the sink the app installed (the settings panel
 //! re-reads its device list from that).
+//!
+//! Only when the registration failed (`notifications_active()` is `false`) do the backends look at the system default
+//! on a slow poll ([`DEFAULT_DEVICE_POLL_INTERVAL`]); with notifications there is no timer at all.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once};
+use std::time::Duration;
 
 use windows::core::{implement, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -21,6 +25,31 @@ type Sink = Arc<dyn Fn() + Send + Sync>;
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static SINK: Mutex<Option<Sink>> = Mutex::new(None);
 static START: Once = Once::new();
+/// Set once the notification callback is registered with Windows.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// How often a backend that follows the system default compares the opened endpoint with it while device notifications
+/// are not working ([`notifications_active`] is `false`: `start_device_watch` could not create the enumerator or
+/// register the callback, so the generation never moves and a moved default would otherwise go unnoticed). It is not a
+/// retry of a failed change (those follow only the shared retry rule's triggers). With notifications registered nothing
+/// polls: a moved default bumps the generation.
+pub(crate) const DEFAULT_DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Whether Windows reports device changes to us (the registration succeeded). `false` before the watch started too.
+pub fn notifications_active() -> bool {
+    ACTIVE.load(Ordering::Acquire)
+}
+
+/// Whether a backend following the system default is to compare its endpoint with the default now: at once after a
+/// device notification; on the slow poll only while notifications are not active.
+pub(crate) fn default_check_due(
+    notifications_active: bool,
+    generation_changed: bool,
+    since_last_check: Duration,
+    poll_interval: Duration,
+) -> bool {
+    generation_changed || (!notifications_active && since_last_check >= poll_interval)
+}
 
 /// Counts the device notifications so far; a changed value means "look at the devices again".
 pub fn device_change_generation() -> u64 {
@@ -98,25 +127,41 @@ pub fn start_device_watch() {
             .name("moe-device-notify".to_owned())
             .spawn(|| {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                let Ok(enumerator) = (unsafe {
+                let enumerator = match unsafe {
                     CoCreateInstance::<_, IMMDeviceEnumerator>(
                         &MMDeviceEnumerator,
                         None,
                         CLSCTX_ALL,
                     )
-                }) else {
-                    return;
+                } {
+                    Ok(enumerator) => enumerator,
+                    Err(error) => {
+                        log_poll_fallback(&error.to_string());
+                        return;
+                    }
                 };
                 let client: IMMNotificationClient = Client.into();
-                if unsafe { enumerator.RegisterEndpointNotificationCallback(&client) }.is_err() {
+                if let Err(error) =
+                    unsafe { enumerator.RegisterEndpointNotificationCallback(&client) }
+                {
+                    log_poll_fallback(&error.to_string());
                     return;
                 }
+                ACTIVE.store(true, Ordering::Release);
                 // Keep the enumerator and the client alive; Windows calls the client from its own threads.
                 loop {
                     std::thread::park();
                 }
             });
     });
+}
+
+/// Said once per process (`start_device_watch` runs once).
+fn log_poll_fallback(error: &str) {
+    eprintln!(
+        "[audio] device notifications could not be registered ({error}); the system default output device is checked every {} s instead",
+        DEFAULT_DEVICE_POLL_INTERVAL.as_secs()
+    );
 }
 
 #[cfg(test)]
@@ -136,5 +181,30 @@ mod tests {
         notify();
         assert!(device_change_generation() >= before + 2);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn with_notifications_the_default_is_only_checked_after_a_notification() {
+        let long = DEFAULT_DEVICE_POLL_INTERVAL * 100;
+        assert!(!default_check_due(
+            true,
+            false,
+            long,
+            DEFAULT_DEVICE_POLL_INTERVAL
+        ));
+        assert!(default_check_due(
+            true,
+            true,
+            Duration::ZERO,
+            DEFAULT_DEVICE_POLL_INTERVAL
+        ));
+    }
+
+    #[test]
+    fn without_notifications_the_default_is_polled_at_the_interval() {
+        let interval = DEFAULT_DEVICE_POLL_INTERVAL;
+        assert!(!default_check_due(false, false, interval / 2, interval));
+        assert!(default_check_due(false, false, interval, interval));
+        assert!(default_check_due(false, true, Duration::ZERO, interval));
     }
 }
