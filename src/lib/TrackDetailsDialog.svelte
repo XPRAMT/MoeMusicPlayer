@@ -591,12 +591,12 @@
     display: flex; flex-direction: column; color: var(--text-primary, inherit);
   }
   .track-details-header { display: flex; align-items: center; gap: 8px; padding: 12px 18px 8px; min-width: 0; }
-  .track-details-header h2 { margin: 0; font-size: 1.1rem; white-space: nowrap; flex: none; }
+  .track-details-header h2 { margin: 0; font-size: var(--font-title); white-space: nowrap; flex: none; }
   .track-details-actions { display: flex; flex: none; gap: 6px; margin-left: auto; }
   .track-details-actions .soft-button { white-space: nowrap; }
   .track-details-path { display: flex; gap: 8px; align-items: center; min-width: 0; }
-  .track-details-path-label { opacity: 0.7; font-size: 0.85rem; flex: none; }
-  .track-details-path code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; font-size: 0.85rem; opacity: 0.85; }
+  .track-details-path-label { opacity: 0.7; font-size: var(--font-caption); flex: none; }
+  .track-details-path code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; font-size: var(--font-caption); opacity: 0.85; }
   .track-details-body { overflow: auto; padding: 8px 18px; display: grid; gap: 14px; }
   .track-details-error { color: #ff6b6b; margin: 0; }
   .track-details-notice { margin: 0; opacity: 0.8; }
@@ -604,7 +604,7 @@
   .track-details-cover-preview { width: 160px; height: 160px; display: grid; place-items: center; border-radius: 8px; background: rgb(127 127 127 / 0.15); overflow: hidden; outline: 2px solid transparent; }
   .track-details-cover-preview.is-dirty { outline-color: var(--accent, #6aa7ff); }
   .track-details-cover-preview img { width: 100%; height: 100%; object-fit: contain; }
-  .track-details-cover-meta { display: grid; gap: 6px; font-size: 0.9rem; }
+  .track-details-cover-meta { display: grid; gap: 6px; font-size: var(--font-caption); }
   .track-details-cover-meta p { margin: 0; opacity: 0.8; }
   .track-details-cover-meta input[type='number'] { width: 80px; }
   .track-details-cover-option-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
@@ -614,10 +614,10 @@
   /* Date / track / disc share one row; columns shrink (min 0) instead of overlapping. */
   .track-details-number-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; }
   .track-details-number-row input { min-width: 0; width: 100%; box-sizing: border-box; }
-  .track-details-field { position: relative; display: grid; gap: 3px; font-size: 0.85rem; }
+  .track-details-field { position: relative; display: grid; gap: 3px; font-size: var(--font-caption); }
   .track-details-field.is-wide { grid-column: 1 / -1; }
   .track-details-field > span { opacity: 0.75; }
-  .track-details-field input, .track-details-field textarea { font: inherit; font-size: 0.95rem; padding: 5px 8px; border-radius: 6px; border: 1px solid rgb(127 127 127 / 0.35); background: rgb(127 127 127 / 0.08); color: inherit; }
+  .track-details-field input, .track-details-field textarea { font: inherit; font-size: var(--font-body); padding: 5px 8px; border-radius: 6px; border: 1px solid rgb(127 127 127 / 0.35); background: rgb(127 127 127 / 0.08); color: inherit; }
   .track-details-field textarea { resize: vertical; font-family: inherit; }
   /* app.css gives button/input the shared --focus-ring on :focus-visible; textarea was not
      covered, so the WebView's default focus ring was drawn against the field border (double
@@ -628,12 +628,12 @@
   .track-details-reset { position: absolute; right: 6px; top: 22px; border: 0; background: none; color: inherit; cursor: pointer; opacity: 0.7; }
   .track-details-lyrics-label { display: flex; align-items: center; gap: 8px; opacity: 1 !important; }
   .track-details-lyrics-label .track-details-reset { position: static; }
-  .track-details-lyrics-notice { font-size: 0.85em; opacity: 0.75; }
+  .track-details-lyrics-notice { font-size: var(--font-caption); opacity: 0.75; }
   /* Two label/value pairs per row: 格式|標籤, 時長|位元率 … (rows split around the cover). */
-  .track-details-props { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 0.85rem; align-items: center; }
+  .track-details-props { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: var(--font-caption); align-items: center; }
   .track-details-props dt { opacity: 0.7; }
   .track-details-props dd { margin: 0; }
-  .track-details-saved { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.8; font-size: 0.85rem; }
+  .track-details-saved { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.8; font-size: var(--font-caption); }
   .is-primary { font-weight: 600; }
   @media (max-width: 820px) {
     .track-details { inset: 0; left: 0; top: 0; translate: none; width: 100vw; max-height: none; height: 100dvh; border-radius: 0; box-sizing: border-box; padding: var(--android-safe-top, 0px) var(--android-safe-right, 0px) var(--android-safe-bottom, 0px) var(--android-safe-left, 0px); }

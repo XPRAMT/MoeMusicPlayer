@@ -840,7 +840,8 @@ input:focus-visible {
 .brand-wordmark strong {
   color: var(--text);
   font-size: var(--font-title);
-  font-weight: 600;
+  /* The one weight outside 400 / 500 / 600: the brand wordmark (set by the user). */
+  font-weight: 800;
   letter-spacing: 0.19em;
 }
 
@@ -2191,6 +2192,8 @@ input:focus-visible {
   color: var(--accent-text);
   background: transparent;
   font-size: var(--font-caption);
+  /* A link-like button (accent colour, no box): body-text weight, unlike the boxed buttons (600). */
+  font-weight: 400;
   cursor: pointer;
 }
 
@@ -3567,8 +3570,8 @@ input:focus-visible {
   justify-content: space-between;
   gap: 12px;
   color: var(--text);
-  font-size: var(--font-caption);
-  font-weight: 600;
+  font-size: var(--font-body);
+  font-weight: 500;
 }
 
 .source-action-heading span,
@@ -3656,6 +3659,11 @@ input:focus-visible {
      top padding) equals the gap below it (.configured-sources-heading padding-bottom). */
 }
 
+.configured-sources-title strong {
+  font-size: var(--font-body);
+  font-weight: 500;
+}
+
 .configured-sources-title {
   display: flex;
   min-width: 0;
@@ -3697,7 +3705,7 @@ input:focus-visible {
 .configured-source-copy strong {
   overflow: hidden;
   color: var(--text);
-  font-size: var(--font-caption);
+  font-size: var(--font-body);
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;

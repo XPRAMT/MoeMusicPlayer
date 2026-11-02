@@ -813,7 +813,7 @@
   .source-tabs { margin-top: 4px; flex-wrap: wrap; }
   .source-pane { margin-top: 12px; }
   .remote-server-head { border-bottom: 0; padding-top: 0; }
-  .remote-dialog .remote-field { display: grid; gap: 4px; font-size: 0.9em; }
+  .remote-dialog .remote-field { display: grid; gap: 4px; font-size: var(--font-caption); }
   .remote-dialog .remote-field > span { opacity: 0.75; }
   /* A plain text field drawn as dots: a real password field makes some Android keyboards and autofill services restart
      their session on every key, which closes the keyboard after each character. */

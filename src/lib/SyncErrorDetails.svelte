@@ -112,11 +112,11 @@
   .sync-error-group,
   .sync-saved-error {
     min-width: 0;
-    padding: 8px 10px;
+    padding: var(--settings-card-padding);
     border: 1px solid rgba(var(--text-rgb), 0.1);
-    border-radius: 8px;
+    border-radius: var(--settings-card-radius);
     color: var(--text-soft);
-    background: rgba(var(--text-rgb), 0.025);
+    background: var(--settings-card-background);
     font-size: var(--font-body);
     line-height: 1.5;
   }

@@ -13,7 +13,7 @@ const sources = [
 function rules(text) {
   const out = [];
   const pattern = /([^{}]+)\{([^{}]*)\}/g;
-  for (const match of text.matchAll(pattern)) out.push({ selector: match[1].trim(), body: match[2] });
+  for (const match of text.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(pattern)) out.push({ selector: match[1].trim(), body: match[2] });
   return out;
 }
 
@@ -25,6 +25,12 @@ test('font weights are only 400, 500 and 600', () => {
     if (FONT_WEIGHT_EXEMPT.has(file)) continue;
     for (const match of text.matchAll(/font-weight:\s*([^;}]+)/g)) {
       const value = match[1].trim();
+      // The brand wordmark is 800 (set by the user); it is the only rule allowed to be.
+      if (value === '800') {
+        assert.equal(file, 'src/app.css');
+        assert.match(text.slice(Math.max(0, match.index - 200), match.index), /\.brand-wordmark strong\s*\{[^}]*$/, 'font-weight 800 is only for .brand-wordmark strong (the brand wordmark, set by the user).');
+        continue;
+      }
       assert.ok(['400', '500', '600', 'inherit', 'normal'].includes(value) || value.startsWith('var('), `${file}: font-weight ${value}. Use 400 (text), 500 (card and control titles) or 600 (headings, buttons); a rendered-text exception goes into FONT_WEIGHT_EXEMPT with its reason.`);
     }
   }
@@ -64,4 +70,27 @@ test('headings and strong have no browser bold', () => {
   assert.match(css, /h1,\s*h2,\s*h3,\s*h4,\s*h5,\s*h6\s*\{\s*font-weight:\s*600;/);
   assert.match(css, /strong,\s*b\s*\{\s*font-weight:\s*500;/);
   assert.match(css, /\.settings-panel-header h3,\s*\.quick-settings-group h3\s*\{[^}]*font-weight:\s*600;/);
+});
+
+test('boxed buttons are 600 and the link-like text button is 400', () => {
+  const css = sources[0][1];
+  const weightOf = (selectorStart) => {
+    const hit = rules(css).find(({ selector, body }) => /font-weight/.test(body) && selector.split(',').some((part) => part.trim() === selectorStart));
+    return /font-weight:\s*(\d+)/.exec(hit?.body ?? '')?.[1];
+  };
+  assert.equal(weightOf('.soft-button'), '600');
+  assert.equal(weightOf('.primary-button'), '600', '.outline-button, .filter-button and .primary-button share one rule');
+  assert.equal(weightOf('.text-button'), '400', 'a link-like button (accent colour, no box) keeps the text weight; give a boxed button 600');
+});
+
+test('card and section titles of the sources page, the output cards and the dialogs use the font tokens', () => {
+  const css = sources[0][1];
+  assert.match(css, /\.configured-sources-title strong\s*\{\s*font-size:\s*var\(--font-body\);\s*font-weight:\s*500;/);
+  assert.match(css, /\.configured-source-copy strong\s*\{[^}]*font-size:\s*var\(--font-body\)/);
+  const output = sources.find(([file]) => file === 'src/lib/OutputDevicesSettings.svelte')[1];
+  assert.match(output, /\.output-device-controls\s*\{[^}]*font-size:\s*var\(--font-body\);/);
+  for (const [file, text] of sources) {
+    if (!/TrackDetailsDialog|AboutPage|RemoteSourcesSettings/.test(file)) continue;
+    assert.doesNotMatch(text, /font-size:\s*[\d.]+r?em\b/, `${file}: use var(--font-caption) / var(--font-body) / var(--font-title) instead of em or rem font sizes.`);
+  }
 });

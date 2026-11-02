@@ -835,6 +835,12 @@
     align-items: center;
     gap: 10px 18px;
     padding-left: 28px;
+    font-size: var(--font-body);
+  }
+
+  .output-volume > span,
+  .output-delay > span:not(.output-delay-unit) {
+    font-weight: 500;
   }
 
   .output-volume {
