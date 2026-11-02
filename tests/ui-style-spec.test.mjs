@@ -25,12 +25,6 @@ test('font weights are only 400, 500 and 600', () => {
     if (FONT_WEIGHT_EXEMPT.has(file)) continue;
     for (const match of text.matchAll(/font-weight:\s*([^;}]+)/g)) {
       const value = match[1].trim();
-      // The brand wordmark is 800 (set by the user); it is the only rule allowed to be.
-      if (value === '800') {
-        assert.equal(file, 'src/app.css');
-        assert.match(text.slice(Math.max(0, match.index - 200), match.index), /\.brand-wordmark strong\s*\{[^}]*$/, 'font-weight 800 is only for .brand-wordmark strong (the brand wordmark, set by the user).');
-        continue;
-      }
       assert.ok(['400', '500', '600', 'inherit', 'normal'].includes(value) || value.startsWith('var('), `${file}: font-weight ${value}. Use 400 (text), 600 (card and control titles, headings, buttons) or 500 (small secondary labels only); a rendered-text exception goes into FONT_WEIGHT_EXEMPT with its reason.`);
     }
   }

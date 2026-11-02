@@ -868,8 +868,6 @@ input:focus-visible {
 .brand-wordmark strong {
   color: var(--text);
   font-size: var(--font-title);
-  /* The one weight outside 400 / 500 / 600: the brand wordmark (set by the user). */
-  font-weight: 800;
   letter-spacing: 0.19em;
 }
 
