@@ -487,7 +487,7 @@
     <button
       type="button"
       class="layout-choice-button"
-      class:chosen={usbExclusive.enabled === mode.exclusive}
+      class:is-active={usbExclusive.enabled === mode.exclusive}
       aria-pressed={usbExclusive.enabled === mode.exclusive}
       disabled={usbExclusive.busy}
       onclick={() => setMode(mode.exclusive)}

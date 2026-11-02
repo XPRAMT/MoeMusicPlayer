@@ -4741,10 +4741,10 @@
                 <div class="cover-corner-setting" role="group" aria-label={tr("語言")}>
                   <div class="layout-choice-row lyrics-text-effect-row language-choice-row">
                     {#each LANGUAGE_CHOICES as choice (choice)}
-                      <button
+                      <button class="soft-button"
                         type="button"
                         aria-pressed={languageChoice === choice}
-                        class:chosen={languageChoice === choice}
+                        class:is-active={languageChoice === choice}
                         onclick={() => void chooseLanguage(choice as LanguageChoice)}
                       >{choice === 'system' ? tr("跟隨系統") : LANGUAGE_NAMES[choice]}</button>
                     {/each}
@@ -5070,10 +5070,10 @@
                       <span id="{scope}taskbar-lyrics-display-label" class="cover-corner-setting-label"><strong>{tr("顯示在哪些螢幕")}</strong></span>
                       <div class="layout-choice-row lyrics-text-effect-row">
                         {#each [['all', tr('所有螢幕')], ['playerMonitor', tr('播放器所在螢幕')], ['custom', tr('自訂')]] as [value, label] (value)}
-                          <button
+                          <button class="soft-button"
                             type="button"
                             aria-pressed={taskbarLyricsSettings.displayMode === value}
-                            class:chosen={taskbarLyricsSettings.displayMode === value}
+                            class:is-active={taskbarLyricsSettings.displayMode === value}
                             onclick={() => setTaskbarLyricsSettings({ displayMode: value as TaskbarLyricsSettings['displayMode'] })}
                           >{label}</button>
                         {/each}
@@ -5081,12 +5081,12 @@
                       {#if taskbarLyricsSettings.displayMode === 'custom'}
                         <div class="layout-choice-row taskbar-lyrics-monitor-row" role="group" aria-label={tr("選擇螢幕")}>
                           {#each taskbarLyricsMonitors as monitor (monitor.id)}
-                            <button
+                            <button class="soft-button"
                               type="button"
                               aria-pressed={taskbarLyricsSettings.customMonitors.includes(monitor.id)}
                               aria-label={tr("螢幕 {0}", [String(monitor.number)])}
                               title={`${monitor.name ? `${monitor.name} · ` : ''}${monitor.width}×${monitor.height}${monitor.primary ? ` · ${tr("主螢幕")}` : ''}`}
-                              class:chosen={taskbarLyricsSettings.customMonitors.includes(monitor.id)}
+                              class:is-active={taskbarLyricsSettings.customMonitors.includes(monitor.id)}
                               onclick={() => setTaskbarLyricsSettings({ customMonitors: toggleTaskbarLyricsMonitor(taskbarLyricsSettings.customMonitors, monitor.id) })}
                             >{monitor.number}</button>
                           {/each}
@@ -5142,7 +5142,7 @@
                       <span id="{scope}floating-lyrics-panel-label" class="cover-corner-setting-label"><strong>{tr("面板")}</strong></span>
                       <div class="layout-choice-row lyrics-text-effect-row floating-lyrics-panel-row">
                         {#if capabilities?.platform === 'android'}
-                          <button
+                          <button class="soft-button"
                             type="button"
                                                         disabled={!floatingLyricsSettings.enabled}
                             title={tr("移到狀態列：歌詞區的垂直中心對齊狀態列（避開鏡頭），字級與面板大小不變；直向與橫向分開儲存")}
@@ -5151,12 +5151,12 @@
                         {/if}
                         <div class="floating-lyrics-move-row">
                         <div class="floating-lyrics-dpad" role="group" aria-label={tr("移動面板")}>
-                          <button type="button" class="dpad-up" disabled={!floatingLyricsSettings.enabled} aria-label={tr("向上移動 1 像素")} title={tr("向上移動 1 像素")} {...nudgeHandlers(0, -1)}><IconChevronUp size={18} aria-hidden="true" /></button>
-                          <button type="button" class="dpad-left" disabled={!floatingLyricsSettings.enabled} aria-label={tr("向左移動 1 像素")} title={tr("向左移動 1 像素")} {...nudgeHandlers(-1, 0)}><IconChevronLeft size={18} aria-hidden="true" /></button>
+                          <button type="button" class="dpad-up soft-button" disabled={!floatingLyricsSettings.enabled} aria-label={tr("向上移動 1 像素")} title={tr("向上移動 1 像素")} {...nudgeHandlers(0, -1)}><IconChevronUp size={18} aria-hidden="true" /></button>
+                          <button type="button" class="dpad-left soft-button" disabled={!floatingLyricsSettings.enabled} aria-label={tr("向左移動 1 像素")} title={tr("向左移動 1 像素")} {...nudgeHandlers(-1, 0)}><IconChevronLeft size={18} aria-hidden="true" /></button>
                           <button
                             type="button"
-                            class="dpad-lock"
-                            class:chosen={floatingLyricsLocked}
+                            class="dpad-lock soft-button"
+                            class:is-active={floatingLyricsLocked}
                             aria-pressed={floatingLyricsLocked}
                             aria-label={floatingLyricsLocked ? tr("固定模式（點一下解鎖）") : tr("移動模式（點一下鎖定）")}
                             title={floatingLyricsLocked ? tr("固定模式（點一下解鎖）") : tr("移動模式（點一下鎖定）")}
@@ -5164,13 +5164,13 @@
                           >
                             {#if floatingLyricsLocked}<IconLock size={18} aria-hidden="true" />{:else}<IconLockOpen size={18} aria-hidden="true" />{/if}
                           </button>
-                          <button type="button" class="dpad-right" disabled={!floatingLyricsSettings.enabled} aria-label={tr("向右移動 1 像素")} title={tr("向右移動 1 像素")} {...nudgeHandlers(1, 0)}><IconChevronRight size={18} aria-hidden="true" /></button>
-                          <button type="button" class="dpad-down" disabled={!floatingLyricsSettings.enabled} aria-label={tr("向下移動 1 像素")} title={tr("向下移動 1 像素")} {...nudgeHandlers(0, 1)}><IconChevronDown size={18} aria-hidden="true" /></button>
+                          <button type="button" class="dpad-right soft-button" disabled={!floatingLyricsSettings.enabled} aria-label={tr("向右移動 1 像素")} title={tr("向右移動 1 像素")} {...nudgeHandlers(1, 0)}><IconChevronRight size={18} aria-hidden="true" /></button>
+                          <button type="button" class="dpad-down soft-button" disabled={!floatingLyricsSettings.enabled} aria-label={tr("向下移動 1 像素")} title={tr("向下移動 1 像素")} {...nudgeHandlers(0, 1)}><IconChevronDown size={18} aria-hidden="true" /></button>
                         </div>
                         <div class="floating-lyrics-centre-stack">
-                        <button type="button" disabled={!floatingLyricsSettings.enabled} onclick={() => void centreFloatingLyrics(true)}>{tr("水平置中")}</button>
-                        <button type="button" disabled={!floatingLyricsSettings.enabled} onclick={() => void centreFloatingLyrics(false)}>{tr("垂直置中")}</button>
-                        <button class="floating-lyrics-reset" type="button" disabled={!floatingLyricsSettings.enabled} onclick={() => void resetFloatingLyricsPosition()}>{tr("重設位置")}</button>
+                        <button class="soft-button" type="button" disabled={!floatingLyricsSettings.enabled} onclick={() => void centreFloatingLyrics(true)}>{tr("水平置中")}</button>
+                        <button class="soft-button" type="button" disabled={!floatingLyricsSettings.enabled} onclick={() => void centreFloatingLyrics(false)}>{tr("垂直置中")}</button>
+                        <button class="floating-lyrics-reset soft-button" type="button" disabled={!floatingLyricsSettings.enabled} onclick={() => void resetFloatingLyricsPosition()}>{tr("重設位置")}</button>
                         </div>
                         </div>
                       </div>

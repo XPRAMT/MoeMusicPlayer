@@ -40,7 +40,7 @@
   --overlay-backdrop: rgba(0, 0, 0, 0.4);
   /* The colour swatch input: only the colour, nothing around it. */
   --settings-color-swatch-size: 50px;
-  /* The look of the option in use (a checked card, a chosen single-choice button, the playing output device): the border only. */
+  /* The look of the option in use (a checked card, a selected choice button or card, the playing output device): the border only. */
   --selected-border: color-mix(in srgb, var(--accent) 70%, transparent);
   /* Pointer over a button or a clickable card (.soft-button defines it, cards share it). */
   --hover-border: color-mix(in srgb, var(--accent) 35%, transparent);
@@ -1642,7 +1642,7 @@ input:focus-visible {
 /* Clickable cards take the button's hover (no text colour change, no pressed offset). A card that cannot be used
    (a disabled checkbox, a locked or offline device) has none. */
 .settings-check:not(:has(> input:disabled)):hover,
-.layout-choice-row button:not(:disabled):hover,
+.layout-choice-row button:not(.soft-button):not(:disabled):hover,
 .layout-choice-button:not(:disabled):hover,
 .now-playing-layout-switch button:not(:disabled):hover,
 .output-device:not(.is-locked, .is-missing):hover,
@@ -1654,11 +1654,14 @@ input:focus-visible {
   box-shadow: var(--hover-shadow);
 }
 
-/* A chosen card keeps its chosen border under the pointer. */
+/* A selected button or card keeps its selected border under the pointer. */
 .settings-check:not(:has(> input:disabled)):has(input:checked):hover,
-.layout-choice-row button.chosen:not(:disabled):hover,
-.layout-choice-button.chosen:not(:disabled):hover,
-.now-playing-layout-switch button.chosen:not(:disabled):hover,
+.soft-button.is-active:not(:disabled):hover,
+.soft-button[aria-pressed='true']:not(:disabled):hover,
+.soft-button[aria-selected='true']:not(:disabled):hover,
+.layout-choice-row button.is-active:not(:disabled):hover,
+.layout-choice-button.is-active:not(:disabled):hover,
+.now-playing-layout-switch button.is-active:not(:disabled):hover,
 .output-device.is-playing:not(.is-locked, .is-missing):hover {
   border-color: var(--selected-border);
 }
@@ -1678,10 +1681,19 @@ input:focus-visible {
   transform: translateY(1px);
 }
 
+/* The selected border: one rule for the buttons and for the title-and-description cards (cards keep their text colours). */
+.soft-button.is-active,
+.soft-button[aria-pressed='true'],
+.soft-button[aria-selected='true'],
+.layout-choice-row button.is-active,
+.layout-choice-button.is-active,
+.now-playing-layout-switch button.is-active {
+  border-color: var(--selected-border);
+}
+
 .soft-button.is-active,
 .soft-button[aria-pressed='true'],
 .soft-button[aria-selected='true'] {
-  border-color: var(--selected-border);
   color: var(--accent-text);
   background: transparent;
   box-shadow: none;
@@ -2405,7 +2417,7 @@ input:focus-visible {
   cursor: pointer;
 }
 
-.layout-choice-row button,
+.layout-choice-row button:not(.soft-button),
 .layout-choice-button {
   color: var(--text-soft);
   cursor: pointer;
@@ -2416,12 +2428,6 @@ input:focus-visible {
   height: 32px;
   font: inherit;
   font-weight: 600;
-}
-
-.now-playing-layout-switch button.chosen,
-.layout-choice-row button.chosen,
-.layout-choice-button.chosen {
-  border-color: var(--selected-border);
 }
 
 .cover-stage {
@@ -2676,7 +2682,7 @@ input:focus-visible {
 .settings-card,
 .settings-check,
 .lyrics-preference-range,
-.layout-choice-row button,
+.layout-choice-row button:not(.soft-button),
 .layout-choice-button,
 .theme-color-control,
 .color-mode-settings,
@@ -2742,7 +2748,7 @@ input:focus-visible {
   outline-offset: -1px;
 }
 
-/* The same look as a chosen option elsewhere in the settings: only the border changes. */
+/* The same look as a selected option elsewhere in the settings: only the border changes. */
 .output-device.is-playing {
   border-color: var(--selected-border);
 }
@@ -2946,11 +2952,6 @@ input:focus-visible {
 .layout-choice-row.taskbar-lyrics-monitor-row {
   margin-top: var(--settings-item-gap);
   grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
-}
-
-.layout-choice-row.taskbar-lyrics-monitor-row button {
-  min-height: var(--settings-button-height);
-  place-items: center;
 }
 
 .taskbar-lyrics-monitor-hint {
@@ -3362,27 +3363,13 @@ input:focus-visible {
   gap: var(--settings-item-gap);
 }
 
-.layout-choice-row button,
+.layout-choice-row button:not(.soft-button),
 .layout-choice-button {
   display: grid;
   min-width: 0;
   align-content: center;
   gap: var(--settings-title-gap);
   text-align: left;
-}
-
-.layout-choice-row.lyrics-text-effect-row button,
-.layout-choice-row.language-choice-row button {
-  height: var(--settings-button-height);
-  min-height: var(--settings-button-height);
-  align-content: center;
-  place-items: center;
-  gap: 0;
-  padding: 0 var(--settings-button-padding-x);
-  text-align: center;
-  font: inherit;
-  font-size: var(--font-body);
-  font-weight: 600;
 }
 
 /* Language choices are as wide as their text and wrap, so more languages never take over the settings page. */

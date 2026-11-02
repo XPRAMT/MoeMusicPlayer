@@ -183,7 +183,7 @@ test('buttons and clickable cards share the soft-button hover and selected token
   const card = /\.settings-check:not\(:has\(> input:disabled\)\):hover,([^{]*)\{([^}]*)\}/.exec(css);
   assert.ok(card, 'the clickable card hover rule exists');
   assert.match(card[2], /border-color:\s*var\(--hover-border\);\s*background:\s*var\(--hover-background\);\s*box-shadow:\s*var\(--hover-shadow\);/);
-  for (const selector of ['.layout-choice-row button:not(:disabled):hover', '.layout-choice-button:not(:disabled):hover', '.output-device:not(.is-locked, .is-missing):hover', '.theme-color-control:hover', '.font-picker-current:hover', '.quick-settings-nav button:hover']) {
+  for (const selector of ['.layout-choice-row button:not(.soft-button):not(:disabled):hover', '.layout-choice-button:not(:disabled):hover', '.output-device:not(.is-locked, .is-missing):hover', '.theme-color-control:hover', '.font-picker-current:hover', '.quick-settings-nav button:hover']) {
     assert.ok(card[1].includes(selector), `${selector} takes the shared hover`);
   }
   assert.doesNotMatch(card[1], /lyrics-preference-range|nav-link|playlist-tree|track-row/, 'slider cards, navigation and track rows have no card hover');
@@ -275,13 +275,9 @@ test('standard buttons, single-choice option buttons and the d-pad follow the bu
   // the font size of a standard button is --font-body (see below)
   assert.match(soft, /padding:\s*0 var\(--settings-button-padding-x\)/);
   assert.match(soft, /border-radius:\s*var\(--settings-card-radius\)/);
-  const option = rules(css).find((rule) => rule.selector.includes('.layout-choice-row.lyrics-text-effect-row button') && rule.selector.includes('.language-choice-row button'));
-  assert.ok(option, 'text-effect and language option buttons are one rule');
-  assert.match(option.body, /height:\s*var\(--settings-button-height\)/);
-  assert.match(option.body, /padding:\s*0 var\(--settings-button-padding-x\)/);
-  assert.match(option.body, /font-size:\s*var\(--font-body\)/);
+  assert.doesNotMatch(css, /lyrics-text-effect-row button\s*[,{]|language-choice-row button\s*,/, 'no private rule for the option buttons: they are real .soft-button elements (14px / 40px / 600)');
   const language = rules(css).find((rule) => rule.selector === '.layout-choice-row.language-choice-row button');
-  assert.doesNotMatch(language?.body ?? '', /padding/, 'no extra padding on the language buttons');
+  assert.doesNotMatch(language?.body ?? '', /padding|height|font/, 'the language row keeps layout only');
   const dpad = rules(css).find((rule) => rule.selector === '.floating-lyrics-dpad').body;
   assert.match(dpad, /repeat\(3, var\(--settings-dpad-button-size\)\)/);
   assert.match(css, /--settings-dpad-button-size:\s*calc\(var\(--font-body\) \* 40 \/ 14\);/);
@@ -344,4 +340,27 @@ test('titled blocks start a section below the block above; the main-interface co
   const card = app.slice(cardStart);
   assert.ok(card.slice(0, card.indexOf('<div class="color-mode-picker"')).includes('aria-label={tr("主色")}'), 'the accent colour is the first thing inside .color-mode-settings');
   assert.ok(app.lastIndexOf('<h3>{tr("顏色")}</h3>', cardStart) > 0 && cardStart < app.indexOf('<strong>{tr("框線透明度")}'), 'the colour card follows the 顏色 header, above the opacity sliders');
+});
+
+test('no .chosen state exists: the selected state is .is-active (buttons) and the same border on cards', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(css, /\.chosen\b/);
+  for (const [file, text] of sources) {
+    const style = text.includes('<style') ? text.slice(text.indexOf('<style')) : text;
+    assert.doesNotMatch(text, /class:chosen/, `${file}: use class:is-active.`);
+    assert.doesNotMatch(style, /\.chosen/, `${file}: no .chosen selector.`);
+  }
+  assert.doesNotMatch(readFileSync(new URL('src/App.svelte', root), 'utf8'), /class:chosen/);
+  // The selected border is one rule for buttons and cards.
+  assert.match(css, /\.soft-button\.is-active,\s*\.soft-button\[aria-pressed='true'\],\s*\.soft-button\[aria-selected='true'\],\s*\.layout-choice-row button\.is-active,\s*\.layout-choice-button\.is-active,\s*\.now-playing-layout-switch button\.is-active\s*\{\s*border-color:\s*var\(--selected-border\);\s*\}/);
+  // Single-line choice rows are real soft buttons.
+  const app = readFileSync(new URL('src/App.svelte', root), 'utf8');
+  assert.match(app, /class="soft-button"\s+type="button"\s+aria-pressed=\{languageChoice === choice\}/);
+  assert.match(app, /class:is-active=\{floatingLyricsLocked\}/);
+  const look = sources.find(([name]) => name === 'src/lib/LyricsLookSettings.svelte')[1];
+  assert.equal((look.match(/class:is-active=/g) ?? []).length, 3);
+  // Cards: is-active
+  for (const file of ['src/lib/OutputDevicesSettings.svelte', 'src/lib/AndroidOutputDevicesSettings.svelte', 'src/lib/NowPlayingLayoutSwitch.svelte', 'src/lib/NowPlayingQuickSettingsControls.svelte']) {
+    assert.match(sources.find(([name]) => name === file)[1], /class:is-active=/, file);
+  }
 });

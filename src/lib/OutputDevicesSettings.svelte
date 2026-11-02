@@ -580,7 +580,7 @@
   <button
     type="button"
     class="layout-choice-button"
-    class:chosen={!s.exclusive}
+    class:is-active={!s.exclusive}
     aria-pressed={!s.exclusive}
     onclick={() => void setExclusive(false)}
   >
@@ -590,7 +590,7 @@
   <button
     type="button"
     class="layout-choice-button"
-    class:chosen={s.exclusive}
+    class:is-active={s.exclusive}
     aria-pressed={s.exclusive}
     onclick={() => void setExclusive(true)}
   >

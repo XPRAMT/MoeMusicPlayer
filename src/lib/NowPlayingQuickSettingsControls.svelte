@@ -53,7 +53,7 @@
           type="button"
           aria-label={tr("專輯封面圓角")}
           aria-pressed={appearance.coverCornerStyle === 'rounded'}
-          class:chosen={appearance.coverCornerStyle === 'rounded'}
+          class:is-active={appearance.coverCornerStyle === 'rounded'}
           onclick={() => onAppearanceChange({ coverCornerStyle: 'rounded' }, true)}
         >
           <strong>{tr("圓角")}</strong><span>{tr("專輯封面使用圓角")}</span>
@@ -62,7 +62,7 @@
           type="button"
           aria-label={tr("專輯封面方形")}
           aria-pressed={appearance.coverCornerStyle === 'square'}
-          class:chosen={appearance.coverCornerStyle === 'square'}
+          class:is-active={appearance.coverCornerStyle === 'square'}
           onclick={() => onAppearanceChange({ coverCornerStyle: 'square' }, true)}
         >
           <strong>{tr("方形")}</strong><span>{tr("專輯封面不圓角")}</span>
