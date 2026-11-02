@@ -3224,16 +3224,6 @@
     });
   }
 
-  function resetThemePreferences(): void {
-    themePreferences = { ...DEFAULT_THEME_PREFERENCES };
-    themeSaveError = null;
-    themeSaveState = isTauri() ? 'saving' : 'preview';
-    const revision = ++themeRevision;
-    if (themeSaveTimer !== undefined) clearTimeout(themeSaveTimer);
-    themeSaveTimer = undefined;
-    queueThemeSave({ ...themePreferences }, revision);
-  }
-
   function handleLibrarySyncProgress(event: LibrarySyncProgressEvent): void {
     const current = syncProgress?.runId === event.runId
       ? syncProgress
@@ -4556,7 +4546,6 @@
                     <h3>{tr("顏色")}</h3>
                     <p>{tr("選擇文字顏色或圖片透明度的自動調整方式，並自訂主色。")}</p>
                   </div>
-                  <button class="soft-button" type="button" onclick={resetThemePreferences}>{tr("恢復預設")}</button>
                 </div>
                 <div class="appearance-color-grid">
                   <label class="theme-color-control">
