@@ -122,6 +122,22 @@ input {
   font: inherit;
 }
 
+/* The font weights of the interface are 400 (text), 500 (card and control titles, <strong>) and 600 (headings,
+   buttons); the browser's bold (700) and bolder (900 inside a 600 parent) are not used. */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-weight: 600;
+}
+
+strong,
+b {
+  font-weight: 500;
+}
+
 /* No WebView tap highlight anywhere (Android draws a blue box on any clickable element, not just
    buttons); the app's own :active styles are the touch feedback. */
 html,
@@ -356,10 +372,10 @@ input:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin: 0 0 12px;
-  padding: 10px 12px;
+  margin: 0 0 var(--settings-item-gap);
+  padding: var(--settings-card-padding);
   border: 1px solid color-mix(in srgb, var(--line) 18%, transparent);
-  border-radius: 10px;
+  border-radius: var(--settings-card-radius);
 }
 
 .all-files-access-card p {
@@ -752,7 +768,7 @@ input:focus-visible {
 }
 .quick-settings-controls { display: grid; gap: var(--settings-item-gap); }
 .quick-settings-group { scroll-margin-top: 12px; }
-.quick-settings-group h3 { margin: 0; color: var(--text); font-size: var(--font-title); }
+
 .quick-settings-group-heading .outline-button { min-height: 32px; padding: 0 9px; font-size: var(--font-caption); }
 .quick-settings-group .settings-preference-status { margin: 0; }
 
@@ -824,7 +840,7 @@ input:focus-visible {
 .brand-wordmark strong {
   color: var(--text);
   font-size: var(--font-title);
-  font-weight: 800;
+  font-weight: 600;
   letter-spacing: 0.19em;
 }
 
@@ -1401,13 +1417,13 @@ input:focus-visible {
 
 .sync-progress-banner {
   display: grid;
-  gap: 10px;
-  margin: 14px 0;
-  padding: 13px 16px;
+  gap: var(--settings-item-gap);
+  margin: var(--settings-item-gap) 0;
+  padding: var(--settings-card-padding);
   border: 1px solid rgba(var(--accent-rgb), 0.2);
-  border-radius: 12px;
+  border-radius: var(--settings-card-radius);
   color: var(--text);
-  background: rgba(var(--text-rgb), 0.018);
+  background: var(--settings-card-background);
 }
 
 .sync-progress-banner.sync-progress-finished {
@@ -1435,8 +1451,8 @@ input:focus-visible {
 }
 
 .sync-progress-heading strong {
-  font-size: var(--font-caption);
-  font-weight: 600;
+  font-size: var(--font-body);
+  font-weight: 500;
 }
 
 .sync-progress-count,
@@ -1588,7 +1604,7 @@ input:focus-visible {
   color: var(--text-soft);
   background: transparent;
   font-size: var(--font-caption);
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
@@ -2364,7 +2380,7 @@ input:focus-visible {
   width: 34px;
   height: 32px;
   font: inherit;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .now-playing-layout-switch button.chosen,
@@ -2623,6 +2639,26 @@ input:focus-visible {
   background: transparent;
 }
 
+/* Settings card: the one box of a checkbox card (.settings-check), a slider card and any other boxed setting. */
+.settings-card,
+.settings-check,
+.lyrics-preference-range,
+.layout-choice-row button,
+.layout-choice-button,
+.theme-color-control,
+.color-mode-settings,
+.track-column-setting-row,
+.output-device {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--settings-card-padding);
+  padding: var(--settings-card-padding);
+  border: 1px solid var(--line);
+  border-radius: var(--settings-card-radius);
+  background: var(--settings-card-background);
+}
+
 /* The output device list of Settings → playback: the Windows list (OutputDevicesSettings) and the Android one
    (AndroidOutputDevicesSettings) draw their rows with the same classes. */
 /* Many devices scroll inside the list (at most half the window, on the settings page and in the quick-settings
@@ -2642,11 +2678,7 @@ input:focus-visible {
 .output-device {
   position: relative;
   display: grid;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: rgba(var(--text-rgb), 0.025);
+  gap: var(--settings-item-gap);
   cursor: pointer;
 }
 
@@ -2720,6 +2752,11 @@ input:focus-visible {
   min-width: 0;
 }
 
+.output-device-name strong {
+  font-size: var(--font-body);
+  font-weight: 500;
+}
+
 .output-device-name strong,
 .output-device-name small {
   overflow: hidden;
@@ -2779,7 +2816,8 @@ input:focus-visible {
   margin-top: 0;
 }
 
-.settings-panel-header h3 {
+.settings-panel-header h3,
+.quick-settings-group h3 {
   margin: 0;
   color: var(--text);
   font-size: var(--font-title);
@@ -2861,22 +2899,6 @@ input:focus-visible {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--settings-item-gap);
-}
-
-/* Settings card: the one box of a checkbox card (.settings-check), a slider card and any other boxed setting. */
-.settings-card,
-.settings-check,
-.lyrics-preference-range,
-.layout-choice-row button,
-.layout-choice-button {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: var(--settings-card-padding);
-  padding: var(--settings-card-padding);
-  border: 1px solid var(--line);
-  border-radius: var(--settings-card-radius);
-  background: var(--settings-card-background);
 }
 
 /* The blocks of the taskbar and floating lyrics pages sit below the page's own title and description: that is a block start too. */
@@ -3007,11 +3029,6 @@ input:focus-visible {
   min-width: 0;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 12px;
-  padding: 9px 11px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: rgba(var(--text-rgb), 0.02);
   cursor: grab;
   touch-action: pan-y;
   user-select: none;
@@ -3129,9 +3146,9 @@ input:focus-visible {
 .resampling-status {
   display: grid;
   gap: 4px;
-  margin: 0 0 8px;
-  padding: 11px 12px;
-  border-radius: 9px;
+  margin: 0 0 var(--settings-item-gap);
+  padding: var(--settings-card-padding);
+  border-radius: var(--settings-card-radius);
   background: rgba(var(--text-rgb), 0.04);
 }
 
@@ -3372,10 +3389,6 @@ input:focus-visible {
   display: grid;
   min-width: 0;
   gap: var(--settings-item-gap);
-  padding: 13px;
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  background: rgba(var(--text-rgb), 0.025);
 }
 
 .color-mode-picker {
@@ -3423,11 +3436,6 @@ input:focus-visible {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 12px;
-  padding: 13px;
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  background: rgba(var(--text-rgb), 0.025);
 }
 
 .theme-color-control input[type='color'] {
@@ -3449,8 +3457,8 @@ input:focus-visible {
 
 .theme-color-copy strong {
   color: var(--text);
-  font-size: var(--font-caption);
-  font-weight: 600;
+  font-size: var(--font-body);
+  font-weight: 500;
 }
 
 .theme-color-copy code {
@@ -3533,14 +3541,22 @@ input:focus-visible {
   color: var(--status-success);
 }
 
-.source-action-card,
+.source-action-card {
+  min-width: 0;
+  margin-top: var(--settings-item-gap);
+  padding: var(--settings-card-padding);
+  border: 1px solid var(--line);
+  border-radius: var(--settings-card-radius);
+  background: var(--settings-card-background);
+}
+
 .configured-sources {
   min-width: 0;
-  margin-top: 13px;
-  padding: 17px 19px;
+  margin-top: var(--settings-item-gap);
+  padding: var(--settings-card-padding);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  background: linear-gradient(145deg, rgba(var(--text-rgb), 0.025), rgba(var(--text-rgb), 0.008));
+  border-radius: var(--settings-card-radius);
+  background: var(--settings-card-background);
 }
 
 .source-action-card > label,
@@ -3638,8 +3654,6 @@ input:focus-visible {
 .configured-sources {
   /* The title row's picker button sits between the card top and the title divider: the gap above it (the card's
      top padding) equals the gap below it (.configured-sources-heading padding-bottom). */
-  padding-top: 10px;
-  padding-bottom: 7px;
 }
 
 .configured-sources-title {
@@ -3654,7 +3668,7 @@ input:focus-visible {
 }
 
 .configured-sources-heading {
-  padding-bottom: 10px;
+  padding-bottom: var(--settings-card-padding);
   border-bottom: var(--divider-width) solid var(--divider-color);
 }
 
@@ -3684,7 +3698,7 @@ input:focus-visible {
   overflow: hidden;
   color: var(--text);
   font-size: var(--font-caption);
-  font-weight: 550;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3723,10 +3737,10 @@ input:focus-visible {
 .source-error-message,
 .source-result-message {
   overflow-wrap: anywhere;
-  margin-top: 11px;
-  padding: 10px 12px;
+  margin-top: var(--settings-item-gap);
+  padding: var(--settings-card-padding);
   border: 1px solid rgba(212, 157, 139, 0.2);
-  border-radius: 9px;
+  border-radius: var(--settings-card-radius);
   color: var(--status-danger);
   background: rgba(212, 157, 139, 0.045);
   font-size: var(--font-caption);
@@ -3929,7 +3943,7 @@ input:focus-visible {
 .dock-track-title-link {
   color: var(--text);
   font-size: var(--font-title);
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .dock-track-artist-link {
@@ -4865,7 +4879,7 @@ button.sg-button:disabled {
   .now-playing-overlay-topbar .topbar-actions { display: none; }
   .topbar-actions { gap: 7px; }
   .page-content { padding: 16px 14px 26px; }
-  .sync-progress-banner { gap: 8px; padding: 11px 12px; }
+  .sync-progress-banner { gap: var(--settings-item-gap); }
   .sync-progress-sources li { grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .sync-progress-sources progress { grid-column: 1; }
   .section-heading { align-items: center; gap: 12px; margin-bottom: 13px; }

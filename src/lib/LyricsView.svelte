@@ -1676,7 +1676,7 @@
   .lyrics-timing-panel-header strong {
     color: var(--text-soft);
     font-size: var(--font-caption);
-    font-weight: 650;
+    font-weight: 600;
   }
 
   .lyrics-timing-value {

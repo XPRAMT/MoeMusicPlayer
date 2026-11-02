@@ -927,7 +927,7 @@
     border: 1px solid var(--line);
     border-radius: 6px;
     color: var(--text-soft);
-    background: rgba(var(--text-rgb), 0.025);
+    background: var(--settings-card-background);
     font-size: var(--font-caption);
     cursor: pointer;
   }

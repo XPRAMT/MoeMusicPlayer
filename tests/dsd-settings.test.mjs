@@ -108,7 +108,7 @@ test('every checkbox uses the shared settings-check styles, sized by the body fo
   assert.doesNotMatch(css, /min-height:\s*58px/);
   assert.match(css, /--settings-card-padding:\s*10px;/);
   assert.match(css, /\.settings-check > input\[type='checkbox'\],\s*\.settings-check-inline > input\[type='checkbox'\]\s*\{\s*width:\s*var\(--font-body\);\s*height:\s*var\(--font-body\);/);
-  const card = /\.settings-card,\s*\.settings-check,\s*\.lyrics-preference-range,\s*\.layout-choice-row button,\s*\.layout-choice-button\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+  const card = /\.settings-card,\s*\.settings-check,\s*\.lyrics-preference-range,\s*\.layout-choice-row button,\s*\.layout-choice-button,[^{]*\{([^}]*)\}/.exec(css)?.[1] ?? '';
   assert.match(card, /padding:\s*var\(--settings-card-padding\)/);
   assert.match(card, /border-radius:\s*var\(--settings-card-radius\)/);
   assert.doesNotMatch(card.replace('1px solid', ''), /\d+px/);
@@ -163,7 +163,7 @@ test('single-choice buttons use the card base, tokens and the shared selected lo
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
   assert.match(css, /--selected-border:\s*rgba\(var\(--accent-rgb\), 0\.5\);/);
   assert.match(css, /--selected-background:\s*rgba\(var\(--accent-rgb\), 0\.09\);/);
-  assert.match(css, /\.settings-card,\s*\.settings-check,\s*\.lyrics-preference-range,\s*\.layout-choice-row button,\s*\.layout-choice-button\s*\{/);
+  assert.match(css, /\.settings-card,\s*\.settings-check,\s*\.lyrics-preference-range,\s*\.layout-choice-row button,\s*\.layout-choice-button,[^{]*\{/);
   assert.match(css, /\.layout-choice-button\.chosen\s*\{\s*border-color:\s*var\(--selected-border\);[^}]*background:\s*var\(--selected-background\);/);
   assert.match(css, /\.output-device\.is-playing\s*\{\s*border-color:\s*var\(--selected-border\);\s*background:\s*var\(--selected-background\);/);
   assert.doesNotMatch(css, /0\.64\)/);

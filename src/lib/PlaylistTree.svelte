@@ -89,7 +89,7 @@
     background: transparent;
     font: inherit;
     font-size: var(--font-caption);
-    font-weight: 650;
+    font-weight: 600;
     cursor: pointer;
   }
 
@@ -221,7 +221,7 @@
   .playlist-tree-copy strong {
     color: inherit;
     font-size: var(--font-caption);
-    font-weight: 550;
+    font-weight: 500;
   }
 
   .playlist-tree-copy small {

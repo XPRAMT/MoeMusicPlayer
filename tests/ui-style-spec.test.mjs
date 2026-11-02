@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import test from 'node:test';
+
+// The settings style spec (docs/status/ui.md, src/lib/AGENTS.md): cards use the --settings-card-* tokens, font
+// weights are 400 / 500 / 600 only.
+const root = new URL('../', import.meta.url);
+const sources = [
+  ['src/app.css', readFileSync(new URL('src/app.css', root), 'utf8')],
+  ...readdirSync(new URL('src/lib/', root)).filter((name) => name.endsWith('.svelte')).map((name) => [`src/lib/${name}`, readFileSync(new URL(`src/lib/${name}`, root), 'utf8')]),
+];
+
+function rules(text) {
+  const out = [];
+  const pattern = /([^{}]+)\{([^{}]*)\}/g;
+  for (const match of text.matchAll(pattern)) out.push({ selector: match[1].trim(), body: match[2] });
+  return out;
+}
+
+// A weight that must stay (rendered text, not interface): list the file here with the reason.
+const FONT_WEIGHT_EXEMPT = new Set(['src/lib/LyricsView.svelte']); // the lyric weights are the user's setting (var(--lyric-*-weight))
+
+test('font weights are only 400, 500 and 600', () => {
+  for (const [file, text] of sources) {
+    if (FONT_WEIGHT_EXEMPT.has(file)) continue;
+    for (const match of text.matchAll(/font-weight:\s*([^;}]+)/g)) {
+      const value = match[1].trim();
+      assert.ok(['400', '500', '600', 'inherit', 'normal'].includes(value) || value.startsWith('var('), `${file}: font-weight ${value}. Use 400 (text), 500 (card and control titles) or 600 (headings, buttons); a rendered-text exception goes into FONT_WEIGHT_EXEMPT with its reason.`);
+    }
+  }
+});
+
+const CARD_NAMES = 'settings-card|settings-check|lyrics-preference-range|layout-choice-button|theme-color-control|color-mode-settings|track-column-setting-row|configured-sources|sync-progress-banner|output-device|source-action-card|all-files-access-card|resampling-status|source-error-message|source-result-message';
+// A rule that styles the card box itself: every selector of the list is a card class (plus state classes), nothing nested.
+const CARD_BOX = new RegExp(`^\.(${CARD_NAMES})(\.[\w-]+)*$`);
+
+test('card selectors take padding, radius and background from the --settings-card-* tokens', () => {
+  const css = sources[0][1];
+  for (const { selector, body } of rules(css)) {
+    if (!selector.split(',').every((part) => CARD_BOX.test(part.trim()))) continue;
+    for (const match of body.matchAll(/(?:^|;|\s)(padding|border-radius)\s*:\s*([^;]+)/g)) {
+      assert.match(match[2], /var\(--settings-/, `${selector} { ${match[1]}: ${match[2].trim()} }: use var(--settings-card-padding) / var(--settings-card-radius) (or another --settings-* token), no px.`);
+    }
+    assert.doesNotMatch(body, /background:\s*rgba\(var\(--text-rgb\),\s*0\.0(2|24|25)\)/, `${selector}: use var(--settings-card-background) instead of a written-out white tint.`);
+  }
+});
+
+test('the card base lists the card kinds once and the tokens exist', () => {
+  const css = sources[0][1];
+  for (const token of ['--settings-card-padding', '--settings-card-radius', '--settings-card-background', '--settings-title-gap', '--settings-item-gap', '--settings-section-gap', '--selected-border', '--selected-background']) {
+    assert.match(css, new RegExp(`${token}:`), token);
+  }
+  const base = /\.settings-card,[^{]*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+  assert.match(base, /padding:\s*var\(--settings-card-padding\)/);
+  assert.match(base, /border-radius:\s*var\(--settings-card-radius\)/);
+  assert.match(base, /background:\s*var\(--settings-card-background\)/);
+  for (const name of ['theme-color-control', 'color-mode-settings', 'track-column-setting-row', 'output-device']) {
+    assert.match(css, new RegExp(String.raw`\.settings-card,[^{]*\.${name}[,\s{]`), `${name} is part of the card base`);
+  }
+});
+
+test('headings and strong have no browser bold', () => {
+  const css = sources[0][1];
+  assert.match(css, /h1,\s*h2,\s*h3,\s*h4,\s*h5,\s*h6\s*\{\s*font-weight:\s*600;/);
+  assert.match(css, /strong,\s*b\s*\{\s*font-weight:\s*500;/);
+  assert.match(css, /\.settings-panel-header h3,\s*\.quick-settings-group h3\s*\{[^}]*font-weight:\s*600;/);
+});
