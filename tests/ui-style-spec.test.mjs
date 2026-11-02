@@ -263,17 +263,19 @@ test('Settings text uses the two line-height tokens, colour inputs share one rul
 test('standard buttons, single-choice option buttons and the d-pad follow the button spec', () => {
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
   const soft = rules(css).find((rule) => rule.selector === '.soft-button').body;
-  assert.match(soft, /height:\s*var\(--settings-button-height\)/);
+  assert.doesNotMatch(soft, /(?<![-\w])height\s*:/, 'a standard button has no fixed height: it follows its content, --settings-button-height is only the minimum');
+  assert.match(soft, /min-height:\s*var\(--settings-button-height\)/);
   assert.match(soft, /min-width:\s*var\(--settings-button-height\)/);
-  assert.match(css, /--settings-button-height:\s*calc\(var\(--font-body\) \* 40 \/ 14\);/);
+  assert.match(css, /--settings-button-padding:\s*calc\(var\(--font-body\) \* 0\.7\);/);
+  assert.match(css, /--settings-button-height:\s*calc\(var\(--font-body\) \+ 2 \* var\(--settings-button-padding\) \+ 2px\);/);
+  assert.doesNotMatch(css, /settings-button-padding-x/, 'one padding token for all four sides');
   assert.doesNotMatch(css, /compact-button-height/, 'one button height: the 40 px token');
   assert.match(css, /--settings-button-icon:\s*calc\(var\(--font-body\) \* 18 \/ 12\);/);
-  assert.match(css, /--settings-button-padding-x:\s*calc\(var\(--font-body\) \* 10 \/ 12\);/);
-  assert.match(rules(css).find((rule) => rule.selector === '.settings-tab').body, /padding:\s*0 var\(--settings-button-padding-x\)/);
+  assert.match(rules(css).find((rule) => rule.selector === '.settings-tab').body, /padding:\s*var\(--settings-button-padding\)/);
   assert.match(soft, /font-size:\s*var\(--font-body\)/);
   assert.doesNotMatch(soft.replace('1px solid', ''), /\d+px/, 'button size, padding and icon derive from the font tokens');
   // the font size of a standard button is --font-body (see below)
-  assert.match(soft, /padding:\s*0 var\(--settings-button-padding-x\)/);
+  assert.match(soft, /padding:\s*var\(--settings-button-padding\)/);
   assert.match(soft, /border-radius:\s*var\(--settings-card-radius\)/);
   assert.doesNotMatch(css, /lyrics-text-effect-row button\s*[,{]|language-choice-row button\s*,/, 'no private rule for the option buttons: they are real .soft-button elements (14px / 40px / 600)');
   const language = rules(css).find((rule) => rule.selector === '.layout-choice-row.language-choice-row button');
