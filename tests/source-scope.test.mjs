@@ -73,7 +73,8 @@ test('every list builds its queue from its own page query, so the queue holds ex
 
 test('the scope is an argument of each query, never state kept by a database handle', () => {
   const database = readFileSync(new URL('../crates/player-db/src/database.rs', import.meta.url), 'utf8');
-  const lib = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  // The checkout may use CRLF line endings; the patterns below are written for LF.
+  const lib = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const actor = readFileSync(new URL('../src-tauri/src/android_playback.rs', import.meta.url), 'utf8');
   for (const source of [database, lib, actor]) {
     assert.doesNotMatch(source, /set_source_scope|\.source_scope\(\)/);
