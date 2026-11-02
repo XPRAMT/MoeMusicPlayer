@@ -2888,7 +2888,7 @@ input:focus-visible {
 .about-link { display: inline-flex; align-items: center; gap: 6px; color: var(--text); text-decoration: none; }
 .about-link:hover { color: var(--accent-text); text-decoration: underline; }
 .about-link:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
-.about-credits ul { list-style: none; padding: 0; margin: 4px 0 0; display: grid; gap: 8px; }
+.about-credits ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
 .about-credits li { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(60px, .45fr) minmax(100px, 1fr); gap: 12px; align-items: start; overflow-wrap: anywhere; }
 .about-credits li > span { color: var(--muted); }
 .about-page > .soft-button,
@@ -3328,7 +3328,7 @@ input:focus-visible {
   flex-direction: column;
   align-items: flex-start;
   gap: var(--settings-item-gap);
-  margin-bottom: var(--settings-item-gap);
+  margin-bottom: 0;
 }
 
 .floating-lyrics-move-row {
@@ -3699,7 +3699,7 @@ input:focus-visible {
 }
 
 .source-folder-picker {
-  margin-top: var(--settings-item-gap);
+  margin-top: 0;
 }
 
 .configured-sources {
