@@ -100,7 +100,7 @@
     width: var(--sidebar-nav-icon);
     height: var(--sidebar-nav-icon);
     flex: 0 0 auto;
-    color: var(--accent-text);
+    color: var(--text);
   }
 
   .playlist-tree-open-label {
@@ -111,7 +111,7 @@
   }
 
   .playlist-tree-open.active {
-    color: var(--accent-text);
+    color: var(--text);
   }
   .playlist-tree-open:hover,
   .playlist-tree-open:focus-visible {

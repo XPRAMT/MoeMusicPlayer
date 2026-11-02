@@ -138,7 +138,7 @@
 
   .sync-error-disclosure {
     margin-left: auto;
-    color: var(--accent-text);
+    color: var(--text);
   }
 
   .sync-error-group summary strong,
@@ -183,7 +183,7 @@
     padding: var(--settings-title-gap) var(--settings-card-padding);
     border: 1px solid var(--line);
     border-radius: var(--settings-card-radius);
-    color: var(--accent-text);
+    color: var(--text);
     background: transparent;
     font: inherit;
     cursor: pointer;

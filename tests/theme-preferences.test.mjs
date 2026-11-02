@@ -262,3 +262,16 @@ test('invalid persisted values fall back to safe defaults', () => {
     coverBackgroundClarityPercent: 78,
   });
 });
+
+test('the automatic text colour is only black or white: no variable carries the accent as text', () => {
+  for (const accentHex of ['#55D9FF', '#808080', '#FFFFFF', '#000000', '#A9C3FE']) {
+    for (const backgroundHex of ['#000000', '#FFFFFF', '#777777']) {
+      const variables = createThemeCssVariables({ ...DEFAULT_THEME_PREFERENCES, accentHex, backgroundHex });
+      assert.equal('--accent-text' in variables, false, '--accent-text no longer exists');
+      assert.match(variables['--text'], /^#(?:000000|FFFFFF|ffffff)$/i, `--text is black or white (${accentHex} on ${backgroundHex})`);
+      for (const key of ['--text', '--text-soft', '--muted', '--quiet']) {
+        if (accentHex.toLowerCase() !== '#ffffff' && accentHex.toLowerCase() !== '#000000') assert.notEqual(String(variables[key]).toLowerCase(), accentHex.toLowerCase(), `${key} is never the accent`);
+      }
+    }
+  }
+});

@@ -408,8 +408,14 @@ test('the selected border of a card outranks the card base border (and the hover
 test('a selected soft-button has the accent itself as its text colour, not the contrast fallback', () => {
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
   const selected = rules(css).filter((rule) => rule.selector.split(',').some((part) => part.trim() === '.soft-button.is-active') && /(?<![-\w])color\s*:/.test(rule.body));
-  assert.ok(selected.length > 0 && selected.every((rule) => /(?<![-\w])color:\s*var\(--accent\);/.test(rule.body)), 'selected soft-button text is var(--accent) (user decision); --accent-text is only the contrast-safe fallback elsewhere');
+  assert.ok(selected.length > 0 && selected.every((rule) => /(?<![-\w])color:\s*var\(--accent\);/.test(rule.body)), 'selected soft-button text is var(--accent) (user decision, a fixed colour)');
   const hover = rules(css).find((rule) => rule.selector.split(',').some((part) => part.trim() === ".soft-button.is-active:not(:disabled):hover") && /(?<![-\w])color:/.test(rule.body));
-  assert.match(hover?.body ?? '', /color:\s*var\(--accent\);/, 'the pointer does not turn a selected button back to --accent-text');
+  assert.match(hover?.body ?? '', /color:\s*var\(--accent\);/, 'the pointer does not change the selected text colour');
   assert.doesNotMatch(css, /\.sleep-timer-toggle\.is-active\s*\{[^}]*(?<![-\w])color/, 'the sleep timer toggle takes the shared selected look');
+});
+
+test('there is no --accent-text: the automatic text colour is black or white only', () => {
+  for (const [file, text] of sources) assert.doesNotMatch(text, /--accent-text/, `${file}: use var(--text) (black or white by the theme); the accent as text is only the fixed selected state var(--accent).`);
+  const theme = readFileSync(new URL('src/lib/theme.js', root), 'utf8');
+  assert.doesNotMatch(theme, /accentText|--accent-text/);
 });

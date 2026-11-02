@@ -260,9 +260,6 @@ export function createThemeCssVariables(value, options = {}) {
   const readableOnSurfaces = (foreground) => textSurfaces.every(
     (surface) => contrastRatio(foreground, surface) >= 4.5,
   );
-  const accentText = readableOnSurfaces(preferences.accentHex)
-    ? preferences.accentHex
-    : textColor;
   /** @param {string} foreground */
   const statusText = (foreground) => readableOnSurfaces(foreground) ? foreground : textColor;
 
@@ -284,7 +281,6 @@ export function createThemeCssVariables(value, options = {}) {
     '--accent': preferences.accentHex,
     '--accent-rgb': channels(preferences.accentHex),
     '--accent-bright': blend(preferences.accentHex, textColor, 0.18),
-    '--accent-text': accentText,
     '--accent-foreground': contrastingTextColor(preferences.accentHex, threshold),
     '--status-danger': statusText('#A61B1B'),
     '--status-success': statusText('#1F6B4F'),

@@ -70,7 +70,6 @@
   --accent: #a9c3fe;
   --accent-rgb: 169, 195, 254;
   --accent-bright: #b8cefe;
-  --accent-text: #a9c3fe;
   /* The one keyboard focus ring: every :focus-visible outline uses it (only outline-offset differs). */
   --focus-ring: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
   --accent-foreground: #000000;
@@ -549,7 +548,7 @@ input:focus-visible {
 
 .now-playing-track-info button:not(:disabled):hover,
 .dock-track-link:not(:disabled):hover {
-  color: var(--accent-text);
+  color: var(--text);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -784,7 +783,7 @@ input:focus-visible {
 
 .quick-settings-nav { display: flex; flex: 0 0 auto; gap: 7px; padding: 10px 20px; border-bottom: var(--divider-width) solid var(--divider-color); }
 .quick-settings-nav button { padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--settings-card-radius); color: var(--text-soft); background: transparent; font-size: var(--font-caption); cursor: pointer; }
-.quick-settings-nav button:hover { color: var(--accent-text); }
+.quick-settings-nav button:hover { color: var(--text); }
 
 .quick-settings-drawer-scroll { min-height: 0; flex: 1 1 0; overflow: auto; overscroll-behavior: contain; padding: 16px 20px 26px; }
 .now-playing-quick-settings-drawer .settings-panel {
@@ -1067,7 +1066,7 @@ input:focus-visible {
 .nav-link.active,
 .nav-link.active:hover:not(:disabled) {
   border-color: transparent;
-  color: var(--accent-text);
+  color: var(--text);
   background: rgba(var(--text-rgb), 0.1);
 }
 
@@ -1089,7 +1088,7 @@ input:focus-visible {
   flex: 0 0 auto;
   place-items: center;
   margin-left: auto;
-  color: var(--accent-text);
+  color: var(--text);
   opacity: 0;
   transform: translateX(-2px);
   transition: opacity 150ms ease, transform 150ms ease;
@@ -1130,7 +1129,7 @@ input:focus-visible {
   flex: 0 0 auto;
   place-items: center;
   border-radius: 9px;
-  color: var(--accent-text);
+  color: var(--text);
   background: var(--panel);
 }
 
@@ -1266,7 +1265,7 @@ input:focus-visible {
 
 .artist-page-back:hover,
 .artist-page-back:focus-visible {
-  color: var(--accent-text);
+  color: var(--text);
 }
 
 .artist-page-back:focus-visible {
@@ -1506,7 +1505,7 @@ input:focus-visible {
 }
 
 .sync-progress-source-name {
-  color: var(--accent-text);
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -1593,7 +1592,7 @@ input:focus-visible {
 .outline-button:not(:disabled):hover,
 .filter-button:not(:disabled):hover {
   border-color: var(--hover-border);
-  color: var(--accent-text);
+  color: var(--text);
   background: var(--panel-soft);
 }
 
@@ -1634,7 +1633,7 @@ input:focus-visible {
 
 .soft-button:not(:disabled):hover {
   border-color: var(--hover-border);
-  color: var(--accent-text);
+  color: var(--text);
   background: var(--hover-background);
   box-shadow: var(--hover-shadow);
 }
@@ -1668,7 +1667,7 @@ input:focus-visible {
 
 .soft-button:not(:disabled):active {
   border-color: color-mix(in srgb, var(--accent) 46%, transparent);
-  color: var(--accent-text);
+  color: var(--text);
   background: linear-gradient(
     145deg,
     color-mix(in srgb, var(--accent) 20%, transparent) 0%,
@@ -1691,7 +1690,7 @@ input:focus-visible {
   border-color: var(--selected-border);
 }
 
-/* Selected text is the accent itself, whatever the contrast fallback of --accent-text is (user decision). */
+/* Selected text is the accent itself, a fixed colour (user decision). The automatic text colour is only black or white. */
 .soft-button.is-active,
 .soft-button[aria-pressed='true'],
 .soft-button[aria-selected='true'],
@@ -1818,7 +1817,7 @@ input:focus-visible {
   place-items: center;
   border: 1px solid rgba(var(--accent-rgb), 0.13);
   border-radius: 12px;
-  color: var(--accent-text);
+  color: var(--text);
   background: var(--panel);
 }
 
@@ -1835,7 +1834,7 @@ input:focus-visible {
 }
 
 .state-label {
-  color: var(--accent-text);
+  color: var(--text);
   font-size: var(--font-caption);
 }
 
@@ -2155,7 +2154,7 @@ input:focus-visible {
   height: 33px;
   align-items: center;
   gap: 4px;
-  color: var(--accent-text);
+  color: var(--text);
 }
 
 .empty-wave span {
@@ -2242,7 +2241,7 @@ input:focus-visible {
   flex: 0 0 auto;
   padding: 6px 8px;
   border: 0;
-  color: var(--accent-text);
+  color: var(--text);
   background: transparent;
   font-size: var(--font-caption);
   /* A link-like button (accent colour, no box): body-text weight, unlike the boxed buttons (600). */
@@ -2903,7 +2902,7 @@ input:focus-visible {
 .about-details dt { color: var(--muted); }
 .about-details dd { margin: 0; overflow-wrap: anywhere; }
 .about-link { display: inline-flex; align-items: center; gap: var(--settings-title-gap); color: var(--text); text-decoration: none; }
-.about-link:hover { color: var(--accent-text); text-decoration: underline; }
+.about-link:hover { color: var(--text); text-decoration: underline; }
 .about-link:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
 .about-credits ul { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--settings-item-gap); }
 .about-credits li { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(60px, .45fr) minmax(100px, 1fr); gap: var(--settings-item-gap); align-items: start; overflow-wrap: anywhere; }
@@ -2991,7 +2990,7 @@ input:focus-visible {
 
 .lyrics-preference-range output {
   flex: 0 0 auto;
-  color: var(--accent-text);
+  color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
@@ -3094,8 +3093,8 @@ input:focus-visible {
   z-index: 2;
   height: 2px;
   border-radius: 2px;
-  background: var(--accent-text);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-text) 35%, transparent);
+  background: var(--text);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 35%, transparent);
   content: '';
   pointer-events: none;
 }
@@ -3248,8 +3247,8 @@ input:focus-visible {
 }
 
 .track-column-order-actions button:not(:disabled):hover {
-  border-color: var(--accent-text);
-  color: var(--accent-text);
+  border-color: var(--text);
+  color: var(--text);
 }
 
 .settings-preference-status {
@@ -4288,7 +4287,7 @@ button.sg-button:disabled {
 }
 
 .control-active {
-  color: var(--accent-text);
+  color: var(--text);
   background: transparent;
 }
 
@@ -4310,12 +4309,12 @@ button.sg-button:disabled {
 }
 
 .control-button:not(:disabled):hover {
-  color: var(--accent-text);
+  color: var(--text);
   background: rgba(var(--text-rgb), 0.04);
 }
 
 .play-button:not(:disabled):hover {
-  color: var(--accent-text);
+  color: var(--text);
   background: rgba(var(--text-rgb), 0.04);
 }
 
@@ -5285,7 +5284,7 @@ button.sg-button:disabled {
   align-items: baseline;
   user-select: none;
 }
-.sleep-timer-value.is-active { color: var(--accent-text); }
+.sleep-timer-value.is-active { color: var(--text); }
 .sleep-timer-field { padding: 0 4px; border-radius: 8px; outline: none; cursor: ns-resize; touch-action: none; }
 .sleep-timer-field:hover,
 .sleep-timer-field:focus-visible { background: rgba(var(--text-rgb), 0.08); }
@@ -5366,8 +5365,8 @@ button.sg-button:disabled {
 }
 
 .locate-fab:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent-text) 55%, var(--line));
-  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--text) 55%, var(--line));
+  color: var(--text);
 }
 
 .locate-fab:focus-visible {

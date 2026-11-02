@@ -1010,8 +1010,8 @@
     z-index: 3;
     height: 2px;
     pointer-events: none;
-    background: var(--accent-text);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-text) 35%, transparent);
+    background: var(--text);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 35%, transparent);
   }
 
   .paged-virtual-header {

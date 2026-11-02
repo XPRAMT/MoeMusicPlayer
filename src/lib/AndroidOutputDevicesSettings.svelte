@@ -719,7 +719,7 @@
   }
 
   .bluetooth-codec-tag.is-active {
-    color: var(--accent-text);
+    color: var(--text);
     opacity: 1;
   }
 </style>

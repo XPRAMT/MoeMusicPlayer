@@ -920,7 +920,7 @@
   }
 
   .channel-matrix-device:hover {
-    color: var(--accent-text);
+    color: var(--text);
   }
 
   .group-start {

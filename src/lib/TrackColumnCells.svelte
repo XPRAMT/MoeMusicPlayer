@@ -252,7 +252,7 @@
 
   .column-sort-button:hover .column-sort-label,
   .column-sort-button:focus-visible .column-sort-label {
-    color: var(--accent-text);
+    color: var(--text);
   }
 
   .column-sort-button:focus-visible {

@@ -10,7 +10,7 @@
   }
 </script>
 
-<div class="app-shell" style="--text: rgb(230, 230, 230); --text-soft: rgb(170, 170, 170); --text-rgb: 230, 230, 230; --accent: rgb(0, 220, 255); --accent-text: rgb(0, 220, 255);">
+<div class="app-shell" style="--text: rgb(230, 230, 230); --text-soft: rgb(170, 170, 170); --text-rgb: 230, 230, 230; --accent: rgb(0, 220, 255);">
   <main>
     <button type="button" data-testid="next-track" onclick={nextTrack}>下一首測試曲目</button>
     <output data-testid="current-track">{tracks[trackIndex]}</output>
