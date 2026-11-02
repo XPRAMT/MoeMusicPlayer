@@ -178,12 +178,13 @@ test('card titles are 600 and 500 is kept for secondary labels only', () => {
 
 test('buttons and clickable cards share the soft-button hover and selected tokens', () => {
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
-  assert.match(css, /--hover-border:\s*color-mix\(in srgb, var\(--accent\) 38%, transparent\);/);
+  assert.match(css, /--hover-border:\s*color-mix\(in srgb, var\(--accent\) 35%, transparent\);/);
   assert.match(css, /--hover-shadow:\s*0 0 0 1px color-mix\(in srgb, var\(--accent\) 8%, transparent\),\s*0 6px 16px color-mix\(in srgb, var\(--accent\) 7%, transparent\);/);
   assert.match(css, /--hover-background:\s*linear-gradient\(\s*145deg,\s*color-mix\(in srgb, var\(--accent\) 14%, transparent\) 0%,\s*color-mix\(in srgb, var\(--accent\) 6%, transparent\) 48%/);
   assert.match(css, /\.soft-button:not\(:disabled\):hover\s*\{\s*border-color:\s*var\(--hover-border\);[^}]*background:\s*var\(--hover-background\);\s*box-shadow:\s*var\(--hover-shadow\);/);
   assert.match(css, /\.soft-button\.is-active,[^{]*\{\s*border-color:\s*var\(--selected-border\);/);
-  assert.doesNotMatch(css, /\.soft-button\.is-active[^{]*\{[^}]*48%/);
+  assert.match(css, /\.outline-button:not\(:disabled\):hover,\s*\.filter-button:not\(:disabled\):hover\s*\{\s*border-color:\s*var\(--hover-border\);/);
+  assert.doesNotMatch(css, /\.soft-button\.is-active[^{]*\{[^}]*\d+%/, 'the chosen border of a button is --selected-border, no percentage of its own');
   const card = /\.settings-check:not\(:has\(> input:disabled\)\):hover,([^{]*)\{([^}]*)\}/.exec(css);
   assert.ok(card, 'the clickable card hover rule exists');
   assert.match(card[2], /border-color:\s*var\(--hover-border\);\s*background:\s*var\(--hover-background\);\s*box-shadow:\s*var\(--hover-shadow\);/);

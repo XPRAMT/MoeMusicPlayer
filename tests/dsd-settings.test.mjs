@@ -161,7 +161,7 @@ test('the font picker card is the shared settings card with the slider-card titl
 test('single-choice buttons use the card base, tokens and the shared selected look', async () => {
   const { readFileSync } = await import('node:fs');
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
-  assert.match(css, /--selected-border:\s*color-mix\(in srgb, var\(--accent\) 48%, transparent\);/);
+  assert.match(css, /--selected-border:\s*color-mix\(in srgb, var\(--accent\) 70%, transparent\);/);
   assert.doesNotMatch(css, /--selected-background/);
   assert.match(css, /\.settings-card,\s*\.settings-check,\s*\.lyrics-preference-range,\s*\.layout-choice-row button,\s*\.layout-choice-button,[^{]*\{/);
   assert.match(css, /\.layout-choice-button\.chosen\s*\{\s*border-color:\s*var\(--selected-border\);\s*\}/, 'a chosen button changes only its border, like a checked card');

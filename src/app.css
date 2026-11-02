@@ -31,9 +31,9 @@
   /* Height of a compact one-line choice button (animation, text effect). */
   --settings-compact-button-height: 36px;
   /* The look of the option in use (a checked card, a chosen single-choice button, the playing output device): the border only. */
-  --selected-border: color-mix(in srgb, var(--accent) 48%, transparent);
+  --selected-border: color-mix(in srgb, var(--accent) 70%, transparent);
   /* Pointer over a button or a clickable card (.soft-button defines it, cards share it). */
-  --hover-border: color-mix(in srgb, var(--accent) 38%, transparent);
+  --hover-border: color-mix(in srgb, var(--accent) 35%, transparent);
   --hover-background: linear-gradient(
     145deg,
     color-mix(in srgb, var(--accent) 14%, transparent) 0%,
@@ -1595,7 +1595,7 @@ input:focus-visible {
 
 .outline-button:not(:disabled):hover,
 .filter-button:not(:disabled):hover {
-  border-color: rgba(var(--accent-rgb), 0.37);
+  border-color: var(--hover-border);
   color: var(--accent-text);
   background: var(--panel-soft);
 }
