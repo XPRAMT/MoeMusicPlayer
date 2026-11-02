@@ -813,7 +813,7 @@
   }
 
   .output-preset {
-    min-width: 36px;
+    min-width: var(--settings-button-height);
   }
 
   .output-preset.is-empty {

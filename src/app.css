@@ -1395,7 +1395,7 @@ input:focus-visible {
 
 .soft-button.topbar-refresh-button {
   gap: var(--settings-title-gap);
-  padding: 0 var(--settings-card-padding);
+  padding: 0 var(--settings-button-padding);
 }
 
 /* Every scrollable area uses the same thin scrollbar. An area that wants its own colour (the lyrics) sets it itself. */
@@ -1608,12 +1608,13 @@ input:focus-visible {
 .soft-button {
   box-sizing: border-box;
   display: inline-flex;
+  height: var(--settings-button-height);
   min-width: var(--settings-button-height);
   min-height: var(--settings-button-height);
   align-items: center;
   justify-content: center;
   gap: 0;
-  padding: var(--settings-button-padding);
+  padding: 0 var(--settings-button-padding);
   border: 1px solid var(--line);
   border-radius: var(--settings-card-radius);
   color: var(--text-soft);
@@ -2680,7 +2681,7 @@ input:focus-visible {
 
 .settings-tab {
   flex: 0 1 auto;
-  padding: var(--settings-button-padding);
+  padding: 0 var(--settings-button-padding);
 }
 
 .settings-panel {
