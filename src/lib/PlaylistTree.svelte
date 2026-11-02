@@ -183,7 +183,6 @@
     display: flex;
     min-width: 0;
     flex-direction: column;
-    gap: var(--settings-title-gap);
   }
 
   .playlist-tree-copy strong,

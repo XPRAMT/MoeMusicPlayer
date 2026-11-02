@@ -499,3 +499,11 @@ test('a sidebar playlist item draws its highlight on its own background, like a 
   assert.match(css, /\.nav-link:hover:not\(:disabled\):not\(\.active\)\s*\{[^}]*background:\s*var\(--sidebar-row-hover\)/);
   assert.match(css, /\.nav-link\.active,\s*\.nav-link\.active:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--sidebar-row-selected\)/);
 });
+
+test('the two text lines of a playlist item have no gap between them', () => {
+  const tree = sources.find(([name]) => name === 'src/lib/PlaylistTree.svelte')[1];
+  const style = tree.slice(tree.indexOf('<style') + 7).replace(/\/\*[\s\S]*?\*\//g, '');
+  const copy = rules(style).find((rule) => rule.selector === '.playlist-tree-copy').body;
+  assert.doesNotMatch(copy, /gap/, 'name and count touch: the item height is the navigation row height (--sidebar-nav-height)');
+  assert.match(rules(style).find((rule) => rule.selector === '.playlist-tree-item').body, /min-height:\s*var\(--sidebar-nav-height\)/);
+});
