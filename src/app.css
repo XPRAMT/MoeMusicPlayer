@@ -1713,10 +1713,9 @@ input:focus-visible {
   outline-offset: 2px;
 }
 
-/* An icon-only button is exactly as high as a text button: padding 0 and the minimum size from the token, so the
-   icon never decides the height. */
-.soft-button.icon-button,
-.soft-button:has(> svg:only-child) {
+/* An icon-only button (the explicit .icon-button class; a button with an icon AND text is not one) is exactly as wide
+   and high as the token: padding 0, square. */
+.soft-button.icon-button {
   width: var(--settings-button-height);
   height: var(--settings-button-height);
   min-width: var(--settings-button-height);

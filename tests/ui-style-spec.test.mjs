@@ -426,7 +426,7 @@ test('icon-only soft buttons are exactly as high as text buttons: padding 0 and 
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
   const icon = rules(css).find((rule) => rule.selector.split(',').some((part) => part.trim() === '.soft-button.icon-button') && /padding/.test(rule.body));
   assert.ok(icon, 'the shared icon button rule exists');
-  assert.match(icon.selector, /\.soft-button:has\(> svg:only-child\)/, 'a button holding only an icon is an icon button');
+  assert.doesNotMatch(css, /svg:only-child/, 'no :has(> svg:only-child): it also matches a button with an icon and a text node; icon-only buttons carry the .icon-button class');
   for (const property of ['width', 'height', 'min-width', 'min-height']) assert.ok(new RegExp(String.raw`(?<![-\w])${property}:\s*var\(--settings-button-height\)`).test(icon.body), `${property} of an icon button is var(--settings-button-height)`);
   assert.match(icon.body, /padding:\s*0;/);
   assert.doesNotMatch(css, /\.quick-settings-drawer-header \.icon-button\s*\{[^}]*(?:\d+px)/, 'the drawer header icon button takes the token size');
@@ -435,4 +435,13 @@ test('icon-only soft buttons are exactly as high as text buttons: padding 0 and 
     const body = rules(css).filter((rule) => rule.selector === selector).map((rule) => rule.body).join('');
     assert.doesNotMatch(body, /(?<![-\w])(?:min-)?height\s*:/, `${selector}: no height of its own`);
   }
+});
+
+test('a button with an icon and text is never sized as an icon-only button', () => {
+  const about = sources.find(([name]) => name === 'src/lib/AboutPage.svelte')[1];
+  assert.doesNotMatch(about.slice(about.indexOf('onclick={checkUpdate}') - 120, about.indexOf('onclick={checkUpdate}')), /icon-button/, 'the update button has text');
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const refresh = rules(css).find((rule) => rule.selector === '.soft-button.topbar-refresh-button').body; // the wide layout; the narrow one is icon-only
+  assert.match(refresh, /padding:\s*0 var\(--settings-button-padding\)/, 'icon and text: horizontal padding, width follows the content');
+  assert.doesNotMatch(refresh, /(?<![-\w])width\s*:/);
 });
