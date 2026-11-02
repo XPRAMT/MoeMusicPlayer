@@ -294,9 +294,9 @@
 </dialog>
 
 <style>
-  .backup-picks { display: grid; gap: 8px; }
+  .backup-picks { display: grid; gap: var(--settings-item-gap); }
   .backup-note { opacity: 0.75; font-size: var(--font-caption); }
-  .backup-field { display: grid; gap: 4px; font-size: var(--font-caption); }
+  .backup-field { display: grid; gap: var(--settings-title-gap); font-size: var(--font-caption); }
   .backup-field > span { opacity: 0.75; }
   /* A plain text field drawn as dots: a real password field makes some Android keyboards restart their session on every key. */
   .backup-dialog .secret-input { -webkit-text-security: disc; }

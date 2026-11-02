@@ -69,7 +69,8 @@ test('headings and strong have no browser bold', () => {
   const css = sources[0][1];
   assert.match(css, /h1,\s*h2,\s*h3,\s*h4,\s*h5,\s*h6\s*\{\s*font-weight:\s*600;/);
   assert.match(css, /strong,\s*b\s*\{\s*font-weight:\s*600;/);
-  assert.match(css, /\.settings-panel-header h3,\s*\.quick-settings-group h3\s*\{[^}]*font-weight:\s*600;/);
+  assert.match(css, /\.settings-panel-header h3,\s*\.quick-settings-group h3\s*\{[^}]*font-size:\s*var\(--font-title\);/);
+  assert.doesNotMatch(css, /\.settings-panel-header h3,\s*\.quick-settings-group h3\s*\{[^}]*font-weight/, 'headings take the global 600');
 });
 
 test('boxed buttons are 600 and the link-like text button is 400', () => {
@@ -85,7 +86,7 @@ test('boxed buttons are 600 and the link-like text button is 400', () => {
 
 test('card and section titles of the sources page, the output cards and the dialogs use the font tokens', () => {
   const css = sources[0][1];
-  assert.match(css, /\.configured-sources-title strong\s*\{\s*font-size:\s*var\(--font-body\);\s*font-weight:\s*600;/);
+  assert.match(css, /\.configured-sources-title strong\s*\{\s*font-size:\s*var\(--font-body\);/);
   assert.match(css, /\.configured-source-copy strong\s*\{[^}]*font-size:\s*var\(--font-body\)/);
   const output = sources.find(([file]) => file === 'src/lib/OutputDevicesSettings.svelte')[1];
   assert.match(output, /\.output-device-controls\s*\{[^}]*font-size:\s*var\(--font-body\);/);
@@ -155,12 +156,12 @@ test('card titles are 600 and 500 is kept for secondary labels only', () => {
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
   for (const selector of ['.settings-check-copy strong', '.lyrics-preference-range strong', '.layout-choice-button strong', '.output-device-name strong', '.configured-source-copy strong', '.configured-sources-title strong', '.sync-progress-heading strong', '.theme-color-copy strong', '.dsd-setting-label']) {
     const hit = rules(css).filter((rule) => rule.selector.split(',').some((part) => part.trim() === selector));
-    assert.ok(hit.some((rule) => /font-weight:\s*600/.test(rule.body)), `${selector}: a card title is 14px / 600.`);
+    assert.ok(hit.length > 0 && hit.every((rule) => !/font-weight:\s*(?!600\b)\S/.test(rule.body)), `${selector}: a card title takes the global 600 (strong) or sets 600 itself, never another weight.`);
   }
   const picker = sources.find(([file]) => file === 'src/lib/FontPicker.svelte')[1];
-  assert.match(picker, /\.font-picker-current strong \{[^}]*font-weight:\s*600/);
+  assert.doesNotMatch(picker, /\.font-picker-current strong \{[^}]*font-weight/);
   const tree = sources.find(([file]) => file === 'src/lib/PlaylistTree.svelte')[1];
-  assert.match(tree, /\.playlist-tree-copy strong \{[^}]*font-weight:\s*600/);
+  assert.doesNotMatch(tree, /\.playlist-tree-copy strong \{[^}]*font-weight/);
   // 500 is left for: the title bar label, the breadcrumb, the count beside a source title, the playlist count.
   const uses = [];
   for (const [file, text] of sources) {
@@ -224,7 +225,7 @@ test('the Settings page radii, inputs and spacing use the shared tokens', () => 
     const style = text.slice(text.indexOf('<style'));
     assert.doesNotMatch(style, /rgb\(127 127 127/, `${file}: text fields use the shared .text-field.`);
     assert.doesNotMatch(style, /border-radius:\s*(6|7|8|10)px/, `${file}: use var(--settings-card-radius).`);
-    assert.doesNotMatch(style, /#[0-9a-f]{6}|font-size:\s*[\d.]+em/i, `${file}: no written-out colour or em font size.`);
+    assert.doesNotMatch(style, /#[0-9a-f]{6}\b|font-size:\s*[\d.]+em/i, `${file}: no written-out colour or em font size.`);
   }
   assert.doesNotMatch(sources.find(([name]) => name === 'src/lib/OutputDevicesSettings.svelte')[1], /\.channel-cell\.is-on\s*\{[^}]*background/, 'a selected cell changes only its border');
   const remote = sources.find(([name]) => name === 'src/lib/RemoteSourcesSettings.svelte')[1];
@@ -268,9 +269,14 @@ test('Settings text uses the two line-height tokens, colour inputs share one rul
 test('standard buttons, single-choice option buttons and the d-pad follow the button spec', () => {
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
   const soft = rules(css).find((rule) => rule.selector === '.soft-button').body;
-  assert.match(soft, /height:\s*34px/);
+  assert.match(soft, /height:\s*var\(--settings-button-height\)/);
+  assert.match(soft, /min-width:\s*var\(--settings-button-height\)/);
+  assert.match(css, /--settings-button-height:\s*calc\(var\(--font-caption\) \* 34 \/ 12\);/);
+  assert.match(css, /--settings-compact-button-height:\s*calc\(var\(--font-body\) \* 36 \/ 14\);/);
+  assert.match(css, /--settings-button-icon:\s*calc\(var\(--font-caption\) \* 18 \/ 12\);/);
+  assert.doesNotMatch(soft.replace('1px solid', ''), /\d+px/, 'button size, padding and icon derive from the font tokens');
   assert.match(soft, /font-size:\s*var\(--font-caption\)/);
-  assert.match(soft, /padding:\s*0 10px/);
+  assert.match(soft, /padding:\s*0 var\(--settings-button-padding-x\)/);
   assert.match(soft, /border-radius:\s*var\(--settings-card-radius\)/);
   const option = rules(css).find((rule) => rule.selector.includes('.layout-choice-row.lyrics-text-effect-row button') && rule.selector.includes('.language-choice-row button'));
   assert.ok(option, 'text-effect and language option buttons are one rule');
@@ -281,8 +287,38 @@ test('standard buttons, single-choice option buttons and the d-pad follow the bu
   assert.doesNotMatch(language?.body ?? '', /padding/, 'no extra padding on the language buttons');
   const dpad = rules(css).find((rule) => rule.selector === '.floating-lyrics-dpad').body;
   assert.match(dpad, /repeat\(3, var\(--settings-dpad-button-size\)\)/);
-  assert.match(css, /--settings-dpad-button-size:\s*40px;/);
+  assert.match(css, /--settings-dpad-button-size:\s*calc\(var\(--font-body\) \* 40 \/ 14\);/);
   for (const file of ['src/lib/SourceSections.svelte', 'src/lib/RemoteSourcesSettings.svelte']) {
     assert.doesNotMatch(sources.find(([name]) => name === file)[1], /class="text-button"/, `${file}: Settings row actions are .soft-button.`);
   }
+});
+
+test('Settings rules carry no literal spacing, radius, opacity or overlay values equal to a token', () => {
+  const allowed = new Map([
+    ['src/lib/OutputDevicesSettings.svelte', ['gap: var(--settings-title-gap) 18px', 'padding: 2px 4px']], // 18px: column gap of a wrapped controls row; 2px 4px: the matrix device head
+  ]);
+  for (const file of ['src/lib/OutputDevicesSettings.svelte', 'src/lib/RemoteSourcesSettings.svelte', 'src/lib/AboutPage.svelte', 'src/lib/AndroidOutputDevicesSettings.svelte', 'src/lib/SyncErrorDetails.svelte', 'src/lib/FontPicker.svelte']) {
+    const text = sources.find(([name]) => name === file)[1];
+    const style = text.slice(text.indexOf('<style'));
+    const found = [...style.matchAll(/(?:gap|margin(?:-[a-z]+)?|padding(?:-[a-z]+)?)\s*:\s*[^;}]*\d+px[^;}]*/g)].map((match) => match[0].replace(/\s+/g, ' ').trim());
+    const rest = found.filter((entry) => !(allowed.get(file) ?? []).includes(entry));
+    assert.deepEqual(rest, [], `${file}: use --settings-item-gap (8), --settings-title-gap (4), --settings-card-padding (10) or --settings-section-gap (24) instead of ${rest.join(' | ')}.`);
+  }
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const named = ['.cover-corner-setting', '.settings-tabs', '.output-device-list', '.about-details', '.about-credits ul', '.about-association-actions', '.update-dialog-actions', '.track-column-settings', '.appearance-color-grid', '.configured-sources-title', '.dsd-choice-row', '.settings-source-heading', '.opacity-calculation-details', '.settings-panel-header', '.configured-source', '.update-dialog-content', '.output-device-head', '.shortcut-row', '.configured-source-actions', '.shortcut-bindings', '.shortcut-chip', '.track-column-order-actions', '.opacity-equation', '.settings-tab', '.folder-browser-empty', '.folder-browser-path', '.folder-browser-list', '.about-link', '.soft-button.topbar-refresh-button'];
+  for (const selector of named) {
+    const body = rules(css).filter((rule) => rule.selector.split(',').some((part) => part.trim() === selector)).map((rule) => rule.body).join('');
+    const literals = [...body.matchAll(/(?:gap|margin(?:-[a-z]+)?|padding(?:-[a-z]+)?|border-radius)\s*:\s*[^;]*\b\d+px/g)].map((match) => match[0]);
+    assert.deepEqual(literals.filter((entry) => !/999px/.test(entry)), [], `${selector}: spacing and radius come from the --settings-* tokens, not ${literals.join(' | ')}.`);
+  }
+  assert.match(css, /--overlay-backdrop:\s*rgba\(0, 0, 0, 0\.4\);/);
+  assert.match(css, /\.update-dialog::backdrop\s*\{\s*background:\s*var\(--overlay-backdrop\)/);
+  assert.match(css, /\.output-device\.is-missing \.output-device-name,\s*\.resampling-section\.is-inactive,/, 'the offline name and the inactive section use the shared 50% disabled look');
+  assert.match(css, /\.track-column-setting-row\.column-order-dragging\s*\{[^}]*box-shadow:\s*var\(--floating-surface-shadow\);[^}]*opacity:\s*0\.5;/);
+  assert.match(css, /\.folder-browser-path\s*\{[^}]*color:\s*var\(--muted\);[^}]*line-height:\s*var\(--line-height-caption\)/);
+  assert.match(css, /\.folder-browser-empty\s*\{[^}]*color:\s*var\(--quiet\)/);
+  assert.match(css, /\.update-dialog p\s*\{[^}]*line-height:\s*var\(--line-height-caption\)/);
+  const picker = sources.find(([name]) => name === 'src/lib/FontPicker.svelte')[1];
+  assert.match(picker, /class="text-field font-picker-search"/);
+  assert.doesNotMatch(css, /\.source-action-row input/, 'no private text input rule');
 });

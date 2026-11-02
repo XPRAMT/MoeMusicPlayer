@@ -213,7 +213,6 @@
   .playlist-tree-copy strong {
     color: inherit;
     font-size: var(--font-body);
-    font-weight: 600;
   }
 
   .playlist-tree-copy small {

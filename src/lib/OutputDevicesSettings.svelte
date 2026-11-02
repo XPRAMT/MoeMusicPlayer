@@ -795,7 +795,7 @@
   .output-mode {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: 8px;
+    gap: var(--settings-item-gap);
     margin: 0 0 calc(var(--settings-section-gap) - var(--settings-item-gap));
   }
 
@@ -803,7 +803,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: var(--settings-item-gap);
     margin: 0 0 var(--settings-item-gap);
   }
 
@@ -847,7 +847,7 @@
     display: flex;
     flex: 1 1 220px;
     align-items: center;
-    gap: 8px;
+    gap: var(--settings-item-gap);
     min-width: 180px;
   }
 
@@ -866,7 +866,7 @@
   .output-delay {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--settings-item-gap);
   }
 
   .output-delay input[type='number'] {
@@ -890,7 +890,7 @@
 
   .channel-matrix-grid {
     display: grid;
-    gap: 4px;
+    gap: var(--settings-title-gap);
     align-items: center;
     justify-content: start;
   }
@@ -924,11 +924,11 @@
   }
 
   .group-start {
-    margin-left: 10px;
+    margin-left: var(--settings-item-gap);
   }
 
   .channel-cell {
-    height: 28px;
+    height: var(--settings-button-height);
     padding: 0;
     border: 1px solid var(--line);
     border-radius: var(--settings-card-radius);

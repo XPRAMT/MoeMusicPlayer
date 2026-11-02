@@ -135,7 +135,7 @@ test('slider cards, the DSD gain card and the sample-rate row share one title st
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
   assert.match(css, /--settings-title-gap:\s*4px;/);
   assert.match(css, /\.lyrics-preference-range > span\s*\{[^}]*gap:\s*var\(--settings-card-padding\);[^}]*font-size:\s*var\(--font-body\);/);
-  assert.match(css, /\.lyrics-preference-range strong\s*\{\s*font-weight:\s*600;/);
+  assert.doesNotMatch(css, /\.lyrics-preference-range strong\s*\{[^}]*font-weight/, 'a card title takes the global strong weight (600)');
   assert.match(css, /\.lyrics-preference-range\s*\{\s*flex-direction:\s*column;[^}]*gap:\s*var\(--settings-title-gap\);/);
   assert.match(css, /\.dsd-setting-row\s*\{\s*display:\s*grid;\s*gap:\s*var\(--settings-title-gap\);/);
   assert.match(css, /\.settings-check-copy\s*\{[^}]*gap:\s*var\(--settings-title-gap\);/);
@@ -154,7 +154,7 @@ test('the font picker card is the shared settings card with the slider-card titl
   const current = /\.font-picker-current \{([^}]*)\}/.exec(style)?.[1] ?? '';
   assert.match(current, /font-size:\s*var\(--font-body\)/);
   assert.doesNotMatch(current, /padding|border|background|min-height|\d+px/);
-  assert.match(/\.font-picker-current strong \{([^}]*)\}/.exec(style)?.[1] ?? '', /font-weight:\s*600/);
+  assert.doesNotMatch(/\.font-picker-current strong \{([^}]*)\}/.exec(style)?.[1] ?? '', /font-weight/);
   assert.match(style, /\.font-picker-panel \{[^}]*gap:\s*var\(--settings-item-gap\)/);
 });
 
@@ -176,7 +176,7 @@ test('single-choice buttons use the card base, tokens and the shared selected lo
   assert.match(/\.layout-choice-row button,\s*\.layout-choice-button\s*\{([^}]*)\}/.exec(css)?.[1] ?? '', /^(?:(?!background|border)[\s\S])*$/, 'the choice button takes border and background from the card base');
   assert.match(css, /\.layout-choice-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);
   assert.match(css, /\.layout-choice-row button,\s*\.layout-choice-button\s*\{\s*display:\s*grid;[^}]*gap:\s*var\(--settings-title-gap\);/);
-  assert.match(css, /\.layout-choice-row button strong,\s*\.layout-choice-button strong\s*\{[^}]*font-weight:\s*600;/);
+  assert.doesNotMatch(css, /\.layout-choice-row button strong,\s*\.layout-choice-button strong\s*\{[^}]*font-weight/);
   const effect = /\.layout-choice-row\.lyrics-text-effect-row button,[^{]*\{([^}]*)\}/.exec(css)?.[1] ?? '';
   assert.match(effect, /min-height:\s*var\(--settings-compact-button-height\)/);
   assert.match(effect, /font-weight:\s*600/);

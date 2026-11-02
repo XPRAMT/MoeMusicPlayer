@@ -180,7 +180,7 @@
   {#if open}
     <div id="{idPrefix}-font-picker-panel" class="font-picker-panel">
       <input
-        class="font-picker-search"
+        class="text-field font-picker-search"
         type="search"
         bind:value={query}
         placeholder={tr('搜尋字型…')}
@@ -248,7 +248,6 @@
 
   .font-picker-current strong {
     flex: 0 0 auto;
-    font-weight: 600;
   }
 
   .font-picker-current-name {
@@ -274,15 +273,6 @@
   }
 
   .font-picker-search {
-    box-sizing: border-box;
-    min-width: 0;
-    min-height: 34px;
-    padding: 0 11px;
-    border: 1px solid rgba(var(--text-rgb), 0.18);
-    border-radius: var(--settings-card-radius);
-    color: var(--text);
-    background: transparent;
-    font: inherit;
     font-size: var(--font-caption);
   }
 

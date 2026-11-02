@@ -701,20 +701,20 @@
   .output-mode {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: 8px;
-    margin: 0 0 14px;
+    gap: var(--settings-item-gap);
+    margin: 0 0 var(--settings-item-gap);
   }
 
   .output-device-permission {
-    margin-left: 8px;
+    margin-left: var(--settings-item-gap);
   }
 
   .bluetooth-codec-list {
-    margin: 0 0 10px;
+    margin: 0 0 var(--settings-item-gap);
   }
 
   .bluetooth-codec-tag {
-    margin-left: 8px;
+    margin-left: var(--settings-item-gap);
     opacity: 0.7;
   }
 

@@ -105,15 +105,15 @@
 <style>
   .sync-error-details {
     display: grid;
-    gap: 7px;
-    margin-top: 8px;
+    gap: var(--settings-title-gap);
+    margin-top: var(--settings-item-gap);
   }
 
   .sync-error-group,
   .sync-saved-error {
     min-width: 0;
     padding: var(--settings-card-padding);
-    border: 1px solid rgba(var(--text-rgb), 0.1);
+    border: 1px solid var(--line);
     border-radius: var(--settings-card-radius);
     color: var(--text-soft);
     background: var(--settings-card-background);
@@ -125,7 +125,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 4px 8px;
+    gap: var(--settings-title-gap) var(--settings-item-gap);
     cursor: pointer;
     font-size: var(--font-body);
   }
@@ -133,7 +133,7 @@
   .sync-error-group summary:focus-visible {
     outline: var(--focus-ring);
     outline-offset: 2px;
-    border-radius: 4px;
+    border-radius: var(--settings-card-radius);
   }
 
   .sync-error-disclosure {
@@ -153,16 +153,16 @@
 
   .sync-error-group ul {
     display: grid;
-    gap: 6px;
+    gap: var(--settings-item-gap);
     max-height: 240px;
     overflow: auto;
-    margin: 8px 0 0;
-    padding: 0 0 0 18px;
+    margin: var(--settings-item-gap) 0 0;
+    padding: 0 0 0 var(--settings-section-gap);
   }
 
   .sync-error-group li {
     min-width: 0;
-    padding-left: 2px;
+    padding-left: var(--settings-title-gap);
     overflow-wrap: anywhere;
   }
 
@@ -179,9 +179,9 @@
   }
 
   .sync-error-remove {
-    margin-top: 4px;
-    padding: 2px 10px;
-    border: 1px solid rgba(var(--text-rgb), 0.18);
+    margin-top: var(--settings-title-gap);
+    padding: var(--settings-title-gap) var(--settings-card-padding);
+    border: 1px solid var(--line);
     border-radius: var(--settings-card-radius);
     color: var(--accent-text);
     background: transparent;
@@ -192,12 +192,12 @@
 
   .sync-error-note,
   .sync-saved-error p {
-    margin: 7px 0 0;
+    margin: var(--settings-item-gap) 0 0;
     color: var(--text-soft);
   }
 
   .sync-saved-error code {
     display: block;
-    margin-top: 5px;
+    margin-top: var(--settings-title-gap);
   }
 </style>

@@ -32,8 +32,13 @@
   --sidebar-nav-icon: 20px;
   --sidebar-nav-gap: 13px;
   /* Height of a compact one-line choice button (animation, text effect). */
-  --settings-compact-button-height: 36px;
-  --settings-dpad-button-size: 40px;
+  /* Button sizes follow the font sizes: 34 / 36 / 40 px at the current 12 / 14 / 14 px fonts. */
+  --settings-button-height: calc(var(--font-caption) * 34 / 12);
+  --settings-button-padding-x: calc(var(--font-caption) * 10 / 12);
+  --settings-button-icon: calc(var(--font-caption) * 18 / 12);
+  --settings-compact-button-height: calc(var(--font-body) * 36 / 14);
+  --settings-dpad-button-size: calc(var(--font-body) * 40 / 14);
+  --overlay-backdrop: rgba(0, 0, 0, 0.4);
   /* The colour swatch input: only the colour, nothing around it. */
   --settings-color-swatch-size: 50px;
   /* The look of the option in use (a checked card, a chosen single-choice button, the playing output device): the border only. */
@@ -1392,8 +1397,8 @@ input:focus-visible {
 }
 
 .soft-button.topbar-refresh-button {
-  gap: 6px;
-  padding: 0 12px;
+  gap: var(--settings-title-gap);
+  padding: 0 var(--settings-card-padding);
 }
 
 /* Every scrollable area uses the same thin scrollbar. An area that wants its own colour (the lyrics) sets it itself. */
@@ -1467,7 +1472,6 @@ input:focus-visible {
 
 .sync-progress-heading strong {
   font-size: var(--font-body);
-  font-weight: 600;
 }
 
 .sync-progress-count,
@@ -1519,7 +1523,7 @@ input:focus-visible {
   height: 3px;
   grid-column: 2;
   border: 0;
-  border-radius: 9px;
+  border-radius: var(--settings-card-radius);
   accent-color: var(--mint);
 }
 
@@ -1607,13 +1611,13 @@ input:focus-visible {
 .soft-button {
   box-sizing: border-box;
   display: inline-flex;
-  min-width: 34px;
-  min-height: 34px;
-  height: 34px;
+  min-width: var(--settings-button-height);
+  min-height: var(--settings-button-height);
+  height: var(--settings-button-height);
   align-items: center;
   justify-content: center;
   gap: 0;
-  padding: 0 10px;
+  padding: 0 var(--settings-button-padding-x);
   border: 1px solid var(--line);
   border-radius: var(--settings-card-radius);
   color: var(--text-soft);
@@ -1692,15 +1696,15 @@ input:focus-visible {
 }
 
 .soft-button.icon-button {
-  width: 34px;
-  min-width: 34px;
+  width: var(--settings-button-height);
+  min-width: var(--settings-button-height);
   padding: 0;
   color: var(--text);
 }
 
 .soft-button svg {
-  width: 18px;
-  height: 18px;
+  width: var(--settings-button-icon);
+  height: var(--settings-button-icon);
   flex: 0 0 auto;
 }
 
@@ -2455,7 +2459,7 @@ input:focus-visible {
 
 .cover-corner-setting {
   display: grid;
-  gap: 8px;
+  gap: var(--settings-item-gap);
   margin: 0;
 }
 
@@ -2651,13 +2655,13 @@ input:focus-visible {
 .settings-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--settings-item-gap);
   margin: 0 0 var(--settings-item-gap);
 }
 
 .settings-tab {
   flex: 0 1 auto;
-  padding: 0 12px;
+  padding: 0 var(--settings-card-padding);
 }
 
 .settings-panel {
@@ -2697,14 +2701,14 @@ input:focus-visible {
    drawer alike) instead of stretching the whole panel; dvh follows the window as it is resized. */
 .output-device-list {
   display: grid;
-  gap: 8px;
+  gap: var(--settings-item-gap);
   align-content: start;
   max-height: 50vh;
   max-height: 50dvh;
   overflow-y: auto;
   /* No overscroll containment: at the top or bottom the wheel or a drag goes on to scroll the settings page or the
      quick-settings drawer (native scroll chaining). */
-  padding-right: 4px;
+  padding-right: var(--settings-title-gap);
 }
 
 .output-device {
@@ -2746,14 +2750,10 @@ input:focus-visible {
   border-color: var(--selected-border);
 }
 
-.output-device.is-missing .output-device-name {
-  opacity: 0.6;
-}
-
 .output-device-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--settings-item-gap);
 }
 
 /* The 移除 button is taller than the name line: its margin takes the card padding it overlaps, so the button keeps its
@@ -2795,7 +2795,6 @@ input:focus-visible {
 
 .output-device-name strong {
   font-size: var(--font-body);
-  font-weight: 600;
 }
 
 .output-device-name strong,
@@ -2823,7 +2822,7 @@ input:focus-visible {
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--settings-item-gap);
   margin: 0;
 }
 
@@ -2849,7 +2848,6 @@ input:focus-visible {
   margin: 0;
   color: var(--text);
   font-size: var(--font-title);
-  font-weight: 600;
 }
 
 .settings-panel-header p {
@@ -2867,7 +2865,7 @@ input:focus-visible {
 .about-credits {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--settings-item-gap);
   min-width: 0;
   font-size: var(--font-body);
 }
@@ -2878,19 +2876,19 @@ input:focus-visible {
 .about-credits { margin-top: calc(var(--settings-section-gap) - var(--settings-item-gap)); }
 .about-page p { margin: 0; line-height: var(--line-height-body); }
 .about-page .settings-panel-header p { line-height: var(--line-height-caption); }
-.about-details { margin: 0; display: grid; gap: 8px; }
-.about-details > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; }
+.about-details { margin: 0; display: grid; gap: var(--settings-item-gap); }
+.about-details > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: var(--settings-item-gap); }
 .about-details dt { color: var(--muted); }
 .about-details dd { margin: 0; overflow-wrap: anywhere; }
-.about-link { display: inline-flex; align-items: center; gap: 6px; color: var(--text); text-decoration: none; }
+.about-link { display: inline-flex; align-items: center; gap: var(--settings-title-gap); color: var(--text); text-decoration: none; }
 .about-link:hover { color: var(--accent-text); text-decoration: underline; }
 .about-link:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
-.about-credits ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
-.about-credits li { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(60px, .45fr) minmax(100px, 1fr); gap: 12px; align-items: start; overflow-wrap: anywhere; }
+.about-credits ul { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--settings-item-gap); }
+.about-credits li { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(60px, .45fr) minmax(100px, 1fr); gap: var(--settings-item-gap); align-items: start; overflow-wrap: anywhere; }
 .about-credits li > span { color: var(--muted); }
 .about-page > .soft-button,
 .about-updates > .soft-button { align-self: flex-start; }
-.about-association-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.about-association-actions { display: flex; flex-wrap: wrap; gap: var(--settings-item-gap); }
 .about-updates progress,
 .update-dialog progress { width: 100%; accent-color: var(--accent); }
 
@@ -2902,22 +2900,22 @@ input:focus-visible {
   overflow: auto;
   overscroll-behavior: contain;
 }
-.update-dialog::backdrop { background: #0006; }
-.update-dialog-content { display: flex; flex-direction: column; gap: 12px; padding: 20px; }
-.update-dialog h2 { margin: 0; font-size: var(--font-display); font-weight: 600; }
-.update-dialog p { margin: 0; line-height: 1.6; }
+.update-dialog::backdrop { background: var(--overlay-backdrop); }
+.update-dialog-content { display: flex; flex-direction: column; gap: var(--settings-item-gap); padding: var(--settings-section-gap); }
+.update-dialog h2 { margin: 0; font-size: var(--font-display); }
+.update-dialog p { margin: 0; line-height: var(--line-height-caption); }
 .update-release-notes { max-height: 30dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
-.update-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.update-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--settings-item-gap); }
 .update-dialog .error-text { color: var(--status-danger); }
 
-.folder-browser-roots { display: flex; flex-wrap: wrap; gap: 8px; }
-.folder-browser-path { font-size: var(--font-caption, 0.85em); opacity: 0.75; overflow-wrap: anywhere; line-height: 1.4; }
-.folder-browser-list { display: flex; flex-direction: column; max-height: 45dvh; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border, #fff2); border-radius: 8px; }
-.folder-browser-entry { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--border, #fff2); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.folder-browser-roots { display: flex; flex-wrap: wrap; gap: var(--settings-item-gap); }
+.folder-browser-path { font-size: var(--font-caption, 0.85em); color: var(--muted); overflow-wrap: anywhere; line-height: var(--line-height-caption); }
+.folder-browser-list { display: flex; flex-direction: column; max-height: 45dvh; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border, #fff2); border-radius: var(--settings-card-radius); }
+.folder-browser-entry { display: flex; align-items: center; gap: var(--settings-item-gap); min-height: 48px; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--border, #fff2); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .folder-browser-entry:last-child { border-bottom: 0; }
 .folder-browser-entry:active, .folder-browser-entry:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .folder-browser-entry > span:last-child { min-width: 0; overflow-wrap: anywhere; }
-.folder-browser-empty { padding: 16px 12px; opacity: 0.7; }
+.folder-browser-empty { padding: var(--settings-card-padding); color: var(--quiet); }
 
 @media (max-width: 520px) {
   .about-credits li { grid-template-columns: minmax(110px, 1fr) minmax(0, 1fr); gap: 4px 12px; }
@@ -2944,7 +2942,7 @@ input:focus-visible {
 }
 
 .layout-choice-row.taskbar-lyrics-monitor-row button {
-  min-height: 44px;
+  min-height: var(--settings-compact-button-height);
   place-items: center;
 }
 
@@ -2969,7 +2967,6 @@ input:focus-visible {
 }
 
 .lyrics-preference-range strong {
-  font-weight: 600;
 }
 
 .lyrics-preference-range {
@@ -2993,7 +2990,7 @@ input:focus-visible {
 
 .opacity-calculation-details {
   display: grid;
-  gap: 4px;
+  gap: var(--settings-title-gap);
   color: var(--muted);
   font-size: var(--font-caption);
   line-height: var(--line-height-caption);
@@ -3009,8 +3006,8 @@ input:focus-visible {
   max-width: 100%;
   flex-wrap: wrap;
   align-items: center;
-  column-gap: 6px;
-  row-gap: 2px;
+  column-gap: var(--settings-title-gap);
+  row-gap: var(--settings-title-gap);
   margin: 0;
   color: var(--text-soft);
   font-size: var(--font-caption);
@@ -3032,7 +3029,7 @@ input:focus-visible {
 
 .track-column-settings {
   display: grid;
-  gap: 8px;
+  gap: var(--settings-item-gap);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -3066,8 +3063,8 @@ input:focus-visible {
 .track-column-setting-row.column-order-dragging {
   border-color: var(--accent);
   background: rgba(var(--accent-rgb), 0.1);
-  box-shadow: 0 5px 16px rgba(0, 0, 0, 0.18);
-  opacity: 0.38;
+  box-shadow: var(--floating-surface-shadow);
+  opacity: 0.5;
   cursor: grabbing;
 }
 
@@ -3141,7 +3138,6 @@ input:focus-visible {
 
 .settings-check-copy strong {
   font-size: var(--font-body);
-  font-weight: 600;
   line-height: var(--settings-check-line);
 }
 
@@ -3217,7 +3213,7 @@ input:focus-visible {
 .track-column-order-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--settings-title-gap);
   color: var(--muted);
   font-family: inherit;
   font-size: var(--font-caption);
@@ -3229,8 +3225,8 @@ input:focus-visible {
 }
 
 .track-column-order-actions button {
-  width: 32px;
-  height: 32px;
+  width: var(--settings-button-height);
+  height: var(--settings-button-height);
   border: 1px solid var(--line);
   border-radius: var(--settings-card-radius);
   color: var(--text-soft);
@@ -3263,9 +3259,9 @@ input:focus-visible {
 .shortcut-row {
   display: grid;
   grid-template-columns: minmax(7rem, 9rem) minmax(0, 1fr) auto;
-  gap: 10px;
+  gap: var(--settings-item-gap);
   align-items: center;
-  padding: 8px 0;
+  padding: var(--settings-item-gap) 0;
   border-bottom: var(--divider-width) solid var(--divider-color);
 }
 
@@ -3277,14 +3273,14 @@ input:focus-visible {
   display: flex;
   min-width: 0;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--settings-item-gap);
 }
 
 .shortcut-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
+  gap: var(--settings-title-gap);
+  padding: var(--settings-title-gap) var(--settings-item-gap);
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--text-soft);
@@ -3400,7 +3396,6 @@ input:focus-visible {
 .layout-choice-button strong {
   color: var(--text);
   font-size: var(--font-body);
-  font-weight: 600;
 }
 
 .layout-choice-row button span,
@@ -3419,7 +3414,7 @@ input:focus-visible {
 .appearance-color-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--settings-item-gap);
 }
 
 .appearance-color-grid > .cover-corner-setting {
@@ -3516,7 +3511,6 @@ input:focus-visible {
 .theme-color-copy strong {
   color: var(--text);
   font-size: var(--font-body);
-  font-weight: 600;
 }
 
 .theme-color-copy code {
@@ -3547,7 +3541,7 @@ input:focus-visible {
 }
 
 .settings-source-heading {
-  margin-bottom: 8px;
+  margin-bottom: var(--settings-item-gap);
 }
 
 .primary-button {
@@ -3666,22 +3660,6 @@ input:focus-visible {
   justify-content: center;
 }
 
-.source-action-row input {
-  min-width: 0;
-  min-height: 38px;
-  flex: 1;
-  padding: 0 11px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  outline: 0;
-  background: rgba(var(--text-rgb), 0.12);
-  font-size: var(--font-caption);
-}
-
-.source-action-row input:focus {
-  border-color: rgba(var(--accent-rgb), 0.52);
-}
-
 .source-folder-form > p,
 .source-muted-note {
   margin: 0;
@@ -3716,14 +3694,13 @@ input:focus-visible {
 
 .configured-sources-title strong {
   font-size: var(--font-body);
-  font-weight: 600;
 }
 
 .configured-sources-title {
   display: flex;
   min-width: 0;
   align-items: baseline;
-  gap: 8px;
+  gap: var(--settings-item-gap);
 }
 
 .configured-sources-heading > .soft-button {
@@ -3740,8 +3717,8 @@ input:focus-visible {
   min-width: 0;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 11px 0;
+  gap: var(--settings-item-gap);
+  padding: var(--settings-item-gap) 0;
   border-bottom: var(--divider-width) solid var(--divider-color);
 }
 
@@ -3761,7 +3738,6 @@ input:focus-visible {
   overflow: hidden;
   color: var(--text);
   font-size: var(--font-body);
-  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3778,7 +3754,7 @@ input:focus-visible {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 10px;
+  gap: var(--settings-item-gap);
   color: var(--text-soft);
   font-size: var(--font-caption);
 }
@@ -4042,6 +4018,8 @@ input:focus-visible {
    rules keep only what is not opacity or cursor (a grey text colour); `button.` outranks a component's scoped
    `cursor: pointer`. */
 .ui-disabled-look:disabled,
+.output-device.is-missing .output-device-name,
+.resampling-section.is-inactive,
 .settings-check:has(> input:disabled),
 .settings-check-inline:has(> input:disabled),
 .ui-disabled-look[aria-disabled="true"],
@@ -5363,11 +5341,7 @@ button.sg-button:disabled {
 .dsd-choice-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-}
-
-.resampling-section.is-inactive {
-  opacity: 0.45;
+  gap: var(--settings-item-gap);
 }
 
 .dsd-setting-hint {

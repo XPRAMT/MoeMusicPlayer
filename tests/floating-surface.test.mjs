@@ -48,5 +48,5 @@ test('shared panel skin keeps update modal interaction and backdrop behavior', a
   const [css, update] = await Promise.all([read('../src/app.css'), read('../src/lib/UpdateCenter.svelte')]);
   assert.match(update, /dialog\.showModal\(\)/);
   assert.match(update, /dialog\.close\(\)/);
-  assert.match(css, /\.update-dialog::backdrop \{ background: #0006; \}/);
+  assert.match(css, /\.update-dialog::backdrop \{ background: var\(--overlay-backdrop\); \}/);
 });
