@@ -1,4 +1,5 @@
 ﻿<script lang="ts">
+  import { loopMarquee } from './loop-marquee.js';
   import { setRemoteSourceNames } from './source-column-width.js';
   // Remote music sources (ADR 0026): the servers (accounts) and the folders of them that join the library.
   // A password is only ever typed here and sent to the backend, which seals it; the page never gets it back.
@@ -576,7 +577,7 @@
 <div class="settings-tabs content-tabs source-tabs" role="tablist" aria-label={tr("音樂來源分頁")}>
   <button class="soft-button settings-tab" type="button" role="tab" aria-selected={tab === 'local'} onclick={() => (tab = 'local')}>{tr("本地")}</button>
   {#each accounts as account (account.id)}
-    <button class="soft-button settings-tab" type="button" role="tab" aria-selected={tab === account.id} title={locationOf(account)} onclick={() => (tab = account.id)}>{account.name}</button>
+    <button class="soft-button settings-tab" type="button" role="tab" aria-selected={tab === account.id} title={locationOf(account)} onclick={() => (tab = account.id)}><span class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{account.name}</span></span></span></button>
   {/each}
   <button class="soft-button settings-tab" type="button" aria-label={tr("新增遠端伺服器")} title={tr("新增遠端伺服器")} {disabled} onclick={requestAddRemoteServer}>＋</button>
 </div>

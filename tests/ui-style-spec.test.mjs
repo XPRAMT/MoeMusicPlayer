@@ -611,3 +611,12 @@ test('only the settings category tabs are the narrow 4-column grid; the other ta
   const css = sources[0][1];
   assert.doesNotMatch(css, /:not\(\.source-tabs\)|lyrics-settings-tabs/, 'no growing :not() list: category tabs have their own class');
 });
+
+test('a long music-source name scrolls with the shared looping marquee, not a private animation', () => {
+  const remote = sources.find(([name]) => name === 'src/lib/RemoteSourcesSettings.svelte')[1];
+  assert.match(remote, /import \{ loopMarquee \} from '\.\/loop-marquee\.js';/);
+  assert.match(remote, /<span class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">\{account\.name\}<\/span><\/span><\/span><\/button>/);
+  assert.doesNotMatch(remote.slice(remote.indexOf('<style')), /@keyframes|animation\s*:/, 'no private marquee animation');
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.equal((css.match(/@keyframes loop-marquee-scroll/g) ?? []).length, 1, 'one marquee animation in the app');
+});
