@@ -242,7 +242,7 @@ test('the Settings page radii, inputs and spacing use the shared tokens', () => 
 test('Settings text uses the two line-height tokens, colour inputs share one rule, the sync banner is a card', () => {
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
   assert.match(css, /--line-height-caption:\s*1\.5;/);
-  assert.match(css, /--line-height-body:\s*1\.4;/);
+  assert.match(css, /--line-height-body:\s*1\.5;/);
   assert.match(css, /--settings-check-line:\s*var\(--line-height-body\);/);
   for (const selector of ['.settings-panel-header p', '.source-muted-note', '.opacity-equation', '.opacity-calculation-details', '.source-action-card > p', '.source-result-message', '.dsd-setting-hint', '.sync-progress-source-detail']) {
     const hit = rules(css).filter((rule) => rule.selector.split(',').some((part) => part.trim() === selector)).map((rule) => rule.body).join('');
@@ -252,11 +252,37 @@ test('Settings text uses the two line-height tokens, colour inputs share one rul
   assert.match(css, /\.about-page \.settings-panel-header p\s*\{[^}]*line-height:\s*var\(--line-height-caption\)/);
   const color = rules(css).find((rule) => rule.selector.includes(".theme-color-control input[type='color']"));
   assert.ok(color && color.selector.includes('.taskbar-lyrics-color'), 'both colour inputs are one rule');
-  assert.match(color.body, /height:\s*var\(--settings-compact-button-height\)/);
+  assert.match(color.body, /width:\s*var\(--settings-color-swatch-size\);\s*height:\s*var\(--settings-color-swatch-size\)/);
+  assert.match(color.body, /padding:\s*0;\s*border:\s*0;/);
   assert.match(color.body, /border-radius:\s*var\(--settings-card-radius\)/);
+  assert.match(css, /--settings-color-swatch-size:\s*50px;/);
+  assert.match(css, /::-webkit-color-swatch-wrapper\s*\{\s*padding:\s*0;/);
   assert.equal(rules(css).filter((rule) => /taskbar-lyrics-color/.test(rule.selector) && /height:/.test(rule.body)).length, 1, 'no second colour-input size rule');
+  assert.doesNotMatch(css, /sync-progress-finished|sync-progress-error/, 'the sync banner has no tinted states');
   const banner = rules(css).find((rule) => rule.selector === '.sync-progress-banner').body;
   assert.match(banner, /border:\s*1px solid var\(--line\)/);
   assert.match(banner, /background:\s*var\(--settings-card-background\)/);
   assert.doesNotMatch(css.slice(css.indexOf('.sync-progress-banner {'), css.indexOf('.sync-progress-heading {')), /rgba?\(\s*\d+,\s*\d+/, 'banner tints come from the --status-* tokens');
+});
+
+test('standard buttons, single-choice option buttons and the d-pad follow the button spec', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const soft = rules(css).find((rule) => rule.selector === '.soft-button').body;
+  assert.match(soft, /height:\s*34px/);
+  assert.match(soft, /font-size:\s*var\(--font-caption\)/);
+  assert.match(soft, /padding:\s*0 10px/);
+  assert.match(soft, /border-radius:\s*var\(--settings-card-radius\)/);
+  const option = rules(css).find((rule) => rule.selector.includes('.layout-choice-row.lyrics-text-effect-row button') && rule.selector.includes('.language-choice-row button'));
+  assert.ok(option, 'text-effect and language option buttons are one rule');
+  assert.match(option.body, /height:\s*var\(--settings-compact-button-height\)/);
+  assert.match(option.body, /padding:\s*0 var\(--settings-card-padding\)/);
+  assert.match(option.body, /font-size:\s*var\(--font-body\)/);
+  const language = rules(css).find((rule) => rule.selector === '.layout-choice-row.language-choice-row button');
+  assert.doesNotMatch(language?.body ?? '', /padding/, 'no extra padding on the language buttons');
+  const dpad = rules(css).find((rule) => rule.selector === '.floating-lyrics-dpad').body;
+  assert.match(dpad, /repeat\(3, var\(--settings-dpad-button-size\)\)/);
+  assert.match(css, /--settings-dpad-button-size:\s*40px;/);
+  for (const file of ['src/lib/SourceSections.svelte', 'src/lib/RemoteSourcesSettings.svelte']) {
+    assert.doesNotMatch(sources.find(([name]) => name === file)[1], /class="text-button"/, `${file}: Settings row actions are .soft-button.`);
+  }
 });

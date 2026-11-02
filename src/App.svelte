@@ -4544,7 +4544,7 @@
                 {tr("設定檔修復通知：")}{settingsRecoveryWarning}
                 {#if !settingsSourceRegistryAuthoritative}
                   <p>{tr("為保留原有曲庫，來源同步已暫停。請重新登記全部音樂資料夾與播放清單檔案，再確認恢復同步。")}</p>
-                  <button class="text-button" type="button" disabled={isUpdatingSource} onclick={() => void confirmSourceRegistry()}>{tr("我已確認來源清單，恢復同步")}</button>
+                  <button class="soft-button" type="button" disabled={isUpdatingSource} onclick={() => void confirmSourceRegistry()}>{tr("我已確認來源清單，恢復同步")}</button>
                 {/if}
               </div>
             {/if}
@@ -5265,8 +5265,6 @@
             {#if syncProgress}
               <section
                 class="sync-progress-banner"
-                class:sync-progress-finished={!syncProgress.active}
-                class:sync-progress-error={Boolean(syncProgress.error)}
                 data-testid="sync-progress-banner"
                 role="status"
                 aria-live="polite"

@@ -594,8 +594,8 @@
         <small class="configured-source-location">{locationOf(account)}</small>
       </div>
       <div class="configured-source-actions">
-        <button class="text-button" type="button" {disabled} onclick={() => openForm(account)}>{tr("編輯")}</button>
-        <button class="text-button" type="button" {disabled} onclick={() => void deleteAccount(account)}>{tr("刪除")}</button>
+        <button class="soft-button" type="button" {disabled} onclick={() => openForm(account)}>{tr("編輯")}</button>
+        <button class="soft-button" type="button" {disabled} onclick={() => void deleteAccount(account)}>{tr("刪除")}</button>
       </div>
     </div>
 

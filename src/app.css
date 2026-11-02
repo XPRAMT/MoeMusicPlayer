@@ -21,7 +21,7 @@
   --settings-card-background: rgba(var(--text-rgb), 0.02);
   /* Line heights of Settings text: 12px descriptions and notes, 14px body text. */
   --line-height-caption: 1.5;
-  --line-height-body: 1.4;
+  --line-height-body: 1.5;
   --settings-check-line: var(--line-height-body);
   /* Distance from a setting's title line to its control (slider, buttons) or description. */
   --settings-title-gap: 4px;
@@ -33,6 +33,9 @@
   --sidebar-nav-gap: 13px;
   /* Height of a compact one-line choice button (animation, text effect). */
   --settings-compact-button-height: 36px;
+  --settings-dpad-button-size: 40px;
+  /* The colour swatch input: only the colour, nothing around it. */
+  --settings-color-swatch-size: 50px;
   /* The look of the option in use (a checked card, a chosen single-choice button, the playing output device): the border only. */
   --selected-border: color-mix(in srgb, var(--accent) 70%, transparent);
   /* Pointer over a button or a clickable card (.soft-button defines it, cards share it). */
@@ -1446,16 +1449,6 @@ input:focus-visible {
   border-radius: var(--settings-card-radius);
   color: var(--text);
   background: var(--settings-card-background);
-}
-
-.sync-progress-banner.sync-progress-finished {
-  border-color: color-mix(in srgb, var(--status-success) 18%, transparent);
-  background: color-mix(in srgb, var(--status-success) 4%, transparent);
-}
-
-.sync-progress-banner.sync-progress-error {
-  border-color: color-mix(in srgb, var(--status-danger) 24%, transparent);
-  background: color-mix(in srgb, var(--status-danger) 5%, transparent);
 }
 
 .sync-progress-heading {
@@ -3345,14 +3338,16 @@ input:focus-visible {
 
 .floating-lyrics-dpad {
   display: grid;
-  grid-template-columns: repeat(3, 40px);
-  grid-template-rows: repeat(3, 40px);
-  gap: 4px;
+  grid-template-columns: repeat(3, var(--settings-dpad-button-size));
+  grid-template-rows: repeat(3, var(--settings-dpad-button-size));
+  gap: var(--settings-title-gap);
 }
 
 .layout-choice-row.lyrics-text-effect-row .floating-lyrics-dpad button {
+  height: auto;
   min-height: 0;
   padding: 0;
+  border-radius: var(--settings-card-radius);
 }
 
 .floating-lyrics-dpad .dpad-up { grid-area: 1 / 2; }
@@ -3376,12 +3371,14 @@ input:focus-visible {
   text-align: left;
 }
 
-.layout-choice-row.lyrics-text-effect-row button {
+.layout-choice-row.lyrics-text-effect-row button,
+.layout-choice-row.language-choice-row button {
+  height: var(--settings-compact-button-height);
   min-height: var(--settings-compact-button-height);
   align-content: center;
   place-items: center;
   gap: 0;
-  padding: var(--settings-item-gap) var(--settings-card-padding);
+  padding: 0 var(--settings-card-padding);
   text-align: center;
   font: inherit;
   font-size: var(--font-body);
@@ -3397,7 +3394,6 @@ input:focus-visible {
 
 .layout-choice-row.language-choice-row button {
   flex: 0 0 auto;
-  padding: 8px 16px;
 }
 
 .layout-choice-row button strong,
@@ -3485,14 +3481,30 @@ input:focus-visible {
 
 .theme-color-control input[type='color'],
 .settings-check > input.taskbar-lyrics-color {
-  width: calc(var(--settings-compact-button-height) * 4 / 3);
-  height: var(--settings-compact-button-height);
+  width: var(--settings-color-swatch-size);
+  height: var(--settings-color-swatch-size);
   flex: 0 0 auto;
-  padding: var(--settings-title-gap);
-  border: 1px solid var(--line);
+  padding: 0;
+  border: 0;
   border-radius: var(--settings-card-radius);
-  background: var(--settings-card-background);
+  background: none;
+  overflow: hidden;
   cursor: pointer;
+}
+
+.theme-color-control input[type='color']::-webkit-color-swatch-wrapper,
+.settings-check > input.taskbar-lyrics-color::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.theme-color-control input[type='color']::-webkit-color-swatch,
+.settings-check > input.taskbar-lyrics-color::-webkit-color-swatch {
+  border: 0;
+}
+
+.theme-color-control input[type='color']::-moz-color-swatch,
+.settings-check > input.taskbar-lyrics-color::-moz-color-swatch {
+  border: 0;
 }
 
 .theme-color-copy {
