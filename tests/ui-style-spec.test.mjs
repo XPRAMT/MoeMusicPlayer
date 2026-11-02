@@ -352,7 +352,7 @@ test('no .chosen state exists: the selected state is .is-active (buttons) and th
   }
   assert.doesNotMatch(readFileSync(new URL('src/App.svelte', root), 'utf8'), /class:chosen/);
   // The selected border is one rule for buttons and cards.
-  assert.match(css, /\.soft-button\.is-active,\s*\.soft-button\[aria-pressed='true'\],\s*\.soft-button\[aria-selected='true'\],\s*\.layout-choice-row button\.is-active,\s*\.layout-choice-button\.is-active,\s*\.now-playing-layout-switch button\.is-active\s*\{\s*border-color:\s*var\(--selected-border\);\s*\}/);
+  assert.match(css, /\.soft-button\.is-active,\s*\.soft-button\[aria-pressed='true'\],\s*\.soft-button\[aria-selected='true'\],\s*\.layout-choice-row button\.is-active:not\(\.soft-button\),\s*\.layout-choice-button\.is-active,\s*\.now-playing-layout-switch button\.is-active\s*\{\s*border-color:\s*var\(--selected-border\);\s*\}/);
   // Single-line choice rows are real soft buttons.
   const app = readFileSync(new URL('src/App.svelte', root), 'utf8');
   assert.match(app, /class="soft-button"\s+type="button"\s+aria-pressed=\{languageChoice === choice\}/);
@@ -363,4 +363,44 @@ test('no .chosen state exists: the selected state is .is-active (buttons) and th
   for (const file of ['src/lib/OutputDevicesSettings.svelte', 'src/lib/AndroidOutputDevicesSettings.svelte', 'src/lib/NowPlayingLayoutSwitch.svelte', 'src/lib/NowPlayingQuickSettingsControls.svelte']) {
     assert.match(sources.find(([name]) => name === file)[1], /class:is-active=/, file);
   }
+});
+
+// Specificity of one selector: [ids, classes + attributes + pseudo-classes (a :not() counts its argument), elements].
+function specificity(selector) {
+  let text = selector.trim();
+  const score = [0, 0, 0];
+  text = text.replace(/:not\(([^)]*)\)/g, (_, inner) => { const [a, b, c] = specificity(inner); score[0] += a; score[1] += b; score[2] += c; return ''; });
+  text = text.replace(/:(?:has|is|where)\(([^)]*)\)/g, (_, inner) => { const [a, b, c] = specificity(inner); score[0] += a; score[1] += b; score[2] += c; return ''; });
+  score[0] += (text.match(/#[\w-]+/g) ?? []).length;
+  score[1] += (text.match(/\.[\w-]+|\[[^\]]+\]|:(?!:)[\w-]+/g) ?? []).length;
+  score[2] += (text.replace(/\[[^\]]*\]/g, '').match(/(?:^|[\s>+~])[a-z][\w-]*/gi) ?? []).length;
+  return score;
+}
+const beats = (a, b) => { const x = specificity(a); const y = specificity(b); for (let i = 0; i < 3; i += 1) { if (x[i] !== y[i]) return x[i] > y[i]; } return false; };
+
+test('the selected border of a card outranks the card base border (and the hover rule keeps it)', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const all = rules(css);
+  const parts = (predicate) => all.filter(predicate).flatMap((rule) => rule.selector.split(',').map((part) => part.trim()));
+  const selected = parts((rule) => /border-color:\s*var\(--selected-border\)/.test(rule.body) && !/:hover/.test(rule.selector));
+  const base = parts((rule) => /^\s*padding:\s*var\(--settings-card-padding\)|\bborder:\s*1px solid var\(--line\)/m.test(rule.body) && rule.selector.includes('.settings-card'));
+  const hover = parts((rule) => /border-color:\s*var\(--hover-border\)/.test(rule.body));
+  const keep = parts((rule) => /border-color:\s*var\(--selected-border\)/.test(rule.body) && /:hover/.test(rule.selector));
+  for (const [selectedSelector, baseSelector] of [
+    ['.layout-choice-row button.is-active:not(.soft-button)', '.layout-choice-row button:not(.soft-button)'],
+    ['.layout-choice-button.is-active', '.layout-choice-button'],
+  ]) {
+    assert.ok(selected.includes(selectedSelector), `${selectedSelector} is in the shared selected-border rule`);
+    assert.ok(base.includes(baseSelector), `${baseSelector} is in the card base`);
+    assert.ok(beats(selectedSelector, baseSelector), `${selectedSelector} must outrank ${baseSelector}, or the card base border wins over the selected border.`);
+  }
+  assert.ok(selected.includes('.now-playing-layout-switch button.is-active'));
+  assert.ok(beats('.now-playing-layout-switch button.is-active', '.now-playing-layout-switch button'));
+  // The hover rule keeps the selected border: it is at least as specific as the hover rule and comes after it.
+  const keepSelector = keep.find((part) => part.startsWith('.layout-choice-row button.is-active'));
+  const hoverSelector = hover.find((part) => part.startsWith('.layout-choice-row button'));
+  assert.ok(keepSelector && hoverSelector);
+  const [k, h] = [specificity(keepSelector), specificity(hoverSelector)];
+  assert.ok(k[0] > h[0] || k[1] > h[1] || (k[1] === h[1] && k[2] >= h[2]), `${keepSelector} must be at least as specific as ${hoverSelector}`);
+  assert.ok(css.indexOf(keepSelector) > css.indexOf(hoverSelector), 'the keep-selected rule comes after the hover rule');
 });

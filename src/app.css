@@ -1659,7 +1659,7 @@ input:focus-visible {
 .soft-button.is-active:not(:disabled):hover,
 .soft-button[aria-pressed='true']:not(:disabled):hover,
 .soft-button[aria-selected='true']:not(:disabled):hover,
-.layout-choice-row button.is-active:not(:disabled):hover,
+.layout-choice-row button.is-active:not(.soft-button):not(:disabled):hover,
 .layout-choice-button.is-active:not(:disabled):hover,
 .now-playing-layout-switch button.is-active:not(:disabled):hover,
 .output-device.is-playing:not(.is-locked, .is-missing):hover {
@@ -1685,7 +1685,7 @@ input:focus-visible {
 .soft-button.is-active,
 .soft-button[aria-pressed='true'],
 .soft-button[aria-selected='true'],
-.layout-choice-row button.is-active,
+.layout-choice-row button.is-active:not(.soft-button),
 .layout-choice-button.is-active,
 .now-playing-layout-switch button.is-active {
   border-color: var(--selected-border);
