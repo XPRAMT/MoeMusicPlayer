@@ -31,7 +31,7 @@ test('font weights are only 400, 500 and 600', () => {
         assert.match(text.slice(Math.max(0, match.index - 200), match.index), /\.brand-wordmark strong\s*\{[^}]*$/, 'font-weight 800 is only for .brand-wordmark strong (the brand wordmark, set by the user).');
         continue;
       }
-      assert.ok(['400', '500', '600', 'inherit', 'normal'].includes(value) || value.startsWith('var('), `${file}: font-weight ${value}. Use 400 (text), 500 (card and control titles) or 600 (headings, buttons); a rendered-text exception goes into FONT_WEIGHT_EXEMPT with its reason.`);
+      assert.ok(['400', '500', '600', 'inherit', 'normal'].includes(value) || value.startsWith('var('), `${file}: font-weight ${value}. Use 400 (text), 600 (card and control titles, headings, buttons) or 500 (small secondary labels only); a rendered-text exception goes into FONT_WEIGHT_EXEMPT with its reason.`);
     }
   }
 });
@@ -68,7 +68,7 @@ test('the card base lists the card kinds once and the tokens exist', () => {
 test('headings and strong have no browser bold', () => {
   const css = sources[0][1];
   assert.match(css, /h1,\s*h2,\s*h3,\s*h4,\s*h5,\s*h6\s*\{\s*font-weight:\s*600;/);
-  assert.match(css, /strong,\s*b\s*\{\s*font-weight:\s*500;/);
+  assert.match(css, /strong,\s*b\s*\{\s*font-weight:\s*600;/);
   assert.match(css, /\.settings-panel-header h3,\s*\.quick-settings-group h3\s*\{[^}]*font-weight:\s*600;/);
 });
 
@@ -85,7 +85,7 @@ test('boxed buttons are 600 and the link-like text button is 400', () => {
 
 test('card and section titles of the sources page, the output cards and the dialogs use the font tokens', () => {
   const css = sources[0][1];
-  assert.match(css, /\.configured-sources-title strong\s*\{\s*font-size:\s*var\(--font-body\);\s*font-weight:\s*500;/);
+  assert.match(css, /\.configured-sources-title strong\s*\{\s*font-size:\s*var\(--font-body\);\s*font-weight:\s*600;/);
   assert.match(css, /\.configured-source-copy strong\s*\{[^}]*font-size:\s*var\(--font-body\)/);
   const output = sources.find(([file]) => file === 'src/lib/OutputDevicesSettings.svelte')[1];
   assert.match(output, /\.output-device-controls\s*\{[^}]*font-size:\s*var\(--font-body\);/);
@@ -93,14 +93,6 @@ test('card and section titles of the sources page, the output cards and the dial
     if (!/TrackDetailsDialog|AboutPage|RemoteSourcesSettings/.test(file)) continue;
     assert.doesNotMatch(text, /font-size:\s*[\d.]+r?em\b/, `${file}: use var(--font-caption) / var(--font-body) / var(--font-title) instead of em or rem font sizes.`);
   }
-});
-
-test('status and error emphasis uses the shared .emphasis class', () => {
-  const css = sources[0][1];
-  assert.match(css, /\.emphasis\s*\{\s*font-weight:\s*600;/);
-  assert.match(readFileSync(new URL('src/App.svelte', root), 'utf8'), /<strong class="emphasis">\{tr\("播放清單操作失敗"\)\}/);
-  const details = sources.find(([file]) => file === 'src/lib/SyncErrorDetails.svelte')[1];
-  assert.equal((details.match(/<strong class="emphasis">/g) ?? []).length, 2);
 });
 
 test('the sidebar and navigation components share the card radius', () => {
@@ -157,4 +149,47 @@ test('the vertical gap inside a card is --settings-title-gap', () => {
     const gaps = hit.flatMap((rule) => [...rule.body.matchAll(/(?:^|;|\s)gap\s*:\s*([^;]+)/g)].map((match) => match[1].trim()));
     assert.ok(gaps.length > 0 && gaps.every((gap) => /--settings-title-gap/.test(gap) || /^var\(--settings-card-padding\)$/.test(gap)), `${selector}: gap ${gaps.join(' / ')}. The vertical gap inside a card is var(--settings-title-gap) (a horizontal gap may use var(--settings-card-padding)).`);
   }
+});
+
+test('card titles are 600 and 500 is kept for secondary labels only', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const selector of ['.settings-check-copy strong', '.lyrics-preference-range strong', '.layout-choice-button strong', '.output-device-name strong', '.configured-source-copy strong', '.configured-sources-title strong', '.sync-progress-heading strong', '.theme-color-copy strong', '.dsd-setting-label']) {
+    const hit = rules(css).filter((rule) => rule.selector.split(',').some((part) => part.trim() === selector));
+    assert.ok(hit.some((rule) => /font-weight:\s*600/.test(rule.body)), `${selector}: a card title is 14px / 600.`);
+  }
+  const picker = sources.find(([file]) => file === 'src/lib/FontPicker.svelte')[1];
+  assert.match(picker, /\.font-picker-current strong \{[^}]*font-weight:\s*600/);
+  const tree = sources.find(([file]) => file === 'src/lib/PlaylistTree.svelte')[1];
+  assert.match(tree, /\.playlist-tree-copy strong \{[^}]*font-weight:\s*600/);
+  // 500 is left for: the title bar label, the breadcrumb, the count beside a source title, the playlist count.
+  const uses = [];
+  for (const [file, text] of sources) {
+    for (const rule of rules(text.replace(/\/\*[\s\S]*?\*\//g, ''))) {
+      if (/font-weight:\s*500/.test(rule.body)) uses.push(`${file} ${rule.selector.split(/\n/).pop().trim()}`);
+    }
+  }
+  assert.deepEqual(uses.sort(), [
+    'src/app.css .breadcrumbs strong',
+    'src/app.css .configured-sources-heading span',
+    'src/app.css .window-titlebar-label',
+    'src/lib/PlaylistTree.svelte .playlist-tree-count',
+  ].sort(), 'a new font-weight: 500 must be a secondary label, not a title; add it here with the reason.');
+});
+
+test('buttons and clickable cards share the soft-button hover and selected tokens', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(css, /--hover-border:\s*color-mix\(in srgb, var\(--accent\) 38%, transparent\);/);
+  assert.match(css, /--hover-shadow:\s*0 0 0 1px color-mix\(in srgb, var\(--accent\) 8%, transparent\),\s*0 6px 16px color-mix\(in srgb, var\(--accent\) 7%, transparent\);/);
+  assert.match(css, /--hover-background:\s*linear-gradient\(\s*145deg,\s*color-mix\(in srgb, var\(--accent\) 14%, transparent\) 0%,\s*color-mix\(in srgb, var\(--accent\) 6%, transparent\) 48%/);
+  assert.match(css, /\.soft-button:not\(:disabled\):hover\s*\{\s*border-color:\s*var\(--hover-border\);[^}]*background:\s*var\(--hover-background\);\s*box-shadow:\s*var\(--hover-shadow\);/);
+  assert.match(css, /\.soft-button\.is-active,[^{]*\{\s*border-color:\s*var\(--selected-border\);/);
+  assert.doesNotMatch(css, /\.soft-button\.is-active[^{]*\{[^}]*48%/);
+  const card = /\.settings-check:not\(:has\(> input:disabled\)\):hover,([^{]*)\{([^}]*)\}/.exec(css);
+  assert.ok(card, 'the clickable card hover rule exists');
+  assert.match(card[2], /border-color:\s*var\(--hover-border\);\s*background:\s*var\(--hover-background\);\s*box-shadow:\s*var\(--hover-shadow\);/);
+  for (const selector of ['.layout-choice-row button:not(:disabled):hover', '.layout-choice-button:not(:disabled):hover', '.output-device:not(.is-locked, .is-missing):hover', '.theme-color-control:hover', '.font-picker-current:hover', '.quick-settings-nav button:hover']) {
+    assert.ok(card[1].includes(selector), `${selector} takes the shared hover`);
+  }
+  assert.doesNotMatch(card[1], /lyrics-preference-range|nav-link|playlist-tree|track-row/, 'slider cards, navigation and track rows have no card hover');
+  assert.match(css, /\.output-device\.is-playing:not\(\.is-locked, \.is-missing\):hover\s*\{\s*border-color:\s*var\(--selected-border\);/);
 });

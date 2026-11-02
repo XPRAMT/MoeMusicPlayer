@@ -31,7 +31,18 @@
   /* Height of a compact one-line choice button (animation, text effect). */
   --settings-compact-button-height: 36px;
   /* The look of the option in use (a checked card, a chosen single-choice button, the playing output device): the border only. */
-  --selected-border: var(--accent);
+  --selected-border: color-mix(in srgb, var(--accent) 48%, transparent);
+  /* Pointer over a button or a clickable card (.soft-button defines it, cards share it). */
+  --hover-border: color-mix(in srgb, var(--accent) 38%, transparent);
+  --hover-background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--accent) 14%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 6%, transparent) 48%,
+    color-mix(in srgb, rgba(var(--text-rgb), 0.035) 100%, transparent) 100%
+  );
+  --hover-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 8%, transparent),
+    0 6px 16px color-mix(in srgb, var(--accent) 7%, transparent);
   --panel: #131313;
   --panel-soft: #212121;
   --divider-width: 1px;
@@ -127,8 +138,9 @@ input {
   font: inherit;
 }
 
-/* The font weights of the interface are 400 (text), 500 (card and control titles, <strong>) and 600 (headings,
-   buttons); the browser's bold (700) and bolder (900 inside a 600 parent) are not used. */
+/* The font weights of the interface are 400 (text), 600 (card and control titles, <strong>, headings, buttons) and 500
+   (small secondary labels: counts, the title bar, the breadcrumb); the browser's bold (700) and bolder (900 inside a 600
+   parent) are not used. */
 h1,
 h2,
 h3,
@@ -140,11 +152,6 @@ h6 {
 
 strong,
 b {
-  font-weight: 500;
-}
-
-/* Emphasis in a status or error message: 600, one step above a title (500). */
-.emphasis {
   font-weight: 600;
 }
 
@@ -767,7 +774,7 @@ input:focus-visible {
 
 .quick-settings-nav { display: flex; flex: 0 0 auto; gap: 7px; padding: 10px 20px; border-bottom: var(--divider-width) solid var(--divider-color); }
 .quick-settings-nav button { padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--settings-card-radius); color: var(--text-soft); background: transparent; font-size: var(--font-caption); cursor: pointer; }
-.quick-settings-nav button:hover { border-color: var(--accent); color: var(--accent-text); }
+.quick-settings-nav button:hover { color: var(--accent-text); }
 
 .quick-settings-drawer-scroll { min-height: 0; flex: 1 1 0; overflow: auto; overscroll-behavior: contain; padding: 16px 20px 26px; }
 .now-playing-quick-settings-drawer .settings-panel {
@@ -1464,7 +1471,7 @@ input:focus-visible {
 
 .sync-progress-heading strong {
   font-size: var(--font-body);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .sync-progress-count,
@@ -1629,17 +1636,34 @@ input:focus-visible {
 }
 
 .soft-button:not(:disabled):hover {
-  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+  border-color: var(--hover-border);
   color: var(--accent-text);
-  background: linear-gradient(
-    145deg,
-    color-mix(in srgb, var(--accent) 14%, transparent) 0%,
-    color-mix(in srgb, var(--accent) 6%, transparent) 48%,
-    color-mix(in srgb, rgba(var(--text-rgb), 0.035) 100%, transparent) 100%
-  );
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--accent) 8%, transparent),
-    0 6px 16px color-mix(in srgb, var(--accent) 7%, transparent);
+  background: var(--hover-background);
+  box-shadow: var(--hover-shadow);
+}
+
+/* Clickable cards take the button's hover (no text colour change, no pressed offset). A card that cannot be used
+   (a disabled checkbox, a locked or offline device) has none. */
+.settings-check:not(:has(> input:disabled)):hover,
+.layout-choice-row button:not(:disabled):hover,
+.layout-choice-button:not(:disabled):hover,
+.now-playing-layout-switch button:not(:disabled):hover,
+.output-device:not(.is-locked, .is-missing):hover,
+.theme-color-control:hover,
+.font-picker-current:hover,
+.quick-settings-nav button:hover {
+  border-color: var(--hover-border);
+  background: var(--hover-background);
+  box-shadow: var(--hover-shadow);
+}
+
+/* A chosen card keeps its chosen border under the pointer. */
+.settings-check:not(:has(> input:disabled)):has(input:checked):hover,
+.layout-choice-row button.chosen:not(:disabled):hover,
+.layout-choice-button.chosen:not(:disabled):hover,
+.now-playing-layout-switch button.chosen:not(:disabled):hover,
+.output-device.is-playing:not(.is-locked, .is-missing):hover {
+  border-color: var(--selected-border);
 }
 
 .soft-button:not(:disabled):active {
@@ -1660,7 +1684,7 @@ input:focus-visible {
 .soft-button.is-active,
 .soft-button[aria-pressed='true'],
 .soft-button[aria-selected='true'] {
-  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  border-color: var(--selected-border);
   color: var(--accent-text);
   background: transparent;
   box-shadow: none;
@@ -2775,7 +2799,7 @@ input:focus-visible {
 
 .output-device-name strong {
   font-size: var(--font-body);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .output-device-name strong,
@@ -2948,7 +2972,7 @@ input:focus-visible {
 }
 
 .lyrics-preference-range strong {
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .lyrics-preference-range {
@@ -3130,7 +3154,7 @@ input:focus-visible {
 
 .settings-check-copy strong {
   font-size: var(--font-body);
-  font-weight: 500;
+  font-weight: 600;
   line-height: var(--settings-check-line);
 }
 
@@ -3355,7 +3379,7 @@ input:focus-visible {
   text-align: center;
   font: inherit;
   font-size: var(--font-body);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 /* Language choices are as wide as their text and wrap, so more languages never take over the settings page. */
@@ -3374,7 +3398,7 @@ input:focus-visible {
 .layout-choice-button strong {
   color: var(--text);
   font-size: var(--font-body);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .layout-choice-row button span,
@@ -3473,7 +3497,7 @@ input:focus-visible {
 .theme-color-copy strong {
   color: var(--text);
   font-size: var(--font-body);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .theme-color-copy code {
@@ -3583,7 +3607,7 @@ input:focus-visible {
   gap: 12px;
   color: var(--text);
   font-size: var(--font-body);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .source-action-heading span,
@@ -3673,7 +3697,7 @@ input:focus-visible {
 
 .configured-sources-title strong {
   font-size: var(--font-body);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .configured-sources-title {
@@ -3718,7 +3742,7 @@ input:focus-visible {
   overflow: hidden;
   color: var(--text);
   font-size: var(--font-body);
-  font-weight: 500;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -5314,7 +5338,7 @@ button.sg-button:disabled {
 
 .dsd-setting-label {
   font-size: var(--font-body);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .dsd-choice-row {

@@ -52,7 +52,7 @@
       <details class="sync-error-group">
         <summary>
           <span>{entry.result.displayName}</span>
-          <strong class="emphasis">{entry.result.errorCount.toLocaleString()} {tr("個錯誤")}</strong>
+          <strong>{entry.result.errorCount.toLocaleString()} {tr("個錯誤")}</strong>
           {#if entry.result.state === 'complete'}
             <span class="sync-complete-with-errors">{tr("掃描已完成，部分項目有錯誤")}</span>
           {/if}
@@ -94,7 +94,7 @@
 
     {#each savedErrorFallbacks as source (source.id)}
       <div class="sync-saved-error">
-        <strong class="emphasis">{displayPlaylistName(source.displayName)}{tr("：上次記錄的同步錯誤原因")}</strong>
+        <strong>{displayPlaylistName(source.displayName)}{tr("：上次記錄的同步錯誤原因")}</strong>
         <p>{tr("未保存逐項明細，可能來自先前同步。")}</p>
         <code>{source.lastError?.trim()}</code>
       </div>

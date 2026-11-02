@@ -840,7 +840,7 @@
 
   .output-volume > span,
   .output-delay > span:not(.output-delay-unit) {
-    font-weight: 500;
+    font-weight: 600;
   }
 
   .output-volume {

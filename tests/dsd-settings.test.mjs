@@ -73,7 +73,7 @@ test('the DSD settings blocks use the shared spacing, heading and font rules', a
   assert.match(css, /--font-body:\s*14px;/);
   assert.match(css, /--settings-section-gap:\s*24px;/);
   assert.match(css, /\.settings-check-copy strong\s*\{\s*font-size:\s*var\(--font-body\);/);
-  assert.match(css, /\.dsd-setting-label\s*\{\s*font-size:\s*var\(--font-body\);\s*font-weight:\s*500;/);
+  assert.match(css, /\.dsd-setting-label\s*\{\s*font-size:\s*var\(--font-body\);\s*font-weight:\s*600;/);
   assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{[^}]*gap:\s*var\(--settings-item-gap\);[^}]*margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\)/);
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
   const block = app.slice(app.indexOf('aria-label={tr("DSD 轉 PCM")}'), app.indexOf("{:else if settingsSection === 'now-playing'}"));
@@ -135,7 +135,7 @@ test('slider cards, the DSD gain card and the sample-rate row share one title st
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
   assert.match(css, /--settings-title-gap:\s*4px;/);
   assert.match(css, /\.lyrics-preference-range > span\s*\{[^}]*gap:\s*var\(--settings-card-padding\);[^}]*font-size:\s*var\(--font-body\);/);
-  assert.match(css, /\.lyrics-preference-range strong\s*\{\s*font-weight:\s*500;/);
+  assert.match(css, /\.lyrics-preference-range strong\s*\{\s*font-weight:\s*600;/);
   assert.match(css, /\.lyrics-preference-range\s*\{\s*flex-direction:\s*column;[^}]*gap:\s*var\(--settings-title-gap\);/);
   assert.match(css, /\.dsd-setting-row\s*\{\s*display:\s*grid;\s*gap:\s*var\(--settings-title-gap\);/);
   assert.match(css, /\.settings-check-copy\s*\{[^}]*gap:\s*var\(--settings-title-gap\);/);
@@ -154,14 +154,14 @@ test('the font picker card is the shared settings card with the slider-card titl
   const current = /\.font-picker-current \{([^}]*)\}/.exec(style)?.[1] ?? '';
   assert.match(current, /font-size:\s*var\(--font-body\)/);
   assert.doesNotMatch(current, /padding|border|background|min-height|\d+px/);
-  assert.match(/\.font-picker-current strong \{([^}]*)\}/.exec(style)?.[1] ?? '', /font-weight:\s*500/);
+  assert.match(/\.font-picker-current strong \{([^}]*)\}/.exec(style)?.[1] ?? '', /font-weight:\s*600/);
   assert.match(style, /\.font-picker-panel \{[^}]*gap:\s*var\(--settings-item-gap\)/);
 });
 
 test('single-choice buttons use the card base, tokens and the shared selected look', async () => {
   const { readFileSync } = await import('node:fs');
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
-  assert.match(css, /--selected-border:\s*var\(--accent\);/);
+  assert.match(css, /--selected-border:\s*color-mix\(in srgb, var\(--accent\) 48%, transparent\);/);
   assert.doesNotMatch(css, /--selected-background/);
   assert.match(css, /\.settings-card,\s*\.settings-check,\s*\.lyrics-preference-range,\s*\.layout-choice-row button,\s*\.layout-choice-button,[^{]*\{/);
   assert.match(css, /\.layout-choice-button\.chosen\s*\{\s*border-color:\s*var\(--selected-border\);\s*\}/, 'a chosen button changes only its border, like a checked card');
@@ -176,10 +176,10 @@ test('single-choice buttons use the card base, tokens and the shared selected lo
   assert.match(/\.layout-choice-row button,\s*\.layout-choice-button\s*\{([^}]*)\}/.exec(css)?.[1] ?? '', /^(?:(?!background|border)[\s\S])*$/, 'the choice button takes border and background from the card base');
   assert.match(css, /\.layout-choice-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);
   assert.match(css, /\.layout-choice-row button,\s*\.layout-choice-button\s*\{\s*display:\s*grid;[^}]*gap:\s*var\(--settings-title-gap\);/);
-  assert.match(css, /\.layout-choice-row button strong,\s*\.layout-choice-button strong\s*\{[^}]*font-weight:\s*500;/);
+  assert.match(css, /\.layout-choice-row button strong,\s*\.layout-choice-button strong\s*\{[^}]*font-weight:\s*600;/);
   const effect = /\.layout-choice-row\.lyrics-text-effect-row button\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
   assert.match(effect, /min-height:\s*var\(--settings-compact-button-height\)/);
-  assert.match(effect, /font-weight:\s*500/);
+  assert.match(effect, /font-weight:\s*600/);
   assert.doesNotMatch(effect.replace('gap: 0;', ''), /\d+px/);
   assert.match(css, /\.layout-choice-row\.language-choice-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);
 });

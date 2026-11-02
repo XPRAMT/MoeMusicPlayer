@@ -5668,7 +5668,7 @@
             {#if playlistError}
               <div class="inline-message" role="alert">
                 <span class="message-mark"><IconAlertCircle size={16} stroke={1.8} aria-hidden="true" /></span>
-                <div><strong class="emphasis">{tr("播放清單操作失敗")}</strong><p>{playlistError}</p></div>
+                <div><strong>{tr("播放清單操作失敗")}</strong><p>{playlistError}</p></div>
                 <button class="text-button" type="button" onclick={() => { if (selectedPlaylistId) refreshPlaylistEntries(); else void loadPlaylists(); }}>{tr("再試一次")}</button>
               </div>
             {/if}
