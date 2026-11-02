@@ -94,3 +94,11 @@ test('card and section titles of the sources page, the output cards and the dial
     assert.doesNotMatch(text, /font-size:\s*[\d.]+r?em\b/, `${file}: use var(--font-caption) / var(--font-body) / var(--font-title) instead of em or rem font sizes.`);
   }
 });
+
+test('status and error emphasis uses the shared .emphasis class', () => {
+  const css = sources[0][1];
+  assert.match(css, /\.emphasis\s*\{\s*font-weight:\s*600;/);
+  assert.match(sources.find(([file]) => file === 'src/App.svelte')[1], /<strong class="emphasis">\{tr\("播放清單操作失敗"\)\}/);
+  const details = sources.find(([file]) => file === 'src/lib/SyncErrorDetails.svelte')[1];
+  assert.equal((details.match(/<strong class="emphasis">/g) ?? []).length, 2);
+});
