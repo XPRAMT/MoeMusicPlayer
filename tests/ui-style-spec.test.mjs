@@ -209,9 +209,9 @@ test('every selected-state border takes --selected-border', () => {
 
 test('the Settings page radii, inputs and spacing use the shared tokens', () => {
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
-  const body = (text, selector) => rules(text).filter((rule) => rule.selector === selector).map((rule) => rule.body).join('');
+  const body = (text, selector) => rules(text).filter((rule) => rule.selector.split(',').some((part) => part.trim() === selector)).map((rule) => rule.body).join('');
   const radius = 'border-radius: var(--settings-card-radius)';
-  for (const selector of ['.soft-button', '.settings-check > input.taskbar-lyrics-color', '.track-column-order-actions button', ".theme-color-control input[type='color']", '.text-field']) {
+  for (const selector of ['.soft-button', '.track-column-order-actions button', ".theme-color-control input[type='color']", '.text-field']) {
     assert.ok(body(css, selector).includes(radius), `${selector}: border-radius is var(--settings-card-radius).`);
   }
   assert.match(css, /\.outline-button,\s*\.filter-button,\s*\.primary-button\s*\{[^}]*border-radius:\s*var\(--settings-card-radius\)/);
@@ -237,4 +237,25 @@ test('the Settings page radii, inputs and spacing use the shared tokens', () => 
   assert.match(css, /\.floating-lyrics-move-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\)/);
   // The folder picker sits in a flex column that already has the item gap, so it adds no margin of its own.
   assert.match(css, /\.source-folder-picker\s*\{\s*margin-top:\s*0;/);
+});
+
+test('Settings text uses the two line-height tokens, colour inputs share one rule, the sync banner is a card', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(css, /--line-height-caption:\s*1\.5;/);
+  assert.match(css, /--line-height-body:\s*1\.4;/);
+  assert.match(css, /--settings-check-line:\s*var\(--line-height-body\);/);
+  for (const selector of ['.settings-panel-header p', '.source-muted-note', '.opacity-equation', '.opacity-calculation-details', '.source-action-card > p', '.source-result-message', '.dsd-setting-hint', '.sync-progress-source-detail']) {
+    const hit = rules(css).filter((rule) => rule.selector.split(',').some((part) => part.trim() === selector)).map((rule) => rule.body).join('');
+    assert.match(hit, /line-height:\s*var\(--line-height-caption\)/, `${selector}: a 12px description uses var(--line-height-caption).`);
+  }
+  assert.match(css, /\.about-page p\s*\{[^}]*line-height:\s*var\(--line-height-body\)/);
+  const color = rules(css).find((rule) => rule.selector.includes(".theme-color-control input[type='color']"));
+  assert.ok(color && color.selector.includes('.taskbar-lyrics-color'), 'both colour inputs are one rule');
+  assert.match(color.body, /height:\s*var\(--settings-compact-button-height\)/);
+  assert.match(color.body, /border-radius:\s*var\(--settings-card-radius\)/);
+  assert.equal(rules(css).filter((rule) => /taskbar-lyrics-color/.test(rule.selector) && /height:/.test(rule.body)).length, 1, 'no second colour-input size rule');
+  const banner = rules(css).find((rule) => rule.selector === '.sync-progress-banner').body;
+  assert.match(banner, /border:\s*1px solid var\(--line\)/);
+  assert.match(banner, /background:\s*var\(--settings-card-background\)/);
+  assert.doesNotMatch(css.slice(css.indexOf('.sync-progress-banner {'), css.indexOf('.sync-progress-heading {')), /rgba?\(\s*\d+,\s*\d+/, 'banner tints come from the --status-* tokens');
 });

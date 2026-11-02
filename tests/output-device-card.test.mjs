@@ -65,7 +65,7 @@ test('the output device card has no indent and its descriptions share one rule',
   assert.match(css, /\.output-device-name\s*\{[^}]*gap:\s*var\(--settings-title-gap\)/);
   const shared = /\.settings-check-copy small,[^{]*\.output-device-path,[^{]*\{([^}]*)\}/.exec(css)?.[1] ?? '';
   assert.match(shared, /font-size:\s*var\(--font-caption\)/);
-  assert.match(shared, /line-height:\s*1\.5/);
+  assert.match(shared, /line-height:\s*var\(--line-height-caption\)/);
   assert.doesNotMatch(shared, /color/, 'the shared description rule sets size and line height only; each description keeps its own colour');
   assert.match(css, /\.configured-source-copy,\s*\.configured-source-state\s*\{[^}]*gap:\s*var\(--settings-title-gap\)/);
 });

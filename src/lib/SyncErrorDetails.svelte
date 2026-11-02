@@ -118,7 +118,7 @@
     color: var(--text-soft);
     background: var(--settings-card-background);
     font-size: var(--font-body);
-    line-height: 1.5;
+    line-height: var(--line-height-caption);
   }
 
   .sync-error-group summary {

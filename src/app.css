@@ -19,7 +19,10 @@
   --settings-card-padding: 10px;
   --settings-card-radius: 9px;
   --settings-card-background: rgba(var(--text-rgb), 0.02);
-  --settings-check-line: 1.4;
+  /* Line heights of Settings text: 12px descriptions and notes, 14px body text. */
+  --line-height-caption: 1.5;
+  --line-height-body: 1.4;
+  --settings-check-line: var(--line-height-body);
   /* Distance from a setting's title line to its control (slider, buttons) or description. */
   --settings-title-gap: 4px;
   /* The sidebar: the gap between its rows, and the one size of a navigation row (a nav button and the playlist heading). */
@@ -1439,20 +1442,20 @@ input:focus-visible {
   gap: var(--settings-title-gap);
   margin: var(--settings-item-gap) 0;
   padding: var(--settings-card-padding);
-  border: 1px solid rgba(var(--accent-rgb), 0.2);
+  border: 1px solid var(--line);
   border-radius: var(--settings-card-radius);
   color: var(--text);
   background: var(--settings-card-background);
 }
 
 .sync-progress-banner.sync-progress-finished {
-  border-color: rgba(136, 201, 180, 0.18);
-  background: rgba(136, 201, 180, 0.035);
+  border-color: color-mix(in srgb, var(--status-success) 18%, transparent);
+  background: color-mix(in srgb, var(--status-success) 4%, transparent);
 }
 
 .sync-progress-banner.sync-progress-error {
-  border-color: rgba(212, 157, 139, 0.24);
-  background: rgba(212, 157, 139, 0.045);
+  border-color: color-mix(in srgb, var(--status-danger) 24%, transparent);
+  background: color-mix(in srgb, var(--status-danger) 5%, transparent);
 }
 
 .sync-progress-heading {
@@ -1478,7 +1481,7 @@ input:focus-visible {
 .sync-progress-summary {
   color: var(--text);
   font-size: var(--font-caption);
-  line-height: 1.5;
+  line-height: var(--line-height-caption);
 }
 
 .sync-progress-summary {
@@ -1515,7 +1518,7 @@ input:focus-visible {
 
 .sync-progress-source-detail {
   color: var(--text);
-  line-height: 1.55;
+  line-height: var(--line-height-caption);
 }
 
 .sync-progress-sources progress {
@@ -2861,7 +2864,7 @@ input:focus-visible {
   margin: var(--settings-item-gap) 0 0;
   color: var(--muted);
   font-size: var(--font-caption);
-  line-height: 1.6;
+  line-height: var(--line-height-caption);
 }
 
 .about-page,
@@ -2880,7 +2883,7 @@ input:focus-visible {
 .about-backup,
 .about-file-associations,
 .about-credits { margin-top: calc(var(--settings-section-gap) - var(--settings-item-gap)); }
-.about-page p { margin: 0; line-height: 1.6; }
+.about-page p { margin: 0; line-height: var(--line-height-body); }
 .about-details { margin: 0; display: grid; gap: 8px; }
 .about-details > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; }
 .about-details dt { color: var(--muted); }
@@ -2999,7 +3002,7 @@ input:focus-visible {
   gap: 4px;
   color: var(--muted);
   font-size: var(--font-caption);
-  line-height: 1.5;
+  line-height: var(--line-height-caption);
   overflow-wrap: anywhere;
 }
 
@@ -3017,7 +3020,7 @@ input:focus-visible {
   margin: 0;
   color: var(--text-soft);
   font-size: var(--font-caption);
-  line-height: 1.45;
+  line-height: var(--line-height-caption);
 }
 
 .opacity-equation math {
@@ -3122,16 +3125,6 @@ input:focus-visible {
   align-items: center;
 }
 
-.settings-check > input.taskbar-lyrics-color {
-  width: 44px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--settings-card-radius);
-  background: transparent;
-  cursor: pointer;
-}
-
 /* Every checkbox is the body font size tall; in a card with a description it sits on the first line of the name. */
 .settings-check > input[type='checkbox'],
 .settings-check-inline > input[type='checkbox'] {
@@ -3166,7 +3159,7 @@ input:focus-visible {
 .configured-source-copy small,
 .configured-source-state small {
   font-size: var(--font-caption);
-  line-height: 1.5;
+  line-height: var(--line-height-caption);
 }
 
 .settings-check-copy small {
@@ -3417,7 +3410,7 @@ input:focus-visible {
 .layout-choice-button span {
   color: var(--muted);
   font-size: var(--font-caption);
-  line-height: 1.5;
+  line-height: var(--line-height-caption);
 }
 
 .main-interface-panel > .settings-panel-header,
@@ -3489,14 +3482,15 @@ input:focus-visible {
   align-items: center;
 }
 
-.theme-color-control input[type='color'] {
-  width: 48px;
-  height: 42px;
+.theme-color-control input[type='color'],
+.settings-check > input.taskbar-lyrics-color {
+  width: calc(var(--settings-compact-button-height) * 4 / 3);
+  height: var(--settings-compact-button-height);
   flex: 0 0 auto;
-  padding: 3px;
+  padding: var(--settings-title-gap);
   border: 1px solid var(--line);
   border-radius: var(--settings-card-radius);
-  background: var(--panel-soft);
+  background: var(--settings-card-background);
   cursor: pointer;
 }
 
@@ -3633,7 +3627,7 @@ input:focus-visible {
   margin: var(--settings-title-gap) 0 var(--settings-item-gap);
   color: var(--text-soft);
   font-size: var(--font-caption);
-  line-height: 1.6;
+  line-height: var(--line-height-caption);
 }
 
 .source-action-row {
@@ -3680,7 +3674,7 @@ input:focus-visible {
   margin: 0;
   color: var(--text-soft);
   font-size: var(--font-caption);
-  line-height: 1.55;
+  line-height: var(--line-height-caption);
 }
 
 .slideshow-folder-note {
@@ -3794,7 +3788,7 @@ input:focus-visible {
   color: var(--status-danger);
   background: rgba(212, 157, 139, 0.045);
   font-size: var(--font-caption);
-  line-height: 1.5;
+  line-height: var(--line-height-caption);
 }
 
 .source-result-message {
@@ -5367,7 +5361,7 @@ button.sg-button:disabled {
   margin: 0;
   color: var(--text-soft);
   font-size: var(--font-caption);
-  line-height: 1.5;
+  line-height: var(--line-height-caption);
 }
 
 /* Floating "locate the playing track" button of the play queue and the library list. */
