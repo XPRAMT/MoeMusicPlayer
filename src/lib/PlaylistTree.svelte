@@ -59,7 +59,7 @@
     flex-direction: column;
     padding: 6px;
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: var(--settings-card-radius);
     background: transparent;
   }
 
@@ -70,7 +70,7 @@
     flex: 0 0 auto;
     grid-template-columns: minmax(0, 1fr);
     align-items: center;
-    border-radius: 8px;
+    border-radius: var(--settings-card-radius);
   }
   .playlist-tree-heading.active .playlist-tree-open,
   .playlist-tree-heading.active .playlist-tree-open:hover,
@@ -84,7 +84,7 @@
     align-items: center;
     justify-content: center;
     border: 0;
-    border-radius: 7px;
+    border-radius: var(--settings-card-radius);
     color: var(--text);
     background: transparent;
     font: inherit;
@@ -157,7 +157,7 @@
     gap: 9px;
     padding: 6px 9px;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: var(--settings-card-radius);
     color: var(--text-soft);
     background: transparent;
     text-align: left;

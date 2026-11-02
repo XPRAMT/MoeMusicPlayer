@@ -760,7 +760,7 @@ input:focus-visible {
 }
 
 .quick-settings-nav { display: flex; flex: 0 0 auto; gap: 7px; padding: 10px 20px; border-bottom: var(--divider-width) solid var(--divider-color); }
-.quick-settings-nav button { padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; color: var(--text-soft); background: transparent; font-size: var(--font-caption); cursor: pointer; }
+.quick-settings-nav button { padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--settings-card-radius); color: var(--text-soft); background: transparent; font-size: var(--font-caption); cursor: pointer; }
 .quick-settings-nav button:hover { border-color: var(--accent); color: var(--accent-text); }
 
 .quick-settings-drawer-scroll { min-height: 0; flex: 1 1 0; overflow: auto; overscroll-behavior: contain; padding: 16px 20px 26px; }
@@ -887,7 +887,7 @@ input:focus-visible {
   scroll-margin-block: 8px;
   padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--settings-card-radius);
   color: var(--text-soft);
   background: rgba(var(--text-rgb), 0.025);
   transition: border-color 150ms ease, background 150ms ease;
@@ -980,7 +980,7 @@ input:focus-visible {
   place-items: center;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--settings-card-radius);
   background: transparent;
   cursor: pointer;
   transition: background 150ms ease, border-color 150ms ease;
@@ -1014,7 +1014,7 @@ input:focus-visible {
   gap: 13px;
   padding: 0 12px;
   border: 1px solid transparent;
-  border-radius: 12px;
+  border-radius: var(--settings-card-radius);
   color: var(--text-soft);
   background: transparent;
   text-align: left;
@@ -1097,7 +1097,7 @@ input:focus-visible {
   gap: 10px;
   padding: 10px 9px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--settings-card-radius);
   background: rgba(var(--text-rgb), 0.022);
 }
 

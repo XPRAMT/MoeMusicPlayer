@@ -102,3 +102,17 @@ test('status and error emphasis uses the shared .emphasis class', () => {
   const details = sources.find(([file]) => file === 'src/lib/SyncErrorDetails.svelte')[1];
   assert.equal((details.match(/<strong class="emphasis">/g) ?? []).length, 2);
 });
+
+test('the sidebar and navigation components share the card radius', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const selector of ['.nav-link', '.sidebar-search-field', '.nav-panel-toggle', '.sidebar-source']) {
+    const body = rules(css).find((rule) => rule.selector === selector)?.body ?? '';
+    assert.match(body, /border-radius:\s*var\(--settings-card-radius\)/, `${selector}: use var(--settings-card-radius) (no px) for the navigation corner radius.`);
+  }
+  assert.match(css, /\.quick-settings-nav button\s*\{[^}]*border-radius:\s*var\(--settings-card-radius\)/);
+  const tree = sources.find(([file]) => file === 'src/lib/PlaylistTree.svelte')[1];
+  for (const selector of ['.playlist-tree', '.playlist-tree-heading', '.playlist-tree-open', '.playlist-tree-item']) {
+    const body = rules(tree.slice(tree.indexOf('<style>') + 7)).find((rule) => rule.selector === selector)?.body ?? '';
+    assert.match(body, /border-radius:\s*var\(--settings-card-radius\)/, `${selector} in PlaylistTree.svelte: use var(--settings-card-radius).`);
+  }
+});
