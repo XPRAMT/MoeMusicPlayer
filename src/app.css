@@ -1462,7 +1462,7 @@ input:focus-visible {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px 16px;
+  gap: var(--settings-item-gap);
 }
 
 .sync-progress-heading > div {
@@ -1498,7 +1498,7 @@ input:focus-visible {
   min-width: 0;
   grid-template-columns: minmax(110px, 0.35fr) minmax(0, 1fr);
   align-items: center;
-  gap: 4px 12px;
+  gap: var(--settings-title-gap) var(--settings-item-gap);
   font-size: var(--font-caption);
 }
 
@@ -2918,7 +2918,7 @@ input:focus-visible {
 .folder-browser-empty { padding: var(--settings-card-padding); color: var(--quiet); }
 
 @media (max-width: 520px) {
-  .about-credits li { grid-template-columns: minmax(110px, 1fr) minmax(0, 1fr); gap: 4px 12px; }
+  .about-credits li { grid-template-columns: minmax(110px, 1fr) minmax(0, 1fr); gap: var(--settings-title-gap) var(--settings-item-gap); }
   .about-credits li > span:last-child { grid-column: 2; }
 }
 
@@ -3617,7 +3617,7 @@ input:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--settings-item-gap);
   color: var(--text);
   font-size: var(--font-body);
   font-weight: 600;
