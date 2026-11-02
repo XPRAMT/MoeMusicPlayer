@@ -265,17 +265,20 @@ test('standard buttons, single-choice option buttons and the d-pad follow the bu
   const soft = rules(css).find((rule) => rule.selector === '.soft-button').body;
   assert.match(soft, /height:\s*var\(--settings-button-height\)/);
   assert.match(soft, /min-width:\s*var\(--settings-button-height\)/);
-  assert.match(css, /--settings-button-height:\s*calc\(var\(--font-caption\) \* 34 \/ 12\);/);
-  assert.match(css, /--settings-compact-button-height:\s*calc\(var\(--font-body\) \* 36 \/ 14\);/);
-  assert.match(css, /--settings-button-icon:\s*calc\(var\(--font-caption\) \* 18 \/ 12\);/);
+  assert.match(css, /--settings-button-height:\s*calc\(var\(--font-body\) \* 40 \/ 14\);/);
+  assert.doesNotMatch(css, /compact-button-height/, 'one button height: the 40 px token');
+  assert.match(css, /--settings-button-icon:\s*calc\(var\(--font-body\) \* 18 \/ 12\);/);
+  assert.match(css, /--settings-button-padding-x:\s*calc\(var\(--font-body\) \* 10 \/ 12\);/);
+  assert.match(rules(css).find((rule) => rule.selector === '.settings-tab').body, /padding:\s*0 var\(--settings-button-padding-x\)/);
+  assert.match(soft, /font-size:\s*var\(--font-body\)/);
   assert.doesNotMatch(soft.replace('1px solid', ''), /\d+px/, 'button size, padding and icon derive from the font tokens');
-  assert.match(soft, /font-size:\s*var\(--font-caption\)/);
+  // the font size of a standard button is --font-body (see below)
   assert.match(soft, /padding:\s*0 var\(--settings-button-padding-x\)/);
   assert.match(soft, /border-radius:\s*var\(--settings-card-radius\)/);
   const option = rules(css).find((rule) => rule.selector.includes('.layout-choice-row.lyrics-text-effect-row button') && rule.selector.includes('.language-choice-row button'));
   assert.ok(option, 'text-effect and language option buttons are one rule');
-  assert.match(option.body, /height:\s*var\(--settings-compact-button-height\)/);
-  assert.match(option.body, /padding:\s*0 var\(--settings-card-padding\)/);
+  assert.match(option.body, /height:\s*var\(--settings-button-height\)/);
+  assert.match(option.body, /padding:\s*0 var\(--settings-button-padding-x\)/);
   assert.match(option.body, /font-size:\s*var\(--font-body\)/);
   const language = rules(css).find((rule) => rule.selector === '.layout-choice-row.language-choice-row button');
   assert.doesNotMatch(language?.body ?? '', /padding/, 'no extra padding on the language buttons');

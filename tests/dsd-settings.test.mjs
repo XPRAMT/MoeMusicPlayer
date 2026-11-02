@@ -178,7 +178,7 @@ test('single-choice buttons use the card base, tokens and the shared selected lo
   assert.match(css, /\.layout-choice-row button,\s*\.layout-choice-button\s*\{\s*display:\s*grid;[^}]*gap:\s*var\(--settings-title-gap\);/);
   assert.doesNotMatch(css, /\.layout-choice-row button strong,\s*\.layout-choice-button strong\s*\{[^}]*font-weight/);
   const effect = /\.layout-choice-row\.lyrics-text-effect-row button,[^{]*\{([^}]*)\}/.exec(css)?.[1] ?? '';
-  assert.match(effect, /min-height:\s*var\(--settings-compact-button-height\)/);
+  assert.match(effect, /min-height:\s*var\(--settings-button-height\)/);
   assert.match(effect, /font-weight:\s*600/);
   assert.doesNotMatch(effect.replace('gap: 0;', ''), /\d+px/);
   assert.match(css, /\.layout-choice-row\.language-choice-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);

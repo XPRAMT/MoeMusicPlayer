@@ -32,11 +32,10 @@
   --sidebar-nav-icon: 20px;
   --sidebar-nav-gap: 13px;
   /* Height of a compact one-line choice button (animation, text effect). */
-  /* Button sizes follow the font sizes: 34 / 36 / 40 px at the current 12 / 14 / 14 px fonts. */
-  --settings-button-height: calc(var(--font-caption) * 34 / 12);
-  --settings-button-padding-x: calc(var(--font-caption) * 10 / 12);
-  --settings-button-icon: calc(var(--font-caption) * 18 / 12);
-  --settings-compact-button-height: calc(var(--font-body) * 36 / 14);
+  /* Button sizes follow the body font: 40 / 11.67 / 21 px at the current 14 px font. */
+  --settings-button-height: calc(var(--font-body) * 40 / 14);
+  --settings-button-padding-x: calc(var(--font-body) * 10 / 12);
+  --settings-button-icon: calc(var(--font-body) * 18 / 12);
   --settings-dpad-button-size: calc(var(--font-body) * 40 / 14);
   --overlay-backdrop: rgba(0, 0, 0, 0.4);
   /* The colour swatch input: only the colour, nothing around it. */
@@ -1620,7 +1619,7 @@ input:focus-visible {
   border-radius: var(--settings-card-radius);
   color: var(--text-soft);
   background: transparent;
-  font-size: var(--font-caption);
+  font-size: var(--font-body);
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
@@ -2659,7 +2658,7 @@ input:focus-visible {
 
 .settings-tab {
   flex: 0 1 auto;
-  padding: 0 var(--settings-card-padding);
+  padding: 0 var(--settings-button-padding-x);
 }
 
 .settings-panel {
@@ -2950,7 +2949,7 @@ input:focus-visible {
 }
 
 .layout-choice-row.taskbar-lyrics-monitor-row button {
-  min-height: var(--settings-compact-button-height);
+  min-height: var(--settings-button-height);
   place-items: center;
 }
 
@@ -3374,12 +3373,12 @@ input:focus-visible {
 
 .layout-choice-row.lyrics-text-effect-row button,
 .layout-choice-row.language-choice-row button {
-  height: var(--settings-compact-button-height);
-  min-height: var(--settings-compact-button-height);
+  height: var(--settings-button-height);
+  min-height: var(--settings-button-height);
   align-content: center;
   place-items: center;
   gap: 0;
-  padding: 0 var(--settings-card-padding);
+  padding: 0 var(--settings-button-padding-x);
   text-align: center;
   font: inherit;
   font-size: var(--font-body);
@@ -4860,7 +4859,7 @@ button.sg-button:disabled {
   /* Main top bar only (not the Now Playing header): the toggle owns the left gap. */
   .app-shell .workspace > .topbar { padding-left: 0; }
   /* Icon-only refresh; aria-label and tooltip keep it accessible. */
-  .soft-button.topbar-refresh-button { width: 36px; min-width: 36px; justify-content: center; padding: 0; }
+  .soft-button.topbar-refresh-button { width: var(--settings-button-height); min-width: var(--settings-button-height); justify-content: center; padding: 0; }
   .soft-button.topbar-refresh-button > span { display: none; }
   .app-shell .sidebar.floating-surface {
     --sidebar-brand-size: 48px;
@@ -5213,7 +5212,7 @@ button.sg-button:disabled {
     gap: 4px 8px;
     padding: 6px 10px;
   }
-  .now-playing-overlay-return { grid-column: 1; grid-row: 1; width: 34px; min-width: 34px; min-height: 34px; height: 34px; }
+  .now-playing-overlay-return { grid-column: 1; grid-row: 1; width: var(--settings-button-height); min-width: var(--settings-button-height); min-height: var(--settings-button-height); height: var(--settings-button-height); }
   .now-playing-header-track { grid-column: 1 / -1; grid-row: 2; justify-self: stretch; }
   .now-playing-track-info {
     gap: 3px;
@@ -5235,7 +5234,7 @@ button.sg-button:disabled {
     max-width: none;
     flex: 0 0 auto;
   }
-  .now-playing-quick-settings-trigger { width: 34px; min-width: 34px; height: 34px; min-height: 34px; justify-content: center; padding: 0; }
+  .now-playing-quick-settings-trigger { width: var(--settings-button-height); min-width: var(--settings-button-height); height: var(--settings-button-height); min-height: var(--settings-button-height); justify-content: center; padding: 0; }
   .now-playing-quick-settings-trigger span { display: none; }
   .now-playing-quick-settings-drawer { width: 100%; }
   .quick-settings-drawer-header { padding: 14px 14px 10px; }
