@@ -194,11 +194,9 @@
 
   .playlist-tree-copy strong {
     color: inherit;
-    font-size: var(--font-body);
   }
 
   .playlist-tree-copy small {
     color: var(--text-soft);
-    font-size: var(--font-caption);
   }
 </style>

@@ -22,7 +22,6 @@
   /* Line heights of Settings text: 12px descriptions and notes, 14px body text. */
   --line-height-caption: 1.5;
   --line-height-body: 1.5;
-  --settings-check-line: var(--line-height-body);
   /* Distance from a setting's title line to its control (slider, buttons) or description. */
   --settings-title-gap: 2px;
   /* The sidebar: the gap between its rows, and the one size of a navigation row (a nav button and the playlist heading). */
@@ -1469,10 +1468,6 @@ input:focus-visible {
   gap: var(--settings-title-gap);
 }
 
-.sync-progress-heading strong {
-  font-size: var(--font-body);
-}
-
 .sync-progress-count,
 .sync-progress-summary {
   color: var(--text);
@@ -2815,10 +2810,6 @@ input:focus-visible {
   min-width: 0;
 }
 
-.output-device-name strong {
-  font-size: var(--font-body);
-}
-
 .output-device-name strong,
 .output-device-name small {
   overflow: hidden;
@@ -3140,6 +3131,9 @@ input:focus-visible {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
+  /* The checkbox is centred on the first line of the title: 1lh is that line (line height normal at the body size). */
+  font-size: var(--font-body);
+  line-height: normal;
   cursor: pointer;
 }
 
@@ -3168,7 +3162,7 @@ input:focus-visible {
 }
 
 .settings-check:has(small) > input[type='checkbox'] {
-  margin-top: calc((var(--font-body) * var(--settings-check-line) - var(--font-body)) / 2);
+  margin-top: calc((1lh - var(--font-body)) / 2);
 }
 
 .settings-check-copy {
@@ -3177,9 +3171,17 @@ input:focus-visible {
   min-width: 0;
 }
 
-.settings-check-copy strong {
+/* The title of every two-line block (title and description): body size, weight 600 (the global strong), line height normal. */
+.settings-check-copy strong,
+.layout-choice-row button strong,
+.layout-choice-button strong,
+.output-device-name strong,
+.configured-source-copy strong,
+.theme-color-copy strong,
+.sync-progress-heading strong,
+.playlist-tree-copy strong {
   font-size: var(--font-body);
-  line-height: var(--settings-check-line);
+  line-height: normal;
 }
 
 /* Description text under a title (checkbox card, output device card, source row): one size and line height. Each keeps
@@ -3188,7 +3190,11 @@ input:focus-visible {
 .output-device-name small,
 .output-device-path,
 .configured-source-copy small,
-.configured-source-state small {
+.configured-source-state small,
+.layout-choice-row button span,
+.layout-choice-button span,
+.playlist-tree-copy small,
+.theme-color-copy code {
   font-size: var(--font-caption);
   line-height: var(--line-height-caption);
 }
@@ -3400,14 +3406,11 @@ input:focus-visible {
 .layout-choice-row button strong,
 .layout-choice-button strong {
   color: var(--text);
-  font-size: var(--font-body);
 }
 
 .layout-choice-row button span,
 .layout-choice-button span {
   color: var(--muted);
-  font-size: var(--font-caption);
-  line-height: var(--line-height-caption);
 }
 
 .main-interface-panel > .settings-panel-header,
@@ -3505,13 +3508,11 @@ input:focus-visible {
 
 .theme-color-copy strong {
   color: var(--text);
-  font-size: var(--font-body);
 }
 
 .theme-color-copy code {
   color: var(--muted);
   font-family: Consolas, monospace;
-  font-size: var(--font-caption);
   text-transform: uppercase;
 }
 
@@ -3715,7 +3716,6 @@ input:focus-visible {
 .configured-source-copy strong {
   overflow: hidden;
   color: var(--text);
-  font-size: var(--font-body);
   text-overflow: ellipsis;
   white-space: nowrap;
 }

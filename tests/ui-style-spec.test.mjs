@@ -81,7 +81,7 @@ test('boxed buttons are 600 and the link-like text button is 400', () => {
 test('card and section titles of the sources page, the output cards and the dialogs use the font tokens', () => {
   const css = sources[0][1];
   assert.match(css, /\.configured-sources-title strong\s*\{\s*font-size:\s*var\(--font-body\);/);
-  assert.match(css, /\.configured-source-copy strong\s*\{[^}]*font-size:\s*var\(--font-body\)/);
+  assert.match(css, /\.configured-source-copy strong,[^{]*\{\s*font-size:\s*var\(--font-body\);\s*line-height:\s*normal;/);
   const output = sources.find(([file]) => file === 'src/lib/OutputDevicesSettings.svelte')[1];
   assert.match(output, /\.output-device-controls\s*\{[^}]*font-size:\s*var\(--font-body\);/);
   for (const [file, text] of sources) {
@@ -239,7 +239,7 @@ test('Settings text uses the two line-height tokens, colour inputs share one rul
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
   assert.match(css, /--line-height-caption:\s*1\.5;/);
   assert.match(css, /--line-height-body:\s*1\.5;/);
-  assert.match(css, /--settings-check-line:\s*var\(--line-height-body\);/);
+  assert.doesNotMatch(css, /settings-check-line/, 'the checkbox card title has line height normal, like every other title');
   for (const selector of ['.settings-panel-header p', '.source-muted-note', '.opacity-equation', '.opacity-calculation-details', '.source-action-card > p', '.source-result-message', '.dsd-setting-hint', '.sync-progress-source-detail']) {
     const hit = rules(css).filter((rule) => rule.selector.split(',').some((part) => part.trim() === selector)).map((rule) => rule.body).join('');
     assert.match(hit, /line-height:\s*var\(--line-height-caption\)/, `${selector}: a 12px description uses var(--line-height-caption).`);
@@ -523,4 +523,30 @@ test('the spacing scale is exactly 2 / 4 / 8 / 16 px', () => {
   }
   const tree = sources.find(([name]) => name === 'src/lib/PlaylistTree.svelte')[1];
   assert.doesNotMatch(tree, /settings-title-gap/, 'the sidebar playlist list uses the sidebar gap (4 px), not the 2 px title gap');
+});
+
+test('every two-line block (title and description) shares one title rule and one description rule', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const rule = (selector) => rules(css).find((entry) => entry.selector.split(',').some((part) => part.trim() === selector));
+  const titles = ['.settings-check-copy strong', '.layout-choice-row button strong', '.layout-choice-button strong', '.output-device-name strong', '.configured-source-copy strong', '.theme-color-copy strong', '.sync-progress-heading strong', '.playlist-tree-copy strong'];
+  const descriptions = ['.settings-check-copy small', '.output-device-name small', '.output-device-path', '.configured-source-copy small', '.configured-source-state small', '.layout-choice-row button span', '.layout-choice-button span', '.playlist-tree-copy small', '.theme-color-copy code'];
+  const partsOf = (entry) => entry.selector.split(',').map((part) => part.trim());
+  const title = rules(css).find((entry) => partsOf(entry).includes(titles[0]) && /line-height:\s*normal/.test(entry.body));
+  assert.ok(title);
+  for (const selector of titles) assert.ok(partsOf(title).includes(selector), `${selector} is in the shared title rule`);
+  assert.match(title.body, /font-size:\s*var\(--font-body\);\s*line-height:\s*normal;/);
+  assert.doesNotMatch(title.body, /line-height-body/, 'a title never takes the body line-height token');
+  const description = rules(css).find((entry) => partsOf(entry).includes(descriptions[0]) && /line-height-caption/.test(entry.body));
+  assert.ok(description);
+  for (const selector of descriptions) assert.ok(partsOf(description).includes(selector), `${selector} is in the shared description rule`);
+  assert.match(description.body, /font-size:\s*var\(--font-caption\);\s*line-height:\s*var\(--line-height-caption\);/);
+  // No other rule gives these titles or descriptions a size or line height of their own.
+  for (const entry of rules(css)) {
+    if (entry.selector === title.selector || entry.selector === description.selector) continue;
+    const parts = entry.selector.split(',').map((part) => part.trim());
+    if (!parts.some((part) => titles.includes(part) || descriptions.includes(part))) continue;
+    assert.doesNotMatch(entry.body, /(?<![-\w])(?:font-size|line-height)\s*:/, `${entry.selector.replace(/\s+/g, ' ')}: size and line height come from the shared title or description rule`);
+  }
+  const tree = sources.find(([name]) => name === 'src/lib/PlaylistTree.svelte')[1];
+  assert.doesNotMatch(tree.slice(tree.indexOf('<style')), /\.playlist-tree-copy (?:strong|small)\s*\{[^}]*(?:font-size|line-height)/);
 });

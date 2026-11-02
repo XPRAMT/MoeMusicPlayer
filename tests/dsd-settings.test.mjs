@@ -72,7 +72,7 @@ test('the DSD settings blocks use the shared spacing, heading and font rules', a
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
   assert.match(css, /--font-body:\s*14px;/);
   assert.match(css, /--settings-section-gap:\s*16px;/);
-  assert.match(css, /\.settings-check-copy strong\s*\{\s*font-size:\s*var\(--font-body\);/);
+  assert.match(css, /\.settings-check-copy strong,[^{]*\{\s*font-size:\s*var\(--font-body\);/);
   assert.match(css, /\.dsd-setting-label\s*\{\s*font-size:\s*var\(--font-body\);\s*font-weight:\s*600;/);
   assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{[^}]*gap:\s*var\(--settings-item-gap\);[^}]*margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\)/);
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
@@ -115,7 +115,7 @@ test('every checkbox uses the shared settings-check styles, sized by the body fo
   const copy = /\.settings-check-copy[^{]*\{([^}]*)\}/g;
   assert.doesNotMatch([...css.matchAll(copy)].map((m) => m[1]).join(''), /\d+px/);
   // The checkbox sits on the first line of its name by the shared line height, not by a pixel offset.
-  assert.match(css, /\.settings-check:has\(small\) > input\[type='checkbox'\]\s*\{\s*margin-top:\s*calc\(\(var\(--font-body\) \* var\(--settings-check-line\) - var\(--font-body\)\) \/ 2\);/);
+  assert.match(css, /\.settings-check:has\(small\) > input\[type='checkbox'\]\s*\{\s*margin-top:\s*calc\(\(1lh - var\(--font-body\)\) \/ 2\);/);
   assert.match(css, /\.lyrics-preference-grid\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);
   // Lyrics-page blocks use the same block spacing as the output page.
   assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{/);
