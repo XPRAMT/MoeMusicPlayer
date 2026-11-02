@@ -630,3 +630,13 @@ test('a marquee inside a soft button keeps the font\'s normal line height so des
   const shared = rules(css).find((entry) => entry.selector === '.loop-marquee');
   assert.doesNotMatch(shared.body, /line-height/, 'the other marquee users are untouched');
 });
+
+test('the shared empty and loading panels have no border at all', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const shared = rules(css).find((entry) => entry.selector.split(',').map((part) => part.trim()).join(',') === '.empty-panel,.loading-panel');
+  assert.ok(shared, 'the shared panel rule exists');
+  assert.doesNotMatch(shared.body, /(?<![-\w])border\s*:|border-style|border-color|border-width|border-radius|(?<![-\w])background\s*:/, 'no box at all: no border, no radius, no background; only the text layout remains');
+  assert.match(shared.body, /min-height:\s*210px/);
+  const loading = rules(css).filter((entry) => entry.selector === '.loading-panel').map((entry) => entry.body).join('');
+  assert.doesNotMatch(loading, /border/);
+});

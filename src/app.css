@@ -2140,10 +2140,7 @@ input:focus-visible {
   flex-direction: column;
   gap: 10px;
   padding: 26px;
-  border: 1px dashed rgba(var(--text-rgb), 0.12);
-  border-radius: 12px;
   color: var(--text-soft);
-  background: rgba(var(--text-rgb), 0.012);
   text-align: center;
 }
 
@@ -2194,7 +2191,6 @@ input:focus-visible {
 .loading-panel {
   min-height: 165px;
   flex-direction: row;
-  border-style: solid;
   font-size: var(--font-caption);
 }
 
