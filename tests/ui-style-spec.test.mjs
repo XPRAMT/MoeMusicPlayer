@@ -404,3 +404,12 @@ test('the selected border of a card outranks the card base border (and the hover
   assert.ok(k[0] > h[0] || k[1] > h[1] || (k[1] === h[1] && k[2] >= h[2]), `${keepSelector} must be at least as specific as ${hoverSelector}`);
   assert.ok(css.indexOf(keepSelector) > css.indexOf(hoverSelector), 'the keep-selected rule comes after the hover rule');
 });
+
+test('a selected soft-button has the accent itself as its text colour, not the contrast fallback', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const selected = rules(css).filter((rule) => rule.selector.split(',').some((part) => part.trim() === '.soft-button.is-active') && /(?<![-\w])color\s*:/.test(rule.body));
+  assert.ok(selected.length > 0 && selected.every((rule) => /(?<![-\w])color:\s*var\(--accent\);/.test(rule.body)), 'selected soft-button text is var(--accent) (user decision); --accent-text is only the contrast-safe fallback elsewhere');
+  const hover = rules(css).find((rule) => rule.selector.split(',').some((part) => part.trim() === ".soft-button.is-active:not(:disabled):hover") && /(?<![-\w])color:/.test(rule.body));
+  assert.match(hover?.body ?? '', /color:\s*var\(--accent\);/, 'the pointer does not turn a selected button back to --accent-text');
+  assert.doesNotMatch(css, /\.sleep-timer-toggle\.is-active\s*\{[^}]*(?<![-\w])color/, 'the sleep timer toggle takes the shared selected look');
+});

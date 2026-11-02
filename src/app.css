@@ -1691,10 +1691,19 @@ input:focus-visible {
   border-color: var(--selected-border);
 }
 
+/* Selected text is the accent itself, whatever the contrast fallback of --accent-text is (user decision). */
+.soft-button.is-active,
+.soft-button[aria-pressed='true'],
+.soft-button[aria-selected='true'],
+.soft-button.is-active:not(:disabled):hover,
+.soft-button[aria-pressed='true']:not(:disabled):hover,
+.soft-button[aria-selected='true']:not(:disabled):hover {
+  color: var(--accent);
+}
+
 .soft-button.is-active,
 .soft-button[aria-pressed='true'],
 .soft-button[aria-selected='true'] {
-  color: var(--accent-text);
   background: transparent;
   box-shadow: none;
 }
@@ -5249,7 +5258,7 @@ button.sg-button:disabled {
 
 /* Sleep timer (睡眠定時): Now Playing top bar popover; shares the floating-surface tokens. */
 .sleep-timer-anchor { position: relative; display: flex; flex: 0 0 auto; }
-.sleep-timer-toggle.is-active { color: var(--accent-text); border-color: var(--selected-border); }
+.sleep-timer-toggle.is-active { border-color: var(--selected-border); }
 .sleep-timer-popover {
   position: absolute;
   z-index: 40;
