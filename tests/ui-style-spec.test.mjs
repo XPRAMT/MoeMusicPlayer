@@ -507,3 +507,20 @@ test('the two text lines of a playlist item have no gap between them', () => {
   assert.doesNotMatch(copy, /gap/, 'name and count touch: the item height is the navigation row height (--sidebar-nav-height)');
   assert.match(rules(style).find((rule) => rule.selector === '.playlist-tree-item').body, /min-height:\s*var\(--sidebar-nav-height\)/);
 });
+
+test('the spacing scale is exactly 2 / 4 / 8 / 16 px', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(css, /--settings-title-gap:\s*2px;/);
+  assert.match(css, /--sidebar-item-gap:\s*4px;/, 'the sidebar keeps its own 4 px, decoupled from the title gap');
+  assert.match(css, /--settings-item-gap:\s*8px;/);
+  assert.match(css, /--settings-section-gap:\s*16px;/);
+  assert.doesNotMatch(css, /--sidebar-item-gap:\s*var\(/);
+  // Block starts are still the section gap minus the 8 px panel gap.
+  assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{[^}]*margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\)/);
+  for (const [file, text] of sources) {
+    const style = text.includes('<style') ? text.slice(text.indexOf('<style')) : text;
+    assert.doesNotMatch(style, /--sidebar-item-gap\s*:\s*var\(--settings-title-gap\)/, file);
+  }
+  const tree = sources.find(([name]) => name === 'src/lib/PlaylistTree.svelte')[1];
+  assert.doesNotMatch(tree, /settings-title-gap/, 'the sidebar playlist list uses the sidebar gap (4 px), not the 2 px title gap');
+});

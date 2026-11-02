@@ -71,7 +71,7 @@ test('the DSD settings blocks use the shared spacing, heading and font rules', a
   const { readFileSync } = await import('node:fs');
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
   assert.match(css, /--font-body:\s*14px;/);
-  assert.match(css, /--settings-section-gap:\s*24px;/);
+  assert.match(css, /--settings-section-gap:\s*16px;/);
   assert.match(css, /\.settings-check-copy strong\s*\{\s*font-size:\s*var\(--font-body\);/);
   assert.match(css, /\.dsd-setting-label\s*\{\s*font-size:\s*var\(--font-body\);\s*font-weight:\s*600;/);
   assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{[^}]*gap:\s*var\(--settings-item-gap\);[^}]*margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\)/);
@@ -133,7 +133,7 @@ test('slider cards, the DSD gain card and the sample-rate row share one title st
   const { readFileSync } = await import('node:fs');
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
-  assert.match(css, /--settings-title-gap:\s*4px;/);
+  assert.match(css, /--settings-title-gap:\s*2px;/);
   assert.match(css, /\.lyrics-preference-range > span\s*\{[^}]*gap:\s*var\(--settings-card-padding\);[^}]*font-size:\s*var\(--font-body\);/);
   assert.doesNotMatch(css, /\.lyrics-preference-range strong\s*\{[^}]*font-weight/, 'a card title takes the global strong weight (600)');
   assert.match(css, /\.lyrics-preference-range\s*\{\s*flex-direction:\s*column;[^}]*gap:\s*var\(--settings-title-gap\);/);

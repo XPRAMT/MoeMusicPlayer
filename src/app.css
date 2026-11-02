@@ -15,7 +15,7 @@
   --font-title: 16px;
   --font-display: 20px;
   --settings-item-gap: 8px;
-  --settings-section-gap: 24px;
+  --settings-section-gap: 16px;
   --settings-card-padding: 10px;
   --settings-card-radius: 9px;
   --settings-card-background: rgba(var(--text-rgb), 0.02);
@@ -24,9 +24,9 @@
   --line-height-body: 1.5;
   --settings-check-line: var(--line-height-body);
   /* Distance from a setting's title line to its control (slider, buttons) or description. */
-  --settings-title-gap: 4px;
+  --settings-title-gap: 2px;
   /* The sidebar: the gap between its rows, and the one size of a navigation row (a nav button and the playlist heading). */
-  --sidebar-item-gap: var(--settings-title-gap);
+  --sidebar-item-gap: 4px;
   --sidebar-nav-height: 46px;
   --sidebar-nav-padding-x: 12px;
   --sidebar-nav-icon: 20px;
