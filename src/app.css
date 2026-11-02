@@ -36,7 +36,7 @@
      content (about 35.6 px) and --settings-button-height is its minimum, which keeps empty and icon-only buttons square. */
   --settings-button-padding: calc(var(--font-body) * 0.7);
   --settings-button-height: calc(var(--font-body) + 2 * var(--settings-button-padding) + 2px);
-  --settings-button-icon: calc(var(--font-body) * 18 / 12);
+  --settings-button-icon: calc(var(--font-body) * 19 / 14);
   --settings-dpad-button-size: calc(var(--font-body) * 40 / 14);
   --overlay-backdrop: rgba(0, 0, 0, 0.4);
   /* The colour swatch input: only the colour, nothing around it. */
@@ -1394,7 +1394,6 @@ input:focus-visible {
 }
 
 .soft-button.topbar-refresh-button {
-  gap: var(--settings-title-gap);
   padding: 0 var(--settings-button-padding);
 }
 
@@ -1613,7 +1612,7 @@ input:focus-visible {
   min-height: var(--settings-button-height);
   align-items: center;
   justify-content: center;
-  gap: 0;
+  gap: var(--settings-item-gap);
   padding: 0 var(--settings-button-padding);
   border: 1px solid var(--line);
   border-radius: var(--settings-card-radius);
@@ -1731,6 +1730,7 @@ input:focus-visible {
   width: var(--settings-button-icon);
   height: var(--settings-button-icon);
   flex: 0 0 auto;
+  stroke-width: 1.8;
 }
 
 .spin {
