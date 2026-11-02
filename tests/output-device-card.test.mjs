@@ -105,3 +105,38 @@ test('a button beside the device name does not make the name row taller', () => 
   const toggle = /\.output-device-toggle\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
   assert.doesNotMatch(toggle, /min-height|height/);
 });
+
+// Resolve a value made of px numbers, var(--x) and calc(a + b) against the declarations of the listed rules.
+function resolvePx(value, declarations) {
+  let text = value.trim();
+  for (let guard = 0; guard < 20 && /var\(/.test(text); guard += 1) {
+    text = text.replace(/var\((--[\w-]+)\)/g, (_, name) => {
+      assert.ok(declarations.has(name), `${name} is not defined on the card or :root`);
+      return declarations.get(name);
+    });
+  }
+  text = text.replace(/calc\(([^()]*)\)/g, (_, inner) => String(inner.split('+').reduce((sum, part) => sum + parseFloat(part), 0)));
+  return parseFloat(text);
+}
+
+test('the lines under the name resolve to the same left offset as the name: dot width + the gap after the dot', () => {
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const component = readFileSync(new URL('../src/lib/OutputDevicesSettings.svelte', import.meta.url), 'utf8');
+  const declarations = new Map();
+  for (const selector of [':root', '.output-device']) {
+    for (const rule of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+      if (rule[1].trim() !== selector) continue;
+      for (const declaration of rule[2].matchAll(/(--[\w-]+)\s*:\s*([^;]+)/g)) declarations.set(declaration[1], declaration[2].trim());
+    }
+  }
+  const body = (text, selector) => [...text.matchAll(/([^{}]+)\{([^}]*)\}/g)].find((rule) => rule[1].trim() === selector)?.[2] ?? '';
+  const padding = (rule) => /padding-left\s*:\s*([^;]+)/.exec(rule)?.[1] ?? '';
+  const dot = resolvePx(/width\s*:\s*([^;]+)/.exec(body(css, '.output-device-dot'))[1], declarations);
+  const gapAfterDot = resolvePx(/gap\s*:\s*([^;]+)/.exec(body(css, '.output-device-toggle'))[1], declarations);
+  assert.equal(dot, 8);
+  assert.equal(gapAfterDot, 10);
+  const pathIndent = resolvePx(padding(body(css, '.output-device-path')), declarations);
+  const controlsIndent = resolvePx(padding(body(component, '.output-device-controls')), declarations);
+  assert.equal(pathIndent, dot + gapAfterDot, 'the path lines start where the name starts');
+  assert.equal(controlsIndent, dot + gapAfterDot, 'the controls row starts where the name starts');
+});
