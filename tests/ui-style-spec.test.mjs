@@ -562,3 +562,18 @@ test('the cache card title row is pulled up so the space above its button equals
   assert.ok(row, 'only a title row that holds a button gets the adjustment');
   assert.match(row.body, /margin-top:\s*calc\(var\(--settings-title-gap\) \+ var\(--slider-track-inset\) - var\(--settings-card-padding\) - 1px\);/);
 });
+
+test('the music-source selector keeps content-width boxes at every width; only the category tabs are a 4-column grid', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const start = css.indexOf('.settings-tabs:not(.source-tabs) .settings-tab { flex');
+  assert.ok(start > 0, 'the narrow rule excludes .source-tabs');
+  const media = css.slice(css.lastIndexOf('@media', start), css.indexOf('@media', start));
+  assert.doesNotMatch(media, /(?:^|[\s,{])\.settings-tabs\s*\{/, 'no media rule styles every .settings-tabs');
+  assert.match(media, /\.settings-tabs:not\(\.source-tabs\)\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\);/);
+  assert.match(media, /\.settings-tabs:not\(\.source-tabs\) \.settings-tab\s*\{[^}]*padding:\s*0 4px;/);
+  assert.doesNotMatch(media, /(?:^|\n)\s*\.settings-tab\s*\{\s*flex:\s*1 1 auto/, 'the source buttons do not stretch');
+  const source = rules(css).find((rule) => rule.selector === '.source-tabs .settings-tab').body;
+  assert.match(source, /min-width:\s*0;/);
+  assert.match(source, /max-width:\s*100%;/);
+  assert.match(source, /white-space:\s*nowrap;/);
+});
