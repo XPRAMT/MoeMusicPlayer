@@ -235,5 +235,6 @@ test('the Settings page radii, inputs and spacing use the shared tokens', () => 
   assert.match(css, /\.settings-tabs\s*\{[^}]*margin:\s*0 0 var\(--settings-item-gap\)/);
   assert.match(css, /\.floating-lyrics-centre-stack\s*\{[^}]*gap:\s*var\(--settings-item-gap\)/);
   assert.match(css, /\.floating-lyrics-move-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\)/);
-  assert.match(css, /\.source-folder-picker\s*\{\s*margin-top:\s*var\(--settings-item-gap\)/);
+  // The folder picker sits in a flex column that already has the item gap, so it adds no margin of its own.
+  assert.match(css, /.source-folder-pickers*{s*margin-top:s*0;/);
 });
