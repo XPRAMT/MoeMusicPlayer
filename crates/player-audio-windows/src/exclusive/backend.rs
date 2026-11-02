@@ -36,8 +36,9 @@ use crate::remote_guard::{HeldRebuild, HoldProbe, HOLD_TEXT};
 use crate::resample::Resampled;
 use crate::rodio_backend::{default_output_device_id, open_decoder_with, AudioDecoder};
 use crate::{
-    AudioBackend, AudioError, DsdSettings, DseeHxState, ExclusiveInfo, ExclusiveRetryState,
-    OutputStatus, ResamplingConfig, ResamplingConversion, ResamplingInfo, ResamplingMode,
+    AudioBackend, AudioError, DsdSettings, DseeHxState, ExclusiveDiagnostics, ExclusiveInfo,
+    ExclusiveRetryState, OutputStatus, ResamplingConfig, ResamplingConversion, ResamplingInfo,
+    ResamplingMode,
 };
 
 /// Milliseconds on a monotonic clock (replaceable in tests).
@@ -918,6 +919,21 @@ impl AudioBackend for ExclusiveBackend {
                 underruns: session.control.underruns.load(Ordering::Relaxed),
                 dop_dsd_rate: dop.map(|info| info.dsd_rate),
                 dop_fallback: self.dop_fallback.clone(),
+                diagnostics: {
+                    let stats = session.control.stats.snapshot();
+                    ExclusiveDiagnostics {
+                        buffer_frames: stats.buffer_frames,
+                        period_hns: stats.period_hns,
+                        default_period_hns: stats.default_period_hns,
+                        min_period_hns: stats.min_period_hns,
+                        event_interval_avg_us: stats.interval_avg_us,
+                        event_interval_min_us: stats.interval_min_us,
+                        event_interval_max_us: stats.interval_max_us,
+                        written_frames_per_second: stats.written_frames_per_second,
+                        events_buffer_free: stats.events_full,
+                        events_buffer_partial: stats.events_partial,
+                    }
+                },
             }),
             exclusive_fallback: held.then(|| HOLD_TEXT.to_owned()),
             exclusive_retry: held.then_some(ExclusiveRetryState::Waiting),

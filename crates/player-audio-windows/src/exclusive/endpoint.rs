@@ -55,10 +55,24 @@ pub(crate) fn classify_open_failure(reason: &str) -> FailureClass {
     FailureClass::Transient
 }
 
+/// The periods an exclusive stream was opened with, in 100 ns units (0: not known).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StreamTiming {
+    /// The period passed to Initialize (after a NOT_ALIGNED retry).
+    pub(crate) period_hns: u64,
+    /// The device's reported default and minimum periods.
+    pub(crate) default_period_hns: u64,
+    pub(crate) min_period_hns: u64,
+}
+
 /// An opened exclusive stream, driven by the render thread.
 pub(crate) trait RenderStream {
     /// Frames the endpoint buffer holds (one period in event-driven exclusive mode).
     fn buffer_frames(&self) -> usize;
+    /// The periods this stream was opened with (diagnostics).
+    fn timing(&self) -> StreamTiming {
+        StreamTiming::default()
+    }
     /// Wait until the device wants more audio (`true`) or the timeout passes (`false`).
     fn wait(&mut self, timeout: Duration) -> Result<bool, String>;
     /// Frames that can be written now.
@@ -86,7 +100,7 @@ mod real {
         StreamMode, WasapiError, WaveFormat,
     };
 
-    use super::{Endpoint, FormatProbe, RenderStream, StreamFormat};
+    use super::{Endpoint, FormatProbe, RenderStream, StreamFormat, StreamTiming};
 
     /// HRESULTs the render path can run into (audioclient.h).
     const AUDCLNT_E_UNSUPPORTED_FORMAT: u32 = 0x8889_0008;
@@ -231,7 +245,14 @@ mod real {
                     &Direction::Render,
                     &StreamMode::EventsExclusive { period_hns: period },
                 ) {
-                    Ok(()) => return finish_open(client, format),
+                    Ok(()) => {
+                        let timing = StreamTiming {
+                            period_hns: u64::try_from(period).unwrap_or(0),
+                            default_period_hns: u64::try_from(default_period).unwrap_or(0),
+                            min_period_hns: u64::try_from(min_period).unwrap_or(0),
+                        };
+                        return finish_open(client, format, timing);
+                    }
                     Err(error)
                         if attempt == 0
                             && windows_code(&error) == Some(AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) =>
@@ -254,6 +275,7 @@ mod real {
     fn finish_open(
         client: AudioClient,
         format: &StreamFormat,
+        timing: StreamTiming,
     ) -> Result<Box<dyn RenderStream>, String> {
         let event = client
             .set_get_eventhandle()
@@ -264,12 +286,21 @@ mod real {
         let buffer_frames = client
             .get_buffer_size()
             .map_err(|error| error_text(&error))? as usize;
+        eprintln!(
+            "[audio] exclusive opened: rate={} buffer_frames={} period_hns={} default_period_hns={} min_period_hns={}",
+            format.rate,
+            buffer_frames,
+            timing.period_hns,
+            timing.default_period_hns,
+            timing.min_period_hns
+        );
         Ok(Box::new(WasapiStream {
             client,
             render,
             event,
             buffer_frames,
             frame_bytes: format.frame_bytes(),
+            timing,
         }))
     }
 
@@ -279,11 +310,16 @@ mod real {
         event: Handle,
         buffer_frames: usize,
         frame_bytes: usize,
+        timing: StreamTiming,
     }
 
     impl RenderStream for WasapiStream {
         fn buffer_frames(&self) -> usize {
             self.buffer_frames
+        }
+
+        fn timing(&self) -> StreamTiming {
+            self.timing
         }
 
         fn wait(&mut self, timeout: Duration) -> Result<bool, String> {

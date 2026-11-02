@@ -243,6 +243,29 @@ pub struct ExclusiveInfo {
     /// DoP is switched on but this track plays as converted PCM instead, and why (the device does not accept the DoP
     /// format, the file's rate or channel count has no DoP form).
     pub dop_fallback: Option<String>,
+    /// Timing numbers of the running stream, for finding why playback is slow or stuttering (not shown in any UI).
+    pub diagnostics: ExclusiveDiagnostics,
+}
+
+/// Timing of an open exclusive stream; 0 means not measured yet. Intervals are microseconds, periods are in 100 ns units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExclusiveDiagnostics {
+    /// Frames the endpoint buffer holds.
+    pub buffer_frames: u64,
+    /// The period the stream was opened with.
+    pub period_hns: u64,
+    /// The default and the minimum period the device reports.
+    pub default_period_hns: u64,
+    pub min_period_hns: u64,
+    /// Time between the device's buffer events: moving average, and smallest and largest of the last 128 to 256 events.
+    pub event_interval_avg_us: u64,
+    pub event_interval_min_us: u64,
+    pub event_interval_max_us: u64,
+    /// Frames handed to the device per second of wall-clock time (should equal the sample rate).
+    pub written_frames_per_second: u64,
+    /// Events that found the whole buffer free, and events that found less than that.
+    pub events_buffer_free: u64,
+    pub events_buffer_partial: u64,
 }
 
 /// DSD→PCM playback settings (settings → output, ADR 0016).

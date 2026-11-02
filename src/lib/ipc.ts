@@ -893,6 +893,17 @@ export interface ExclusiveOutput {
   dopDsdRateHz?: number | null;
   /** DoP is on but this track plays as converted PCM, and why. */
   dopFallback?: string | null;
+  /** Timing diagnostics (not shown in any UI); 0 = not measured yet. Periods are in 100 ns units. */
+  bufferFrames?: number;
+  periodHns?: number;
+  defaultPeriodHns?: number;
+  minPeriodHns?: number;
+  eventIntervalMsAvg?: number;
+  eventIntervalMsMin?: number;
+  eventIntervalMsMax?: number;
+  writtenFramesPerSecond?: number;
+  eventsBufferFree?: number;
+  eventsBufferPartial?: number;
 }
 
 export interface LyricLine {

@@ -14,7 +14,7 @@ import { formatDsdName } from './dsd-settings.js';
  *   dseeHx: 'off' | 'active' | 'bypassed' | 'unavailable',
  *   dseeNotice: string | null,
  *   dseeOutputRateHz: number | null,
- *   exclusive?: { bits: number, channels: number, sourceChannels: number, bitPerfect: boolean, volumeApplied: boolean, underruns: number, dopDsdRateHz?: number | null, dopFallback?: string | null, otherReasons?: string[] } | null,
+ *   exclusive?: { bits: number, channels: number, sourceChannels: number, bitPerfect: boolean, volumeApplied: boolean, underruns: number, dopDsdRateHz?: number | null, dopFallback?: string | null, bufferFrames?: number, periodHns?: number, defaultPeriodHns?: number, minPeriodHns?: number, eventIntervalMsAvg?: number, eventIntervalMsMin?: number, eventIntervalMsMax?: number, writtenFramesPerSecond?: number, eventsBufferFree?: number, eventsBufferPartial?: number, otherReasons?: string[] } | null,
  *   exclusiveFallback?: string | null,
  * }} OutputFormat
  */

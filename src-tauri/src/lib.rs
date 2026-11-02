@@ -1799,6 +1799,16 @@ fn playback_output_format(info: &ResamplingInfo) -> PlaybackOutputFormat {
             underruns: exclusive.underruns,
             dop_dsd_rate_hz: exclusive.dop_dsd_rate,
             dop_fallback: exclusive.dop_fallback.clone(),
+            buffer_frames: exclusive.diagnostics.buffer_frames,
+            period_hns: exclusive.diagnostics.period_hns,
+            default_period_hns: exclusive.diagnostics.default_period_hns,
+            min_period_hns: exclusive.diagnostics.min_period_hns,
+            event_interval_ms_avg: Millis(exclusive.diagnostics.event_interval_avg_us),
+            event_interval_ms_min: Millis(exclusive.diagnostics.event_interval_min_us),
+            event_interval_ms_max: Millis(exclusive.diagnostics.event_interval_max_us),
+            written_frames_per_second: exclusive.diagnostics.written_frames_per_second,
+            events_buffer_free: exclusive.diagnostics.events_buffer_free,
+            events_buffer_partial: exclusive.diagnostics.events_buffer_partial,
         }),
         exclusive_fallback: info.exclusive_fallback.clone(),
     }
@@ -2687,6 +2697,30 @@ struct ExclusiveOutput {
     dop_dsd_rate_hz: Option<u32>,
     /// DoP is on but this track plays as converted PCM, and why.
     dop_fallback: Option<String>,
+    /// Timing diagnostics (not shown in any UI): endpoint buffer frames, the period it was opened with and the
+    /// device's default and minimum period (100 ns units), the time between buffer events and the frames written
+    /// per second, and how many events found the whole buffer free or only part of it. 0 = not measured yet.
+    buffer_frames: u64,
+    period_hns: u64,
+    default_period_hns: u64,
+    min_period_hns: u64,
+    event_interval_ms_avg: Millis,
+    event_interval_ms_min: Millis,
+    event_interval_ms_max: Millis,
+    written_frames_per_second: u64,
+    events_buffer_free: u64,
+    events_buffer_partial: u64,
+}
+
+/// Microseconds that serialize as milliseconds (a fractional number); integer inside so the types stay `Eq`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+struct Millis(u64);
+
+impl Serialize for Millis {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(self.0 as f64 / 1000.0)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

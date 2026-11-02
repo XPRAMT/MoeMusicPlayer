@@ -7,13 +7,14 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::endpoint::{Endpoint, RenderStream};
 use super::format::{
     dop_idle_sample, encode, encode_dop, negotiate, negotiate_dop, silence, Negotiated,
     StreamFormat,
 };
+use super::stats::{RenderStats, StatsRecorder};
 
 /// How much audio the ring holds (the decode thread stays this far ahead of the device).
 const RING_SECONDS: f64 = 0.4;
@@ -168,6 +169,8 @@ pub(crate) struct RenderControl {
     pub(crate) underruns: AtomicU64,
     /// Frames of audio the endpoint buffer holds ahead of what is audible.
     pub(crate) latency_frames: AtomicU64,
+    /// Timing diagnostics of the stream (event interval, written frames per second); see `stats.rs`.
+    pub(crate) stats: RenderStats,
     /// Why the stream stopped, if it did.
     pub(crate) failure: Mutex<Option<String>>,
 }
@@ -179,6 +182,7 @@ impl RenderControl {
             volume: AtomicU32::new(volume.to_bits()),
             underruns: AtomicU64::new(0),
             latency_frames: AtomicU64::new(0),
+            stats: RenderStats::default(),
             failure: Mutex::new(None),
         }
     }
@@ -461,6 +465,14 @@ fn render_loop(
     control
         .latency_frames
         .store(stream.buffer_frames() as u64, Ordering::Relaxed);
+    let timing = stream.timing();
+    control.stats.set_open(
+        stream.buffer_frames() as u64,
+        timing.period_hns,
+        timing.default_period_hns,
+        timing.min_period_hns,
+    );
+    let mut recorder = StatsRecorder::new(Instant::now(), stream.buffer_frames());
     stream.start()?;
     let mut gain_now = f32::from_bits(control.volume.load(Ordering::Relaxed));
     while !stop.load(Ordering::Acquire) {
@@ -468,9 +480,13 @@ fn render_loop(
             continue;
         }
         let free = stream.free_frames()?;
+        let now = Instant::now();
+        recorder.on_event(now, free);
+        recorder.maybe_publish(now, &control.stats);
         if free == 0 {
             continue;
         }
+        recorder.on_written(free);
         samples.clear();
         samples.resize(free * channels, if dop { dop_idle_sample() } else { 0.0 });
         let mut got = 0;
