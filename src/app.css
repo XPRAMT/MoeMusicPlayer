@@ -2394,8 +2394,8 @@ input:focus-visible {
 .now-playing-layout-switch {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-bottom: 10px;
+  gap: var(--settings-item-gap);
+  margin-bottom: var(--settings-item-gap);
   color: var(--muted);
   font-size: var(--font-caption);
 }
