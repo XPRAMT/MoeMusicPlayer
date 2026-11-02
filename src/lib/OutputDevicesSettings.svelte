@@ -834,7 +834,6 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 10px 18px;
-    padding-left: 28px;
     font-size: var(--font-body);
   }
 
@@ -951,11 +950,5 @@
   .channel-cell.is-auto.is-on {
     border-style: dashed;
     opacity: 0.7;
-  }
-
-  @media (max-width: 520px) {
-    .output-device-controls {
-      padding-left: 0;
-    }
   }
 </style>

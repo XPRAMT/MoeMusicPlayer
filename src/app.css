@@ -24,9 +24,8 @@
   --settings-title-gap: 4px;
   /* Height of a compact one-line choice button (animation, text effect). */
   --settings-compact-button-height: 36px;
-  /* The look of the option in use among several: a single-choice button, the playing output device. */
-  --selected-border: rgba(var(--accent-rgb), 0.5);
-  --selected-background: rgba(var(--accent-rgb), 0.09);
+  /* The look of the option in use (a checked card, a chosen single-choice button, the playing output device): the border only. */
+  --selected-border: var(--accent);
   --panel: #131313;
   --panel-soft: #212121;
   --divider-width: 1px;
@@ -1453,7 +1452,7 @@ input:focus-visible {
 
 .sync-progress-heading > div {
   display: grid;
-  gap: 3px;
+  gap: var(--settings-title-gap);
 }
 
 .sync-progress-heading strong {
@@ -1465,7 +1464,7 @@ input:focus-visible {
 .sync-progress-summary {
   color: var(--text);
   font-size: var(--font-caption);
-  line-height: 1.55;
+  line-height: 1.5;
 }
 
 .sync-progress-summary {
@@ -2395,8 +2394,6 @@ input:focus-visible {
 .layout-choice-row button.chosen,
 .layout-choice-button.chosen {
   border-color: var(--selected-border);
-  color: var(--accent-text);
-  background: var(--selected-background);
 }
 
 .cover-stage {
@@ -2714,10 +2711,9 @@ input:focus-visible {
   outline-offset: -1px;
 }
 
-/* The same look as a chosen option elsewhere in the settings (.layout-choice-button.chosen). */
+/* The same look as a chosen option elsewhere in the settings: only the border changes. */
 .output-device.is-playing {
   border-color: var(--selected-border);
-  background: var(--selected-background);
 }
 
 .output-device.is-missing .output-device-name {
@@ -2757,6 +2753,7 @@ input:focus-visible {
 
 .output-device-name {
   display: grid;
+  gap: var(--settings-title-gap);
   min-width: 0;
 }
 
@@ -2772,16 +2769,8 @@ input:focus-visible {
   white-space: nowrap;
 }
 
-.output-device-name small {
-  color: var(--text-soft);
-  font-size: var(--font-caption);
-}
-
 .output-device-path {
   margin: 0;
-  padding-left: 28px;
-  color: var(--text-soft);
-  font-size: var(--font-caption);
   overflow-wrap: anywhere;
 }
 
@@ -2790,12 +2779,6 @@ input:focus-visible {
 
 .output-device-note {
   opacity: 0.9;
-}
-
-@media (max-width: 520px) {
-  .output-device-path {
-    padding-left: 0;
-  }
 }
 
 .settings-panel-header {
@@ -3089,7 +3072,7 @@ input:focus-visible {
 }
 
 .settings-check:has(input:checked) {
-  border-color: var(--accent);
+  border-color: var(--selected-border);
 }
 
 /* A card with a colour picker after its text. */
@@ -3134,10 +3117,26 @@ input:focus-visible {
   line-height: var(--settings-check-line);
 }
 
-.settings-check-copy small {
-  color: var(--muted);
+/* Description text under a title (checkbox card, output device card, source row): one size and line height. Each keeps
+   the colour it had. */
+.settings-check-copy small,
+.output-device-name small,
+.output-device-path,
+.configured-source-copy small,
+.configured-source-state small {
   font-size: var(--font-caption);
   line-height: 1.5;
+}
+
+.settings-check-copy small {
+  color: var(--muted);
+}
+
+.output-device-name small,
+.output-device-path,
+.configured-source-copy small,
+.configured-source-state small {
+  color: var(--text-soft);
 }
 
 /* The checkbox in a line of other controls (toolbar, list row, dialog row): no box, same checkbox and name sizes. */
@@ -3342,10 +3341,6 @@ input:focus-visible {
   font-weight: 500;
 }
 
-.layout-choice-row.lyrics-text-effect-row button.chosen {
-  color: var(--accent-text);
-}
-
 /* Language choices are as wide as their text and wrap, so more languages never take over the settings page. */
 .layout-choice-row.language-choice-row {
   display: flex;
@@ -3370,11 +3365,6 @@ input:focus-visible {
   color: var(--muted);
   font-size: var(--font-caption);
   line-height: 1.5;
-}
-
-.layout-choice-row button.chosen strong,
-.layout-choice-button.chosen strong {
-  color: var(--accent-text);
 }
 
 .main-interface-panel > .settings-panel-header,
@@ -3704,7 +3694,7 @@ input:focus-visible {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--settings-title-gap);
 }
 
 .configured-source-copy strong {
@@ -3714,12 +3704,6 @@ input:focus-visible {
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.configured-source-copy small,
-.configured-source-state small {
-  color: var(--text-soft);
-  font-size: var(--font-caption);
 }
 
 .configured-source-copy .configured-source-location {

@@ -53,7 +53,7 @@ test('card selectors take padding, radius and background from the --settings-car
 
 test('the card base lists the card kinds once and the tokens exist', () => {
   const css = sources[0][1];
-  for (const token of ['--settings-card-padding', '--settings-card-radius', '--settings-card-background', '--settings-title-gap', '--settings-item-gap', '--settings-section-gap', '--selected-border', '--selected-background']) {
+  for (const token of ['--settings-card-padding', '--settings-card-radius', '--settings-card-background', '--settings-title-gap', '--settings-item-gap', '--settings-section-gap', '--selected-border']) {
     assert.match(css, new RegExp(`${token}:`), token);
   }
   const base = /\.settings-card,[^{]*\{([^}]*)\}/.exec(css)?.[1] ?? '';

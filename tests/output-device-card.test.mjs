@@ -42,7 +42,7 @@ test('both device lists draw cards without a visible checkbox or radio; the inpu
   assert.match(hidden, /clip-path: inset\(50%\)/);
   assert.match(hidden, /opacity: 0/);
   assert.match(css, /\.output-device:has\(\.output-device-input:focus-visible\) \{\s*outline: var\(--focus-ring\);/);
-  assert.match(css, /\.output-device\.is-playing \{\s*border-color: var\(--selected-border\);\s*background: var\(--selected-background\);/);
+  assert.match(css, /\.output-device\.is-playing \{\s*border-color: var\(--selected-border\);\s*\}/);
   for (const [file, type] of [['OutputDevicesSettings.svelte', 'checkbox'], ['AndroidOutputDevicesSettings.svelte', 'radio']]) {
     const component = readFileSync(new URL(`../src/lib/${file}`, import.meta.url), 'utf8');
     assert.match(component, new RegExp(String.raw`class="output-device-input"\s+type="${type}"`), file);
@@ -50,4 +50,17 @@ test('both device lists draw cards without a visible checkbox or radio; the inpu
     assert.match(component, /onkeydown=\{chooseCardOnEnter\}/, file);
     assert.match(component, /class:is-locked=/, file);
   }
+});
+
+test('the output device card has no indent and its descriptions share one rule', () => {
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+  const component = readFileSync(new URL('../src/lib/OutputDevicesSettings.svelte', import.meta.url), 'utf8');
+  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ''), /\.output-device-path[^{]*\{[^}]*padding-left/);
+  assert.doesNotMatch(component, /padding-left:\s*28px/);
+  assert.match(css, /\.output-device-name\s*\{[^}]*gap:\s*var\(--settings-title-gap\)/);
+  const shared = /\.settings-check-copy small,[^{]*\.output-device-path,[^{]*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+  assert.match(shared, /font-size:\s*var\(--font-caption\)/);
+  assert.match(shared, /line-height:\s*1\.5/);
+  assert.doesNotMatch(shared, /color/, 'the shared description rule sets size and line height only; each description keeps its own colour');
+  assert.match(css, /\.configured-source-copy,\s*\.configured-source-state\s*\{[^}]*gap:\s*var\(--settings-title-gap\)/);
 });

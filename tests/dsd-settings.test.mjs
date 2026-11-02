@@ -161,11 +161,13 @@ test('the font picker card is the shared settings card with the slider-card titl
 test('single-choice buttons use the card base, tokens and the shared selected look', async () => {
   const { readFileSync } = await import('node:fs');
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
-  assert.match(css, /--selected-border:\s*rgba\(var\(--accent-rgb\), 0\.5\);/);
-  assert.match(css, /--selected-background:\s*rgba\(var\(--accent-rgb\), 0\.09\);/);
+  assert.match(css, /--selected-border:\s*var\(--accent\);/);
+  assert.doesNotMatch(css, /--selected-background/);
   assert.match(css, /\.settings-card,\s*\.settings-check,\s*\.lyrics-preference-range,\s*\.layout-choice-row button,\s*\.layout-choice-button,[^{]*\{/);
-  assert.match(css, /\.layout-choice-button\.chosen\s*\{\s*border-color:\s*var\(--selected-border\);[^}]*background:\s*var\(--selected-background\);/);
-  assert.match(css, /\.output-device\.is-playing\s*\{\s*border-color:\s*var\(--selected-border\);\s*background:\s*var\(--selected-background\);/);
+  assert.match(css, /\.layout-choice-button\.chosen\s*\{\s*border-color:\s*var\(--selected-border\);\s*\}/, 'a chosen button changes only its border, like a checked card');
+  assert.match(css, /\.settings-check:has\(input:checked\)\s*\{\s*border-color:\s*var\(--selected-border\);\s*\}/);
+  assert.doesNotMatch(css, /\.chosen[^{]*\{[^}]*(?<![-\w])(color|background)\s*:/, 'no text colour or background change on a chosen button');
+  assert.match(css, /\.output-device\.is-playing\s*\{\s*border-color:\s*var\(--selected-border\);\s*\}/);
   assert.doesNotMatch(css, /0\.64\)/);
   assert.doesNotMatch(css, /cover-corner-choice-row button/);
   assert.doesNotMatch(css, /\.layout-choice[^{]*\{[^}]*min-height:\s*(76|64)px/);
