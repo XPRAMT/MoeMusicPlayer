@@ -40,7 +40,6 @@
           use:appTooltip={displayPlaylistName(playlist.name)}
           onclick={() => choosePlaylist(playlist.id)}
         >
-          <IconPlaylist size={17} stroke={1.6} aria-hidden="true" />
           <span class="playlist-tree-copy">
             <strong><MiddleEllipsis text={displayPlaylistName(playlist.name)} mode="end" /></strong>
             <small>{playlist.entryCount.toLocaleString()} {tr("個項目")}</small>
@@ -57,16 +56,13 @@
     width: 100%;
     min-width: 0;
     flex-direction: column;
-    padding: 6px;
-    border: 1px solid var(--line);
-    border-radius: var(--settings-card-radius);
-    background: transparent;
+    gap: var(--sidebar-item-gap);
   }
 
   .playlist-tree-heading {
     display: grid;
     width: 100%;
-    min-height: 39px;
+    min-height: var(--sidebar-nav-height);
     flex: 0 0 auto;
     grid-template-columns: minmax(0, 1fr);
     align-items: center;
@@ -80,7 +76,7 @@
   .playlist-tree-open {
     display: flex;
     min-width: 0;
-    min-height: 35px;
+    min-height: var(--sidebar-nav-height);
     align-items: center;
     justify-content: center;
     border: 0;
@@ -88,19 +84,21 @@
     color: var(--text);
     background: transparent;
     font: inherit;
-    font-size: var(--font-caption);
+    font-size: var(--font-body);
     font-weight: 600;
     cursor: pointer;
   }
 
   .playlist-tree-open {
     justify-content: flex-start;
-    gap: 8px;
-    padding: 0 9px;
+    gap: var(--sidebar-nav-gap);
+    padding: 0 var(--sidebar-nav-padding-x);
     text-align: left;
   }
 
   .playlist-tree-open > :global(svg) {
+    width: var(--sidebar-nav-icon);
+    height: var(--sidebar-nav-icon);
     flex: 0 0 auto;
     color: var(--accent-text);
   }
@@ -129,17 +127,16 @@
     color: var(--text-soft);
     font-family: inherit;
     font-variant-numeric: tabular-nums;
-    font-size: var(--font-caption);
+    font-size: var(--font-body);
     font-weight: 500;
   }
 
   .playlist-tree-items {
     display: grid;
     min-width: 0;
-    gap: 3px;
-    margin: 4px 0 0;
-    padding: 5px 0 2px 12px;
-    border-top: var(--divider-width) solid var(--divider-color);
+    gap: var(--sidebar-item-gap);
+    margin: 0;
+    padding: 0;
     list-style: none;
   }
 
@@ -151,11 +148,11 @@
     display: grid;
     width: 100%;
     min-width: 0;
-    min-height: 45px;
-    grid-template-columns: 17px minmax(0, 1fr);
+    min-height: var(--sidebar-nav-height);
+    grid-template-columns: minmax(0, 1fr);
     align-items: center;
-    gap: 9px;
-    padding: 6px 9px;
+    /* The text starts where a navigation button's text starts: padding + icon + gap of a nav row. */
+    padding: var(--sidebar-item-gap) var(--sidebar-nav-padding-x) var(--sidebar-item-gap) calc(var(--sidebar-nav-padding-x) + var(--sidebar-nav-icon) + var(--sidebar-nav-gap));
     border: 1px solid transparent;
     border-radius: var(--settings-card-radius);
     color: var(--text-soft);
@@ -199,16 +196,11 @@
     opacity: 0.1;
   }
 
-  .playlist-tree-item > :global(svg) {
-    width: 17px;
-    height: 17px;
-  }
-
   .playlist-tree-copy {
     display: flex;
     min-width: 0;
     flex-direction: column;
-    gap: 3px;
+    gap: var(--settings-title-gap);
   }
 
   .playlist-tree-copy strong,
@@ -220,7 +212,7 @@
 
   .playlist-tree-copy strong {
     color: inherit;
-    font-size: var(--font-caption);
+    font-size: var(--font-body);
     font-weight: 500;
   }
 

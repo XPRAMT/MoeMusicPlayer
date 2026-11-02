@@ -139,7 +139,7 @@ test('list headers use only the shared bottom boundary and sort buttons fill the
   assert.match(virtualHeaderLine, /background:\s*none/);
   assert.match(virtualFrame, /border:\s*1px solid var\(--line\)/);
   assert.doesNotMatch(albumIndex, /border-(?:top|bottom):\s*var\(--divider-width\)/);
-  assert.match(playlistTree, /border-top:\s*var\(--divider-width\)/);
+  assert.doesNotMatch(playlistTree, /border-top:\s*var\(--divider-width\)/, 'the playlist tree has no divider of its own');
   assert.match(headerTextOffset, /top:\s*var\(--track-header-text-optical-offset,\s*0px\)/);
   assert.match(app, /import '\.\/lib\/header-text-offset\.js'/);
   assert.doesNotMatch(app, /updateTrackHeaderTextOffset/);

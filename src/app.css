@@ -22,6 +22,12 @@
   --settings-check-line: 1.4;
   /* Distance from a setting's title line to its control (slider, buttons) or description. */
   --settings-title-gap: 4px;
+  /* The sidebar: the gap between its rows, and the one size of a navigation row (a nav button and the playlist heading). */
+  --sidebar-item-gap: var(--settings-title-gap);
+  --sidebar-nav-height: 46px;
+  --sidebar-nav-padding-x: 12px;
+  --sidebar-nav-icon: 20px;
+  --sidebar-nav-gap: 13px;
   /* Height of a compact one-line choice button (animation, text effect). */
   --settings-compact-button-height: 36px;
   /* The look of the option in use (a checked card, a chosen single-choice button, the playing output device): the border only. */
@@ -881,7 +887,7 @@ input:focus-visible {
   flex: 0 0 auto;
   align-items: center;
   gap: 8px;
-  margin: 0 0 10px;
+  margin: 0;
   /* Lives in .sidebar-scroll: revealing it on focus (focusSidebarSearch) keeps the whole
      field, border included, clear of the scroller edge. */
   scroll-margin-block: 8px;
@@ -929,6 +935,7 @@ input:focus-visible {
   min-height: 0;
   flex: 1 1 auto;
   flex-direction: column;
+  gap: var(--sidebar-item-gap);
   margin: 0 calc(-1 * var(--sidebar-pad-x));
   padding: 0 var(--sidebar-pad-x);
   overflow-x: hidden;
@@ -942,7 +949,7 @@ input:focus-visible {
 .primary-nav {
   display: grid;
   flex: 0 0 auto;
-  gap: 5px;
+  gap: var(--sidebar-item-gap);
 }
 
 .sidebar-playlist-tree-host {
@@ -950,7 +957,7 @@ input:focus-visible {
   min-width: 0;
   flex: 0 0 auto;
   align-items: flex-start;
-  margin: 13px 0 10px;
+  margin: 0;
 }
 
 .sidebar-settings {
@@ -1009,10 +1016,10 @@ input:focus-visible {
   position: relative;
   display: flex;
   width: 100%;
-  min-height: 46px;
+  min-height: var(--sidebar-nav-height);
   align-items: center;
-  gap: 13px;
-  padding: 0 12px;
+  gap: var(--sidebar-nav-gap);
+  padding: 0 var(--sidebar-nav-padding-x);
   border: 1px solid transparent;
   border-radius: var(--settings-card-radius);
   color: var(--text-soft);
@@ -1023,8 +1030,8 @@ input:focus-visible {
 }
 
 .nav-link svg {
-  width: 20px;
-  height: 20px;
+  width: var(--sidebar-nav-icon);
+  height: var(--sidebar-nav-icon);
   flex: 0 0 auto;
 }
 

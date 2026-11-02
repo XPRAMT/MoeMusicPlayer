@@ -111,8 +111,40 @@ test('the sidebar and navigation components share the card radius', () => {
   }
   assert.match(css, /\.quick-settings-nav button\s*\{[^}]*border-radius:\s*var\(--settings-card-radius\)/);
   const tree = sources.find(([file]) => file === 'src/lib/PlaylistTree.svelte')[1];
-  for (const selector of ['.playlist-tree', '.playlist-tree-heading', '.playlist-tree-open', '.playlist-tree-item']) {
+  for (const selector of ['.playlist-tree-heading', '.playlist-tree-open', '.playlist-tree-item']) {
     const body = rules(tree.slice(tree.indexOf('<style>') + 7)).find((rule) => rule.selector === selector)?.body ?? '';
     assert.match(body, /border-radius:\s*var\(--settings-card-radius\)/, `${selector} in PlaylistTree.svelte: use var(--settings-card-radius).`);
   }
+});
+
+test('the sidebar spacing uses the sidebar tokens and the playlist heading is a navigation row', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const tree = sources.find(([file]) => file === 'src/lib/PlaylistTree.svelte')[1];
+  const style = tree.slice(tree.indexOf('<style>') + 7);
+  const body = (text, selector) => rules(text).find((rule) => rule.selector === selector)?.body ?? '';
+  for (const token of ['--sidebar-item-gap', '--sidebar-nav-height', '--sidebar-nav-padding-x', '--sidebar-nav-icon', '--sidebar-nav-gap']) assert.match(css, new RegExp(`${token}:`), token);
+  assert.match(body(css, '.primary-nav'), /gap:\s*var\(--sidebar-item-gap\)/);
+  assert.match(body(css, '.sidebar-scroll'), /gap:\s*var\(--sidebar-item-gap\)/);
+  assert.match(body(css, '.sidebar-search-field'), /margin:\s*0;/);
+  assert.match(body(css, '.sidebar-playlist-tree-host'), /margin:\s*0;/);
+  const link = body(css, '.nav-link');
+  const open = rules(style.replace(/\/\*[\s\S]*?\*\//g, '')).filter((rule) => rule.selector === '.playlist-tree-open').map((rule) => rule.body).join('');
+  for (const part of ['min-height: var(--sidebar-nav-height)']) { assert.ok(link.includes(part), `.nav-link ${part}`); assert.ok(open.includes(part), `.playlist-tree-open ${part}`); }
+  assert.ok(link.includes('gap: var(--sidebar-nav-gap)') && open.includes('gap: var(--sidebar-nav-gap)'));
+  assert.ok(link.includes('padding: 0 var(--sidebar-nav-padding-x)') && open.includes('padding: 0 var(--sidebar-nav-padding-x)'));
+  const treeBody = body(style, '.playlist-tree');
+  assert.doesNotMatch(treeBody, /border|padding/, 'the playlist tree has no frame or padding');
+  assert.doesNotMatch(body(style, '.playlist-tree-items'), /border|padding:\s*[1-9]/, 'the item list has no divider or fixed padding');
+  assert.match(body(style, '.playlist-tree-item'), /padding:[^;]*calc\(var\(--sidebar-nav-padding-x\) \+ var\(--sidebar-nav-icon\) \+ var\(--sidebar-nav-gap\)\)/);
+});
+
+test('a playlist item has no icon and its text starts where the navigation text starts', () => {
+  const tree = sources.find(([file]) => file === 'src/lib/PlaylistTree.svelte')[1];
+  const markup = tree.slice(tree.indexOf('<nav'), tree.indexOf('<style>'));
+  const item = markup.slice(markup.indexOf('class="playlist-tree-item"'), markup.indexOf('</button>', markup.indexOf('class="playlist-tree-item"')));
+  assert.doesNotMatch(item, /<Icon|<svg/, 'playlist items have no icon');
+  assert.equal((markup.match(/<IconPlaylist/g) ?? []).length, 1, 'only the heading button keeps the icon');
+  const style = tree.slice(tree.indexOf('<style>'));
+  assert.match(style, /\.playlist-tree-item\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);/);
+  assert.doesNotMatch(style, /--sidebar-item-icon|playlist-tree-item > :global\(svg\)/);
 });
