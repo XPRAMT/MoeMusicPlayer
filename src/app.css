@@ -763,7 +763,7 @@ input:focus-visible {
 
 .quick-settings-drawer-header { flex: 0 0 auto; padding: 18px 20px 12px; border-bottom: var(--divider-width) solid var(--divider-color); }
 .quick-settings-drawer-header h2 { margin: 0; font-size: var(--font-title); }
-.quick-settings-drawer-header .icon-button { display: grid; width: 36px; min-height: 36px; flex: 0 0 auto; place-items: center; padding: 0; }
+.quick-settings-drawer-header .icon-button { display: grid; flex: 0 0 auto; place-items: center; }
 
 .quick-settings-drawer-nav {
   flex: 0 0 auto;
@@ -1712,10 +1712,18 @@ input:focus-visible {
   outline-offset: 2px;
 }
 
-.soft-button.icon-button {
+/* An icon-only button is exactly as high as a text button: padding 0 and the minimum size from the token, so the
+   icon never decides the height. */
+.soft-button.icon-button,
+.soft-button:has(> svg:only-child) {
   width: var(--settings-button-height);
+  height: var(--settings-button-height);
   min-width: var(--settings-button-height);
+  min-height: var(--settings-button-height);
   padding: 0;
+}
+
+.soft-button.icon-button {
   color: var(--text);
 }
 

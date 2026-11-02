@@ -421,3 +421,18 @@ test('there is no --accent-text: the automatic text colour is black or white onl
   const theme = readFileSync(new URL('src/lib/theme.js', root), 'utf8');
   assert.doesNotMatch(theme, /accentText|--accent-text/);
 });
+
+test('icon-only soft buttons are exactly as high as text buttons: padding 0 and the minimum-size token', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const icon = rules(css).find((rule) => rule.selector.split(',').some((part) => part.trim() === '.soft-button.icon-button') && /padding/.test(rule.body));
+  assert.ok(icon, 'the shared icon button rule exists');
+  assert.match(icon.selector, /\.soft-button:has\(> svg:only-child\)/, 'a button holding only an icon is an icon button');
+  for (const property of ['width', 'height', 'min-width', 'min-height']) assert.ok(new RegExp(String.raw`(?<![-\w])${property}:\s*var\(--settings-button-height\)`).test(icon.body), `${property} of an icon button is var(--settings-button-height)`);
+  assert.match(icon.body, /padding:\s*0;/);
+  assert.doesNotMatch(css, /\.quick-settings-drawer-header \.icon-button\s*\{[^}]*(?:\d+px)/, 'the drawer header icon button takes the token size');
+  // Text buttons of the lyrics toolbar set no height of their own.
+  for (const selector of ['.soft-button.lyrics-topbar-action', '.soft-button.lyrics-toggle:not([aria-pressed=\'true\']):not(:hover):not(:active)']) {
+    const body = rules(css).filter((rule) => rule.selector === selector).map((rule) => rule.body).join('');
+    assert.doesNotMatch(body, /(?<![-\w])(?:min-)?height\s*:/, `${selector}: no height of its own`);
+  }
+});
