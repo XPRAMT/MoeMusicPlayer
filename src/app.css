@@ -2879,9 +2879,9 @@ input:focus-visible {
 .about-updates,
 .about-backup,
 .about-file-associations,
-.about-credits { margin-top: var(--settings-section-gap); }
+.about-credits { margin-top: calc(var(--settings-section-gap) - var(--settings-item-gap)); }
 .about-page p { margin: 0; line-height: 1.6; }
-.about-details { margin: var(--settings-title-gap) 0 0; display: grid; gap: 8px; }
+.about-details { margin: 0; display: grid; gap: 8px; }
 .about-details > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; }
 .about-details dt { color: var(--muted); }
 .about-details dd { margin: 0; overflow-wrap: anywhere; }
@@ -3014,7 +3014,7 @@ input:focus-visible {
   align-items: center;
   column-gap: 6px;
   row-gap: 2px;
-  margin: 2px 0 0;
+  margin: 0;
   color: var(--text-soft);
   font-size: var(--font-caption);
   line-height: 1.45;
@@ -3677,7 +3677,7 @@ input:focus-visible {
 
 .source-folder-form > p,
 .source-muted-note {
-  margin: 8px 0 0;
+  margin: 0;
   color: var(--text-soft);
   font-size: var(--font-caption);
   line-height: 1.55;
