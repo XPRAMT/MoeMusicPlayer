@@ -182,7 +182,7 @@
     margin-top: 4px;
     padding: 2px 10px;
     border: 1px solid rgba(var(--text-rgb), 0.18);
-    border-radius: 6px;
+    border-radius: var(--settings-card-radius);
     color: var(--accent-text);
     background: transparent;
     font: inherit;

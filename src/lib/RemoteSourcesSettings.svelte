@@ -679,16 +679,16 @@
         <button class="soft-button" type="button" aria-pressed={form.protocol === 'webdav'} disabled={Boolean(form.id)} onclick={() => { if (form) { form.protocol = 'webdav'; form.path = ''; } }}>WebDAV</button>
       </div>
       {/if}
-      <label class="remote-field"><span>{tr("名稱")}</span><input type="text" bind:value={form.name} placeholder={tr('例如：家用 NAS')} /></label>
+      <label class="remote-field"><span>{tr("名稱")}</span><input class="text-field" type="text" bind:value={form.name} placeholder={tr('例如：家用 NAS')} /></label>
       <div class="remote-row">
-        <label class="remote-field remote-grow"><span>{tr("主機")}</span><input type="text" bind:value={form.host} placeholder="192.168.0.10" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
-        <label class="remote-field remote-port"><span>{tr("連接埠")}</span><input type="text" inputmode="numeric" bind:value={form.port} placeholder={form.protocol === 'smb' ? '445' : '443'} /></label>
+        <label class="remote-field remote-grow"><span>{tr("主機")}</span><input class="text-field" type="text" bind:value={form.host} placeholder="192.168.0.10" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+        <label class="remote-field remote-port"><span>{tr("連接埠")}</span><input class="text-field" type="text" inputmode="numeric" bind:value={form.port} placeholder={form.protocol === 'smb' ? '445' : '443'} /></label>
       </div>
       {#if form.protocol === 'webdav'}
         <div class="remote-field">
           <span>{tr("WebDAV 路徑")}</span>
           <div class="remote-row">
-            <input class="remote-grow" type="text" bind:value={form.path} placeholder="/remote.php/dav/files/me" autocapitalize="off" spellcheck="false" />
+            <input class="text-field remote-grow" type="text" bind:value={form.path} placeholder="/remote.php/dav/files/me" autocapitalize="off" spellcheck="false" />
             <button class="soft-button" type="button" disabled={form.host.trim() === ''} onclick={openSharePicker}>{tr('選擇資料夾')}</button>
           </div>
         </div>
@@ -697,16 +697,16 @@
           <div class="remote-field">
             <span>{tr("信任的憑證（SHA-256）")}</span>
             <div class="remote-row">
-              <div class="remote-picked remote-fingerprint">{formatFingerprint(form.pin)}</div>
+              <div class="text-field remote-picked remote-fingerprint">{formatFingerprint(form.pin)}</div>
               <button class="soft-button" type="button" onclick={() => { if (form) form.pin = null; }}>{tr("不再信任")}</button>
             </div>
           </div>
         {/if}
       {/if}
-      <label class="remote-field"><span>{tr("帳號")}</span><input type="text" bind:value={form.username} autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" /></label>
+      <label class="remote-field"><span>{tr("帳號")}</span><input class="text-field" type="text" bind:value={form.username} autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" /></label>
       <label class="remote-field">
         <span>{tr("密碼")}</span>
-        <input type="text" class="secret-input" bind:value={form.password} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder={form.hasPassword && !form.clearPassword ? tr('已儲存；留空表示不變') : ''} disabled={form.clearPassword} />
+        <input type="text" class="text-field secret-input" bind:value={form.password} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder={form.hasPassword && !form.clearPassword ? tr('已儲存；留空表示不變') : ''} disabled={form.clearPassword} />
       </label>
       {#if form.hasPassword}
         <label class="settings-check"><input type="checkbox" bind:checked={form.clearPassword} /><span class="settings-check-copy"><strong>{tr("移除已儲存的密碼")}</strong></span></label>
@@ -715,7 +715,7 @@
         <div class="remote-field">
           <span>{tr("根目錄")}</span>
           <div class="remote-row">
-            <div class="remote-picked" class:is-empty={form.path === ''} title={form.path}>{form.path || tr('尚未選擇')}</div>
+            <div class="text-field remote-picked" class:is-empty={form.path === ''} title={form.path}>{form.path || tr('尚未選擇')}</div>
             <button class="soft-button" type="button" disabled={form.host.trim() === ''} onclick={openSharePicker}>{tr('選擇資料夾')}</button>
           </div>
         </div>
@@ -764,7 +764,7 @@
   <div class="update-dialog-content">
     <h2 id="remote-trust-title">{tr("信任這個伺服器的憑證？")}</h2>
     <p>{tr("伺服器使用的憑證不是由受信任的機構簽發（例如 NAS 的自簽憑證）。請確認下方指紋與伺服器上顯示的相同；信任後只接受這張憑證，憑證改變時會停止連線並提示。")}</p>
-    {#if trustFingerprint}<div class="remote-picked remote-fingerprint">{formatFingerprint(trustFingerprint)}</div>{/if}
+    {#if trustFingerprint}<div class="text-field remote-picked remote-fingerprint">{formatFingerprint(trustFingerprint)}</div>{/if}
     <div class="update-dialog-actions">
       <button class="soft-button" type="button" onclick={() => answerTrust(false)}>{tr("取消")}</button>
       <button class="soft-button" type="button" onclick={() => answerTrust(true)}>{tr("信任")}</button>
@@ -809,26 +809,22 @@
 </dialog>
 
 <style>
-  .remote-sources { display: flex; flex-direction: column; gap: 10px; margin-top: 18px; }
-  .source-tabs { margin-top: 4px; flex-wrap: wrap; }
-  .source-pane { margin-top: 12px; }
+  .remote-sources { display: flex; flex-direction: column; gap: var(--settings-item-gap); margin-top: var(--settings-section-gap); }
+  .source-tabs { margin-top: var(--settings-title-gap); flex-wrap: wrap; }
+  .source-pane { margin-top: var(--settings-item-gap); }
   .remote-server-head { border-bottom: 0; padding-top: 0; }
   .remote-dialog .remote-field { display: grid; gap: 4px; font-size: var(--font-caption); }
   .remote-dialog .remote-field > span { opacity: 0.75; }
   /* A plain text field drawn as dots: a real password field makes some Android keyboards and autofill services restart
      their session on every key, which closes the keyboard after each character. */
   .remote-dialog .secret-input { -webkit-text-security: disc; }
-  .remote-dialog input[type='text'], .remote-dialog input.secret-input {
-    min-width: 0; width: 100%; box-sizing: border-box; font: inherit; padding: 7px 10px; border-radius: 8px;
-    border: 1px solid rgb(127 127 127 / 0.4); background: rgb(127 127 127 / 0.1); color: inherit;
-  }
   .remote-dialog input:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
   .remote-row { display: flex; gap: 8px; align-items: flex-end; }
   .remote-grow { flex: 1 1 auto; min-width: 0; }
   .remote-port { flex: 0 0 96px; }
   .remote-protocol { display: flex; gap: 8px; }
   .remote-fingerprint { font-family: ui-monospace, monospace; word-break: break-all; white-space: normal; }
-  .remote-picked { flex: 1 1 auto; min-width: 0; padding: 7px 10px; border-radius: 8px; border: 1px solid rgb(127 127 127 / 0.4); background: rgb(127 127 127 / 0.1); overflow-wrap: anywhere; }
+  .remote-picked { flex: 1 1 auto; overflow-wrap: anywhere; }
   .remote-picked.is-empty { opacity: 0.55; }
-  .remote-ok { color: var(--status-success, #5fcf8f); }
+  .remote-ok { color: var(--status-success); }
 </style>

@@ -279,7 +279,7 @@
     min-height: 34px;
     padding: 0 11px;
     border: 1px solid rgba(var(--text-rgb), 0.18);
-    border-radius: 10px;
+    border-radius: var(--settings-card-radius);
     color: var(--text);
     background: transparent;
     font: inherit;

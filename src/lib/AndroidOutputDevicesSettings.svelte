@@ -692,8 +692,8 @@
 
 <style>
   .mixer-source-line {
-    margin: 0 0 10px;
-    font-size: 0.9em;
+    margin: 0 0 var(--settings-item-gap);
+    font-size: var(--font-caption);
     opacity: 0.8;
   }
 

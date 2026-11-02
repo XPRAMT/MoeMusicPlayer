@@ -931,7 +931,7 @@
     height: 28px;
     padding: 0;
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: var(--settings-card-radius);
     color: var(--text-soft);
     background: var(--settings-card-background);
     font-size: var(--font-caption);
@@ -944,8 +944,6 @@
 
   .channel-cell.is-on {
     border-color: var(--selected-border);
-    color: var(--accent-text);
-    background: rgba(var(--accent-rgb), 0.09);
   }
 
   .channel-cell.is-auto.is-on {

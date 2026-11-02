@@ -261,8 +261,8 @@
         <p class="backup-note">{tr("尚未新增遠端伺服器帳號。")}</p>
       {:else if pick.accounts}
         <p class="backup-note">{tr("帳號密碼會用你設定的備份密碼加密。請記住這個密碼，忘記就無法還原帳號。")}</p>
-        <label class="backup-field"><span>{tr("備份密碼（至少 8 個字元）")}</span><input type="text" class="secret-input" bind:value={passphrase} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
-        <label class="backup-field"><span>{tr("再輸入一次密碼")}</span><input type="text" class="secret-input" bind:value={confirm} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+        <label class="backup-field"><span>{tr("備份密碼（至少 8 個字元）")}</span><input type="text" class="text-field secret-input" bind:value={passphrase} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+        <label class="backup-field"><span>{tr("再輸入一次密碼")}</span><input type="text" class="text-field secret-input" bind:value={confirm} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
         {#if exportProblem === 'short' && passphrase.length > 0}<p class="error-text" role="alert">{tr("密碼至少需要 8 個字元。")}</p>{/if}
         {#if exportProblem === 'mismatch' && confirm.length > 0}<p class="error-text" role="alert">{tr("兩次輸入的密碼不一致。")}</p>{/if}
       {:else}
@@ -282,7 +282,7 @@
     <div class="update-dialog-content">
       <h2 id="{idPrefix}backup-accounts-title">{tr("還原遠端帳號")}</h2>
       <p>{tr("這份備份含有遠端伺服器帳號。請輸入匯出時設定的備份密碼；還原後，密碼會改用這台裝置的金鑰加密。")}</p>
-      <label class="backup-field"><span>{tr("備份密碼")}</span><input type="text" class="secret-input" bind:value={accountsPassphrase} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" onkeydown={(event) => { if (event.key === 'Enter') void unlockAccounts(); }} /></label>
+      <label class="backup-field"><span>{tr("備份密碼")}</span><input type="text" class="text-field secret-input" bind:value={accountsPassphrase} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" onkeydown={(event) => { if (event.key === 'Enter') void unlockAccounts(); }} /></label>
       {#if accountsError}<p class="error-text" role="alert">{accountsError}</p>{/if}
       <div class="update-dialog-actions">
         <button class="soft-button" type="button" onclick={() => void skipAccounts()}>{tr("略過帳號")}</button>
@@ -300,9 +300,5 @@
   .backup-field > span { opacity: 0.75; }
   /* A plain text field drawn as dots: a real password field makes some Android keyboards restart their session on every key. */
   .backup-dialog .secret-input { -webkit-text-security: disc; }
-  .backup-dialog input.secret-input {
-    min-width: 0; width: 100%; box-sizing: border-box; font: inherit; padding: 7px 10px; border-radius: 8px;
-    border: 1px solid rgb(127 127 127 / 0.4); background: rgb(127 127 127 / 0.1); color: inherit;
-  }
   .backup-dialog input.secret-input:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 </style>

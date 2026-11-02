@@ -1579,7 +1579,7 @@ input:focus-visible {
   gap: 7px;
   padding: 0 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--settings-card-radius);
   color: var(--text);
   background: rgba(var(--text-rgb), 0.02);
   font-size: var(--font-caption);
@@ -1619,7 +1619,7 @@ input:focus-visible {
   gap: 0;
   padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--settings-card-radius);
   color: var(--text-soft);
   background: transparent;
   font-size: var(--font-caption);
@@ -2656,7 +2656,7 @@ input:focus-visible {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 0 0 17px;
+  margin: 0 0 var(--settings-item-gap);
 }
 
 .settings-tab {
@@ -2858,7 +2858,7 @@ input:focus-visible {
 
 .settings-panel-header p {
   max-width: none;
-  margin: 6px 0 0;
+  margin: var(--settings-item-gap) 0 0;
   color: var(--muted);
   font-size: var(--font-caption);
   line-height: 1.6;
@@ -2879,9 +2879,9 @@ input:focus-visible {
 .about-updates,
 .about-backup,
 .about-file-associations,
-.about-credits { margin-top: 16px; }
+.about-credits { margin-top: var(--settings-section-gap); }
 .about-page p { margin: 0; line-height: 1.6; }
-.about-details { margin: 4px 0 0; display: grid; gap: 8px; }
+.about-details { margin: var(--settings-title-gap) 0 0; display: grid; gap: 8px; }
 .about-details > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; }
 .about-details dt { color: var(--muted); }
 .about-details dd { margin: 0; overflow-wrap: anywhere; }
@@ -2958,7 +2958,7 @@ input:focus-visible {
 }
 
 .taskbar-lyrics-heading {
-  margin-top: 12px;
+  margin-top: var(--settings-section-gap);
 }
 
 .lyrics-preference-range > span {
@@ -3127,7 +3127,7 @@ input:focus-visible {
   height: 28px;
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--settings-card-radius);
   background: transparent;
   cursor: pointer;
 }
@@ -3181,6 +3181,18 @@ input:focus-visible {
 }
 
 /* The checkbox in a line of other controls (toolbar, list row, dialog row): no box, same checkbox and name sizes. */
+.text-field {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  padding: var(--settings-item-gap) var(--settings-card-padding);
+  border: 1px solid var(--line);
+  border-radius: var(--settings-card-radius);
+  color: inherit;
+  background: var(--settings-card-background);
+  font: inherit;
+}
+
 .settings-check-inline {
   display: flex;
   min-width: 0;
@@ -3233,7 +3245,7 @@ input:focus-visible {
   width: 32px;
   height: 32px;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: var(--settings-card-radius);
   color: var(--text-soft);
   background: var(--panel-soft);
   cursor: pointer;
@@ -3322,14 +3334,14 @@ input:focus-visible {
 .floating-lyrics-move-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--settings-item-gap);
 }
 
 .floating-lyrics-centre-stack {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  gap: var(--settings-item-gap);
 }
 
 .floating-lyrics-dpad button {
@@ -3483,7 +3495,7 @@ input:focus-visible {
   flex: 0 0 auto;
   padding: 3px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--settings-card-radius);
   background: var(--panel-soft);
   cursor: pointer;
 }
@@ -3561,8 +3573,8 @@ input:focus-visible {
 .settings-footnote {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px 20px;
-  margin-top: 13px;
+  gap: var(--settings-item-gap) 20px;
+  margin-top: var(--settings-item-gap);
   color: var(--text-soft);
   font-size: var(--font-caption);
 }
@@ -3687,7 +3699,7 @@ input:focus-visible {
 }
 
 .source-folder-picker {
-  margin-top: 13px;
+  margin-top: var(--settings-item-gap);
 }
 
 .configured-sources {
@@ -3827,9 +3839,9 @@ input:focus-visible {
 
 .now-playing-appearance-settings {
   display: grid;
-  gap: 12px;
-  margin-top: 22px;
-  padding-top: 18px;
+  gap: var(--settings-item-gap);
+  margin-top: var(--settings-section-gap);
+  padding-top: var(--settings-item-gap);
   border-top: var(--divider-width) solid var(--divider-color);
 }
 

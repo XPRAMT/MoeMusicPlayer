@@ -206,3 +206,34 @@ test('every selected-state border takes --selected-border', () => {
   assert.match(spectrogram, /\.sg-button\.is-active\s*\{\s*border-color:\s*var\(--selected-border,/);
   for (const [file, text] of sources) assert.doesNotMatch(text, /(?:is-active|is-selected|is-on|\.chosen)[^{}]*\{[^}]*border-color:\s*rgba\(var\(--accent-rgb\)/, `${file}: a selected-state border is var(--selected-border), not a written-out accent colour.`);
 });
+
+test('the Settings page radii, inputs and spacing use the shared tokens', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const body = (text, selector) => rules(text).filter((rule) => rule.selector === selector).map((rule) => rule.body).join('');
+  const radius = 'border-radius: var(--settings-card-radius)';
+  for (const selector of ['.soft-button', '.settings-check > input.taskbar-lyrics-color', '.track-column-order-actions button', ".theme-color-control input[type='color']", '.text-field']) {
+    assert.ok(body(css, selector).includes(radius), `${selector}: border-radius is var(--settings-card-radius).`);
+  }
+  assert.match(css, /\.outline-button,\s*\.filter-button,\s*\.primary-button\s*\{[^}]*border-radius:\s*var\(--settings-card-radius\)/);
+  const field = body(css, '.text-field');
+  assert.match(field, /padding:\s*var\(--settings-item-gap\) var\(--settings-card-padding\)/);
+  assert.match(field, /border:\s*1px solid var\(--line\)/);
+  assert.match(field, /background:\s*var\(--settings-card-background\)/);
+  for (const file of ['src/lib/RemoteSourcesSettings.svelte', 'src/lib/AboutPage.svelte', 'src/lib/OutputDevicesSettings.svelte', 'src/lib/FontPicker.svelte', 'src/lib/SyncErrorDetails.svelte', 'src/lib/AndroidOutputDevicesSettings.svelte']) {
+    const text = sources.find(([name]) => name === file)[1];
+    const style = text.slice(text.indexOf('<style'));
+    assert.doesNotMatch(style, /rgb\(127 127 127/, `${file}: text fields use the shared .text-field.`);
+    assert.doesNotMatch(style, /border-radius:\s*(6|7|8|10)px/, `${file}: use var(--settings-card-radius).`);
+    assert.doesNotMatch(style, /#[0-9a-f]{6}|font-size:\s*[\d.]+em/i, `${file}: no written-out colour or em font size.`);
+  }
+  assert.doesNotMatch(sources.find(([name]) => name === 'src/lib/OutputDevicesSettings.svelte')[1], /\.channel-cell\.is-on\s*\{[^}]*background/, 'a selected cell changes only its border');
+  const remote = sources.find(([name]) => name === 'src/lib/RemoteSourcesSettings.svelte')[1];
+  assert.match(remote, /\.remote-sources \{[^}]*gap: var\(--settings-item-gap\); margin-top: var\(--settings-section-gap\)/);
+  assert.match(remote, /\.source-pane \{ margin-top: var\(--settings-item-gap\)/);
+  // h3 -> description, rows of buttons and the tab row: 8 px (the item gap).
+  assert.match(css, /\.settings-panel-header p\s*\{[^}]*margin:\s*var\(--settings-item-gap\) 0 0/);
+  assert.match(css, /\.settings-tabs\s*\{[^}]*margin:\s*0 0 var\(--settings-item-gap\)/);
+  assert.match(css, /\.floating-lyrics-centre-stack\s*\{[^}]*gap:\s*var\(--settings-item-gap\)/);
+  assert.match(css, /\.floating-lyrics-move-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\)/);
+  assert.match(css, /\.source-folder-picker\s*\{\s*margin-top:\s*var\(--settings-item-gap\)/);
+});
