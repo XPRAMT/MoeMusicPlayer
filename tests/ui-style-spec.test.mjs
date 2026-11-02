@@ -550,3 +550,14 @@ test('every two-line block (title and description) shares one title rule and one
   const tree = sources.find(([name]) => name === 'src/lib/PlaylistTree.svelte')[1];
   assert.doesNotMatch(tree.slice(tree.indexOf('<style')), /\.playlist-tree-copy (?:strong|small)\s*\{[^}]*(?:font-size|line-height)/);
 });
+
+test('the cache card title row is pulled up so the space above its button equals the visible space below', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(css, /--slider-box-height:\s*16px;/);
+  assert.match(css, /--slider-track-height:\s*7px;/);
+  assert.match(css, /--slider-track-inset:\s*calc\(\(var\(--slider-box-height\) - var\(--slider-track-height\)\) \/ 2\);/);
+  assert.match(css, /\.lyrics-preference-range input\s*\{[^}]*height:\s*var\(--slider-box-height\);/);
+  const row = rules(css).find((rule) => rule.selector === '.lyrics-preference-range > span:has(.soft-button)');
+  assert.ok(row, 'only a title row that holds a button gets the adjustment');
+  assert.match(row.body, /margin-top:\s*calc\(var\(--settings-title-gap\) \+ var\(--slider-track-inset\) - var\(--settings-card-padding\) - 1px\);/);
+});

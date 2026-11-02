@@ -24,6 +24,11 @@
   --line-height-body: 1.5;
   /* Distance from a setting's title line to its control (slider, buttons) or description. */
   --settings-title-gap: 2px;
+  /* A slider: its box is --slider-box-height tall and the visible track about --slider-track-height thick, centred in it
+     (the browser's own range geometry, written down so spacing can be computed from it). */
+  --slider-box-height: 16px;
+  --slider-track-height: 7px;
+  --slider-track-inset: calc((var(--slider-box-height) - var(--slider-track-height)) / 2);
   /* The sidebar: the gap between its rows, and the one size of a navigation row (a nav button and the playlist heading). */
   --sidebar-item-gap: 4px;
   --sidebar-nav-height: 46px;
@@ -3016,8 +3021,15 @@ input:focus-visible {
 
 .lyrics-preference-range input {
   width: 100%;
+  height: var(--slider-box-height);
   margin: 0;
   accent-color: var(--accent);
+}
+
+/* A title row that holds a button (the cache cards): the space from the card edge to the button equals the visible space
+   from the button to the slider track, so the row is pulled up by the padding (and the 1 px border) it does not need. */
+.lyrics-preference-range > span:has(.soft-button) {
+  margin-top: calc(var(--settings-title-gap) + var(--slider-track-inset) - var(--settings-card-padding) - 1px);
 }
 
 .opacity-calculation-details {
