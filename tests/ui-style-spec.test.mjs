@@ -471,9 +471,12 @@ test('the cache section is one slider card per cache: name, used size, limit and
   const section = remote.slice(remote.indexOf('<section class="remote-sources remote-cache"'), remote.indexOf('</section>', remote.indexOf('<section class="remote-sources remote-cache"')));
   assert.doesNotMatch(section, /source-action-heading|source-action-row|source-folder-picker/, 'no separate heading row or button row');
   assert.equal((section.match(/class="lyrics-preference-range"/g) ?? []).length, 1, 'one shared slider card per cache kind (the each block)');
-  assert.match(section, /tr\('已用 \{0\}', \[usedText\(view\.usedBytes\)\]\)/);
+  assert.match(section, /tr\('上限 \{0\}，已用 \{1\} \(\{2\}%\)', \[gigabytes\(cacheLimitsMb\[kind\]\), usedText\(view\.usedBytes\), usedPercent\(view\.usedBytes, cacheLimitsMb\[kind\]\)\]\)/);
   assert.match(section, /\{#if view\}<small>/, 'nothing is shown for the used size until the view is loaded');
-  assert.match(section, /<output>\{tr\('上限 \{0\}', \[gigabytes\(cacheLimitsMb\[kind\]\)\]\)\}<\/output>\s*<button class="soft-button" type="button" disabled=\{cacheBusy \|\| !view \|\| view\.usedBytes === 0\} onclick=\{\(\) => void clearCache\(kind\)\}/);
+  assert.doesNotMatch(section, /<output>/, 'no limit output on the right: the summary text is on the left');
+  assert.match(section, /<button class=\"soft-button\" type=\"button\" disabled=\{cacheBusy \|\| !view \|\| view\.usedBytes === 0\} onclick=\{\(\) => void clearCache\(kind\)\}/);
+  assert.match(section, /aria-valuetext=\{gigabytes\(cacheLimitsMb\[kind\]\)\}/);
+  assert.match(remote, /Math\.round\(\(bytes \/ \(limitMegabytes \* 1_000_000\)\) \* 100\)/, 'the percent uses the backend basis: limit MB x 1 000 000 bytes');
   assert.match(section, /aria-label=\{item\.title \+ ' ' \+ tr\("快取容量上限"\)\}/);
   assert.doesNotMatch(section, /<strong>\{tr\("快取容量上限"\)\}/, 'the old visible label is gone');
   assert.ok(section.indexOf('class="source-muted-note"') > section.indexOf('type="range"'), 'only the note is below the slider');
