@@ -167,7 +167,7 @@
 <div class="font-picker cover-corner-setting">
   <button
     id="{idPrefix}-font-picker-button"
-    class="font-picker-current"
+    class="font-picker-current settings-card"
     type="button"
     aria-expanded={open}
     aria-controls="{idPrefix}-font-picker-panel"
@@ -237,26 +237,18 @@
     min-width: 0;
   }
 
+  /* The card itself is the shared .settings-card (padding, border, radius, background); only the button resets stay. */
   .font-picker-current {
-    display: flex;
-    min-width: 0;
-    min-height: 58px;
-    align-items: center;
-    gap: 10px;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 9px;
     color: var(--text);
-    background: rgba(var(--text-rgb), 0.02);
     font: inherit;
-    font-size: var(--font-caption);
+    font-size: var(--font-body);
     text-align: left;
     cursor: pointer;
   }
 
   .font-picker-current strong {
     flex: 0 0 auto;
-    font-weight: 600;
+    font-weight: 500;
   }
 
   .font-picker-current-name {
@@ -277,7 +269,7 @@
 
   .font-picker-panel {
     display: grid;
-    gap: 8px;
+    gap: var(--settings-item-gap);
     min-width: 0;
   }
 

@@ -145,3 +145,15 @@ test('slider cards, the DSD gain card and the sample-rate row share one title st
   assert.match(app, /<span class="dsd-setting-label">\{tr\("輸出取樣率"\)\}<\/span>/);
   assert.match(app, /aria-pressed=\{dsdEffectiveRateHz === rate\}/);
 });
+
+test('the font picker card is the shared settings card with the slider-card title', async () => {
+  const { readFileSync } = await import('node:fs');
+  const picker = readFileSync(new URL('../src/lib/FontPicker.svelte', import.meta.url), 'utf8');
+  const style = picker.slice(picker.indexOf('<style>'));
+  assert.match(picker, /class="font-picker-current settings-card"/);
+  const current = /\.font-picker-current \{([^}]*)\}/.exec(style)?.[1] ?? '';
+  assert.match(current, /font-size:\s*var\(--font-body\)/);
+  assert.doesNotMatch(current, /padding|border|background|min-height|\d+px/);
+  assert.match(/\.font-picker-current strong \{([^}]*)\}/.exec(style)?.[1] ?? '', /font-weight:\s*500/);
+  assert.match(style, /\.font-picker-panel \{[^}]*gap:\s*var\(--settings-item-gap\)/);
+});
