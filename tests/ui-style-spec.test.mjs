@@ -577,3 +577,19 @@ test('the music-source selector keeps content-width boxes at every width; only t
   assert.match(source, /max-width:\s*100%;/);
   assert.match(source, /white-space:\s*nowrap;/);
 });
+
+test('selected sidebar rows use the accent for text and icon through one token', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(css, /--sidebar-row-selected-color:\s*var\(--accent\);/);
+  const active = rules(css).find((rule) => rule.selector.split(',').some((part) => part.trim() === '.nav-link.active') && /border-color/.test(rule.body));
+  assert.match(active.body, /color:\s*var\(--sidebar-row-selected-color\);/);
+  assert.match(active.selector, /\.nav-link\.active:hover:not\(:disabled\)/);
+  const tree = sources.find(([name]) => name === 'src/lib/PlaylistTree.svelte')[1];
+  const style = tree.slice(tree.indexOf('<style') + 7).replace(/\/\*[\s\S]*?\*\//g, '');
+  const body = (selector) => rules(style).filter((rule) => rule.selector.split(',').some((part) => part.trim() === selector)).map((rule) => rule.body).join('');
+  assert.match(body('.playlist-tree-open.active'), /color:\s*var\(--sidebar-row-selected-color\)/);
+  assert.match(body('.playlist-tree-item.selected:hover'), /color:\s*var\(--sidebar-row-selected-color\)/);
+  assert.match(body('.playlist-tree-open > :global(svg)'), /color:\s*inherit/, 'the heading icon follows the button colour (no private colour)');
+  assert.doesNotMatch(body('.playlist-tree-open > :global(svg)'), /var\(--text\)/);
+  assert.doesNotMatch(css.slice(css.indexOf('.nav-link svg {'), css.indexOf('.nav-label {')), /color/, 'the nav icon inherits the row colour');
+});

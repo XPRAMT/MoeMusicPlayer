@@ -100,7 +100,7 @@
     width: var(--sidebar-nav-icon);
     height: var(--sidebar-nav-icon);
     flex: 0 0 auto;
-    color: var(--text);
+    color: inherit;
   }
 
   .playlist-tree-open-label {
@@ -111,7 +111,7 @@
   }
 
   .playlist-tree-open.active {
-    color: var(--text);
+    color: var(--sidebar-row-selected-color);
   }
   .playlist-tree-open:hover,
   .playlist-tree-open:focus-visible {
@@ -163,9 +163,14 @@
   }
 
   .playlist-tree-item:hover,
-  .playlist-tree-item:focus-visible,
-  .playlist-tree-item.selected {
+  .playlist-tree-item:focus-visible {
     color: var(--text);
+  }
+
+  .playlist-tree-item.selected,
+  .playlist-tree-item.selected:hover,
+  .playlist-tree-item.selected:focus-visible {
+    color: var(--sidebar-row-selected-color);
   }
 
   .playlist-tree-item:hover,

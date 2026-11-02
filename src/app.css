@@ -38,6 +38,8 @@
   /* The highlight of a sidebar row (nav button, playlist item) on hover and when selected: on the row's own background. */
   --sidebar-row-hover: rgba(var(--text-rgb), 0.05);
   --sidebar-row-selected: rgba(var(--text-rgb), 0.1);
+  /* Text and icon of the selected sidebar row (nav button, playlist heading, playlist item): the accent itself. */
+  --sidebar-row-selected-color: var(--accent);
   /* Height of a compact one-line choice button (animation, text effect). */
   /* Button size follows the body font: the same padding on all four sides (9.8 px at 14 px); the height follows the
      content (about 35.6 px) and --settings-button-height is its minimum, which keeps empty and icon-only buttons square. */
@@ -1074,7 +1076,7 @@ input:focus-visible {
 .nav-link.active,
 .nav-link.active:hover:not(:disabled) {
   border-color: transparent;
-  color: var(--text);
+  color: var(--sidebar-row-selected-color);
   background: var(--sidebar-row-selected);
 }
 
