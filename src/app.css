@@ -1612,7 +1612,7 @@ input:focus-visible {
   min-height: var(--settings-button-height);
   align-items: center;
   justify-content: center;
-  gap: var(--settings-item-gap);
+  gap: var(--settings-title-gap);
   padding: 0 var(--settings-button-padding);
   border: 1px solid var(--line);
   border-radius: var(--settings-card-radius);

@@ -272,7 +272,7 @@ test('standard buttons, single-choice option buttons and the d-pad follow the bu
   assert.doesNotMatch(css, /compact-button-height/, 'one button height: the 40 px token');
   assert.match(css, /--settings-button-icon:\s*calc\(var\(--font-body\) \* 19 \/ 14\);/);
   assert.match(css, /\.soft-button svg\s*\{[^}]*stroke-width:\s*1\.8;/);
-  assert.match(soft, /gap:\s*var\(--settings-item-gap\);/, 'icon and text are one item gap apart (a text-only button has no second item)');
+  assert.match(soft, /gap:\s*var\(--settings-title-gap\);/, 'icon and text are one title gap (4 px) apart (a text-only button has no second item)');
   assert.doesNotMatch(rules(css).find((rule) => rule.selector === '.soft-button.topbar-refresh-button').body, /gap/, 'the refresh button uses the shared gap');
   assert.match(rules(css).find((rule) => rule.selector === '.settings-tab').body, /padding:\s*0 var\(--settings-button-padding\)/);
   assert.match(soft, /font-size:\s*var\(--font-body\)/);
