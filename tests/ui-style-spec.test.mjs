@@ -593,3 +593,11 @@ test('selected sidebar rows use the accent for text and icon through one token',
   assert.doesNotMatch(body('.playlist-tree-open > :global(svg)'), /var\(--text\)/);
   assert.doesNotMatch(css.slice(css.indexOf('.nav-link svg {'), css.indexOf('.nav-label {')), /color/, 'the nav icon inherits the row colour');
 });
+
+test('in a selected playlist item the count line takes the selected colour too', () => {
+  const tree = sources.find(([name]) => name === 'src/lib/PlaylistTree.svelte')[1];
+  const style = tree.slice(tree.indexOf('<style') + 7).replace(/\/\*[\s\S]*?\*\//g, '');
+  const body = (selector) => rules(style).filter((rule) => rule.selector === selector).map((rule) => rule.body).join('');
+  assert.match(body('.playlist-tree-copy small'), /color:\s*var\(--text-soft\)/, 'not selected: unchanged');
+  assert.match(body('.playlist-tree-item.selected .playlist-tree-copy small'), /color:\s*var\(--sidebar-row-selected-color\)/);
+});

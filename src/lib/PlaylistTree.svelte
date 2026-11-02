@@ -204,4 +204,8 @@
   .playlist-tree-copy small {
     color: var(--text-soft);
   }
+
+  .playlist-tree-item.selected .playlist-tree-copy small {
+    color: var(--sidebar-row-selected-color);
+  }
 </style>
