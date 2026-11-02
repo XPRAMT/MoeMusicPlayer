@@ -148,3 +148,13 @@ test('a playlist item has no icon and its text starts where the navigation text 
   assert.match(style, /\.playlist-tree-item\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);/);
   assert.doesNotMatch(style, /--sidebar-item-icon|playlist-tree-item > :global\(svg\)/);
 });
+
+test('the vertical gap inside a card is --settings-title-gap', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const inner = ['.output-device', '.output-device-name', '.settings-check-copy', '.lyrics-preference-range', '.layout-choice-button', '.theme-color-copy', '.sync-progress-banner', '.sync-progress-sources', '.resampling-status', '.configured-source-copy'];
+  for (const selector of inner) {
+    const hit = rules(css).filter((rule) => rule.selector.split(',').some((part) => part.trim() === selector || part.trim() === `${selector}.sync-progress-finished`));
+    const gaps = hit.flatMap((rule) => [...rule.body.matchAll(/(?:^|;|\s)gap\s*:\s*([^;]+)/g)].map((match) => match[1].trim()));
+    assert.ok(gaps.length > 0 && gaps.every((gap) => /--settings-title-gap/.test(gap) || /^var\(--settings-card-padding\)$/.test(gap)), `${selector}: gap ${gaps.join(' / ')}. The vertical gap inside a card is var(--settings-title-gap) (a horizontal gap may use var(--settings-card-padding)).`);
+  }
+});

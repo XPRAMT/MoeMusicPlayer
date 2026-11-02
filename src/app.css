@@ -389,7 +389,7 @@ input:focus-visible {
 }
 
 .all-files-access-card p {
-  margin: 4px 0 0;
+  margin: var(--settings-title-gap) 0 0;
 }
 
 .all-files-access-card button {
@@ -1429,7 +1429,7 @@ input:focus-visible {
 
 .sync-progress-banner {
   display: grid;
-  gap: var(--settings-item-gap);
+  gap: var(--settings-title-gap);
   margin: var(--settings-item-gap) 0;
   padding: var(--settings-card-padding);
   border: 1px solid rgba(var(--accent-rgb), 0.2);
@@ -1480,7 +1480,7 @@ input:focus-visible {
 
 .sync-progress-sources {
   display: grid;
-  gap: 7px;
+  gap: var(--settings-title-gap);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -2693,7 +2693,7 @@ input:focus-visible {
   --output-device-text-indent: calc(var(--output-device-dot-size) + var(--settings-card-padding));
   position: relative;
   display: grid;
-  gap: var(--settings-item-gap);
+  gap: var(--settings-title-gap);
   cursor: pointer;
 }
 
@@ -2789,13 +2789,6 @@ input:focus-visible {
   margin: 0;
   padding-left: var(--output-device-text-indent);
   overflow-wrap: anywhere;
-}
-
-/* Lines of description follow the name (and each other) at the title gap, like the small text inside the name column;
-   the card's own gap (--settings-item-gap) stays between the name and a row of controls. */
-.output-device-head + .output-device-path,
-.output-device-path + .output-device-path {
-  margin-top: calc(var(--settings-title-gap) - var(--settings-item-gap));
 }
 
 .output-device-path.is-warn { color: var(--status-warning); }
@@ -3176,7 +3169,7 @@ input:focus-visible {
 
 .resampling-status {
   display: grid;
-  gap: 4px;
+  gap: var(--settings-title-gap);
   margin: 0 0 var(--settings-item-gap);
   padding: var(--settings-card-padding);
   border-radius: var(--settings-card-radius);
@@ -3474,7 +3467,7 @@ input:focus-visible {
 .theme-color-copy {
   display: grid;
   min-width: 0;
-  gap: 4px;
+  gap: var(--settings-title-gap);
 }
 
 .theme-color-copy strong {
@@ -3601,7 +3594,7 @@ input:focus-visible {
 }
 
 .source-action-card > p {
-  margin: 7px 0 12px;
+  margin: var(--settings-title-gap) 0 var(--settings-item-gap);
   color: var(--text-soft);
   font-size: var(--font-caption);
   line-height: 1.6;
@@ -3611,8 +3604,8 @@ input:focus-visible {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 9px;
-  margin-top: 9px;
+  gap: var(--settings-item-gap);
+  margin-top: var(--settings-title-gap);
 }
 
 .main-background-mode-picker {
@@ -4900,7 +4893,7 @@ button.sg-button:disabled {
   .now-playing-overlay-topbar .topbar-actions { display: none; }
   .topbar-actions { gap: 7px; }
   .page-content { padding: 16px 14px 26px; }
-  .sync-progress-banner { gap: var(--settings-item-gap); }
+  .sync-progress-banner { gap: var(--settings-title-gap); }
   .sync-progress-sources li { grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .sync-progress-sources progress { grid-column: 1; }
   .section-heading { align-items: center; gap: 12px; margin-bottom: 13px; }

@@ -89,11 +89,12 @@ test('every line under a device name starts at the name: one indent variable, no
   }
 });
 
-test('the name column and the description lines under it are one title gap apart', () => {
+test('everything inside a device card is one title gap apart; cards are one item gap apart', () => {
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-  assert.match(css, /\.output-device-head \+ \.output-device-path,\s*\.output-device-path \+ \.output-device-path\s*\{\s*margin-top:\s*calc\(var\(--settings-title-gap\) - var\(--settings-item-gap\)\);/);
+  assert.doesNotMatch(css, /\.output-device-path \+ \.output-device-path|\.output-device-head \+ \.output-device-path/, 'no per-line offsets: the card gap does it');
   assert.match(css, /\.output-device-name\s*\{[^}]*gap:\s*var\(--settings-title-gap\)/);
-  assert.match(css, /\.output-device\s*\{[^}]*gap:\s*var\(--settings-item-gap\)/, 'the card gap (8px) stays for rows of controls and between cards');
+  assert.match(css, /\.output-device\s*\{[^}]*gap:\s*var\(--settings-title-gap\)/);
+  assert.match(css, /\.output-device-list\s*\{[^}]*gap:\s*8px|\.output-device-list\s*\{[^}]*gap:\s*var\(--settings-item-gap\)/);
 });
 
 test('a button beside the device name does not make the name row taller', () => {
