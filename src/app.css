@@ -2688,6 +2688,9 @@ input:focus-visible {
 }
 
 .output-device {
+  /* The status dot and the gap after it: the lines under the name start where the name starts. */
+  --output-device-dot-size: 8px;
+  --output-device-text-indent: calc(var(--output-device-dot-size) + var(--settings-card-padding));
   position: relative;
   display: grid;
   gap: var(--settings-item-gap);
@@ -2733,19 +2736,25 @@ input:focus-visible {
   gap: 10px;
 }
 
+/* The 移除 button is taller than the name line: its margin takes the card padding it overlaps, so the button keeps its
+   full size and centre but does not make the name row taller (which left a gap under the name). */
+.output-device-head > .soft-button {
+  margin-block: calc(-1 * var(--settings-card-padding));
+}
+
 .output-device-toggle {
   display: flex;
   flex: 1 1 auto;
   align-items: center;
-  gap: 10px;
+  gap: var(--settings-card-padding);
   min-width: 0;
   cursor: inherit;
 }
 
 .output-device-dot {
   flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
+  width: var(--output-device-dot-size);
+  height: var(--output-device-dot-size);
   border-radius: 50%;
   background: var(--line);
 }
@@ -2778,7 +2787,15 @@ input:focus-visible {
 
 .output-device-path {
   margin: 0;
+  padding-left: var(--output-device-text-indent);
   overflow-wrap: anywhere;
+}
+
+/* Lines of description follow the name (and each other) at the title gap, like the small text inside the name column;
+   the card's own gap (--settings-item-gap) stays between the name and a row of controls. */
+.output-device-head + .output-device-path,
+.output-device-path + .output-device-path {
+  margin-top: calc(var(--settings-title-gap) - var(--settings-item-gap));
 }
 
 .output-device-path.is-warn { color: var(--status-warning); }

@@ -55,12 +55,52 @@ test('both device lists draw cards without a visible checkbox or radio; the inpu
 test('the output device card has no indent and its descriptions share one rule', () => {
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
   const component = readFileSync(new URL('../src/lib/OutputDevicesSettings.svelte', import.meta.url), 'utf8');
-  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ''), /\.output-device-path[^{]*\{[^}]*padding-left/);
-  assert.doesNotMatch(component, /padding-left:\s*28px/);
+  assert.match(css, /\.output-device-path\s*\{[^}]*padding-left:\s*var\(--output-device-text-indent\);/);
+  assert.match(component, /\.output-device-controls\s*\{[^}]*padding-left:\s*var\(--output-device-text-indent\);/);
+  assert.match(css, /--output-device-text-indent:\s*calc\(var\(--output-device-dot-size\) \+ var\(--settings-card-padding\)\)/);
+  assert.match(css, /\.output-device-toggle\s*\{[^}]*gap:\s*var\(--settings-card-padding\)/, 'the dot gap is the same value the indent uses');
+  assert.match(css, /\.output-device-dot\s*\{[^}]*width:\s*var\(--output-device-dot-size\)/);
+  const controls = /\.output-device-controls\s*\{([^}]*)\}/.exec(component)?.[1] ?? '';
+  assert.doesNotMatch(controls + css.slice(css.indexOf('.output-device {'), css.indexOf('.output-device-note')), /(?:padding|margin)-left:\s*\d+px/, 'no fixed pixel indent inside the output device card');
   assert.match(css, /\.output-device-name\s*\{[^}]*gap:\s*var\(--settings-title-gap\)/);
   const shared = /\.settings-check-copy small,[^{]*\.output-device-path,[^{]*\{([^}]*)\}/.exec(css)?.[1] ?? '';
   assert.match(shared, /font-size:\s*var\(--font-caption\)/);
   assert.match(shared, /line-height:\s*1\.5/);
   assert.doesNotMatch(shared, /color/, 'the shared description rule sets size and line height only; each description keeps its own colour');
   assert.match(css, /\.configured-source-copy,\s*\.configured-source-state\s*\{[^}]*gap:\s*var\(--settings-title-gap\)/);
+});
+
+test('every line under a device name starts at the name: one indent variable, no other left offsets', () => {
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  // Every rule that styles a line of the card (path text, its warning and error variants) leaves the left edge alone, except the one indent.
+  for (const match of css.matchAll(/([^{}]*\.output-device-path[^{}]*)\{([^}]*)\}/g)) {
+    for (const offset of match[2].matchAll(/(padding-left|margin-left|padding-inline-start|margin-inline-start|padding|margin)\s*:\s*([^;]+)/g)) {
+      assert.ok(
+        (offset[1] === 'padding-left' && /--output-device-text-indent/.test(offset[2])) || (offset[1] === 'margin' && /^0/.test(offset[2].trim())),
+        `${match[1].trim()}: ${offset[1]}: ${offset[2].trim()} would move the line away from the name; only var(--output-device-text-indent) is allowed.`,
+      );
+    }
+  }
+  // The lines under the name are path/description paragraphs or the controls row, in both the Windows and the Android list.
+  for (const file of ['OutputDevicesSettings.svelte', 'AndroidOutputDevicesSettings.svelte']) {
+    const source = readFileSync(new URL(`../src/lib/${file}`, import.meta.url), 'utf8');
+    const lines = source.slice(source.indexOf('class="output-device-head"')).match(/<(?:p|div) class="output-device-(?:path|controls)[^"]*"/g) ?? [];
+    assert.ok(lines.length > 0, file);
+  }
+});
+
+test('the name column and the description lines under it are one title gap apart', () => {
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(css, /\.output-device-head \+ \.output-device-path,\s*\.output-device-path \+ \.output-device-path\s*\{\s*margin-top:\s*calc\(var\(--settings-title-gap\) - var\(--settings-item-gap\)\);/);
+  assert.match(css, /\.output-device-name\s*\{[^}]*gap:\s*var\(--settings-title-gap\)/);
+  assert.match(css, /\.output-device\s*\{[^}]*gap:\s*var\(--settings-item-gap\)/, 'the card gap (8px) stays for rows of controls and between cards');
+});
+
+test('a button beside the device name does not make the name row taller', () => {
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(css, /\.output-device-head > \.soft-button\s*\{\s*margin-block:\s*calc\(-1 \* var\(--settings-card-padding\)\);/);
+  const head = /\.output-device-head\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+  assert.doesNotMatch(head, /height/, 'the name row has no fixed height');
+  const toggle = /\.output-device-toggle\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+  assert.doesNotMatch(toggle, /min-height|height/);
 });

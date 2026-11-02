@@ -834,6 +834,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 10px 18px;
+    padding-left: var(--output-device-text-indent);
     font-size: var(--font-body);
   }
 
