@@ -2766,7 +2766,8 @@ input:focus-visible {
 }
 
 .settings-subsection:first-child,
-.quick-settings-group:first-child {
+.quick-settings-group:first-child,
+.taskbar-lyrics-settings:first-child {
   margin-top: 0;
 }
 
@@ -2868,10 +2869,12 @@ input:focus-visible {
   background: rgba(var(--text-rgb), 0.02);
 }
 
+/* The blocks of the taskbar and floating lyrics pages sit below the page's own title and description: that is a block start too. */
 .taskbar-lyrics-settings {
   display: flex;
   flex-direction: column;
   gap: var(--settings-item-gap);
+  margin-top: calc(var(--settings-section-gap) - var(--settings-item-gap));
 }
 
 .layout-choice-row.taskbar-lyrics-monitor-row {

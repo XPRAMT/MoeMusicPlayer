@@ -121,3 +121,10 @@ test('every checkbox uses the shared settings-check styles, sized by the body fo
   assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{/);
   assert.match(css, /\.quick-settings-controls\s*\{\s*display:\s*grid;\s*gap:\s*var\(--settings-item-gap\);/);
 });
+
+test('the taskbar and floating lyrics blocks start a section below their title like every other block', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+  assert.match(css, /\.taskbar-lyrics-settings\s*\{[^}]*margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\);/);
+  assert.match(css, /\.quick-settings-group:first-child,\s*\.taskbar-lyrics-settings:first-child\s*\{\s*margin-top:\s*0;/);
+});
