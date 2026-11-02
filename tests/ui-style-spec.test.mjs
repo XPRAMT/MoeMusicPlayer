@@ -485,3 +485,17 @@ test('the cache section is one slider card per cache: name, used size, limit and
   assert.match(css, /\.lyrics-preference-range > span > span\s*\{[^}]*flex-wrap:\s*wrap/, 'the name group wraps in a narrow panel');
   assert.doesNotMatch(css, /\.source-action-heading/);
 });
+
+test('a sidebar playlist item draws its highlight on its own background, like a nav button', () => {
+  const tree = sources.find(([name]) => name === 'src/lib/PlaylistTree.svelte')[1];
+  const style = tree.slice(tree.indexOf('<style') + 7).replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(style, /\.playlist-tree-item::before|inset:\s*0|isolation:\s*isolate|\.playlist-tree-item > \*/, 'no ::before highlight layer (it is clipped to the padding box and shifts the visible gap)');
+  const hover = rules(style).filter((rule) => rule.selector.includes('.playlist-tree-item:hover') && /background/.test(rule.body)).map((rule) => rule.body).join('');
+  assert.match(hover, /background:\s*var\(--sidebar-row-hover\)/);
+  assert.match(rules(style).filter((rule) => rule.selector.includes('.playlist-tree-item.selected') && /background/.test(rule.body)).map((rule) => rule.body).join(''), /background:\s*var\(--sidebar-row-selected\)/);
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(css, /--sidebar-row-hover:\s*rgba\(var\(--text-rgb\), 0\.05\);/);
+  assert.match(css, /--sidebar-row-selected:\s*rgba\(var\(--text-rgb\), 0\.1\);/);
+  assert.match(css, /\.nav-link:hover:not\(:disabled\):not\(\.active\)\s*\{[^}]*background:\s*var\(--sidebar-row-hover\)/);
+  assert.match(css, /\.nav-link\.active,\s*\.nav-link\.active:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--sidebar-row-selected\)/);
+});

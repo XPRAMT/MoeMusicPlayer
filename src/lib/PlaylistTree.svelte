@@ -115,7 +115,7 @@
   }
   .playlist-tree-open:hover,
   .playlist-tree-open:focus-visible {
-    background: rgba(var(--text-rgb), 0.05);
+    background: var(--sidebar-row-hover);
   }
   .playlist-tree-open:focus-visible {
     outline: var(--focus-ring);
@@ -159,8 +159,7 @@
     background: transparent;
     text-align: left;
     cursor: pointer;
-    position: relative;
-    isolation: isolate;
+    transition: color 150ms ease, background 150ms ease, border-color 150ms ease;
   }
 
   .playlist-tree-item:hover,
@@ -169,31 +168,15 @@
     color: var(--text);
   }
 
-  .playlist-tree-item::before {
-    content: '';
-    position: absolute;
-    z-index: 0;
-    inset: 0;
-    border-radius: inherit;
-    background: rgb(var(--text-rgb));
-    opacity: 0;
-    pointer-events: none;
+  .playlist-tree-item:hover,
+  .playlist-tree-item:focus-visible {
+    background: var(--sidebar-row-hover);
   }
 
-  .playlist-tree-item > * {
-    position: relative;
-    z-index: 1;
-  }
-
-  .playlist-tree-item:hover::before,
-  .playlist-tree-item:focus-visible::before {
-    opacity: 0.05;
-  }
-
-  .playlist-tree-item.selected::before,
-  .playlist-tree-item.selected:hover::before,
-  .playlist-tree-item.selected:focus-visible::before {
-    opacity: 0.1;
+  .playlist-tree-item.selected,
+  .playlist-tree-item.selected:hover,
+  .playlist-tree-item.selected:focus-visible {
+    background: var(--sidebar-row-selected);
   }
 
   .playlist-tree-copy {

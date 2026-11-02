@@ -31,6 +31,9 @@
   --sidebar-nav-padding-x: 12px;
   --sidebar-nav-icon: 20px;
   --sidebar-nav-gap: 13px;
+  /* The highlight of a sidebar row (nav button, playlist item) on hover and when selected: on the row's own background. */
+  --sidebar-row-hover: rgba(var(--text-rgb), 0.05);
+  --sidebar-row-selected: rgba(var(--text-rgb), 0.1);
   /* Height of a compact one-line choice button (animation, text effect). */
   /* Button size follows the body font: the same padding on all four sides (9.8 px at 14 px); the height follows the
      content (about 35.6 px) and --settings-button-height is its minimum, which keeps empty and icon-only buttons square. */
@@ -1061,14 +1064,14 @@ input:focus-visible {
 
 .nav-link:hover:not(:disabled):not(.active) {
   color: var(--text);
-  background: rgba(var(--text-rgb), 0.05);
+  background: var(--sidebar-row-hover);
 }
 
 .nav-link.active,
 .nav-link.active:hover:not(:disabled) {
   border-color: transparent;
   color: var(--text);
-  background: rgba(var(--text-rgb), 0.1);
+  background: var(--sidebar-row-selected);
 }
 
 .nav-link.active::before {
