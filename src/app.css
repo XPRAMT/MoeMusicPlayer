@@ -2975,10 +2975,33 @@ input:focus-visible {
   display: flex;
   min-width: 0;
   flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
   gap: var(--settings-card-padding);
   color: var(--text);
   font-size: var(--font-body);
+}
+
+/* Inside the title row: a group (name and a small muted detail) that wraps in a narrow panel, and the value to its right. */
+.lyrics-preference-range > span > span {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--settings-title-gap) var(--settings-item-gap);
+}
+
+.lyrics-preference-range > span small {
+  color: var(--muted);
+  font-size: var(--font-caption);
+  font-weight: 500;
+}
+
+/* The right group of the title row (a value and an action): last, vertically centred. */
+.lyrics-preference-range > span > span:last-child {
+  align-items: center;
+  justify-content: flex-end;
 }
 
 .lyrics-preference-range strong {
@@ -3581,7 +3604,6 @@ input:focus-visible {
 }
 
 .source-action-card > label,
-.source-action-heading,
 .configured-sources-heading {
   display: flex;
   align-items: center;
@@ -3592,7 +3614,6 @@ input:focus-visible {
   font-weight: 600;
 }
 
-.source-action-heading span,
 .configured-sources-heading span {
   color: var(--muted);
   font-size: var(--font-caption);

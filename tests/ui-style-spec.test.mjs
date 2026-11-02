@@ -166,6 +166,7 @@ test('card titles are 600 and 500 is kept for secondary labels only', () => {
   assert.deepEqual(uses.sort(), [
     'src/app.css .breadcrumbs strong',
     'src/app.css .configured-sources-heading span',
+    'src/app.css .lyrics-preference-range > span small', // the muted detail beside a slider card title (the cache's used size)
     'src/app.css .window-titlebar-label',
     'src/lib/PlaylistTree.svelte .playlist-tree-count',
   ].sort(), 'a new font-weight: 500 must be a secondary label, not a title; add it here with the reason.');
@@ -463,4 +464,21 @@ test('every row of single-line choices is one .choice-button-row', () => {
   assert.match(row, /display:\s*flex/);
   assert.match(row, /flex-wrap:\s*wrap/);
   assert.match(row, /gap:\s*var\(--settings-item-gap\)/);
+});
+
+test('the cache section is one slider card per cache: name, used size, limit and clear in the title row', () => {
+  const remote = sources.find(([name]) => name === 'src/lib/RemoteSourcesSettings.svelte')[1];
+  const section = remote.slice(remote.indexOf('<section class="remote-sources remote-cache"'), remote.indexOf('</section>', remote.indexOf('<section class="remote-sources remote-cache"')));
+  assert.doesNotMatch(section, /source-action-heading|source-action-row|source-folder-picker/, 'no separate heading row or button row');
+  assert.equal((section.match(/class="lyrics-preference-range"/g) ?? []).length, 1, 'one shared slider card per cache kind (the each block)');
+  assert.match(section, /tr\('已用 \{0\}', \[usedText\(view\.usedBytes\)\]\)/);
+  assert.match(section, /\{#if view\}<small>/, 'nothing is shown for the used size until the view is loaded');
+  assert.match(section, /<output>\{tr\('上限 \{0\}', \[gigabytes\(cacheLimitsMb\[kind\]\)\]\)\}<\/output>\s*<button class="soft-button" type="button" disabled=\{cacheBusy \|\| !view \|\| view\.usedBytes === 0\} onclick=\{\(\) => void clearCache\(kind\)\}/);
+  assert.match(section, /aria-label=\{item\.title \+ ' ' \+ tr\("快取容量上限"\)\}/);
+  assert.doesNotMatch(section, /<strong>\{tr\("快取容量上限"\)\}/, 'the old visible label is gone');
+  assert.ok(section.indexOf('class="source-muted-note"') > section.indexOf('type="range"'), 'only the note is below the slider');
+  assert.doesNotMatch(remote.slice(remote.indexOf('<style')), /remote-cache/, 'the cards are spaced by the section gap alone');
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(css, /\.lyrics-preference-range > span > span\s*\{[^}]*flex-wrap:\s*wrap/, 'the name group wraps in a narrow panel');
+  assert.doesNotMatch(css, /\.source-action-heading/);
 });

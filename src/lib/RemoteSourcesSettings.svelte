@@ -627,9 +627,14 @@
   ] as item (item.kind)}
     {@const kind = item.kind as CacheKind}
     {@const view = caches[kind]}
-    <div class="source-action-heading"><strong>{item.title}</strong><span>{view ? usedText(view.usedBytes) : ''}</span></div>
-    <label class="lyrics-preference-range">
-      <span><strong>{tr("快取容量上限")}</strong><output>{gigabytes(cacheLimitsMb[kind])}</output></span>
+    <div class="lyrics-preference-range">
+      <span>
+        <span><strong>{item.title}</strong>{#if view}<small>{tr('已用 {0}', [usedText(view.usedBytes)])}</small>{/if}</span>
+        <span>
+          <output>{tr('上限 {0}', [gigabytes(cacheLimitsMb[kind])])}</output>
+          <button class="soft-button" type="button" disabled={cacheBusy || !view || view.usedBytes === 0} onclick={() => void clearCache(kind)}>{tr("清除快取")}</button>
+        </span>
+      </span>
       <input
         type="range"
         min="100"
@@ -640,10 +645,7 @@
         oninput={(event) => (cacheLimitsMb[kind] = Number(event.currentTarget.value))}
         onchange={() => void saveCacheLimit(kind)}
       />
-    </label>
-    <p class="source-muted-note">{item.note}</p>
-    <div class="source-action-row source-action-buttons source-folder-picker">
-      <button class="soft-button" type="button" disabled={cacheBusy || !view || view.usedBytes === 0} onclick={() => void clearCache(kind)}>{tr("清除快取")}</button>
+      <p class="source-muted-note">{item.note}</p>
     </div>
   {/each}
 </section>
