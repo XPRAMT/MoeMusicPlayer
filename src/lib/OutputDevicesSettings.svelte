@@ -822,7 +822,7 @@
   }
 
   .output-preset.is-selected {
-    border-color: rgba(var(--accent-rgb), 0.64);
+    border-color: var(--selected-border);
   }
 
   .output-sync {
@@ -939,11 +939,11 @@
   }
 
   .channel-cell:hover {
-    border-color: rgba(var(--accent-rgb), 0.64);
+    border-color: var(--hover-border);
   }
 
   .channel-cell.is-on {
-    border-color: rgba(var(--accent-rgb), 0.64);
+    border-color: var(--selected-border);
     color: var(--accent-text);
     background: rgba(var(--accent-rgb), 0.09);
   }

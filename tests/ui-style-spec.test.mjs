@@ -194,3 +194,15 @@ test('buttons and clickable cards share the soft-button hover and selected token
   assert.doesNotMatch(card[1], /lyrics-preference-range|nav-link|playlist-tree|track-row/, 'slider cards, navigation and track rows have no card hover');
   assert.match(css, /\.output-device\.is-playing:not\(\.is-locked, \.is-missing\):hover\s*\{\s*border-color:\s*var\(--selected-border\);/);
 });
+
+test('every selected-state border takes --selected-border', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(css, /\.sleep-timer-toggle\.is-active\s*\{[^}]*border-color:\s*var\(--selected-border\)/);
+  const output = sources.find(([file]) => file === 'src/lib/OutputDevicesSettings.svelte')[1];
+  assert.match(output, /\.output-preset\.is-selected\s*\{\s*border-color:\s*var\(--selected-border\)/);
+  assert.match(output, /\.channel-cell\.is-on\s*\{\s*border-color:\s*var\(--selected-border\)/);
+  assert.match(output, /\.channel-cell:hover\s*\{\s*border-color:\s*var\(--hover-border\)/);
+  const spectrogram = sources.find(([file]) => file === 'src/lib/SpectrogramView.svelte')[1];
+  assert.match(spectrogram, /\.sg-button\.is-active\s*\{\s*border-color:\s*var\(--selected-border,/);
+  for (const [file, text] of sources) assert.doesNotMatch(text, /(?:is-active|is-selected|is-on|\.chosen)[^{}]*\{[^}]*border-color:\s*rgba\(var\(--accent-rgb\)/, `${file}: a selected-state border is var(--selected-border), not a written-out accent colour.`);
+});
