@@ -323,3 +323,22 @@ test('the shortcut chip keeps its pill shape and uses the body font size', () =>
   assert.match(chip, /border-radius:\s*999px/);
   assert.match(chip, /font-size:\s*var\(--font-body\)/);
 });
+
+test('titled blocks start a section below the block above; the main-interface colour card; option buttons follow their text', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const body = (selector) => rules(css).filter((rule) => rule.selector.split(',').some((part) => part.trim() === selector)).map((rule) => rule.body).join('');
+  assert.match(body('.settings-panel > .settings-panel-header:not(:first-child)'), /margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\)/);
+  assert.match(body('.settings-panel > .settings-tabs'), /margin-bottom:\s*0/);
+  assert.doesNotMatch(css, /taskbar-lyrics-heading/, 'no per-heading margin');
+  for (const selector of ['.color-mode-picker > .soft-button', '.text-color-choice-row > .soft-button', '.main-background-mode-picker > .soft-button']) {
+    const text = body(selector);
+    assert.match(text, /width:\s*auto/, `${selector}: the option button is as wide as its text.`);
+    assert.match(text, /flex:\s*0 0 auto/);
+  }
+  for (const selector of ['.color-mode-picker', '.text-color-choice-row']) assert.match(body(selector), /display:\s*flex/);
+  const app = readFileSync(new URL('src/App.svelte', root), 'utf8');
+  const cardStart = app.indexOf('<div class="color-mode-settings">');
+  const card = app.slice(cardStart);
+  assert.ok(card.slice(0, card.indexOf('<div class="color-mode-picker"')).includes('aria-label={tr("主色")}'), 'the accent colour is the first thing inside .color-mode-settings');
+  assert.ok(app.lastIndexOf('<h3>{tr("顏色")}</h3>', cardStart) > 0 && cardStart < app.indexOf('<strong>{tr("框線透明度")}'), 'the colour card follows the 顏色 header, above the opacity sliders');
+});

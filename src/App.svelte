@@ -4547,48 +4547,22 @@
                     <p>{tr("選擇文字顏色或圖片透明度的自動調整方式，並自訂主色。")}</p>
                   </div>
                 </div>
-                <div class="appearance-color-grid">
-                  <label class="theme-color-control">
-                    <input
-                      type="color"
-                      aria-label={tr("主色")}
-                      value={themePreferences.accentHex}
-                      oninput={(event) => updateThemeColor('accentHex', event.currentTarget.value)}
-                      onchange={saveThemePreferencesNow}
-                    />
-                    <span class="theme-color-copy">
-                      <strong>{tr("主色")}</strong>
-                      <code>{themePreferences.accentHex}</code>
-                    </span>
-                  </label>
-                </div>
-                <label class="lyrics-preference-range">
-                  <span><strong>{tr("框線透明度")}</strong><output>{themePreferences.borderOpacityPercent}%</output></span>
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    step="1"
-                    value={themePreferences.borderOpacityPercent}
-                    aria-label={tr("框線透明度")}
-                    oninput={(event) => updateMainBackgroundLook({ borderOpacityPercent: Number(event.currentTarget.value) })}
-                    onchange={saveThemePreferencesNow}
-                  />
-                </label>
-                <label class="lyrics-preference-range">
-                  <span><strong>{tr("分隔線透明度")}</strong><output>{themePreferences.dividerOpacityPercent}%</output></span>
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    step="1"
-                    value={themePreferences.dividerOpacityPercent}
-                    aria-label={tr("分隔線透明度")}
-                    oninput={(event) => updateMainBackgroundLook({ dividerOpacityPercent: Number(event.currentTarget.value) })}
-                    onchange={saveThemePreferencesNow}
-                  />
-                </label>
                 <div class="color-mode-settings">
+                  <div class="appearance-color-grid">
+                    <label class="theme-color-control">
+                      <input
+                        type="color"
+                        aria-label={tr("主色")}
+                        value={themePreferences.accentHex}
+                        oninput={(event) => updateThemeColor('accentHex', event.currentTarget.value)}
+                        onchange={saveThemePreferencesNow}
+                      />
+                      <span class="theme-color-copy">
+                        <strong>{tr("主色")}</strong>
+                        <code>{themePreferences.accentHex}</code>
+                      </span>
+                    </label>
+                  </div>
                   <div class="color-mode-picker" role="group" aria-label={tr("顏色模式")}>
                     <button class="soft-button" class:is-active={themePreferences.colorMode === 'autoTextColor'} type="button" aria-pressed={themePreferences.colorMode === 'autoTextColor'} onclick={() => { updateMainBackgroundLook({ colorMode: 'autoTextColor' }); saveThemePreferencesNow(); }}>{tr("自動文字顏色")}</button>
                     <button class="soft-button" class:is-active={themePreferences.colorMode === 'autoBackgroundOpacity'} type="button" aria-pressed={themePreferences.colorMode === 'autoBackgroundOpacity'} onclick={() => { updateMainBackgroundLook({ colorMode: 'autoBackgroundOpacity' }); saveThemePreferencesNow(); }}>{tr("自動背景透明度")}</button>
@@ -4635,6 +4609,32 @@
                     </label>
                   {/if}
                 </div>
+                <label class="lyrics-preference-range">
+                  <span><strong>{tr("框線透明度")}</strong><output>{themePreferences.borderOpacityPercent}%</output></span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={themePreferences.borderOpacityPercent}
+                    aria-label={tr("框線透明度")}
+                    oninput={(event) => updateMainBackgroundLook({ borderOpacityPercent: Number(event.currentTarget.value) })}
+                    onchange={saveThemePreferencesNow}
+                  />
+                </label>
+                <label class="lyrics-preference-range">
+                  <span><strong>{tr("分隔線透明度")}</strong><output>{themePreferences.dividerOpacityPercent}%</output></span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={themePreferences.dividerOpacityPercent}
+                    aria-label={tr("分隔線透明度")}
+                    oninput={(event) => updateMainBackgroundLook({ dividerOpacityPercent: Number(event.currentTarget.value) })}
+                    onchange={saveThemePreferencesNow}
+                  />
+                </label>
                 <div class="settings-panel-header">
                   <div>
                     <h3>{tr("主介面背景")}</h3>

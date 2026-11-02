@@ -692,7 +692,7 @@
 
 <style>
   .mixer-source-line {
-    margin: 0 0 var(--settings-item-gap);
+    margin: 0;
     font-size: var(--font-caption);
     opacity: 0.8;
   }
@@ -702,7 +702,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
     gap: var(--settings-item-gap);
-    margin: 0 0 var(--settings-item-gap);
+    margin: 0;
   }
 
   .output-device-permission {
@@ -710,7 +710,7 @@
   }
 
   .bluetooth-codec-list {
-    margin: 0 0 var(--settings-item-gap);
+    margin: 0;
   }
 
   .bluetooth-codec-tag {

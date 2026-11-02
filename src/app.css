@@ -2841,6 +2841,16 @@ input:focus-visible {
   margin-top: 0;
 }
 
+/* A titled block that follows another block of the panel starts --settings-section-gap below it (the panel gap is part of it). */
+.settings-panel > .settings-panel-header:not(:first-child) {
+  margin-top: calc(var(--settings-section-gap) - var(--settings-item-gap));
+}
+
+/* The tab row's distance to what follows is the panel gap alone. */
+.settings-panel > .settings-tabs {
+  margin-bottom: 0;
+}
+
 .settings-panel-header h3,
 .quick-settings-group h3 {
   margin: 0;
@@ -2948,10 +2958,6 @@ input:focus-visible {
   display: block;
   margin-top: 8px;
   color: var(--muted);
-}
-
-.taskbar-lyrics-heading {
-  margin-top: var(--settings-section-gap);
 }
 
 .lyrics-preference-range > span {
@@ -3426,18 +3432,20 @@ input:focus-visible {
   gap: var(--settings-item-gap);
 }
 
-.color-mode-picker {
-  display: grid;
+.color-mode-picker,
+.text-color-choice-row {
+  display: flex;
   min-width: 0;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  flex-wrap: wrap;
   gap: var(--settings-item-gap);
 }
 
-.color-mode-picker > .soft-button {
-  min-width: 0;
-  width: 100%;
-  justify-content: center;
-  white-space: normal;
+/* The option buttons are as wide as their text, in a row from the left. */
+.color-mode-picker > .soft-button,
+.text-color-choice-row > .soft-button,
+.main-background-mode-picker > .soft-button {
+  width: auto;
+  flex: 0 0 auto;
 }
 
 .color-mode-settings .theme-color-control,
@@ -3455,16 +3463,6 @@ input:focus-visible {
 
 .color-mode-settings .cover-corner-setting {
   margin: 0;
-}
-
-.text-color-choice-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--settings-item-gap);
-}
-
-.text-color-choice-row .soft-button {
-  width: 100%;
 }
 
 .theme-color-control {
@@ -3651,12 +3649,6 @@ input:focus-visible {
   flex-wrap: wrap;
   gap: var(--settings-item-gap);
   overflow: visible;
-}
-
-.main-background-mode-picker > .soft-button {
-  min-width: max-content;
-  flex: 1 1 auto;
-  justify-content: center;
 }
 
 .source-folder-form > p,
