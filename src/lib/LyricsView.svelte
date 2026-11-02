@@ -58,6 +58,7 @@
     LYRICS_INK_DESCENT_SAMPLE,
     LYRICS_PRIMARY_LINE_HEIGHT,
     findLyricsRowAtOffset,
+    timedCueScrollTop,
     findActiveLyricIndex,
     getPlainLyricWindow,
     getTimedLyricWindow,
@@ -442,15 +443,6 @@
         || (viewState.phase === 'empty' && !viewState.error && !viewState.lyrics)
       ),
   );
-
-  function timedCueScrollTop(layout: ReturnType<typeof buildLyricsLayout>, index: number, viewportHeight: number, scrollportHeight = viewportHeight): number {
-    if (index < 0) return 0;
-    const visibleIndex = layout.heights[index] <= 0
-      ? findLyricsRowAtOffset(layout, getLyricsOffset(layout, index))
-      : index;
-    if (visibleIndex < 0) return 0;
-    return Math.max(0, viewportHeight / 2 + getLyricsOffset(layout, visibleIndex) + layout.heights[visibleIndex] / 2 - scrollportHeight / 2);
-  }
 
   function correctTimedCenter(): void {
     const element = timedViewport;

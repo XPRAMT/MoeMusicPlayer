@@ -156,6 +156,23 @@ function findVisiblePositionAtOffset(layout, offset) {
   return Math.min(low, visible.length - 1);
 }
 
+/**
+ * The scroll position that puts the centre of the row `index` (all its lines: original, translation, romanization) on
+ * the centre of the viewport. Before the first line is sung (`index` < 0) the target is the first visible row's, so the
+ * view already rests where the first line will be and it does not move when that line starts. A zero-height row stands
+ * for the visible row at its offset. 0 when the layout has no visible row.
+ * @param {LyricsLayout} layout @param {number} index @param {number} viewportHeight @param {number} [scrollportHeight]
+ */
+export function timedCueScrollTop(layout, index, viewportHeight, scrollportHeight = viewportHeight) {
+  if (layout.heights.length === 0) return 0;
+  const row = index < 0 ? 0 : Math.min(index, layout.heights.length - 1);
+  const visibleIndex = layout.heights[row] <= 0
+    ? findLyricsRowAtOffset(layout, getLyricsOffset(layout, row))
+    : row;
+  if (visibleIndex < 0) return 0;
+  return Math.max(0, viewportHeight / 2 + getLyricsOffset(layout, visibleIndex) + layout.heights[visibleIndex] / 2 - scrollportHeight / 2);
+}
+
 /** @param {LyricsLayout} layout @param {number} offset */
 export function findLyricsRowAtOffset(layout, offset) {
   const visiblePosition = findVisiblePositionAtOffset(layout, offset);
