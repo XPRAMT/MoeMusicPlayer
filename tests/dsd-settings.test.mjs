@@ -108,7 +108,7 @@ test('every checkbox uses the shared settings-check styles, sized by the body fo
   assert.doesNotMatch(css, /min-height:\s*58px/);
   assert.match(css, /--settings-card-padding:\s*10px;/);
   assert.match(css, /\.settings-check > input\[type='checkbox'\],\s*\.settings-check-inline > input\[type='checkbox'\]\s*\{\s*width:\s*var\(--font-body\);\s*height:\s*var\(--font-body\);/);
-  const card = /\.settings-card,\s*\.settings-check,\s*\.lyrics-preference-range\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+  const card = /\.settings-card,\s*\.settings-check,\s*\.lyrics-preference-range,\s*\.layout-choice-row button,\s*\.layout-choice-button\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
   assert.match(card, /padding:\s*var\(--settings-card-padding\)/);
   assert.match(card, /border-radius:\s*var\(--settings-card-radius\)/);
   assert.doesNotMatch(card.replace('1px solid', ''), /\d+px/);
@@ -156,4 +156,28 @@ test('the font picker card is the shared settings card with the slider-card titl
   assert.doesNotMatch(current, /padding|border|background|min-height|\d+px/);
   assert.match(/\.font-picker-current strong \{([^}]*)\}/.exec(style)?.[1] ?? '', /font-weight:\s*500/);
   assert.match(style, /\.font-picker-panel \{[^}]*gap:\s*var\(--settings-item-gap\)/);
+});
+
+test('single-choice buttons use the card base, tokens and the shared selected look', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+  assert.match(css, /--selected-border:\s*rgba\(var\(--accent-rgb\), 0\.5\);/);
+  assert.match(css, /--selected-background:\s*rgba\(var\(--accent-rgb\), 0\.09\);/);
+  assert.match(css, /\.settings-card,\s*\.settings-check,\s*\.lyrics-preference-range,\s*\.layout-choice-row button,\s*\.layout-choice-button\s*\{/);
+  assert.match(css, /\.layout-choice-button\.chosen\s*\{\s*border-color:\s*var\(--selected-border\);[^}]*background:\s*var\(--selected-background\);/);
+  assert.match(css, /\.output-device\.is-playing\s*\{\s*border-color:\s*var\(--selected-border\);\s*background:\s*var\(--selected-background\);/);
+  assert.doesNotMatch(css, /0\.64\)/);
+  assert.doesNotMatch(css, /cover-corner-choice-row button/);
+  assert.doesNotMatch(css, /\.layout-choice[^{]*\{[^}]*min-height:\s*(76|64)px/);
+  assert.match(css, /--settings-card-background:\s*rgba\(var\(--text-rgb\), 0\.02\);/);
+  assert.match(css, /\.now-playing-layout-switch button\s*\{[^}]*background:\s*var\(--settings-card-background\)/);
+  assert.match(/\.layout-choice-row button,\s*\.layout-choice-button\s*\{([^}]*)\}/.exec(css)?.[1] ?? '', /^(?:(?!background|border)[\s\S])*$/, 'the choice button takes border and background from the card base');
+  assert.match(css, /\.layout-choice-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);
+  assert.match(css, /\.layout-choice-row button,\s*\.layout-choice-button\s*\{\s*display:\s*grid;[^}]*gap:\s*var\(--settings-title-gap\);/);
+  assert.match(css, /\.layout-choice-row button strong,\s*\.layout-choice-button strong\s*\{[^}]*font-weight:\s*500;/);
+  const effect = /\.layout-choice-row\.lyrics-text-effect-row button\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+  assert.match(effect, /min-height:\s*var\(--settings-compact-button-height\)/);
+  assert.match(effect, /font-weight:\s*500/);
+  assert.doesNotMatch(effect.replace('gap: 0;', ''), /\d+px/);
+  assert.match(css, /\.layout-choice-row\.language-choice-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);
 });

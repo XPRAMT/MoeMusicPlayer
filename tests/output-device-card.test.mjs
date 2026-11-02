@@ -42,7 +42,7 @@ test('both device lists draw cards without a visible checkbox or radio; the inpu
   assert.match(hidden, /clip-path: inset\(50%\)/);
   assert.match(hidden, /opacity: 0/);
   assert.match(css, /\.output-device:has\(\.output-device-input:focus-visible\) \{\s*outline: var\(--focus-ring\);/);
-  assert.match(css, /\.output-device\.is-playing \{\s*border-color: rgba\(var\(--accent-rgb\), 0\.64\);\s*background: rgba\(var\(--accent-rgb\), 0\.09\);/);
+  assert.match(css, /\.output-device\.is-playing \{\s*border-color: var\(--selected-border\);\s*background: var\(--selected-background\);/);
   for (const [file, type] of [['OutputDevicesSettings.svelte', 'checkbox'], ['AndroidOutputDevicesSettings.svelte', 'radio']]) {
     const component = readFileSync(new URL(`../src/lib/${file}`, import.meta.url), 'utf8');
     assert.match(component, new RegExp(String.raw`class="output-device-input"\s+type="${type}"`), file);

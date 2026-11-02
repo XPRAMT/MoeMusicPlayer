@@ -18,9 +18,15 @@
   --settings-section-gap: 24px;
   --settings-card-padding: 10px;
   --settings-card-radius: 9px;
+  --settings-card-background: rgba(var(--text-rgb), 0.02);
   --settings-check-line: 1.4;
   /* Distance from a setting's title line to its control (slider, buttons) or description. */
   --settings-title-gap: 4px;
+  /* Height of a compact one-line choice button (animation, text effect). */
+  --settings-compact-button-height: 36px;
+  /* The look of the option in use among several: a single-choice button, the playing output device. */
+  --selected-border: rgba(var(--accent-rgb), 0.5);
+  --selected-background: rgba(var(--accent-rgb), 0.09);
   --panel: #131313;
   --panel-soft: #212121;
   --divider-width: 1px;
@@ -2340,13 +2346,17 @@ input:focus-visible {
   font-size: var(--font-caption);
 }
 
-.now-playing-layout-switch button,
+.now-playing-layout-switch button {
+  border: 1px solid var(--line);
+  border-radius: var(--settings-card-radius);
+  color: var(--text-soft);
+  background: var(--settings-card-background);
+  cursor: pointer;
+}
+
 .layout-choice-row button,
 .layout-choice-button {
-  border: 1px solid var(--line);
-  border-radius: 8px;
   color: var(--text-soft);
-  background: rgba(var(--text-rgb), 0.025);
   cursor: pointer;
 }
 
@@ -2360,9 +2370,9 @@ input:focus-visible {
 .now-playing-layout-switch button.chosen,
 .layout-choice-row button.chosen,
 .layout-choice-button.chosen {
-  border-color: rgba(var(--accent-rgb), 0.64);
+  border-color: var(--selected-border);
   color: var(--accent-text);
-  background: rgba(var(--accent-rgb), 0.09);
+  background: var(--selected-background);
 }
 
 .cover-stage {
@@ -2408,10 +2418,6 @@ input:focus-visible {
 
 .cover-corner-choice-row {
   margin-bottom: 0;
-}
-
-.cover-corner-choice-row button {
-  min-height: 64px;
 }
 
 .cover-stage-image {
@@ -2670,8 +2676,8 @@ input:focus-visible {
 
 /* The same look as a chosen option elsewhere in the settings (.layout-choice-button.chosen). */
 .output-device.is-playing {
-  border-color: rgba(var(--accent-rgb), 0.64);
-  background: rgba(var(--accent-rgb), 0.09);
+  border-color: var(--selected-border);
+  background: var(--selected-background);
 }
 
 .output-device.is-missing .output-device-name {
@@ -2860,7 +2866,9 @@ input:focus-visible {
 /* Settings card: the one box of a checkbox card (.settings-check), a slider card and any other boxed setting. */
 .settings-card,
 .settings-check,
-.lyrics-preference-range {
+.lyrics-preference-range,
+.layout-choice-row button,
+.layout-choice-button {
   display: flex;
   min-width: 0;
   align-items: center;
@@ -2868,7 +2876,7 @@ input:focus-visible {
   padding: var(--settings-card-padding);
   border: 1px solid var(--line);
   border-radius: var(--settings-card-radius);
-  background: rgba(var(--text-rgb), 0.02);
+  background: var(--settings-card-background);
 }
 
 /* The blocks of the taskbar and floating lyrics pages sit below the page's own title and description: that is a block start too. */
@@ -3228,7 +3236,7 @@ input:focus-visible {
 .layout-choice-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--settings-item-gap);
 }
 
 .layout-choice-row.lyrics-text-effect-row {
@@ -3242,8 +3250,8 @@ input:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 10px;
-  margin-bottom: 10px;
+  gap: var(--settings-item-gap);
+  margin-bottom: var(--settings-item-gap);
 }
 
 .floating-lyrics-move-row {
@@ -3292,23 +3300,21 @@ input:focus-visible {
 .layout-choice-button {
   display: grid;
   min-width: 0;
-  min-height: 76px;
   align-content: center;
-  gap: 5px;
-  padding: 12px;
+  gap: var(--settings-title-gap);
   text-align: left;
 }
 
 .layout-choice-row.lyrics-text-effect-row button {
-  min-height: 36px;
+  min-height: var(--settings-compact-button-height);
   align-content: center;
   place-items: center;
   gap: 0;
-  padding: 8px 10px;
+  padding: var(--settings-item-gap) var(--settings-card-padding);
   text-align: center;
   font: inherit;
   font-size: var(--font-body);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .layout-choice-row.lyrics-text-effect-row button.chosen {
@@ -3319,7 +3325,7 @@ input:focus-visible {
 .layout-choice-row.language-choice-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--settings-item-gap);
 }
 
 .layout-choice-row.language-choice-row button {
@@ -3331,6 +3337,7 @@ input:focus-visible {
 .layout-choice-button strong {
   color: var(--text);
   font-size: var(--font-body);
+  font-weight: 500;
 }
 
 .layout-choice-row button span,
