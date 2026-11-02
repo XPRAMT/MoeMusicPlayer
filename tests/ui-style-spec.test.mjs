@@ -319,11 +319,16 @@ test('Settings rules carry no literal spacing, radius, opacity or overlay values
   assert.doesNotMatch(css, /\.source-action-row input/, 'no private text input rule');
 });
 
-test('the shortcut chip keeps its pill shape and uses the body font size', () => {
+test('the shortcut chip is a standard soft button with an X icon', () => {
   const css = readFileSync('src/app.css', 'utf8');
-  const chip = css.match(/\.shortcut-chip\s*\{([^}]*)\}/)[1];
-  assert.match(chip, /border-radius:\s*999px/);
-  assert.match(chip, /font-size:\s*var\(--font-body\)/);
+  const app = readFileSync('src/App.svelte', 'utf8');
+  assert.match(app, /<button class="shortcut-chip soft-button" type="button"/);
+  const chipMarkup = app.slice(app.indexOf('<button class="shortcut-chip soft-button"'), app.indexOf('{:else}', app.indexOf('<button class="shortcut-chip soft-button"')));
+  assert.match(chipMarkup, /<IconX size=\{12\} aria-hidden="true" \/>/);
+  assert.doesNotMatch(chipMarkup, /×/, 'the remove glyph is the X icon, not a text character');
+  assert.doesNotMatch(css, /\.shortcut-chip\s*\{/, 'no private chip box: it takes the shared button style');
+  assert.doesNotMatch(css, /999px/, 'no pill shape');
+  assert.match(css, /\.shortcut-chip svg\s*\{\s*width:\s*calc\(var\(--font-body\) \* 12 \/ 14\);\s*height:\s*calc\(var\(--font-body\) \* 12 \/ 14\);/);
 });
 
 test('titled blocks start a section below the block above; the main-interface colour card; option buttons follow their text', () => {

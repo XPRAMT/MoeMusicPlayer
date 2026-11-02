@@ -5215,9 +5215,9 @@
                       <strong>{action.label}</strong>
                       <div class="shortcut-bindings">
                         {#each shortcutSettings[action.id] as binding (`${binding.device}:${binding.code}`)}
-                          <button class="shortcut-chip" type="button" aria-label={tr("移除{0}的{1}", [action.label, shortcutBindingLabel(binding)])} onclick={() => deleteShortcutBinding(action.id, binding)}>
+                          <button class="shortcut-chip soft-button" type="button" aria-label={tr("移除{0}的{1}", [action.label, shortcutBindingLabel(binding)])} onclick={() => deleteShortcutBinding(action.id, binding)}>
                             {shortcutBindingLabel(binding)}
-                            <span aria-hidden="true">×</span>
+                            <IconX size={12} aria-hidden="true" />
                           </button>
                         {:else}
                           <span class="shortcut-empty">{tr("未綁定")}</span>

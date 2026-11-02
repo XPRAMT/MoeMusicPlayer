@@ -3291,17 +3291,10 @@ input:focus-visible {
   gap: var(--settings-item-gap);
 }
 
-.shortcut-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--settings-title-gap);
-  padding: var(--settings-title-gap) var(--settings-item-gap);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  color: var(--text-soft);
-  background: transparent;
-  font-size: var(--font-body);
-  cursor: pointer;
+/* The chip is a standard .soft-button; only its remove icon is smaller than the button icon. */
+.shortcut-chip svg {
+  width: calc(var(--font-body) * 12 / 14);
+  height: calc(var(--font-body) * 12 / 14);
 }
 
 .shortcut-empty {
