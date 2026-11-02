@@ -113,6 +113,11 @@
     return `${(megabytes / 1000).toFixed(1)} GB`;
   }
 
+  /** The compact summary of a cache: used / limit (percent), e.g. `799MB / 1.0GB (80%)`: no words, no space inside a size. */
+  function cacheSummary(usedBytes: number, limitMegabytes: number): string {
+    return `${usedText(usedBytes).replace(' ', '')} / ${gigabytes(limitMegabytes).replace(' ', '')} (${usedPercent(usedBytes, limitMegabytes)}%)`;
+  }
+
   /** The share of the limit the cache holds, in percent. The backend enforces the limit as limit_mb x 1 000 000 bytes
    *  (decimal megabytes, like gigabytes() and usedText()); it can exceed 100 until the cache is trimmed. */
   function usedPercent(bytes: number, limitMegabytes: number): number {
@@ -635,7 +640,7 @@
     {@const view = caches[kind]}
     <div class="lyrics-preference-range">
       <span>
-        <span><strong>{item.title}</strong>{#if view}<small>{tr('上限 {0}，已用 {1} ({2}%)', [gigabytes(cacheLimitsMb[kind]), usedText(view.usedBytes), usedPercent(view.usedBytes, cacheLimitsMb[kind])])}</small>{/if}</span>
+        <span><strong>{item.title}</strong>{#if view}<small>{cacheSummary(view.usedBytes, cacheLimitsMb[kind])}</small>{/if}</span>
         <span>
           <button class="soft-button" type="button" disabled={cacheBusy || !view || view.usedBytes === 0} onclick={() => void clearCache(kind)}>{tr("清除快取")}</button>
         </span>
@@ -647,7 +652,7 @@
         step="100"
         value={cacheLimitsMb[kind]}
         aria-label={item.title + ' ' + tr("快取容量上限")}
-        aria-valuetext={gigabytes(cacheLimitsMb[kind])}
+        aria-valuetext={tr('上限 {0}', [gigabytes(cacheLimitsMb[kind])])}
         oninput={(event) => (cacheLimitsMb[kind] = Number(event.currentTarget.value))}
         onchange={() => void saveCacheLimit(kind)}
       />

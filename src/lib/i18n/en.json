@@ -1049,5 +1049,5 @@
   "DSD256 不使用原生輸出": "Do not use native output for DSD256",
   "DSD256 在部分裝置無法以原生方式播放；勾選後 DSD256 改為轉成 PCM，DSD64、DSD128 不受影響。": "Some devices cannot play DSD256 natively. When checked, DSD256 is converted to PCM instead; DSD64 and DSD128 are not affected.",
   "DSD256 不使用原生輸出（依設定）": "DSD256 is not output natively (by setting)",
-  "上限 {0}，已用 {1} ({2}%)": "Limit {0}, used {1} ({2}%)"
+  "上限 {0}": "Limit {0}"
 }
