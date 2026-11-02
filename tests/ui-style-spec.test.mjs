@@ -322,3 +322,10 @@ test('Settings rules carry no literal spacing, radius, opacity or overlay values
   assert.match(picker, /class="text-field font-picker-search"/);
   assert.doesNotMatch(css, /\.source-action-row input/, 'no private text input rule');
 });
+
+test('the shortcut chip keeps its pill shape and uses the body font size', () => {
+  const css = readFileSync('src/app.css', 'utf8');
+  const chip = css.match(/\.shortcut-chip\s*\{([^}]*)\}/)[1];
+  assert.match(chip, /border-radius:\s*999px/);
+  assert.match(chip, /font-size:\s*var\(--font-body\)/);
+});

@@ -3285,6 +3285,7 @@ input:focus-visible {
   border-radius: 999px;
   color: var(--text-soft);
   background: transparent;
+  font-size: var(--font-body);
   cursor: pointer;
 }
 
