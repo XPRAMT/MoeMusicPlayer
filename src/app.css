@@ -3915,6 +3915,12 @@ input:focus-visible {
   overflow: hidden;
 }
 
+/* Inside a button (line-height 1) the clip box would be only one em tall and cut the descenders: the marquee there uses the
+   font's normal line height. The button has a fixed height and centres its content, so the text does not move. */
+.soft-button .loop-marquee {
+  line-height: normal;
+}
+
 .loop-marquee-track {
   display: inline-flex;
   width: max-content;

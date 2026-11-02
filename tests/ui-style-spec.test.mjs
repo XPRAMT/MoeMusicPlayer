@@ -620,3 +620,13 @@ test('a long music-source name scrolls with the shared looping marquee, not a pr
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
   assert.equal((css.match(/@keyframes loop-marquee-scroll/g) ?? []).length, 1, 'one marquee animation in the app');
 });
+
+test('a marquee inside a soft button keeps the font\'s normal line height so descenders are not clipped', () => {
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const rule = rules(css).find((entry) => entry.selector === '.soft-button .loop-marquee');
+  assert.ok(rule, 'the scoped rule exists');
+  assert.match(rule.body, /line-height:\s*normal;/);
+  assert.doesNotMatch(rule.body, /\d+px/, 'no pixel literal');
+  const shared = rules(css).find((entry) => entry.selector === '.loop-marquee');
+  assert.doesNotMatch(shared.body, /line-height/, 'the other marquee users are untouched');
+});
