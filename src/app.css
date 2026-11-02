@@ -2884,6 +2884,7 @@ input:focus-visible {
 .about-file-associations,
 .about-credits { margin-top: calc(var(--settings-section-gap) - var(--settings-item-gap)); }
 .about-page p { margin: 0; line-height: var(--line-height-body); }
+.about-page .settings-panel-header p { line-height: var(--line-height-caption); }
 .about-details { margin: 0; display: grid; gap: 8px; }
 .about-details > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; }
 .about-details dt { color: var(--muted); }

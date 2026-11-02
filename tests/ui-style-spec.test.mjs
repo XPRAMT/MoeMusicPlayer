@@ -249,6 +249,7 @@ test('Settings text uses the two line-height tokens, colour inputs share one rul
     assert.match(hit, /line-height:\s*var\(--line-height-caption\)/, `${selector}: a 12px description uses var(--line-height-caption).`);
   }
   assert.match(css, /\.about-page p\s*\{[^}]*line-height:\s*var\(--line-height-body\)/);
+  assert.match(css, /\.about-page \.settings-panel-header p\s*\{[^}]*line-height:\s*var\(--line-height-caption\)/);
   const color = rules(css).find((rule) => rule.selector.includes(".theme-color-control input[type='color']"));
   assert.ok(color && color.selector.includes('.taskbar-lyrics-color'), 'both colour inputs are one rule');
   assert.match(color.body, /height:\s*var\(--settings-compact-button-height\)/);
