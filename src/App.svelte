@@ -4446,7 +4446,7 @@
 <svelte:window onpointerup={finishVolumeInteraction} onpointercancel={finishVolumeInteraction} onpointerdown={handleWindowPointerDown} onkeydown={handleWindowKeydown} onresize={updateVolumePopoverAlignment} />
 
 {#snippet settingsTabs(scope: string)}
-            <div class="settings-tabs" role="tablist" aria-label={tr("設定分類")}>
+            <div class="settings-tabs category-tabs" role="tablist" aria-label={tr("設定分類")}>
               <button
                 id="{scope}appearance-tab"
                 class="soft-button settings-tab"
@@ -5011,7 +5011,7 @@
                     <h3>{tr("歌詞顯示")}</h3>
                   </div>
                 </div>
-                <div class="settings-tabs lyrics-settings-tabs" role="tablist" aria-label={tr("歌詞設定分頁")}>
+                <div class="settings-tabs content-tabs" role="tablist" aria-label={tr("歌詞設定分頁")}>
                   {#each [['general', tr('播放頁')], ['taskbar', tr('工作列歌詞')], ['floating', tr('浮動歌詞')]] as [tab, label] (tab)}
                     {#if tab !== 'taskbar' || capabilities?.platform === 'windows'}
                       <button

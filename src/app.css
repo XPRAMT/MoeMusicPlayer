@@ -2688,9 +2688,9 @@ input:focus-visible {
   padding: 0 var(--settings-button-padding);
 }
 
-/* The music-source selector: boxes as wide as their text; a name longer than the row is clipped inside its box
-   instead of overflowing the row. */
-.source-tabs .settings-tab {
+/* Tab rows that are not the settings categories (the music-source selector, the lyrics sub-tabs): boxes as wide as
+   their text; a name longer than the row is clipped inside its box instead of overflowing the row. */
+.content-tabs .settings-tab {
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -5115,14 +5115,15 @@ button.sg-button:disabled {
   .settings-panel { padding: 0; }
   .lyrics-preference-grid { grid-template-columns: minmax(0, 1fr); }
   .appearance-color-grid { grid-template-columns: minmax(0, 1fr); }
-  .settings-tabs:not(.source-tabs) .settings-tab { flex: 1 1 auto; }
+  .category-tabs .settings-tab { flex: 1 1 auto; }
   /* Narrow screens: settings categories sit four to a row, on the settings page and in the quick-settings drawer alike.
-     The music-source selector (.source-tabs) is not a category row: its buttons stay as wide as their text. */
-  .settings-tabs:not(.source-tabs) {
+     Other tab rows (.content-tabs: music sources, lyrics sub-tabs) are not category rows: their buttons stay as wide
+     as their text. */
+  .category-tabs {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-  .settings-tabs:not(.source-tabs) .settings-tab {
+  .category-tabs .settings-tab {
     min-width: 0;
     padding: 0 4px;
     white-space: nowrap;

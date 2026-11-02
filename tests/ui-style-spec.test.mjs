@@ -565,14 +565,14 @@ test('the cache card title row is pulled up so the space above its button equals
 
 test('the music-source selector keeps content-width boxes at every width; only the category tabs are a 4-column grid', () => {
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
-  const start = css.indexOf('.settings-tabs:not(.source-tabs) .settings-tab { flex');
-  assert.ok(start > 0, 'the narrow rule excludes .source-tabs');
+  const start = css.indexOf('.category-tabs .settings-tab { flex');
+  assert.ok(start > 0, 'the narrow rule names only .category-tabs');
   const media = css.slice(css.lastIndexOf('@media', start), css.indexOf('@media', start));
   assert.doesNotMatch(media, /(?:^|[\s,{])\.settings-tabs\s*\{/, 'no media rule styles every .settings-tabs');
-  assert.match(media, /\.settings-tabs:not\(\.source-tabs\)\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\);/);
-  assert.match(media, /\.settings-tabs:not\(\.source-tabs\) \.settings-tab\s*\{[^}]*padding:\s*0 4px;/);
+  assert.match(media, /\.category-tabs\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\);/);
+  assert.match(media, /\.category-tabs \.settings-tab\s*\{[^}]*padding:\s*0 4px;/);
   assert.doesNotMatch(media, /(?:^|\n)\s*\.settings-tab\s*\{\s*flex:\s*1 1 auto/, 'the source buttons do not stretch');
-  const source = rules(css).find((rule) => rule.selector === '.source-tabs .settings-tab').body;
+  const source = rules(css).find((rule) => rule.selector === '.content-tabs .settings-tab').body;
   assert.match(source, /min-width:\s*0;/);
   assert.match(source, /max-width:\s*100%;/);
   assert.match(source, /white-space:\s*nowrap;/);
@@ -600,4 +600,14 @@ test('in a selected playlist item the count line takes the selected colour too',
   const body = (selector) => rules(style).filter((rule) => rule.selector === selector).map((rule) => rule.body).join('');
   assert.match(body('.playlist-tree-copy small'), /color:\s*var\(--text-soft\)/, 'not selected: unchanged');
   assert.match(body('.playlist-tree-item.selected .playlist-tree-copy small'), /color:\s*var\(--sidebar-row-selected-color\)/);
+});
+
+test('only the settings category tabs are the narrow 4-column grid; the other tab rows are content-width', () => {
+  const app = readFileSync(new URL('src/App.svelte', root), 'utf8');
+  assert.match(app, /class="settings-tabs category-tabs" role="tablist" aria-label=\{tr\("設定分類"\)\}/);
+  assert.match(app, /class="settings-tabs content-tabs" role="tablist"/, 'the lyrics sub-tabs');
+  const remote = sources.find(([name]) => name === 'src/lib/RemoteSourcesSettings.svelte')[1];
+  assert.match(remote, /class="settings-tabs content-tabs source-tabs"/);
+  const css = sources[0][1];
+  assert.doesNotMatch(css, /:not\(\.source-tabs\)|lyrics-settings-tabs/, 'no growing :not() list: category tabs have their own class');
 });

@@ -573,7 +573,7 @@
   }
 </script>
 
-<div class="settings-tabs source-tabs" role="tablist" aria-label={tr("音樂來源分頁")}>
+<div class="settings-tabs content-tabs source-tabs" role="tablist" aria-label={tr("音樂來源分頁")}>
   <button class="soft-button settings-tab" type="button" role="tab" aria-selected={tab === 'local'} onclick={() => (tab = 'local')}>{tr("本地")}</button>
   {#each accounts as account (account.id)}
     <button class="soft-button settings-tab" type="button" role="tab" aria-selected={tab === account.id} title={locationOf(account)} onclick={() => (tab = account.id)}>{account.name}</button>
