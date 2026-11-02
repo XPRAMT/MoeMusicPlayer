@@ -94,7 +94,7 @@ test('settings spacing uses the shared tokens, no hard-coded px', async () => {
   assert.match(out, /<section class="channel-matrix-panel settings-subsection"/);
   assert.match(out, /\.output-mode\s*\{[^}]*margin:\s*0;/, 'the block spacing comes from the panel header rule');
   assert.doesNotMatch(out, /\.channel-matrix-panel\s*\{/);
-  assert.match(css, /taskbar-lyrics-monitor-row\s*\{\s*margin-top:\s*var\(--settings-item-gap\);/);
+  assert.doesNotMatch(css, /taskbar-lyrics-monitor-row/, 'the screen choice row is a .choice-button-row');
 });
 
 test('every checkbox uses the shared settings-check styles, sized by the body font', async () => {
@@ -177,7 +177,5 @@ test('single-choice buttons use the card base, tokens and the shared selected lo
   assert.match(css, /\.layout-choice-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);
   assert.match(css, /\.layout-choice-row button:not\(\.soft-button\),\s*\.layout-choice-button\s*\{\s*display:\s*grid;[^}]*gap:\s*var\(--settings-title-gap\);/);
   assert.doesNotMatch(css, /\.layout-choice-row button strong,\s*\.layout-choice-button strong\s*\{[^}]*font-weight/);
-  const effect = /\.layout-choice-row\.lyrics-text-effect-row button,[^{]*\{([^}]*)\}/.exec(css)?.[1] ?? '';
-  assert.doesNotMatch(effect.replace('gap: 0;', ''), /\d+px/);
-  assert.match(css, /\.layout-choice-row\.language-choice-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);
+  assert.match(css, /\.choice-button-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);
 });

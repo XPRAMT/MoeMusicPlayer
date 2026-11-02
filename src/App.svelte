@@ -4563,7 +4563,7 @@
                       </span>
                     </label>
                   </div>
-                  <div class="color-mode-picker" role="group" aria-label={tr("顏色模式")}>
+                  <div class="choice-button-row" role="group" aria-label={tr("顏色模式")}>
                     <button class="soft-button" class:is-active={themePreferences.colorMode === 'autoTextColor'} type="button" aria-pressed={themePreferences.colorMode === 'autoTextColor'} onclick={() => { updateMainBackgroundLook({ colorMode: 'autoTextColor' }); saveThemePreferencesNow(); }}>{tr("自動文字顏色")}</button>
                     <button class="soft-button" class:is-active={themePreferences.colorMode === 'autoBackgroundOpacity'} type="button" aria-pressed={themePreferences.colorMode === 'autoBackgroundOpacity'} onclick={() => { updateMainBackgroundLook({ colorMode: 'autoBackgroundOpacity' }); saveThemePreferencesNow(); }}>{tr("自動背景透明度")}</button>
                   </div>
@@ -4585,7 +4585,7 @@
                     {:else}
                       <div class="cover-corner-setting" role="group" aria-label={tr("文字顏色")}>
                         <span class="cover-corner-setting-label"><strong>{tr("文字顏色")}</strong></span>
-                        <div class="text-color-choice-row">
+                        <div class="choice-button-row">
                           <button class="soft-button" class:is-active={themePreferences.backgroundOpacityTextColor === 'white'} type="button" aria-pressed={themePreferences.backgroundOpacityTextColor === 'white'} onclick={() => { updateMainBackgroundLook({ backgroundOpacityTextColor: 'white' }); saveThemePreferencesNow(); }}>{tr("白色字")}</button>
                           <button class="soft-button" class:is-active={themePreferences.backgroundOpacityTextColor === 'black'} type="button" aria-pressed={themePreferences.backgroundOpacityTextColor === 'black'} onclick={() => { updateMainBackgroundLook({ backgroundOpacityTextColor: 'black' }); saveThemePreferencesNow(); }}>{tr("黑色字")}</button>
                         </div>
@@ -4641,7 +4641,7 @@
                     <p>{tr("選擇主介面的背景來源。模糊與透明度不會改變播放頁封面背景。")}</p>
                   </div>
                 </div>
-                <div class="main-background-mode-picker" role="group" aria-label={tr("主介面背景模式")}>
+                <div class="choice-button-row" role="group" aria-label={tr("主介面背景模式")}>
                   {#each [
                     { mode: 'solid', label: tr('純色') },
                     { mode: 'singleImage', label: tr('單圖') },
@@ -4680,7 +4680,7 @@
                       <span class="slideshow-countdown">{tr("下一張")} {formatSlideshowCountdown(slideshowNextInSeconds)}</span>
                     {/if}
                   </p>
-                  <div class="main-background-mode-picker" role="group" aria-label={tr("幻燈片播放順序")}>
+                  <div class="choice-button-row" role="group" aria-label={tr("幻燈片播放順序")}>
                     <button class="soft-button" class:is-active={themePreferences.slideshowOrder === 'sequential'} type="button" aria-pressed={themePreferences.slideshowOrder === 'sequential'} onclick={() => { updateMainBackgroundLook({ slideshowOrder: 'sequential' }); saveThemePreferencesNow(); }}>{tr("順序播放")}</button>
                     <button class="soft-button" class:is-active={themePreferences.slideshowOrder === 'random'} type="button" aria-pressed={themePreferences.slideshowOrder === 'random'} onclick={() => { updateMainBackgroundLook({ slideshowOrder: 'random' }); saveThemePreferencesNow(); }}>{tr("隨機播放")}</button>
                   </div>
@@ -4739,7 +4739,7 @@
                   </div>
                 </div>
                 <div class="cover-corner-setting" role="group" aria-label={tr("語言")}>
-                  <div class="layout-choice-row lyrics-text-effect-row language-choice-row">
+                  <div class="choice-button-row">
                     {#each LANGUAGE_CHOICES as choice (choice)}
                       <button class="soft-button"
                         type="button"
@@ -5068,7 +5068,7 @@
                       {#snippet position()}
                     <div class="cover-corner-setting" role="group" aria-labelledby="{scope}taskbar-lyrics-display-label">
                       <span id="{scope}taskbar-lyrics-display-label" class="cover-corner-setting-label"><strong>{tr("顯示在哪些螢幕")}</strong></span>
-                      <div class="layout-choice-row lyrics-text-effect-row">
+                      <div class="choice-button-row">
                         {#each [['all', tr('所有螢幕')], ['playerMonitor', tr('播放器所在螢幕')], ['custom', tr('自訂')]] as [value, label] (value)}
                           <button class="soft-button"
                             type="button"
@@ -5079,7 +5079,7 @@
                         {/each}
                       </div>
                       {#if taskbarLyricsSettings.displayMode === 'custom'}
-                        <div class="layout-choice-row taskbar-lyrics-monitor-row" role="group" aria-label={tr("選擇螢幕")}>
+                        <div class="choice-button-row" role="group" aria-label={tr("選擇螢幕")}>
                           {#each taskbarLyricsMonitors as monitor (monitor.id)}
                             <button class="soft-button"
                               type="button"
@@ -5140,7 +5140,7 @@
                       {#snippet position()}
                     <div class="cover-corner-setting" role="group" aria-labelledby="{scope}floating-lyrics-panel-label">
                       <span id="{scope}floating-lyrics-panel-label" class="cover-corner-setting-label"><strong>{tr("面板")}</strong></span>
-                      <div class="layout-choice-row lyrics-text-effect-row floating-lyrics-panel-row">
+                      <div class="floating-lyrics-panel-row">
                         {#if capabilities?.platform === 'android'}
                           <button class="soft-button"
                             type="button"

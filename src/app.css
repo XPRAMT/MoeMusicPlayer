@@ -2965,11 +2965,6 @@ input:focus-visible {
   margin-top: calc(var(--settings-section-gap) - var(--settings-item-gap));
 }
 
-.layout-choice-row.taskbar-lyrics-monitor-row {
-  margin-top: var(--settings-item-gap);
-  grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
-}
-
 .taskbar-lyrics-monitor-hint {
   display: block;
   margin-top: 8px;
@@ -3320,19 +3315,13 @@ input:focus-visible {
   gap: var(--settings-item-gap);
 }
 
-.layout-choice-row.lyrics-text-effect-row {
-  margin-bottom: 0;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
 /* Floating lyrics 面板 (ADR 0032): 狀態列 (Android), the D-pad (centre: lock), 重設位置, side by side. */
 /* 面板: 「移動到狀態列」 on its own row (Android), then the D-pad with the centre / reset buttons stacked beside it. */
-.layout-choice-row.lyrics-text-effect-row.floating-lyrics-panel-row {
+.floating-lyrics-panel-row {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: var(--settings-item-gap);
-  margin-bottom: 0;
 }
 
 .floating-lyrics-move-row {
@@ -3360,7 +3349,7 @@ input:focus-visible {
   gap: var(--settings-title-gap);
 }
 
-.layout-choice-row.lyrics-text-effect-row .floating-lyrics-dpad button {
+.floating-lyrics-dpad button {
   height: auto;
   min-width: 0;
   min-height: 0;
@@ -3387,17 +3376,6 @@ input:focus-visible {
   align-content: center;
   gap: var(--settings-title-gap);
   text-align: left;
-}
-
-/* Language choices are as wide as their text and wrap, so more languages never take over the settings page. */
-.layout-choice-row.language-choice-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--settings-item-gap);
-}
-
-.layout-choice-row.language-choice-row button {
-  flex: 0 0 auto;
 }
 
 .layout-choice-row button strong,
@@ -3435,18 +3413,16 @@ input:focus-visible {
   gap: var(--settings-item-gap);
 }
 
-.color-mode-picker,
-.text-color-choice-row {
+/* A row of single-line choice buttons (.soft-button): as wide as their text, from the left, wrapping when the room
+   is short, so more choices never take over the settings page. */
+.choice-button-row {
   display: flex;
   min-width: 0;
   flex-wrap: wrap;
   gap: var(--settings-item-gap);
 }
 
-/* The option buttons are as wide as their text, in a row from the left. */
-.color-mode-picker > .soft-button,
-.text-color-choice-row > .soft-button,
-.main-background-mode-picker > .soft-button {
+.choice-button-row > .soft-button {
   width: auto;
   flex: 0 0 auto;
 }
@@ -3643,15 +3619,6 @@ input:focus-visible {
   align-items: center;
   gap: var(--settings-item-gap);
   margin-top: var(--settings-title-gap);
-}
-
-.main-background-mode-picker {
-  box-sizing: border-box;
-  display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  gap: var(--settings-item-gap);
-  overflow: visible;
 }
 
 .source-folder-form > p,
@@ -5200,7 +5167,7 @@ button.sg-button:disabled {
 }
 
 @media (max-width: 620px) {
-  .layout-choice-row:not(.lyrics-text-effect-row) {
+  .layout-choice-row {
     grid-template-columns: minmax(0, 1fr);
   }
 }

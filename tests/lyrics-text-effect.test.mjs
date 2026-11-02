@@ -39,8 +39,8 @@ test('every lyrics settings page offers the same three text-effect choices', () 
   for (const value of ['shadow', 'stroke', 'none']) assert.ok(source.includes(`['${value}', tr(`), value);
   assert.match(source, /aria-label=\{tr\("文字效果"\)\}/);
   assert.doesNotMatch(source, /effect-label/, 'no visible caption inside the 文字效果 group');
-  assert.match(source, /lyrics-text-effect-row/);
-  assert.match(css, /\.layout-choice-row\.lyrics-text-effect-row\s*\{[^}]*grid-template-columns:\s*repeat\(3,/s);
+  assert.match(source, /class="choice-button-row"/);
+  assert.doesNotMatch(css, /lyrics-text-effect-row/, 'no private effect-row rule');
   assert.doesNotMatch(source, /文字加上柔和陰影/);
   assert.doesNotMatch(source, /文字加上外框描邊/);
   assert.doesNotMatch(source, /不描邊也不加陰影/);

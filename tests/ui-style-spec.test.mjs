@@ -280,9 +280,7 @@ test('standard buttons, single-choice option buttons and the d-pad follow the bu
   // the font size of a standard button is --font-body (see below)
   assert.match(soft, /padding:\s*0 var\(--settings-button-padding\);/, 'padding-inline = font x 0.7, no block padding: the height token decides');
   assert.match(soft, /border-radius:\s*var\(--settings-card-radius\)/);
-  assert.doesNotMatch(css, /lyrics-text-effect-row button\s*[,{]|language-choice-row button\s*,/, 'no private rule for the option buttons: they are real .soft-button elements (14px / 40px / 600)');
-  const language = rules(css).find((rule) => rule.selector === '.layout-choice-row.language-choice-row button');
-  assert.doesNotMatch(language?.body ?? '', /padding|height|font/, 'the language row keeps layout only');
+  assert.doesNotMatch(css, /lyrics-text-effect-row|language-choice-row/, 'no private effect or language row: one .choice-button-row');
   const dpad = rules(css).find((rule) => rule.selector === '.floating-lyrics-dpad').body;
   assert.match(dpad, /repeat\(3, var\(--settings-dpad-button-size\)\)/);
   assert.match(css, /--settings-dpad-button-size:\s*calc\(var\(--font-body\) \* 40 \/ 14\);/);
@@ -334,16 +332,16 @@ test('titled blocks start a section below the block above; the main-interface co
   assert.match(body('.settings-panel > .settings-panel-header:not(:first-child)'), /margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\)/);
   assert.match(body('.settings-panel > .settings-tabs'), /margin-bottom:\s*0/);
   assert.doesNotMatch(css, /taskbar-lyrics-heading/, 'no per-heading margin');
-  for (const selector of ['.color-mode-picker > .soft-button', '.text-color-choice-row > .soft-button', '.main-background-mode-picker > .soft-button']) {
+  for (const selector of ['.choice-button-row > .soft-button']) {
     const text = body(selector);
     assert.match(text, /width:\s*auto/, `${selector}: the option button is as wide as its text.`);
     assert.match(text, /flex:\s*0 0 auto/);
   }
-  for (const selector of ['.color-mode-picker', '.text-color-choice-row']) assert.match(body(selector), /display:\s*flex/);
+  assert.match(body('.choice-button-row'), /display:\s*flex/);
   const app = readFileSync(new URL('src/App.svelte', root), 'utf8');
   const cardStart = app.indexOf('<div class="color-mode-settings">');
   const card = app.slice(cardStart);
-  assert.ok(card.slice(0, card.indexOf('<div class="color-mode-picker"')).includes('aria-label={tr("主色")}'), 'the accent colour is the first thing inside .color-mode-settings');
+  assert.ok(card.slice(0, card.indexOf('<div class="choice-button-row"')).includes('aria-label={tr("主色")}'), 'the accent colour is the first thing inside .color-mode-settings');
   assert.ok(app.lastIndexOf('<h3>{tr("顏色")}</h3>', cardStart) > 0 && cardStart < app.indexOf('<strong>{tr("框線透明度")}'), 'the colour card follows the 顏色 header, above the opacity sliders');
 });
 
@@ -447,4 +445,17 @@ test('a button with an icon and text is never sized as an icon-only button', () 
   const refresh = rules(css).find((rule) => rule.selector === '.soft-button.topbar-refresh-button').body; // the wide layout; the narrow one is icon-only
   assert.match(refresh, /padding:\s*0 var\(--settings-button-padding\)/, 'icon and text: horizontal padding, width follows the content');
   assert.doesNotMatch(refresh, /(?<![-\w])width\s*:/);
+});
+
+test('every row of single-line choices is one .choice-button-row', () => {
+  const app = readFileSync(new URL('src/App.svelte', root), 'utf8');
+  const look = sources.find(([name]) => name === 'src/lib/LyricsLookSettings.svelte')[1];
+  for (const [name, text] of [['App.svelte', app], ['LyricsLookSettings.svelte', look], ...sources]) assert.doesNotMatch(text, /lyrics-text-effect-row|language-choice-row|color-mode-picker|text-color-choice-row|main-background-mode-picker|taskbar-lyrics-monitor-row/, `${name}: use class="choice-button-row".`);
+  assert.equal((look.match(/class="choice-button-row"/g) ?? []).length, 3, 'animation, text effect and alignment rows');
+  assert.ok((app.match(/class="choice-button-row"/g) ?? []).length >= 7, 'language, colour mode, text colour, background mode (two), display mode and screens');
+  const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const row = rules(css).find((rule) => rule.selector === '.choice-button-row').body;
+  assert.match(row, /display:\s*flex/);
+  assert.match(row, /flex-wrap:\s*wrap/);
+  assert.match(row, /gap:\s*var\(--settings-item-gap\)/);
 });
