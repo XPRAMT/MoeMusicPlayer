@@ -4879,10 +4879,9 @@
                     </div>
                   </div>
                   <p class="dsd-setting-hint">{tr("DSD（.dsf）會先在播放器內轉成 PCM 再輸出。增益補償 DSD 較低的標稱電平；播放中調整增益會平滑漸變，不會突然變大聲。")}{#if capabilities?.platform === 'android'}{tr("Android 的音訊輸出上限為 192 kHz，所以輸出取樣率固定為 176.4 kHz。")}{/if}</p>
-                  <div class="dsd-setting-row" role="group" aria-label={tr("DSD 增益")}>
-                    <span class="dsd-setting-label"><strong>{tr("增益")}</strong><output>{formatDsdGain(dsdSettings.gainDb)}</output></span>
+                  <label class="lyrics-preference-range">
+                    <span><strong>{tr("增益")}</strong><output>{formatDsdGain(dsdSettings.gainDb)}</output></span>
                     <input
-                      class="dsd-gain-slider"
                       type="range"
                       min={DSD_GAIN_MIN_DB}
                       max={DSD_GAIN_MAX_DB}
@@ -4893,9 +4892,9 @@
                       disabled={dsdSettingsState === 'loading'}
                       oninput={(event) => setDsdSettings({ gainDb: Number(event.currentTarget.value) })}
                     />
-                  </div>
+                  </label>
                   <div class="dsd-setting-row" role="group" aria-label={tr("DSD 輸出取樣率")}>
-                    <span class="dsd-setting-label"><strong>{tr("輸出取樣率")}</strong><output>{formatDsdOutputRate(dsdEffectiveRateHz)}</output></span>
+                    <span class="dsd-setting-label">{tr("輸出取樣率")}</span>
                     <div class="dsd-choice-row">
                       {#each DSD_OUTPUT_RATES_HZ as rate (rate)}
                         <button

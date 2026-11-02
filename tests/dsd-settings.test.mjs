@@ -73,7 +73,7 @@ test('the DSD settings blocks use the shared spacing, heading and font rules', a
   assert.match(css, /--font-body:\s*14px;/);
   assert.match(css, /--settings-section-gap:\s*24px;/);
   assert.match(css, /\.settings-check-copy strong\s*\{\s*font-size:\s*var\(--font-body\);/);
-  assert.match(css, /\.dsd-setting-label strong,\s*\.dsd-setting-label output\s*\{\s*font-size:\s*var\(--font-body\);/);
+  assert.match(css, /\.dsd-setting-label\s*\{\s*font-size:\s*var\(--font-body\);\s*font-weight:\s*500;/);
   assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{[^}]*gap:\s*var\(--settings-item-gap\);[^}]*margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\)/);
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
   const block = app.slice(app.indexOf('aria-label={tr("DSD 轉 PCM")}'), app.indexOf("{:else if settingsSection === 'now-playing'}"));
@@ -127,4 +127,21 @@ test('the taskbar and floating lyrics blocks start a section below their title l
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
   assert.match(css, /\.taskbar-lyrics-settings\s*\{[^}]*margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\);/);
   assert.match(css, /\.quick-settings-group:first-child,\s*\.taskbar-lyrics-settings:first-child\s*\{\s*margin-top:\s*0;/);
+});
+
+test('slider cards, the DSD gain card and the sample-rate row share one title style and the title-gap token', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
+  assert.match(css, /--settings-title-gap:\s*4px;/);
+  assert.match(css, /\.lyrics-preference-range > span\s*\{[^}]*gap:\s*var\(--settings-card-padding\);[^}]*font-size:\s*var\(--font-body\);/);
+  assert.match(css, /\.lyrics-preference-range strong\s*\{\s*font-weight:\s*500;/);
+  assert.match(css, /\.lyrics-preference-range\s*\{\s*flex-direction:\s*column;[^}]*gap:\s*var\(--settings-title-gap\);/);
+  assert.match(css, /\.dsd-setting-row\s*\{\s*display:\s*grid;\s*gap:\s*var\(--settings-title-gap\);/);
+  assert.match(css, /\.settings-check-copy\s*\{[^}]*gap:\s*var\(--settings-title-gap\);/);
+  assert.doesNotMatch(css, /dsd-gain-slider/);
+  // The gain row is a slider card (the shared card base); the sample-rate row has no value next to its title.
+  assert.match(app, /<label class="lyrics-preference-range">\s*<span><strong>\{tr\("增益"\)\}<\/strong><output>/);
+  assert.match(app, /<span class="dsd-setting-label">\{tr\("輸出取樣率"\)\}<\/span>/);
+  assert.match(app, /aria-pressed=\{dsdEffectiveRateHz === rate\}/);
 });

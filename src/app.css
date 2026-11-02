@@ -19,6 +19,8 @@
   --settings-card-padding: 10px;
   --settings-card-radius: 9px;
   --settings-check-line: 1.4;
+  /* Distance from a setting's title line to its control (slider, buttons) or description. */
+  --settings-title-gap: 4px;
   --panel: #131313;
   --panel-soft: #212121;
   --divider-width: 1px;
@@ -2902,20 +2904,20 @@ input:focus-visible {
   min-width: 0;
   flex: 1 1 auto;
   justify-content: space-between;
-  gap: 10px;
+  gap: var(--settings-card-padding);
   color: var(--text);
-  font-size: var(--font-caption);
+  font-size: var(--font-body);
 }
 
 .lyrics-preference-range strong {
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .lyrics-preference-range {
   flex-direction: column;
   align-items: stretch;
   justify-content: center;
-  gap: 8px;
+  gap: var(--settings-title-gap);
 }
 
 .lyrics-preference-range output {
@@ -3089,7 +3091,7 @@ input:focus-visible {
 
 .settings-check-copy {
   display: grid;
-  gap: calc(var(--settings-item-gap) / 2);
+  gap: var(--settings-title-gap);
   min-width: 0;
 }
 
@@ -5272,28 +5274,12 @@ button.sg-button:disabled {
 /* Settings > output > DSD playback */
 .dsd-setting-row {
   display: grid;
-  gap: 6px;
+  gap: var(--settings-title-gap);
 }
 
 .dsd-setting-label {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.dsd-setting-label strong,
-.dsd-setting-label output {
   font-size: var(--font-body);
-}
-
-.dsd-setting-label output {
-  color: var(--text-soft);
-  font-variant-numeric: tabular-nums;
-}
-
-.dsd-gain-slider {
-  width: 100%;
+  font-weight: 500;
 }
 
 .dsd-choice-row {
