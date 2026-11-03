@@ -171,7 +171,9 @@ class PlaybackService : MediaSessionService() {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
             ): androidx.media3.exoplayer.audio.AudioSink =
-                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                // The visual effect's PCM tap wraps the whole sink: every played buffer passes its input, whatever the
+                // encoding and the output (ADR 0056); Media3 skips the processor chain for 24/32-bit and float PCM.
+                VisualizerTapAudioSink(androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     // Native DSD (ADR 0049): the raw slots of a DSD track must not meet the float converter.
@@ -187,7 +189,7 @@ class PlaybackService : MediaSessionService() {
                             },
                         ) { outputRouter?.currentPreference() }.also { usbOutputProvider = it },
                     )
-                    .build()
+                    .build())
         }.setEnableAudioFloatOutput(true)
             // For the formats Media3 still decodes with MediaCodec (MP3, AAC, Vorbis, Opus…), a decoder that fails to
             // initialise falls back to the next one the device offers.

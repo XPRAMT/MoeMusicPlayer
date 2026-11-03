@@ -1,16 +1,18 @@
 //! The Android end of the now-playing visual effect's PCM tap (ADR 0056).
 //!
 //! The FFT runs in Rust and is shared with Windows; Android only forwards what Media3 is about to play. The Kotlin
-//! `VisualizerTapAudioProcessor`, last in `FloatAwareAudioProcessorChain` (after the float converter and the DSD gain),
-//! passes the bytes through unchanged and, while `VisualizerTap.active` is on, downmixes to mono and, every
+//! `VisualizerTapAudioSink`, a `ForwardingAudioSink` around the app's `DefaultAudioSink`, reads the PCM bytes the sink
+//! consumed in `handleBuffer` (any encoding, any output route; Media3 skips the processor chain for 24/32-bit and float
+//! PCM, so the tap is not there), never changes them and, while `VisualizerTap.active` is on, downmixes to mono and, every
 //! `sampleRate / 60` frames of audio (counted in samples, not by a timer), hands exactly those new mono samples to
 //! `nativeOnVisualizerPcm` (consecutive hand-offs are continuous and never overlap, so the analyzer's ring holds the
-//! signal itself). Media3 processes whole decoder buffers (a converted WAV track in 100 ms pieces), so the hand-offs of
-//! one buffer arrive together, ahead of the output by the sink's buffer; the shared analyzer's playhead spreads them
-//! over its ~60 frames per second (`player_visualizer::BandAnalyzer::advance`). Latency is not compensated here.
+//! signal itself). Media3 hands the sink whole decoder buffers (a converted WAV track in 100 ms pieces), so the
+//! hand-offs of one buffer arrive together, ahead of the output by the sink's buffer; the shared analyzer's playhead
+//! spreads them over its ~60 frames per second (`player_visualizer::BandAnalyzer::advance`). Latency is not
+//! compensated here.
 //!
-//! Native DSD (raw slots, ADR 0049) has no tap: the chain leaves the processor out with the float converter. The USB
-//! exclusive output (ADR 0047) takes this same chain's output, so its PCM is tapped like the AudioTrack's.
+//! Native DSD (raw slots, ADR 0049) and encoded passthrough are not tapped. The USB exclusive output (ADR 0047) sits
+//! behind the same sink, so its PCM is tapped like the AudioTrack's.
 //!
 //! [`set_android_pcm_tap`] installs the consumer; [`set_android_visualizer_active`] flips the Kotlin flag through the
 //! plugin command `setVisualizerTapActive`.

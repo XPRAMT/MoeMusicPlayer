@@ -37,8 +37,8 @@ One WebGL fragment shader on a single canvas draws the effect from the 48 levels
 ### Taps
 
 - Windows: the PCM handed to the output (shared and exclusive PCM paths) in `player-audio-windows`.
-- Android: an `AudioProcessor` in the Media3 chain (`VisualizerTapAudioProcessor.kt`) forwarding to Rust (`android_visualizer_tap.rs`): every `sampleRate / 60` frames of audio it hands off exactly those new mono samples (continuous, never overlapping; one reused array sized at the flush).
-- DSD native / DoP and Android USB exclusive (the app's own driver) carry no PCM in these places, so there is no effect for them. This is accepted, not special-cased.
+- Android: a `ForwardingAudioSink` around the app's `DefaultAudioSink` (`VisualizerTapAudioSink.kt`, `VisualizerPcmTap`) forwarding to Rust (`android_visualizer_tap.rs`): it reads the PCM bytes the sink consumed in `handleBuffer`, whatever the encoding, and every `sampleRate / 60` frames of audio hands off exactly those new mono samples (continuous, never overlapping; one reused array sized at configure). See "tap moved to the sink" below.
+- DSD native / DoP carry no PCM in these places, so there is no effect for them. This is accepted, not special-cased.
 
 ### Settings
 
@@ -79,10 +79,18 @@ The owner compared side zones above the content with one effect behind it and ch
 - The pacing adds up to about one decoder buffer (~100 ms) of delay to Android's frames on top of the existing, uncompensated output latency. A hand-off that meets the emitter holding the analyzer lock is still dropped (`try_lock`); it now leaves a gap of 1/60 s in the ring instead of being covered by the next overlapping window.
 - Not verified on a device yet: the frame rate and CPU on the phone after the fix.
 
+### 2026-11-04: hi-res tracks bypassed the chain tap; tap moved to the sink
+
+- Measured on the phone NX809J (debug build, logcat probes): a 44.1 kHz MP3 was tapped (~55 hand-offs/s), but from the next track, a 24-bit FLAC (shared float AudioTrack, the same route and output encoding float), the processor's `queueInput` was never called again and the effect showed nothing.
+- Cause (Media3 1.11.1 bytecode, `DefaultAudioSink.configure`): the pipeline is `availableAudioProcessors` (trimming, channel mapping) plus either `[toFloatPcmAudioProcessor]` when `shouldUseFloatOutput(inputEncoding)` (`enableFloatOutput && Util.isEncodingHighResolutionPcm`: 24/32-bit integer, float, double, either byte order) or `[toInt16PcmAudioProcessor] + audioProcessorChain.getAudioProcessors()` otherwise. With float output on, every high-resolution input skips the app's whole `FloatAwareAudioProcessorChain`. The Rust converters (FLAC, WavPack, DSD to PCM) serve 32-bit float WAV, so none of their tracks reached the tap; only 8/16-bit decoder output (MP3, AAC, ...) did.
+- Fix: the tap wraps the sink (`VisualizerTapAudioSink`, built in `PlaybackService`'s `buildAudioSink`). Every buffer a renderer plays passes `handleBuffer`, before the processors and before the output provider, so every PCM encoding (8/16/24/32-bit integer, float, double, little or big endian) and every route (AudioTrack, Bluetooth, the USB exclusive output, bit-perfect or not) passes it. It calls the wrapped sink first and then reads only the bytes it consumed (position before/after, absolute reads; a frame split by a partial consumption is carried in a preallocated frame), so the data is never changed or delayed. Not tapped: non-PCM (encoded passthrough, offload) and native DSD (`UsbExclusiveEngine.source.nativeDsd` at configure). Configure, flush, reset and the tap switching on drop a partial hand-off. The hand-off contract (new mono samples only, `sampleRate / 60` per hand-off, JNI `nativeOnVisualizerPcm(FloatArray, Int)`) and the Rust side are unchanged; the chain processor (`VisualizerTapAudioProcessor`) is removed.
+- The tap now sees the sink's input: before Media3's speed processor and before the DSD gain processor (which, for the same Media3 reason, is not applied to the DSD converter's float output either; reported separately, ADR 0016).
+- Not verified on a device yet: hi-res FLAC / WavPack / DSD to PCM and USB exclusive tracks with the effect on.
+
 ## Not done / future
 
 - **Output latency compensation.** The taps see audio before the device plays it (the output buffer, Bluetooth codec delay), so the effect runs slightly ahead. Compensating needs the output latency per path; deliberately out of scope for now.
-- No effect for DSD native / DoP and USB exclusive (no PCM).
+- No effect for DSD native / DoP (no PCM).
 
 ## Alternatives considered
 
