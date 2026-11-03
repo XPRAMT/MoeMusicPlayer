@@ -209,7 +209,9 @@ test('particles: the approved preview (700 seeded points, additive, flow and bas
   assert.match(vs, /float D = length\(size\) \* 0\.5;/);
   assert.match(vs, /p = mix\(p, lin, linear\);/);
   // Size and speed come from their own hashes, not from seed.y (the direction of the radial modes).
-  assert.match(vs, /float s = \(3\. \+ 14\. \* energy \+ 6\. \* bass\) \* \(0\.6 \+ 0\.8 \* sizeRand\);/);
+  assert.match(vs, /float s = \(3\. \+ 9\. \* a \+ 6\. \* bass \* \(1\. - b\)\) \* \(0\.6 \+ 0\.8 \* sizeRand\);/);
+  // The radial modes turn slowly: the angle gets the accumulated `spin`.
+  assert.match(vs, /float ang = heading \+ \(seed\.y - 0\.5\) \* spread \+ spin \+ sin\(/);
   assert.match(vs, /float speed = 0\.04 \+ 0\.10 \* speedRand;/);
   assert.doesNotMatch(vs, /\(0\.6 \+ 0\.8 \* seed\.y\)/);
   assert.match(vs, /gl_PointSize = s \* dpr;/);
@@ -411,4 +413,12 @@ test('every fragment shader uses highp where the GPU has it, so device-pixel val
   for (const name of ['VISUALIZER_RIBBONS_FRAGMENT_SHADER', 'VISUALIZER_PARTICLES_FRAGMENT_SHADER', 'VISUALIZER_RING_FRAGMENT_SHADER']) {
     assert.ok(visualizer[name].startsWith('#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;'), name);
   }
+});
+
+test('the radial particle modes turn slowly: about 100 s per revolution, scaled by the speed, not by the loudness', async () => {
+  const { visualizerParticleSpinStep, VISUALIZER_PARTICLE_SPIN_RATE } = await import('../src/lib/now-playing-visualizer.js');
+  assert.ok(Math.abs((2 * Math.PI) / VISUALIZER_PARTICLE_SPIN_RATE - 105) < 5);
+  assert.equal(visualizerParticleSpinStep(1, 1), VISUALIZER_PARTICLE_SPIN_RATE);
+  assert.equal(visualizerParticleSpinStep(1, 2), VISUALIZER_PARTICLE_SPIN_RATE * 2);
+  assert.equal(visualizerParticleSpinStep(0.5, 1) * 2, visualizerParticleSpinStep(1, 1));
 });

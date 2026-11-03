@@ -287,7 +287,7 @@ export const VISUALIZER_RIBBONS_FRAGMENT_SHADER = [
  */
 export const VISUALIZER_PARTICLES_VERTEX_SHADER = [
   'attribute vec3 seed;',
-  'uniform sampler2D spec; uniform float t; uniform float flow; uniform float bass; uniform float energy; uniform vec2 size; uniform float dpr; uniform vec2 center; uniform float inward; uniform float spread; uniform float heading; uniform float linear;',
+  'uniform sampler2D spec; uniform float t; uniform float flow; uniform float bass; uniform float spin; uniform vec2 size; uniform float dpr; uniform vec2 center; uniform float inward; uniform float spread; uniform float heading; uniform float linear;',
   'varying float vLevel; varying float vBand; varying float vLife; varying float vHue;',
   'float band(float x){ return texture2D(spec, vec2(clamp(x,0.,1.)*0.98+0.01, .5)).r; }',
   'void main(){',
@@ -299,7 +299,7 @@ export const VISUALIZER_PARTICLES_VERTEX_SHADER = [
   '  float speedRand = fract(sin(dot(seed, vec3(63.727, 41.291, 18.527))) * 35871.1317);',
   '  float speed = 0.04 + 0.10 * speedRand;',
   '  float life = fract(seed.z + flow * speed);',
-  '  float ang = heading + (seed.y - 0.5) * spread + sin(t * 0.2 + seed.z * 7.) * 0.15 * min(1., spread / 6.2831);',
+  '  float ang = heading + (seed.y - 0.5) * spread + spin + sin(t * 0.2 + seed.z * 7.) * 0.15 * min(1., spread / 6.2831);',
   '  float travel = mix(life, 1. - life, inward);',
   '  float r = travel * (0.75 + 0.35 * seed.z) * (1. + 0.25 * a);',
   '  vec2 dir = vec2(cos(ang), sin(ang));',
@@ -315,9 +315,8 @@ export const VISUALIZER_PARTICLES_VERTEX_SHADER = [
   '  vec2 lin = lp / (size * 0.5);',
   '  p = mix(p, lin, linear);',
   '  gl_Position = vec4(p, 0., 1.);',
-  // One loudness for the whole field (not the particle's own band, which in the single-direction mode follows its
-  // position and made one side of the screen bigger): sizes differ only by the particle's own seed.
-  '  float s = (3. + 14. * energy + 6. * bass) * (0.6 + 0.8 * sizeRand);',
+  // The size follows the particle's own band; the random factor is independent of the direction (seed.y).
+  '  float s = (3. + 9. * a + 6. * bass * (1. - b)) * (0.6 + 0.8 * sizeRand);',
   '  gl_PointSize = s * dpr;',
   '  vLevel = a; vBand = b; vLife = life; vHue = fract(sin(dot(seed, vec3(12.9898, 78.233, 37.719))) * 43758.5453);',
   '}',
@@ -374,6 +373,14 @@ export function visualizerRingGeometry(rect, windowWidth, windowHeight, dpr) {
   const y = has ? rect.top + rect.height / 2 : windowHeight / 2;
   const m = 2 * Math.max(0, Math.min(x, windowWidth - x, y, windowHeight - y));
   return { center: /** @type {[number, number]} */ ([x * dpr, (windowHeight - y) * dpr]), radius: m * 0.31 * dpr, reach: m * 0.15 * dpr };
+}
+
+/** Slow turn of the radial particle modes (radians per second at speed 100 %): about 100 s per revolution; constant, not driven by the loudness. */
+export const VISUALIZER_PARTICLE_SPIN_RATE = 0.06;
+
+/** How far the radial particles have turned after `dt` seconds. @param {number} dt @param {number} speed */
+export function visualizerParticleSpinStep(dt, speed) {
+  return dt * speed * VISUALIZER_PARTICLE_SPIN_RATE;
 }
 
 /** How far the ring turns in `dt` seconds (radians): faster with the loudness and the bass, scaled by the speed. @param {number} dt @param {number} speed @param {number} energy @param {number} bass */
@@ -492,7 +499,7 @@ export const VISUALIZER_EFFECTS = Object.freeze({
 export const VISUALIZER_DEFAULT_EFFECT = 'ribbons';
 
 /** Every uniform a style may declare; the component sets those the linked program has. */
-export const VISUALIZER_UNIFORMS = Object.freeze(['t', 'cText', 'cAccent', 'opacity', 'energy', 'px', 'size', 'dpr', 'flow', 'bass', 'center', 'inward', 'spread', 'heading', 'linear', 'ringCenter', 'radius', 'reach', 'rot']);
+export const VISUALIZER_UNIFORMS = Object.freeze(['t', 'cText', 'cAccent', 'opacity', 'energy', 'px', 'size', 'dpr', 'flow', 'bass', 'center', 'inward', 'spread', 'heading', 'linear', 'ringCenter', 'radius', 'reach', 'rot', 'spin']);
 
 /** The style with that id; unknown ids fall back to the default style. @param {unknown} id */
 export function visualizerEffect(id) {

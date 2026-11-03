@@ -22,6 +22,7 @@
     visualizerEffect,
     visualizerFlowStep,
     visualizerLowMean,
+    visualizerParticleSpinStep,
     visualizerParticleUniforms,
     visualizerRingGeometry,
     visualizerRingRotationStep,
@@ -247,6 +248,8 @@
   let flow = 0;
   /** The ring's rotation (radians), × speed. */
   let rot = 0;
+  /** The slow turn of the radial particle modes (radians), × speed. */
+  let spin = 0;
   let frameId = 0;
   let lastFrameAt = 0;
   let canvasDpr = 0;
@@ -304,6 +307,7 @@
     time += dt * speed;
     flow += visualizerFlowStep(dt, speed, energy, bass);
     rot += visualizerRingRotationStep(dt, speed, energy, bass);
+    spin += visualizerParticleSpinStep(dt, speed);
     if (geometryDirty || window.devicePixelRatio !== canvasDpr) applyGeometry(context, uniforms);
     if (colorsDirty) {
       context.uniform3fv(uniforms.cText, colorText);
@@ -319,6 +323,7 @@
     setFloat(uniforms, 'flow', flow);
     setFloat(uniforms, 'bass', bass);
     setFloat(uniforms, 'rot', rot);
+    setFloat(uniforms, 'spin', spin);
     const direction = visualizerParticleUniforms(settings);
     setFloat(uniforms, 'inward', direction.inward);
     setFloat(uniforms, 'linear', direction.linear);
