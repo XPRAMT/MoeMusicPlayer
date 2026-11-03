@@ -603,7 +603,7 @@
   "演出者統計；使用方向鍵瀏覽，按 Enter 開啟演出者歌曲": "Artist statistics; use the arrow keys to move, press Enter to open the artist's songs",
   "碟號": "Disc no.",
   "管理音樂來源": "Manage music sources",
-  "Hanser 歌詞庫": "Hanser Lyrics",
+  "hanser歌詞庫": "hanser Lyrics",
   "網易雲": "NetEase Cloud Music",
   "與其他程式一起播放，可以同時輸出到多台裝置，由 Windows 混音。取樣率與裝置不同時，由播放器以 rubato 的 FFT 轉換。": "Plays together with other programs and can output to several devices at once; Windows mixes the audio. When the sample rate differs from the device's, the player converts it with rubato's FFT.",
   "語言": "Language",

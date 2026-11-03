@@ -304,9 +304,9 @@ ADR 0034 的繪製器是 Windows.UI.Composition，以音訊時鐘每幀提交，
 - 分數（`score_lyric_candidate`，夾在 0..1）只用於排序、不決定是否採用：標題 0.55、演出者 0.25、時長 0.15、專輯 0.05，缺欄位的項目不加分。D6 的逐字候選同分時排在行級候選之前，所以門檻不變。
 - 手動選擇永遠優先於自動套用。
 
-### D11 Hanser 歌詞庫：使用者自己的線上歌詞來源（2026-11-04，使用者核准）
+### D11 hanser歌詞庫：使用者自己的線上歌詞來源（2026-11-04，使用者核准）
 
-來源是使用者自己的 GitHub 倉庫 `XPRAMT/hanser-lyrics`（分支 `main`），內含人工校正的逐字 LRC，放在 `lyrics/`，檔名 `<演出者> - <曲名>.lrc`（UTF-8 含 BOM；每行 `[行起點]<行起點>文字<行結束>`，同一檔可含譯文行，同時間戳的額外行依 D9 分成譯文／羅馬音）。倉庫會成長，所以 App 靠根目錄的清單檔 `index.json` 找歌，不掃描檔名。實作：`src-tauri/src/hanser_lyrics.rs`（`LyricProvider::HanserLyrics`，序列化 `hanserlyrics`；介面標籤 `Hanser 歌詞庫`）。
+來源是使用者自己的 GitHub 倉庫 `XPRAMT/hanser-lyrics`（分支 `main`），內含人工校正的逐字 LRC，放在 `lyrics/`，檔名 `<演出者> - <曲名>.lrc`（UTF-8 含 BOM；每行 `[行起點]<行起點>文字<行結束>`，同一檔可含譯文行，同時間戳的額外行依 D9 分成譯文／羅馬音）。倉庫會成長，所以 App 靠根目錄的清單檔 `index.json` 找歌，不掃描檔名。實作：`src-tauri/src/hanser_lyrics.rs`（`LyricProvider::HanserLyrics`，序列化 `hanserlyrics`；介面標籤 `hanser歌詞庫`）。
 
 - 清單（版本 1）：`{ "version": 1, "songs": [ { "title", "artists": [..], "album", "durationMs", "file" } ] }`。`title`（非空字串）、`artists`（非空字串陣列）、`file` 必填；`album`、`durationMs` 可省略或 null。`file` 必須以 `lyrics/` 開頭、不含 `..`／`.`／空區段、`:`（協定）、反斜線、控制字元，且 ≤ 128 位元組；任一欄位違規的條目略過、其餘保留。清單不是 JSON、版本不是 1、沒有 `songs` 陣列、超過 1 MiB（`MAX_MANIFEST_BYTES`）、404 或網路失敗，一律視為「沒有候選」，不顯示錯誤（也不讓搜尋失敗），本機歌詞與播放不受影響。
 - 網址：清單 `https://raw.githubusercontent.com/XPRAMT/hanser-lyrics/main/index.json`，歌詞檔＝同一基底加上逐區段百分比編碼的 `file`（空白與中日文都編碼，`/` 保留）。請求與其他來源相同：`LyricsProviderClient::request_limited`（5 秒逾時、取消權杖、大小上限、`HttpTransport` 可注入），歌詞檔上限 512 KiB。沒有新的設定開關：搜尋固定同時查網易雲、QQ 音樂與本來源（`load_search_page`），預設就開。

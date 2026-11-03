@@ -865,14 +865,14 @@
       case 'embedded': return tr('內嵌歌詞');
       case 'netease': return tr('網易雲');
       case 'qqmusic': return tr('QQ 音樂');
-      case 'hanserlyrics': return tr('Hanser 歌詞庫');
+      case 'hanserlyrics': return tr('hanser歌詞庫');
       case 'manual': return tr('手動指定');
     }
   }
 
   function providerLabel(provider: LyricsCandidate['provider']): string {
     if (provider === 'qqmusic') return tr('QQ 音樂');
-    if (provider === 'hanserlyrics') return tr('Hanser 歌詞庫');
+    if (provider === 'hanserlyrics') return tr('hanser歌詞庫');
     if (provider === 'local') return tr('本機 LRC');
     if (provider === 'embedded') return tr('內嵌歌詞');
     return tr('網易雲');
