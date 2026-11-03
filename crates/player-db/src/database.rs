@@ -23,10 +23,11 @@ use player_core::{
     MediaTrackRecord, Page, PlaybackCheckpoint, PlaybackQueueContext, PlaybackQueueEntry,
     PlaybackQueueSnapshot, PlaybackStatistics, Playlist, PlaylistEntry, PlaylistEntrySummary,
     PlaylistId, PlaylistListSort, PlaylistPage, PlaylistSortDirection, PlaylistSortField,
-    PlaylistSummary, QueueRepeatMode, SourceId, SourceScanState, SyncApplyOutcome,
-    SyncApplyRequest, SyncApplyStats, SyncCancellation, TrackField, TrackFieldFilter, TrackId,
-    TrackIdentity, TrackListSort, TrackLyrics, TrackMetadata, TrackSortDirection, TrackSortField,
-    TrackSummary, TrackSyncState, UserMetadataField, TRACK_METADATA_VERSION,
+    PlaylistSummary, QueueRepeatMode, QueueTrackOrderInfo, SourceId, SourceScanState,
+    SyncApplyOutcome, SyncApplyRequest, SyncApplyStats, SyncCancellation, TrackField,
+    TrackFieldFilter, TrackId, TrackIdentity, TrackListSort, TrackLyrics, TrackMetadata,
+    TrackSortDirection, TrackSortField, TrackSummary, TrackSyncState, UserMetadataField,
+    TRACK_METADATA_VERSION,
 };
 use rusqlite::{
     functions::FunctionFlags, params, Connection, OpenFlags, OptionalExtension, Transaction,
@@ -6120,6 +6121,64 @@ impl Database {
             }
         }
         Ok(statistics)
+    }
+
+    /// Release date/year and file creation/modified time of the given tracks, for the date based
+    /// shuffle preferences (ADR 0005). One batched read per 500 ids; a track the catalog does not
+    /// hold, or one without such data (remote tracks), comes back with empty fields.
+    pub fn queue_order_info_for(
+        &self,
+        track_ids: &[TrackId],
+    ) -> Result<HashMap<TrackId, QueueTrackOrderInfo>, DatabaseError> {
+        const IDS_PER_QUERY: usize = 500;
+        let mut info: HashMap<TrackId, QueueTrackOrderInfo> = track_ids
+            .iter()
+            .map(|track_id| (*track_id, QueueTrackOrderInfo::default()))
+            .collect();
+        if info.is_empty() {
+            return Ok(info);
+        }
+        let connection = self.lock()?;
+        let unique_ids: Vec<TrackId> = info.keys().copied().collect();
+        for chunk in unique_ids.chunks(IDS_PER_QUERY) {
+            let ids: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+            let sql = format!(
+                "SELECT t.track_id, NULLIF(trim(t.release_date), ''), t.year,
+                        (SELECT MIN(m.created_at_utc_ms) FROM source_mappings m
+                          WHERE m.track_id=t.track_id AND m.missing_since_utc_ms IS NULL),
+                        (SELECT MAX(m.modified_at_utc_ms) FROM source_mappings m
+                          WHERE m.track_id=t.track_id AND m.missing_since_utc_ms IS NULL)
+                 FROM tracks t
+                 WHERE t.track_id IN ({})",
+                (1..=ids.len())
+                    .map(|index| format!("?{index}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let mut statement = connection.prepare(&sql)?;
+            let rows = statement.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (track_id, release_date, year, created, modified) = row?;
+                info.insert(
+                    parse_track_id(&track_id)?,
+                    QueueTrackOrderInfo {
+                        release_date,
+                        year: year.and_then(|year| i32::try_from(year).ok()),
+                        created_at_utc_ms: created,
+                        modified_at_utc_ms: modified,
+                    },
+                );
+            }
+        }
+        Ok(info)
     }
 
     /// The per-track lyric delay in tenths of a second (0 when none is stored).
@@ -17097,6 +17156,35 @@ mod tests {
                 std::fs::remove_file(file).expect("remove test database");
             }
         }
+    }
+
+    #[test]
+    fn queue_order_info_reads_release_and_file_times_for_the_shuffle_preferences() {
+        let mut db = Database::open_in_memory().expect("database");
+        let root = add_root(&db, MediaSourceKind::WindowsFilesystem, "order info");
+        let song = record(&root, "song", "song-key", "Dated", 10, 1_800_000_000_001);
+        apply(
+            &mut db,
+            &root,
+            SourceScanState::Complete,
+            std::slice::from_ref(&song),
+            std::slice::from_ref(&song),
+            1,
+        );
+        let track_id = track_id_for_query(&db, "Dated");
+        let unknown = TrackId::new();
+        let info = db
+            .queue_order_info_for(&[track_id, unknown, track_id])
+            .expect("order info");
+        assert_eq!(info.len(), 2);
+        let known = &info[&track_id];
+        assert_eq!(known.release_date.as_deref(), Some("2001"));
+        assert_eq!(known.year, Some(2001));
+        assert_eq!(known.created_at_utc_ms, None);
+        assert_eq!(known.modified_at_utc_ms, Some(1_800_000_000_001));
+        // A track the catalog does not hold has no data (it is then unranked and shuffled at random).
+        assert_eq!(info[&unknown], player_core::QueueTrackOrderInfo::default());
+        assert!(db.queue_order_info_for(&[]).expect("empty").is_empty());
     }
 
     #[test]

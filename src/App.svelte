@@ -254,6 +254,16 @@
   } from './lib/floating-lyrics-settings.js';
   import { LYRICS_TIMING_OFFSET_EVENT, loadLyricsTimingOffsetSec, lyricsDisplayOffsetMs, migrateLegacyLyricsTimingOffsets } from './lib/lyrics-timing-offset.js';
   import { loadUiPreferences, saveUiPreferences } from './lib/ui-preferences-store';
+  import {
+    DEFAULT_SHUFFLE_MODE,
+    SHUFFLE_PREFERENCE_GROUPS,
+    SHUFFLE_RANDOMNESS_MAX_PERCENT,
+    SHUFFLE_RANDOMNESS_MIN_PERCENT,
+    normalizeNowPlayingSettingsTab,
+    normalizeShuffleMode,
+    normalizeShuffleRandomnessPercent,
+  } from './lib/shuffle-mode.js';
+  import type { ShuffleModeSettings } from './lib/ipc';
   import OutputDevicesSettings from './lib/OutputDevicesSettings.svelte';
   import AndroidOutputDevicesSettings from './lib/AndroidOutputDevicesSettings.svelte';
   import OpacityCalculation from './lib/OpacityCalculation.svelte';
@@ -676,10 +686,61 @@
   // The last lyrics settings tab is kept in settings.json (`uiPreferences.lyricsSettingsTab`).
   let lyricsSettingsTab = $state<'general' | 'taskbar' | 'floating'>('general');
   let lyricsSettingsTabChosen = false;
+  // The last sub-tab of Settings -> 播放 is kept in settings.json too (`uiPreferences.nowPlayingSettingsTab`).
+  let nowPlayingSettingsTab = $state<'appearance' | 'shuffle'>('appearance');
+  let nowPlayingSettingsTabChosen = false;
   if (isTauri()) {
     void loadUiPreferences()
-      .then((stored) => { if (!lyricsSettingsTabChosen) lyricsSettingsTab = normalizeLyricsSettingsTab(stored.lyricsSettingsTab, true); })
+      .then((stored) => {
+        if (!lyricsSettingsTabChosen) lyricsSettingsTab = normalizeLyricsSettingsTab(stored.lyricsSettingsTab, true);
+        if (!nowPlayingSettingsTabChosen) nowPlayingSettingsTab = normalizeNowPlayingSettingsTab(stored.nowPlayingSettingsTab);
+      })
       .catch(() => {});
+  }
+  function chooseNowPlayingSettingsTab(tab: 'appearance' | 'shuffle'): void {
+    nowPlayingSettingsTabChosen = true;
+    nowPlayingSettingsTab = tab;
+    if (isTauri()) saveUiPreferences({ nowPlayingSettingsTab: tab });
+  }
+  const NOW_PLAYING_SETTINGS_TAB_LABELS = [['appearance', tr('外觀')], ['shuffle', tr('隨機模式')]] as const;
+  // Shuffle preference and randomness (ADR 0005), shared by the settings page and the quick-settings drawer.
+  let shuffleMode = $state<ShuffleModeSettings>({ ...DEFAULT_SHUFFLE_MODE });
+  let shuffleModeRevision = 0;
+  let shuffleModeError = $state<string | null>(null);
+  const SHUFFLE_GROUP_LABELS = { listening: tr('聆聽'), release: tr('發行時間'), added: tr('加入時間') } as const;
+  const SHUFFLE_PREFERENCE_TEXT = {
+    less: [tr('少聽優先'), tr('聆聽時間佔曲長比例較低的歌排在前面')],
+    more: [tr('常聽優先'), tr('聆聽時間佔曲長比例較高的歌排在前面')],
+    newest: [tr('新歌優先'), tr('發行時間較新的歌排在前面；沒有發行時間的歌純隨機')],
+    oldest: [tr('老歌優先'), tr('發行時間較舊的歌排在前面；沒有發行時間的歌純隨機')],
+    latest_added: [tr('晚加入優先'), tr('以檔案建立時間（沒有則用修改時間）較晚的歌排在前面；兩者都沒有的歌純隨機')],
+    earliest_added: [tr('早加入優先'), tr('以檔案建立時間（沒有則用修改時間）較早的歌排在前面；兩者都沒有的歌純隨機')],
+  } as const;
+  async function loadShuffleMode(): Promise<void> {
+    const revision = shuffleModeRevision;
+    try {
+      const stored = await invokeCommand('settings_get_shuffle_mode', {});
+      if (revision === shuffleModeRevision) shuffleMode = normalizeShuffleMode(stored);
+    } catch (error) {
+      if (revision === shuffleModeRevision) shuffleModeError = tr("無法讀取隨機模式：{0}", [getErrorText(error)]);
+    }
+  }
+  /** Changes the draft; `saveNow` (a choice, or the end of a slider drag) writes it to settings.json. */
+  function updateShuffleMode(patch: Partial<ShuffleModeSettings>, saveNow = false): void {
+    shuffleMode = normalizeShuffleMode({ ...shuffleMode, ...patch });
+    shuffleModeRevision += 1;
+    shuffleModeError = null;
+    if (saveNow) void saveShuffleMode();
+  }
+  async function saveShuffleMode(): Promise<void> {
+    if (!isTauri()) return;
+    const revision = shuffleModeRevision;
+    try {
+      const saved = await invokeCommand('settings_set_shuffle_mode', { mode: shuffleMode });
+      if (revision === shuffleModeRevision) shuffleMode = normalizeShuffleMode(saved);
+    } catch (error) {
+      shuffleModeError = tr("無法保存隨機模式：{0}", [getErrorText(error)]);
+    }
   }
   function chooseLyricsSettingsTab(tab: 'general' | 'taskbar' | 'floating'): void {
     lyricsSettingsTabChosen = true;
@@ -1912,6 +1973,7 @@
         loadCoverZoom(),
         loadShortcutSettings(),
         loadNowPlayingAppearancePreferences(),
+        loadShuffleMode(),
         loadLyricsPreferences(),
       ]);
       if (!disposed && sourceSyncReady) void syncLibrary();
@@ -2208,6 +2270,7 @@
       if (family) void invokeCommand('fonts_resolve', { family }).then(ensureAndroidFontFaces).catch(() => {});
     }
   });
+  let visibleNowPlayingSettingsTab = $derived(normalizeNowPlayingSettingsTab(nowPlayingSettingsTab));
   let visibleLyricsSettingsTab = $derived(normalizeLyricsSettingsTab(lyricsSettingsTab, isWindowsPlatform));
   let floatingLyricsEnabled = $derived(floatingLyricsSettings.enabled);
   let androidFloatingDelayRequest = 0;
@@ -4548,7 +4611,7 @@
                 aria-selected={settingsSection === 'now-playing'}
                 aria-controls="{scope}now-playing-layout-panel"
                 onclick={() => selectSettingsSection('now-playing')}
-              >{tr("播放頁")}</button>
+              >{tr("播放")}</button>
               <button
                 id="{scope}lyrics-tab"
                 class="soft-button settings-tab"
@@ -5066,6 +5129,23 @@
               <div id="{scope}now-playing-layout-panel" class="settings-panel" role="tabpanel" aria-labelledby="{scope}now-playing-tab" tabindex="0">
                 <div class="settings-panel-header">
                   <div>
+                    <h3>{tr("播放")}</h3>
+                  </div>
+                </div>
+                <div class="settings-tabs content-tabs" role="tablist" aria-label={tr("播放設定分頁")}>
+                  {#each NOW_PLAYING_SETTINGS_TAB_LABELS as [tab, label] (tab)}
+                    <button
+                      class="soft-button settings-tab"
+                      type="button"
+                      role="tab"
+                      aria-selected={visibleNowPlayingSettingsTab === tab}
+                      onclick={() => chooseNowPlayingSettingsTab(tab)}
+                    >{label}</button>
+                  {/each}
+                </div>
+                {#if visibleNowPlayingSettingsTab === 'appearance'}
+                <div class="settings-panel-header">
+                  <div>
                     <h3>{tr("封面與歌詞排列")}</h3>
                   </div>
                 </div>
@@ -5098,6 +5178,47 @@
                   <span><strong>{tr("面板模糊")}</strong><output>{themePreferences.quickSettingsBlurPx}px</output></span>
                   <input type="range" min="0" max="50" step="1" value={themePreferences.quickSettingsBlurPx} aria-label={tr("快速設定面板模糊程度")} oninput={(event) => updateQuickSettingsLook({ quickSettingsBlurPx: Number(event.currentTarget.value) })} onchange={saveThemePreferencesNow} />
                 </label>
+                {/if}
+                {#if visibleNowPlayingSettingsTab === 'shuffle'}
+                  <div class="settings-panel-header">
+                    <div>
+                      <h3>{tr("隨機模式")}</h3>
+                      <p>{tr("決定開啟隨機播放時哪些歌曲排在前面。目前的播放順序不會改變，新的設定在下次產生隨機順序時生效（例如開啟隨機播放或開始新的佇列）。")}</p>
+                    </div>
+                  </div>
+                  {#each SHUFFLE_PREFERENCE_GROUPS as group (group.id)}
+                    <div class="cover-corner-setting" role="group" aria-label={SHUFFLE_GROUP_LABELS[group.id]}>
+                      <span class="cover-corner-setting-label"><strong>{SHUFFLE_GROUP_LABELS[group.id]}</strong></span>
+                      <div class="layout-choice-row">
+                        {#each group.preferences as preference (preference)}
+                          <button
+                            type="button"
+                            aria-pressed={shuffleMode.preference === preference}
+                            class:is-active={shuffleMode.preference === preference}
+                            onclick={() => updateShuffleMode({ preference }, true)}
+                          >
+                            <strong>{SHUFFLE_PREFERENCE_TEXT[preference][0]}</strong><span>{SHUFFLE_PREFERENCE_TEXT[preference][1]}</span>
+                          </button>
+                        {/each}
+                      </div>
+                    </div>
+                  {/each}
+                  <label class="lyrics-preference-range">
+                    <span><strong>{tr("隨機程度")}</strong><output>{shuffleMode.randomnessPercent}%</output></span>
+                    <input
+                      type="range"
+                      min={SHUFFLE_RANDOMNESS_MIN_PERCENT}
+                      max={SHUFFLE_RANDOMNESS_MAX_PERCENT}
+                      step="1"
+                      value={shuffleMode.randomnessPercent}
+                      aria-label={tr("隨機程度")}
+                      oninput={(event) => updateShuffleMode({ randomnessPercent: normalizeShuffleRandomnessPercent(event.currentTarget.value) })}
+                      onchange={() => void saveShuffleMode()}
+                    />
+                  </label>
+                  <p class="source-muted-note">{tr("1% 幾乎完全依上面的選擇排序，100% 完全隨機。")}</p>
+                  {#if shuffleModeError}<p class="source-error-message" role="alert">{shuffleModeError}</p>{/if}
+                {/if}
               </div>
             {:else if settingsSection === 'lyrics'}
               <div id="{scope}lyrics-panel" class="settings-panel" role="tabpanel" aria-labelledby="{scope}lyrics-tab" tabindex="0">

@@ -489,6 +489,15 @@ export interface UiPreferences {
   /** 120 to 1200. */
   artistIndexTitleWidthPx: number | null;
   lyricsSettingsTab: 'general' | 'taskbar' | 'floating' | null;
+  /** The last sub-tab of Settings -> 播放. */
+  nowPlayingSettingsTab: 'appearance' | 'shuffle' | null;
+}
+
+/** Shuffle preference and randomness (settings.json `shuffleMode`, ADR 0005). */
+export interface ShuffleModeSettings {
+  preference: 'less' | 'more' | 'newest' | 'oldest' | 'latest_added' | 'earliest_added';
+  /** 1 to 100. */
+  randomnessPercent: number;
 }
 
 /** The page the app was on when it closed, restored at the next start (ADR 0053). */
@@ -1388,6 +1397,15 @@ interface IpcContract {
   android_request_usb_exclusive_permission: {
     args: { productName: string | null };
     result: { granted: boolean; found: boolean } | null;
+  };
+  settings_get_shuffle_mode: {
+    args: Record<string, never>;
+    result: ShuffleModeSettings;
+  };
+  /** Saved (the percent is clamped) and applied the next time a shuffle traversal is generated. */
+  settings_set_shuffle_mode: {
+    args: { mode: ShuffleModeSettings };
+    result: ShuffleModeSettings;
   };
   settings_get_output_volume_sync: {
     args: Record<string, never>;

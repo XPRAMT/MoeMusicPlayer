@@ -23,10 +23,10 @@ use player_core::{
     FileFingerprint, LibraryRepository, LibraryRoot, ListTracksQuery, MediaLocator,
     MediaSourceError, MediaSourceKind, MediaTrackRecord, Page, PlaybackQueue, PlaybackQueueContext,
     PlaybackQueueEntry, PlaybackQueueSnapshot, PlaylistId, PlaylistListSort, PlaylistPage,
-    PlaylistSummary, QueueRepeatMode, QueueTrackListeningStats, SourceId, SourceScanState,
-    SyncCancellation, SyncEngine, SyncProgress, SyncReport, TrackFieldFilter, TrackId,
-    TrackIdentity, TrackListSort, TrackMetadata, TrackMetadataError, TrackSortDirection,
-    TrackSortField, TrackSummary,
+    PlaylistSummary, QueueRepeatMode, QueueTrackListeningStats, QueueTrackOrderInfo, ShuffleMode,
+    ShufflePreference, SourceId, SourceScanState, SyncCancellation, SyncEngine, SyncProgress,
+    SyncReport, TrackFieldFilter, TrackId, TrackIdentity, TrackListSort, TrackMetadata,
+    TrackMetadataError, TrackSortDirection, TrackSortField, TrackSummary,
 };
 use player_db::natural_title_cmp;
 #[cfg(target_os = "windows")]
@@ -7795,6 +7795,33 @@ fn settings_set_library_source_scope(
 }
 
 #[tauri::command]
+fn settings_get_shuffle_mode(state: State<'_, AppState>) -> Result<ShuffleMode, String> {
+    state
+        .settings
+        .snapshot()
+        .map(|settings| settings.shuffle_mode)
+        .map_err(|error| error.to_string())
+}
+
+/// Save the shuffle preference and randomness (the percent is clamped to 1-100) and publish it to
+/// the queue actors of both platforms; it applies the next time a traversal is generated.
+#[tauri::command]
+fn settings_set_shuffle_mode(
+    state: State<'_, AppState>,
+    mode: ShuffleMode,
+) -> Result<ShuffleMode, String> {
+    let saved = state
+        .settings
+        .update(|settings| {
+            settings.shuffle_mode = mode.clamped();
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    publish_shuffle_mode(saved.shuffle_mode);
+    Ok(saved.shuffle_mode)
+}
+
+#[tauri::command]
 fn settings_get_output_volume_sync(state: State<'_, AppState>) -> Result<bool, String> {
     state
         .settings
@@ -11694,6 +11721,50 @@ fn queue_repeat_mode(mode: RepeatMode) -> QueueRepeatMode {
     }
 }
 
+/// The shuffle preference and randomness every queue actor uses when it generates a traversal
+/// (ADR 0005). One process-wide value shared by Windows and Android: loaded from `settings.json`
+/// at startup and republished whenever the setting changes, so no actor holds its own copy.
+/// Packed as `preference index << 8 | percent`; the initial value is `less` at 20 %.
+static SHUFFLE_MODE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(20);
+
+fn shuffle_preference_index(preference: ShufflePreference) -> u32 {
+    match preference {
+        ShufflePreference::Less => 0,
+        ShufflePreference::More => 1,
+        ShufflePreference::Newest => 2,
+        ShufflePreference::Oldest => 3,
+        ShufflePreference::LatestAdded => 4,
+        ShufflePreference::EarliestAdded => 5,
+    }
+}
+
+fn shuffle_preference_from_index(index: u32) -> ShufflePreference {
+    match index {
+        1 => ShufflePreference::More,
+        2 => ShufflePreference::Newest,
+        3 => ShufflePreference::Oldest,
+        4 => ShufflePreference::LatestAdded,
+        5 => ShufflePreference::EarliestAdded,
+        _ => ShufflePreference::Less,
+    }
+}
+
+pub(crate) fn publish_shuffle_mode(mode: ShuffleMode) {
+    let mode = mode.clamped();
+    SHUFFLE_MODE_BITS.store(
+        shuffle_preference_index(mode.preference) << 8 | u32::from(mode.randomness_percent),
+        Ordering::Relaxed,
+    );
+}
+
+pub(crate) fn current_shuffle_mode() -> ShuffleMode {
+    let bits = SHUFFLE_MODE_BITS.load(Ordering::Relaxed);
+    ShuffleMode::new(
+        shuffle_preference_from_index(bits >> 8),
+        (bits & 0xff) as u8,
+    )
+}
+
 fn set_queue_shuffle_with_latest_stats(
     database: &Database,
     queue: &mut PlaybackQueue,
@@ -11703,19 +11774,27 @@ fn set_queue_shuffle_with_latest_stats(
         queue.set_shuffle(enabled);
         return Ok(());
     }
-    let stats_by_track = queue_listening_stats(database, None, queue)?;
-    queue.set_shuffle_with_stats(true, &stats_by_track);
+    let mode = current_shuffle_mode();
+    let (stats_by_track, info_by_track) = queue_shuffle_data(database, None, queue, mode)?;
+    queue.set_shuffle_with_stats(true, &stats_by_track, &info_by_track, mode);
     Ok(())
 }
 
 /// Listening statistics of every queue entry for the shuffle order, read from
 /// each track's owning catalog (the temporary Explorer-open catalog when the
 /// track lives there, the library otherwise).
-fn queue_listening_stats(
+/// Listening statistics and release/added data of a queue's tracks, as the shuffle reads them.
+type QueueShuffleData = (
+    HashMap<TrackId, QueueTrackListeningStats>,
+    HashMap<TrackId, QueueTrackOrderInfo>,
+);
+
+fn queue_shuffle_data(
     database: &Database,
     temporary_database: Option<&Database>,
     queue: &PlaybackQueue,
-) -> Result<HashMap<TrackId, QueueTrackListeningStats>, String> {
+    mode: ShuffleMode,
+) -> Result<QueueShuffleData, String> {
     let track_ids = queue
         .snapshot()
         .entries
@@ -11754,7 +11833,31 @@ fn queue_listening_stats(
             );
         }
     }
-    Ok(statistics
+    // The date based preferences also need release and added data: one batched read per catalog,
+    // done here with the statistics (never for the listening preferences).
+    let mut order_info = HashMap::new();
+    if !matches!(
+        mode.preference,
+        ShufflePreference::Less | ShufflePreference::More
+    ) {
+        if !library_ids.is_empty() {
+            order_info.extend(
+                database
+                    .queue_order_info_for(&library_ids)
+                    .map_err(|error| format!("讀取曲庫發行與加入時間失敗：{error}"))?,
+            );
+        }
+        if let Some(temporary_database) = temporary_database {
+            if !temporary_ids.is_empty() {
+                order_info.extend(
+                    temporary_database
+                        .queue_order_info_for(&temporary_ids)
+                        .map_err(|error| format!("讀取暫存曲庫發行與加入時間失敗：{error}"))?,
+                );
+            }
+        }
+    }
+    let stats = statistics
         .into_iter()
         .map(|(track_id, stats)| {
             (
@@ -11765,7 +11868,8 @@ fn queue_listening_stats(
                 },
             )
         })
-        .collect())
+        .collect();
+    Ok((stats, order_info))
 }
 
 /// Shuffle + Repeat All on the last slot: plan the next round from the latest
@@ -11778,8 +11882,10 @@ fn prepare_queue_next_round(
     if !queue.needs_next_round() {
         return Ok(());
     }
-    let stats_by_track = queue_listening_stats(database, temporary_database, queue)?;
-    queue.prepare_next_round(&stats_by_track);
+    let mode = current_shuffle_mode();
+    let (stats_by_track, info_by_track) =
+        queue_shuffle_data(database, temporary_database, queue, mode)?;
+    queue.prepare_next_round(&stats_by_track, &info_by_track, mode);
     Ok(())
 }
 
@@ -11794,8 +11900,10 @@ fn set_queue_shuffle_with_mixed_stats(
         queue.set_shuffle(enabled);
         return Ok(());
     }
-    let stats_by_track = queue_listening_stats(database, temporary_database, queue)?;
-    queue.set_shuffle_with_stats(true, &stats_by_track);
+    let mode = current_shuffle_mode();
+    let (stats_by_track, info_by_track) =
+        queue_shuffle_data(database, temporary_database, queue, mode)?;
+    queue.set_shuffle_with_stats(true, &stats_by_track, &info_by_track, mode);
     Ok(())
 }
 
@@ -13891,6 +13999,8 @@ pub fn run() {
             settings_get_output_exclusive,
             settings_get_library_source_scope,
             settings_set_library_source_scope,
+            settings_get_shuffle_mode,
+            settings_set_shuffle_mode,
             settings_get_output_volume_sync,
             settings_set_output_volume_sync,
             settings_get_android_output_device,
@@ -14124,6 +14234,9 @@ pub fn run() {
                 SettingsStore::open(&settings_path, legacy_settings)
                     .map_err(|error| format!("開啟使用者設定失敗：{error}"))?,
             );
+            if let Ok(snapshot) = settings.snapshot() {
+                publish_shuffle_mode(snapshot.shuffle_mode);
+            }
             if let Some(database) = database.as_ref() {
                 if let Err(error) = database.clear_legacy_theme_preferences() {
                     eprintln!("無法清除已遷移的 SQLite 外觀偏好：{error}");
@@ -14675,7 +14788,11 @@ mod windows_library_integration_tests {
             let last = queue.len() - 1;
             queue.set_cursor(last).unwrap();
             assert!(queue.needs_next_round());
-            queue.prepare_next_round(&HashMap::new());
+            queue.prepare_next_round(
+                &HashMap::new(),
+                &HashMap::new(),
+                player_core::ShuffleMode::default(),
+            );
             let (_, cursor) = queue.preview_next(true).unwrap();
             queue.set_cursor(cursor).unwrap();
         });

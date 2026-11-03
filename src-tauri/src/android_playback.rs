@@ -20,8 +20,8 @@ use std::{
 
 use player_core::{
     display_track_title, MediaLocator, NaturalWalk, PlaybackCheckpoint, PlaybackQueue,
-    PlaybackQueueContext, PlaybackQueueEntry, PlaybackQueueSnapshot, QueueRepeatMode,
-    QueueTrackListeningStats, StartFailure, TrackId, TrackListSort, TrackSummary,
+    PlaybackQueueContext, PlaybackQueueEntry, PlaybackQueueSnapshot, QueueRepeatMode, StartFailure,
+    TrackId, TrackListSort, TrackSummary,
 };
 use player_db::{Database, PlaybackSessionCheckpoint};
 use serde::{Deserialize, Serialize};
@@ -791,33 +791,9 @@ impl AndroidActor {
             PlaybackAction::SetShuffle(enabled) => {
                 self.shuffle = enabled;
                 if let Some(queue) = self.queue.as_mut() {
-                    if enabled && !queue.shuffle() {
-                        let snapshot = queue.snapshot();
-                        let ids = snapshot
-                            .entries
-                            .iter()
-                            .map(|entry| entry.track_id)
-                            .collect::<Vec<_>>();
-                        let statistics = self
-                            .database
-                            .playback_statistics_for(&ids)
-                            .map_err(|error| format!("讀取播放統計失敗：{error}"))?;
-                        let weights = statistics
-                            .into_iter()
-                            .map(|(track_id, value)| {
-                                (
-                                    track_id,
-                                    QueueTrackListeningStats {
-                                        played_ms: value.played_ms,
-                                        duration_ms: value.duration_ms,
-                                    },
-                                )
-                            })
-                            .collect();
-                        queue.set_shuffle_with_stats(true, &weights);
-                    } else {
-                        queue.set_shuffle(enabled);
-                    }
+                    // Same shared path as Windows: statistics, release/added data and the
+                    // current shuffle preference are read when the traversal is generated.
+                    set_queue_shuffle_with_latest_stats(&self.database, queue, enabled)?;
                     self.publish_queue();
                     self.save_session()?;
                 }

@@ -9,7 +9,10 @@ use std::{
     },
 };
 
-use player_core::{LibraryRoot, MediaLocator, MediaSourceKind, PlaylistId, SourceId};
+use player_core::{
+    LibraryRoot, MediaLocator, MediaSourceKind, PlaylistId, ShuffleMode, ShufflePreference,
+    SourceId,
+};
 use serde::{Deserialize, Serialize};
 
 const SETTINGS_SCHEMA_VERSION: u32 = 9;
@@ -992,6 +995,8 @@ pub struct UiPreferences {
     pub cover_edit: Option<CoverEditPreferences>,
     pub artist_index_title_width_px: Option<u16>,
     pub lyrics_settings_tab: Option<String>,
+    /// The last sub-tab of Settings -> 播放 (`appearance` or `shuffle`).
+    pub now_playing_settings_tab: Option<String>,
 }
 
 /// Which channel the spectrogram shows: `mix`, `separate`, or `channel` with its index.
@@ -1047,6 +1052,7 @@ pub const SPECTROGRAM_COLORMAPS: [&str; 6] =
     ["spek", "fire", "magma", "inferno", "viridis", "grayscale"];
 pub const SPECTROGRAM_COMPARE_MODES: [&str; 5] = ["single", "sideH", "sideV", "overlay", "wipe"];
 pub const LYRICS_SETTINGS_TABS: [&str; 3] = ["general", "taskbar", "floating"];
+pub const NOW_PLAYING_SETTINGS_TABS: [&str; 2] = ["appearance", "shuffle"];
 pub const ARTIST_INDEX_TITLE_WIDTH_RANGE: (u16, u16) = (120, 1200);
 
 fn finite_number(value: Option<&serde_json::Value>) -> Option<f64> {
@@ -1151,6 +1157,34 @@ fn normalize_lyrics_settings_tab(value: &serde_json::Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn normalize_now_playing_settings_tab(value: &serde_json::Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|tab| NOW_PLAYING_SETTINGS_TABS.contains(tab))
+        .map(str::to_owned)
+}
+
+/// Shuffle preference and randomness (ADR 0005). Unknown preference keys fall back to `less`,
+/// a missing or malformed percent to 20, and the percent is clamped to 1..=100.
+pub fn lenient_shuffle_mode(value: Option<serde_json::Value>) -> ShuffleMode {
+    let Some(serde_json::Value::Object(object)) = value else {
+        return ShuffleMode::default();
+    };
+    let preference = object
+        .get("preference")
+        .and_then(serde_json::Value::as_str)
+        .and_then(ShufflePreference::from_key)
+        .unwrap_or_default();
+    let percent = object
+        .get("randomnessPercent")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|percent| percent.is_finite())
+        .map_or(ShuffleMode::default().randomness_percent, |percent| {
+            percent.round().clamp(0.0, 255.0) as u8
+        });
+    ShuffleMode::new(preference, percent)
+}
+
 /// Reads the stored object leniently: a missing or malformed key is `None` (never chosen).
 pub fn lenient_ui_preferences(value: Option<serde_json::Value>) -> UiPreferences {
     let Some(serde_json::Value::Object(object)) = value else {
@@ -1168,6 +1202,9 @@ pub fn lenient_ui_preferences(value: Option<serde_json::Value>) -> UiPreferences
         lyrics_settings_tab: object
             .get("lyricsSettingsTab")
             .and_then(normalize_lyrics_settings_tab),
+        now_playing_settings_tab: object
+            .get("nowPlayingSettingsTab")
+            .and_then(normalize_now_playing_settings_tab),
     }
 }
 
@@ -2664,6 +2701,10 @@ pub struct AppSettings {
     pub album_detail_sort: AlbumDetailSort,
     pub now_playing_layout: NowPlayingLayout,
     pub now_playing_appearance_preferences: NowPlayingAppearancePreferences,
+    /// Shuffle preference (`less`, `more`, `newest`, `oldest`, `latest_added`, `earliest_added`) and
+    /// randomness percent (1-100); read when a shuffle traversal is generated (ADR 0005).
+    #[serde(default)]
+    pub shuffle_mode: ShuffleMode,
     /// Windows playback sample-rate conversion (schema 7).
     #[serde(default)]
     pub resampling_mode: ResamplingMode,
@@ -2899,6 +2940,7 @@ impl Default for AppSettings {
             album_detail_sort: AlbumDetailSort::default(),
             now_playing_layout: NowPlayingLayout::A,
             now_playing_appearance_preferences: NowPlayingAppearancePreferences::default(),
+            shuffle_mode: ShuffleMode::default(),
             resampling_mode: ResamplingMode::default(),
             dsee_hx: false,
             source_registry_authoritative: true,
@@ -3294,6 +3336,7 @@ impl SettingsStore {
         let mut next = current.clone();
         change(&mut next)?;
         next.schema_version = SETTINGS_SCHEMA_VERSION;
+        next.shuffle_mode = next.shuffle_mode.clamped();
         next.validate()?;
         persist_settings(&self.path, &next)?;
         *current = next.clone();
@@ -3403,6 +3446,7 @@ struct RawSettings {
     album_detail_sort: Option<AlbumDetailSort>,
     now_playing_layout: Option<NowPlayingLayout>,
     now_playing_appearance_preferences: Option<NowPlayingAppearancePreferences>,
+    shuffle_mode: Option<serde_json::Value>,
     resampling_mode: Option<serde_json::Value>,
     dsee_hx: Option<serde_json::Value>,
     source_registry_authoritative: Option<bool>,
@@ -3482,6 +3526,7 @@ fn read_settings(path: &Path) -> Result<(AppSettings, bool), SettingsError> {
         now_playing_appearance_preferences: raw
             .now_playing_appearance_preferences
             .unwrap_or_default(),
+        shuffle_mode: lenient_shuffle_mode(raw.shuffle_mode),
         resampling_mode: lenient_resampling_mode(raw.resampling_mode),
         dsee_hx: matches!(raw.dsee_hx, Some(serde_json::Value::Bool(true))),
         source_registry_authoritative: raw.source_registry_authoritative.unwrap_or(true),
@@ -4019,6 +4064,97 @@ mod tests {
         assert_eq!(persisted["dsd"]["gainDb"], 5.0);
         assert_eq!(persisted["dsd"]["outputRateHz"], 352_800);
         assert_eq!(persisted["dsd"]["dop"], false);
+    }
+
+    #[test]
+    fn shuffle_mode_defaults_round_trips_and_falls_back() {
+        assert_eq!(
+            AppSettings::default().shuffle_mode,
+            ShuffleMode::new(ShufflePreference::Less, 20)
+        );
+        let directory = test_directory("shuffle-mode");
+        let path = directory.join("settings.json");
+        let store = SettingsStore::open(&path, AppSettings::default()).expect("create settings");
+        for preference in [
+            ShufflePreference::Less,
+            ShufflePreference::More,
+            ShufflePreference::Newest,
+            ShufflePreference::Oldest,
+            ShufflePreference::LatestAdded,
+            ShufflePreference::EarliestAdded,
+        ] {
+            store
+                .update(|settings| {
+                    settings.shuffle_mode = ShuffleMode::new(preference, 63);
+                    Ok(())
+                })
+                .expect("persist");
+            let reopened =
+                SettingsStore::open(&path, AppSettings::default()).expect("reopen settings");
+            assert_eq!(
+                reopened.snapshot().unwrap().shuffle_mode,
+                ShuffleMode::new(preference, 63)
+            );
+        }
+        // Out-of-range values are clamped when saved.
+        let saved = store
+            .update(|settings| {
+                settings.shuffle_mode = ShuffleMode {
+                    preference: ShufflePreference::LatestAdded,
+                    randomness_percent: 0,
+                };
+                Ok(())
+            })
+            .expect("persist");
+        assert_eq!(saved.shuffle_mode.randomness_percent, 1);
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted["shuffleMode"]["preference"], "latest_added");
+        assert_eq!(persisted["shuffleMode"]["randomnessPercent"], 1);
+    }
+
+    #[test]
+    fn shuffle_mode_loads_leniently() {
+        let default = ShuffleMode::default();
+        assert_eq!(lenient_shuffle_mode(None), default);
+        assert_eq!(lenient_shuffle_mode(Some(serde_json::json!(7))), default);
+        // Unknown preference -> less; the valid percent is kept.
+        assert_eq!(
+            lenient_shuffle_mode(Some(
+                serde_json::json!({"preference": "sideways", "randomnessPercent": 55})
+            )),
+            ShuffleMode::new(ShufflePreference::Less, 55)
+        );
+        // Out-of-range or malformed percent -> clamped or default.
+        assert_eq!(
+            lenient_shuffle_mode(Some(
+                serde_json::json!({"preference": "more", "randomnessPercent": 900})
+            )),
+            ShuffleMode::new(ShufflePreference::More, 100)
+        );
+        assert_eq!(
+            lenient_shuffle_mode(Some(
+                serde_json::json!({"preference": "newest", "randomnessPercent": -3})
+            )),
+            ShuffleMode::new(ShufflePreference::Newest, 1)
+        );
+        assert_eq!(
+            lenient_shuffle_mode(Some(
+                serde_json::json!({"preference": "oldest", "randomnessPercent": "x"})
+            )),
+            ShuffleMode::new(ShufflePreference::Oldest, 20)
+        );
+    }
+
+    #[test]
+    fn now_playing_settings_tab_is_a_remembered_ui_preference() {
+        let read = lenient_ui_preferences(Some(
+            serde_json::json!({"nowPlayingSettingsTab": "shuffle"}),
+        ));
+        assert_eq!(read.now_playing_settings_tab.as_deref(), Some("shuffle"));
+        let bad =
+            lenient_ui_preferences(Some(serde_json::json!({"nowPlayingSettingsTab": "other"})));
+        assert_eq!(bad.now_playing_settings_tab, None);
     }
 
     #[test]

@@ -207,13 +207,21 @@ impl PlaybackQueue {
     pub fn prepare_next_round(
         &mut self,
         stats_by_track: &HashMap<TrackId, QueueTrackListeningStats>,
+        info_by_track: &HashMap<TrackId, QueueTrackOrderInfo>,
+        mode: ShuffleMode,
     ) {
         if !self.needs_next_round() {
             return;
         }
         let last_track = self.current();
-        let mut order =
-            rank_window_order(&self.entries, None, stats_by_track, &mut self.random_state);
+        let mut order = rank_window_order(
+            &self.entries,
+            None,
+            stats_by_track,
+            info_by_track,
+            mode,
+            &mut self.random_state,
+        );
         if let Some(position) = order
             .iter()
             .position(|index| self.entries[*index].track_id != last_track)
@@ -296,6 +304,8 @@ impl PlaybackQueue {
         &mut self,
         enabled: bool,
         stats_by_track: &HashMap<TrackId, QueueTrackListeningStats>,
+        info_by_track: &HashMap<TrackId, QueueTrackOrderInfo>,
+        mode: ShuffleMode,
     ) {
         if !enabled || self.shuffle == enabled {
             self.set_shuffle(enabled);
@@ -309,6 +319,8 @@ impl PlaybackQueue {
             &self.entries,
             Some(current_source_index),
             stats_by_track,
+            info_by_track,
+            mode,
             &mut self.random_state,
         );
         self.cursor = 0;
@@ -593,45 +605,229 @@ fn is_permutation(order: &[usize], length: usize) -> bool {
     true
 }
 
-/// Window size `k` of the rank-window shuffle: a quarter of the queue's
-/// entries (the current one included), at least 1.
-fn shuffle_window(queue_length: usize) -> usize {
-    (queue_length / 4).max(1)
+/// Which tracks a newly generated Shuffle traversal favours (ADR 0005).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShufflePreference {
+    /// Less-listened tracks (lower played-to-duration ratio) come earlier.
+    #[default]
+    Less,
+    /// More-listened tracks (higher ratio) come earlier.
+    More,
+    /// Newest release date first; tracks without release data are unranked.
+    Newest,
+    /// Oldest release date first; tracks without release data are unranked.
+    Oldest,
+    /// Latest file creation time (modified time when missing) first.
+    LatestAdded,
+    /// Earliest file creation time (modified time when missing) first.
+    EarliestAdded,
 }
 
-/// Rank-window shuffle (ADR 0005). Slots are ranked 0.. by ascending play
-/// ratio, ties in random order; each slot scores `rank + U * k` with
-/// `U ~ Uniform(0, 1)` and `k = shuffle_window(entries.len())`, and ascending
-/// scores form the traversal. `pinned` (the current entry) stays first.
+impl ShufflePreference {
+    /// Stable settings/IPC key (`less`, `more`, `newest`, `oldest`, `latest_added`, `earliest_added`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Less => "less",
+            Self::More => "more",
+            Self::Newest => "newest",
+            Self::Oldest => "oldest",
+            Self::LatestAdded => "latest_added",
+            Self::EarliestAdded => "earliest_added",
+        }
+    }
+
+    /// Parses a key; unknown values give `None` (callers fall back to `Less`).
+    pub fn from_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "less" => Self::Less,
+            "more" => Self::More,
+            "newest" => Self::Newest,
+            "oldest" => Self::Oldest,
+            "latest_added" => Self::LatestAdded,
+            "earliest_added" => Self::EarliestAdded,
+            _ => return None,
+        })
+    }
+}
+
+/// Per-track data the date based shuffle preferences rank by (read from the catalog when a
+/// traversal is generated; remote tracks may lack every field and are then unranked).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct QueueTrackOrderInfo {
+    /// Normalized `YYYY`, `YYYY-MM` or `YYYY-MM-DD` text (`TrackSummary.release_date`).
+    pub release_date: Option<String>,
+    pub year: Option<i32>,
+    pub created_at_utc_ms: Option<i64>,
+    pub modified_at_utc_ms: Option<i64>,
+}
+
+impl QueueTrackOrderInfo {
+    /// Release date as `YYYYMMDD` (a shorter precision counts as the start of its period); falls
+    /// back to the `year` field. `None` when neither holds a plausible year.
+    pub fn release_key(&self) -> Option<i64> {
+        let from_text = self.release_date.as_deref().and_then(|text| {
+            let mut parts = text.trim().splitn(3, '-');
+            let year: i64 = parts.next()?.trim().parse().ok()?;
+            if !(1..=9999).contains(&year) {
+                return None;
+            }
+            let month = parts
+                .next()
+                .and_then(|part| part.trim().parse::<i64>().ok())
+                .filter(|month| (1..=12).contains(month))
+                .unwrap_or(1);
+            let day = parts
+                .next()
+                .and_then(|part| part.trim().parse::<i64>().ok())
+                .filter(|day| (1..=31).contains(day))
+                .unwrap_or(1);
+            Some(year * 10_000 + month * 100 + day)
+        });
+        from_text.or_else(|| {
+            self.year
+                .filter(|year| (1..=9999).contains(year))
+                .map(|year| i64::from(year) * 10_000 + 101)
+        })
+    }
+
+    /// Creation time, else modified time; `None` when the track has neither.
+    pub fn added_key(&self) -> Option<i64> {
+        self.created_at_utc_ms.or(self.modified_at_utc_ms)
+    }
+}
+
+/// Lowest and highest randomness percent of `ShuffleMode`.
+pub const SHUFFLE_RANDOMNESS_MIN_PERCENT: u8 = 1;
+pub const SHUFFLE_RANDOMNESS_MAX_PERCENT: u8 = 100;
+pub const SHUFFLE_RANDOMNESS_DEFAULT_PERCENT: u8 = 20;
+
+/// User-selectable shuffle behaviour: the preference plus how random the order is
+/// (1 % is almost strictly sorted by listening ratio, 100 % is uniformly random).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShuffleMode {
+    #[serde(default)]
+    pub preference: ShufflePreference,
+    #[serde(default = "default_randomness_percent")]
+    pub randomness_percent: u8,
+}
+
+fn default_randomness_percent() -> u8 {
+    SHUFFLE_RANDOMNESS_DEFAULT_PERCENT
+}
+
+impl Default for ShuffleMode {
+    fn default() -> Self {
+        Self {
+            preference: ShufflePreference::Less,
+            randomness_percent: SHUFFLE_RANDOMNESS_DEFAULT_PERCENT,
+        }
+    }
+}
+
+impl ShuffleMode {
+    pub fn new(preference: ShufflePreference, randomness_percent: u8) -> Self {
+        Self {
+            preference,
+            randomness_percent: randomness_percent.clamp(
+                SHUFFLE_RANDOMNESS_MIN_PERCENT,
+                SHUFFLE_RANDOMNESS_MAX_PERCENT,
+            ),
+        }
+    }
+
+    /// The same mode with the percent forced into 1..=100.
+    pub fn clamped(self) -> Self {
+        Self::new(self.preference, self.randomness_percent)
+    }
+
+    fn randomness(self) -> f64 {
+        f64::from(self.clamped().randomness_percent) / 100.0
+    }
+}
+
+/// How a slot's rank key is read: from its order data or, for the listening preferences, its ratio.
+type RankKey = fn(Option<&QueueTrackOrderInfo>, f64) -> Option<f64>;
+
+/// Rank-window shuffle (ADR 0005). Slots with data for the chosen preference are ranked 0..
+/// (listening ratio ascending for `Less` / descending for `More`; release date or added time
+/// newest/latest or oldest/earliest first), ties in random order; each ranked slot scores
+/// `rank / M * (1 - p) + U * p` with `U ~ Uniform(0, 1)`, `p` the randomness and `M` the number of
+/// ranked slots plus the pinned entry (for the listening preferences every slot is ranked, so
+/// `M = entries.len()`). Slots without data score `U` alone: they are scattered uniformly at random.
+/// Ascending scores form the traversal. `pinned` (the current entry) stays first.
 fn rank_window_order(
     entries: &[PlaybackQueueEntry],
     pinned: Option<usize>,
     stats_by_track: &HashMap<TrackId, QueueTrackListeningStats>,
+    info_by_track: &HashMap<TrackId, QueueTrackOrderInfo>,
+    mode: ShuffleMode,
     random_state: &mut u64,
 ) -> Vec<usize> {
     let mut random = QueueRandom(random_state);
-    let mut ranked = entries
-        .iter()
-        .enumerate()
-        .filter(|(source_index, _)| Some(*source_index) != pinned)
-        .map(|(source_index, entry)| {
-            let ratio = stats_by_track
-                .get(&entry.track_id)
-                .copied()
-                .unwrap_or_default()
-                .play_ratio();
-            (ratio, random.next_random(), source_index)
-        })
-        .collect::<Vec<_>>();
-    ranked.sort_by(|left, right| left.0.total_cmp(&right.0).then(left.1.cmp(&right.1)));
-    let window = shuffle_window(entries.len()) as f64;
+    let (descending, key_of): (bool, RankKey) = match mode.preference {
+        ShufflePreference::Less => (false, |_, ratio| Some(ratio)),
+        ShufflePreference::More => (true, |_, ratio| Some(ratio)),
+        ShufflePreference::Newest => (true, |info, _| {
+            info.and_then(QueueTrackOrderInfo::release_key)
+                .map(|key| key as f64)
+        }),
+        ShufflePreference::Oldest => (false, |info, _| {
+            info.and_then(QueueTrackOrderInfo::release_key)
+                .map(|key| key as f64)
+        }),
+        ShufflePreference::LatestAdded => (true, |info, _| {
+            info.and_then(QueueTrackOrderInfo::added_key)
+                .map(|key| key as f64)
+        }),
+        ShufflePreference::EarliestAdded => (false, |info, _| {
+            info.and_then(QueueTrackOrderInfo::added_key)
+                .map(|key| key as f64)
+        }),
+    };
+    let mut ranked = Vec::new();
+    let mut unranked = Vec::new();
+    for (source_index, entry) in entries.iter().enumerate() {
+        if Some(source_index) == pinned {
+            continue;
+        }
+        let ratio = stats_by_track
+            .get(&entry.track_id)
+            .copied()
+            .unwrap_or_default()
+            .play_ratio();
+        let tie = random.next_random();
+        match key_of(info_by_track.get(&entry.track_id), ratio) {
+            Some(key) => ranked.push((key, tie, source_index)),
+            None => unranked.push(source_index),
+        }
+    }
+    ranked.sort_by(|left, right| {
+        let by_key = if descending {
+            right.0.total_cmp(&left.0)
+        } else {
+            left.0.total_cmp(&right.0)
+        };
+        by_key.then(left.1.cmp(&right.1))
+    });
+    let randomness = mode.randomness();
+    let total = (ranked.len() + usize::from(pinned.is_some())).max(1) as f64;
     let mut scored = ranked
         .into_iter()
         .enumerate()
         .map(|(rank, (_, _, source_index))| {
-            (rank as f64 + random.next_unit() * window, source_index)
+            (
+                rank as f64 / total * (1.0 - randomness) + random.next_unit() * randomness,
+                source_index,
+            )
         })
         .collect::<Vec<_>>();
+    scored.extend(
+        unranked
+            .into_iter()
+            .map(|source_index| (random.next_unit(), source_index)),
+    );
     scored.sort_by(|left, right| left.0.total_cmp(&right.0).then(left.1.cmp(&right.1)));
     let mut order = Vec::with_capacity(entries.len());
     order.extend(pinned);
@@ -770,7 +966,12 @@ mod tests {
         assert_eq!(queue.snapshot().play_order, pre_shuffle);
         assert_eq!(queue.current_entry_index(), current_entry);
         assert_eq!(queue.snapshot().shuffle_restore_order, None);
-        queue.set_shuffle_with_stats(true, &HashMap::new());
+        queue.set_shuffle_with_stats(
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
+            ShuffleMode::default(),
+        );
         assert!(queue.shuffle());
         assert_ne!(queue.snapshot().play_order, moved_order);
     }
@@ -893,11 +1094,11 @@ mod tests {
         let mut favorable_first = 0;
         for seed in 1..=2_000 {
             let mut queue_a = PlaybackQueue::with_seed(tracks.clone(), 0, seed).unwrap();
-            queue_a.set_shuffle_with_stats(true, &stats);
+            queue_a.set_shuffle_with_stats(true, &stats, &HashMap::new(), ShuffleMode::default());
             let snapshot = queue_a.snapshot();
 
             let mut queue_b = PlaybackQueue::with_seed(tracks.clone(), 0, seed).unwrap();
-            queue_b.set_shuffle_with_stats(true, &stats);
+            queue_b.set_shuffle_with_stats(true, &stats, &HashMap::new(), ShuffleMode::default());
             assert_eq!(queue_b.snapshot(), snapshot);
             assert_eq!(queue_a.current(), tracks[0]);
             if queue_a.next(true) == Some(tracks[1]) {
@@ -949,7 +1150,7 @@ mod tests {
             0x1234,
         )
         .unwrap();
-        queue.set_shuffle_with_stats(true, &stats);
+        queue.set_shuffle_with_stats(true, &stats, &HashMap::new(), ShuffleMode::default());
         assert_eq!(queue.play_order[0], 0);
         let mut visited = queue.play_order.clone();
         visited.sort_unstable();
@@ -998,7 +1199,7 @@ mod tests {
                 seed,
             )
             .unwrap();
-            queue.set_shuffle_with_stats(true, &stats);
+            queue.set_shuffle_with_stats(true, &stats, &HashMap::new(), ShuffleMode::default());
             assert_eq!(queue.play_order[0], 37);
             let mut visited = queue.play_order.clone();
             visited.sort_unstable();
@@ -1028,17 +1229,6 @@ mod tests {
         assert_eq!(ratio(50_000, None), 0.0);
         assert_eq!(ratio(50_000, Some(0)), 0.0);
         assert_eq!(ratio(400, Some(100)), 4.0);
-    }
-
-    #[test]
-    fn shuffle_window_is_a_quarter_of_the_queue_and_at_least_one() {
-        assert_eq!(shuffle_window(1), 1);
-        assert_eq!(shuffle_window(3), 1);
-        assert_eq!(shuffle_window(4), 1);
-        assert_eq!(shuffle_window(7), 1);
-        assert_eq!(shuffle_window(8), 2);
-        assert_eq!(shuffle_window(200), 50);
-        assert_eq!(shuffle_window(201), 50);
     }
 
     fn ratio_stats(
@@ -1073,7 +1263,7 @@ mod tests {
         let mut count = 0.0;
         for seed in 1..=trials {
             let mut queue = PlaybackQueue::with_seed(tracks.to_vec(), 0, seed * 7_919).unwrap();
-            queue.set_shuffle_with_stats(true, stats);
+            queue.set_shuffle_with_stats(true, stats, &HashMap::new(), ShuffleMode::default());
             assert_eq!(queue.play_order[0], 0, "current entry stays first");
             for (position, index) in queue.play_order.iter().enumerate().skip(1) {
                 if group(*index) {
@@ -1131,7 +1321,7 @@ mod tests {
         let mut orders = std::collections::HashSet::new();
         for seed in 1..=200 {
             let mut queue = PlaybackQueue::with_seed(tracks.clone(), 4, seed).unwrap();
-            queue.set_shuffle_with_stats(true, &stats);
+            queue.set_shuffle_with_stats(true, &stats, &HashMap::new(), ShuffleMode::default());
             assert_eq!(queue.play_order[0], 4);
             first_after_current.insert(queue.play_order[1]);
             orders.insert(queue.play_order.clone());
@@ -1145,7 +1335,12 @@ mod tests {
         let tracks = ids(8);
         let mut queue = PlaybackQueue::with_seed(tracks.clone(), 3, 0xabc).unwrap();
         queue.set_repeat_mode(QueueRepeatMode::All);
-        queue.set_shuffle_with_stats(true, &HashMap::new());
+        queue.set_shuffle_with_stats(
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
+            ShuffleMode::default(),
+        );
         let first_round = queue.play_order.clone();
         for _ in 0..7 {
             let (_, cursor) = queue.preview_next(true).unwrap();
@@ -1162,7 +1357,7 @@ mod tests {
                 duration_ms: Some(1_000),
             },
         );
-        queue.prepare_next_round(&stats);
+        queue.prepare_next_round(&stats, &HashMap::new(), ShuffleMode::default());
         assert!(!queue.needs_next_round());
         let last = queue.current();
         let (next_track, wrap_cursor) = queue.preview_next(true).unwrap();
@@ -1202,10 +1397,15 @@ mod tests {
             let tracks = ids(2);
             let mut queue = PlaybackQueue::with_seed(tracks.clone(), 0, seed).unwrap();
             queue.set_repeat_mode(QueueRepeatMode::All);
-            queue.set_shuffle_with_stats(true, &HashMap::new());
+            queue.set_shuffle_with_stats(
+                true,
+                &HashMap::new(),
+                &HashMap::new(),
+                ShuffleMode::default(),
+            );
             queue.set_cursor(1).unwrap();
             let last = queue.current();
-            queue.prepare_next_round(&HashMap::new());
+            queue.prepare_next_round(&HashMap::new(), &HashMap::new(), ShuffleMode::default());
             assert_eq!(queue.wrapped_cursor(0), 2);
             assert_eq!(queue.wrapped_cursor(1), 1);
             assert_ne!(queue.track_at_cursor(2), Some(last));
@@ -1222,11 +1422,16 @@ mod tests {
     fn rounds_are_not_planned_without_repeat_all_and_clear_on_mode_change() {
         let tracks = ids(4);
         let mut queue = PlaybackQueue::with_seed(tracks, 0, 5).unwrap();
-        queue.set_shuffle_with_stats(true, &HashMap::new());
+        queue.set_shuffle_with_stats(
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
+            ShuffleMode::default(),
+        );
         queue.set_cursor(3).unwrap();
         assert!(!queue.needs_next_round());
         queue.set_repeat_mode(QueueRepeatMode::All);
-        queue.prepare_next_round(&HashMap::new());
+        queue.prepare_next_round(&HashMap::new(), &HashMap::new(), ShuffleMode::default());
         assert_eq!(queue.preview_next(true).unwrap().1, 4);
         queue.set_repeat_mode(QueueRepeatMode::Off);
         assert_eq!(queue.track_at_cursor(4), None);
@@ -1256,7 +1461,7 @@ mod tests {
         assert_eq!(queue.len(), 100_000);
         assert!(storage_bytes <= 4 * 1024 * 1024, "{storage_bytes} bytes");
         let started = std::time::Instant::now();
-        queue.set_shuffle_with_stats(true, &stats);
+        queue.set_shuffle_with_stats(true, &stats, &HashMap::new(), ShuffleMode::default());
         let elapsed = started.elapsed();
         eprintln!("100,000-entry weighted shuffle: {elapsed:?}");
         assert!(elapsed < std::time::Duration::from_secs(5));
@@ -1376,5 +1581,415 @@ mod tests {
             PlaybackQueue::restore(queue.snapshot()).err(),
             Some("playlist queue positions are duplicated")
         );
+    }
+}
+
+#[cfg(test)]
+mod shuffle_mode_tests {
+    use super::*;
+
+    const ALL: [ShufflePreference; 6] = [
+        ShufflePreference::Less,
+        ShufflePreference::More,
+        ShufflePreference::Newest,
+        ShufflePreference::Oldest,
+        ShufflePreference::LatestAdded,
+        ShufflePreference::EarliestAdded,
+    ];
+
+    fn ids(count: usize) -> Vec<TrackId> {
+        (0..count).map(|_| TrackId::new()).collect()
+    }
+
+    /// Track `index` has been played `index` times (ratio rises with the index).
+    fn ratio_by_index(tracks: &[TrackId]) -> HashMap<TrackId, QueueTrackListeningStats> {
+        tracks
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                (
+                    *id,
+                    QueueTrackListeningStats {
+                        played_ms: index as u64 * 1_000,
+                        duration_ms: Some(1_000),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Release year and added time rise with the index; tracks whose index satisfies `missing` have no data.
+    fn info_by_index(
+        tracks: &[TrackId],
+        missing: impl Fn(usize) -> bool,
+    ) -> HashMap<TrackId, QueueTrackOrderInfo> {
+        tracks
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !missing(*index))
+            .map(|(index, id)| {
+                (
+                    *id,
+                    QueueTrackOrderInfo {
+                        release_date: Some(format!("{}", 1000 + index)),
+                        year: None,
+                        created_at_utc_ms: Some(index as i64 * 1_000),
+                        modified_at_utc_ms: None,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn order_of(
+        tracks: &[TrackId],
+        current: usize,
+        stats: &HashMap<TrackId, QueueTrackListeningStats>,
+        info: &HashMap<TrackId, QueueTrackOrderInfo>,
+        mode: ShuffleMode,
+        seed: u64,
+    ) -> Vec<usize> {
+        let mut queue = PlaybackQueue::with_seed(tracks.to_vec(), current, seed).unwrap();
+        queue.set_shuffle_with_stats(true, stats, info, mode);
+        queue.play_order.clone()
+    }
+
+    /// Mean normalised position (0..1 over the non-pinned slots) of the slots in `group`.
+    fn mean_position(
+        tracks: &[TrackId],
+        stats: &HashMap<TrackId, QueueTrackListeningStats>,
+        info: &HashMap<TrackId, QueueTrackOrderInfo>,
+        mode: ShuffleMode,
+        group: impl Fn(usize) -> bool,
+        trials: u64,
+    ) -> f64 {
+        let span = (tracks.len() - 2) as f64;
+        let (mut total, mut count) = (0.0, 0.0);
+        for seed in 1..=trials {
+            let order = order_of(tracks, 0, stats, info, mode, seed * 104_729);
+            assert_eq!(order[0], 0, "current entry stays first");
+            for (position, index) in order.iter().enumerate().skip(1) {
+                if group(*index) {
+                    total += (position - 1) as f64 / span;
+                    count += 1.0;
+                }
+            }
+        }
+        total / count
+    }
+
+    /// Slot is among the lowest / highest tenth of the index order (slot 0 is the pinned one).
+    fn low(index: usize, n: usize) -> bool {
+        index >= 1 && index <= n / 10
+    }
+    fn high(index: usize, n: usize) -> bool {
+        index > n - n / 10
+    }
+
+    #[test]
+    fn defaults_are_less_and_twenty_percent() {
+        let mode = ShuffleMode::default();
+        assert_eq!(mode.preference, ShufflePreference::Less);
+        assert_eq!(mode.randomness_percent, 20);
+    }
+
+    #[test]
+    fn randomness_percent_is_clamped_to_one_through_hundred() {
+        assert_eq!(
+            ShuffleMode::new(ShufflePreference::More, 0).randomness_percent,
+            1
+        );
+        assert_eq!(
+            ShuffleMode::new(ShufflePreference::More, 250).randomness_percent,
+            100
+        );
+        assert_eq!(
+            ShuffleMode::new(ShufflePreference::More, 37).randomness_percent,
+            37
+        );
+        let raw = ShuffleMode {
+            preference: ShufflePreference::Less,
+            randomness_percent: 0,
+        };
+        assert_eq!(raw.clamped().randomness_percent, 1);
+    }
+
+    #[test]
+    fn preference_keys_round_trip_and_unknown_keys_are_rejected() {
+        for preference in ALL {
+            assert_eq!(
+                ShufflePreference::from_key(preference.key()),
+                Some(preference)
+            );
+            let json = serde_json::to_string(&preference).unwrap();
+            assert_eq!(json, format!("\"{}\"", preference.key()));
+        }
+        assert_eq!(ShufflePreference::from_key("sideways"), None);
+    }
+
+    #[test]
+    fn less_and_more_order_by_ratio_and_one_percent_is_nearly_sorted() {
+        let n = 200;
+        let tracks = ids(n);
+        let stats = ratio_by_index(&tracks);
+        let none = HashMap::new();
+        let less = ShuffleMode::new(ShufflePreference::Less, 1);
+        let more = ShuffleMode::new(ShufflePreference::More, 1);
+        let least = |mode| mean_position(&tracks, &stats, &none, mode, |i| low(i, n), 100);
+        let most = |mode| mean_position(&tracks, &stats, &none, mode, |i| high(i, n), 100);
+        assert!(least(less) < 0.06 && most(less) > 0.94);
+        assert!(least(more) > 0.94 && most(more) < 0.06);
+    }
+
+    #[test]
+    fn default_twenty_percent_matches_the_former_quarter_window_formula() {
+        let n = 200;
+        let tracks = ids(n);
+        let stats = ratio_by_index(&tracks);
+        let none = HashMap::new();
+        // Former rule: score = rank + U * k with k = N / 4 over the non-pinned slots.
+        let mut state = 88_172_645_463_325_252_u64;
+        let mut random = QueueRandom(&mut state);
+        let deciles = 10;
+        let mut old = vec![0.0; deciles];
+        let mut new = vec![0.0; deciles];
+        let trials = 300_u64;
+        for seed in 1..=trials {
+            let mut scored = (1..n)
+                .map(|slot| ((slot - 1) as f64 + random.next_unit() * 50.0, slot))
+                .collect::<Vec<_>>();
+            scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (position, (_, slot)) in scored.iter().enumerate() {
+                old[(slot - 1) * deciles / (n - 1)] += position as f64 / (n - 2) as f64;
+            }
+            let order = order_of(
+                &tracks,
+                0,
+                &stats,
+                &none,
+                ShuffleMode::default(),
+                seed * 7_919,
+            );
+            for (position, slot) in order.iter().enumerate().skip(1) {
+                new[(slot - 1) * deciles / (n - 1)] += (position - 1) as f64 / (n - 2) as f64;
+            }
+        }
+        let per_decile = (n - 1) as f64 / deciles as f64 * trials as f64;
+        for decile in 0..deciles {
+            let (old_mean, new_mean) = (old[decile] / per_decile, new[decile] / per_decile);
+            assert!(
+                (old_mean - new_mean).abs() < 0.02,
+                "decile {decile}: former {old_mean:.3}, now {new_mean:.3}"
+            );
+        }
+    }
+
+    #[test]
+    fn hundred_percent_is_uniform_for_every_preference() {
+        let n = 200;
+        let tracks = ids(n);
+        let stats = ratio_by_index(&tracks);
+        let info = info_by_index(&tracks, |_| false);
+        for preference in ALL {
+            let mode = ShuffleMode::new(preference, 100);
+            for group in [low as fn(usize, usize) -> bool, high] {
+                let mean = mean_position(&tracks, &stats, &info, mode, |i| group(i, n), 300);
+                assert!((mean - 0.5).abs() < 0.05, "{preference:?}: {mean:.3}");
+            }
+        }
+    }
+
+    #[test]
+    fn date_and_added_preferences_rank_in_the_documented_direction() {
+        let n = 200;
+        let tracks = ids(n);
+        let stats = HashMap::new();
+        let info = info_by_index(&tracks, |_| false);
+        let probe = |preference| {
+            let mode = ShuffleMode::new(preference, 1);
+            (
+                mean_position(&tracks, &stats, &info, mode, |i| low(i, n), 60),
+                mean_position(&tracks, &stats, &info, mode, |i| high(i, n), 60),
+            )
+        };
+        for ascending in [ShufflePreference::Oldest, ShufflePreference::EarliestAdded] {
+            let (low_mean, high_mean) = probe(ascending);
+            assert!(low_mean < 0.06 && high_mean > 0.94, "{ascending:?}");
+        }
+        for descending in [ShufflePreference::Newest, ShufflePreference::LatestAdded] {
+            let (low_mean, high_mean) = probe(descending);
+            assert!(low_mean > 0.94 && high_mean < 0.06, "{descending:?}");
+        }
+    }
+
+    fn dated(release_date: Option<&str>, year: Option<i32>) -> QueueTrackOrderInfo {
+        QueueTrackOrderInfo {
+            release_date: release_date.map(str::to_owned),
+            year,
+            ..QueueTrackOrderInfo::default()
+        }
+    }
+
+    #[test]
+    fn release_precision_counts_as_the_start_of_the_period() {
+        assert_eq!(dated(Some("2020"), None).release_key(), Some(20200101));
+        assert_eq!(dated(Some("2020-06"), None).release_key(), Some(20200601));
+        assert_eq!(
+            dated(Some("2020-06-15"), None).release_key(),
+            Some(20200615)
+        );
+        assert_eq!(dated(None, Some(2019)).release_key(), Some(20190101));
+        assert_eq!(dated(Some(""), Some(2019)).release_key(), Some(20190101));
+        assert_eq!(dated(Some("abc"), None).release_key(), None);
+        assert_eq!(dated(None, Some(0)).release_key(), None);
+        assert_eq!(dated(None, None).release_key(), None);
+    }
+
+    #[test]
+    fn newest_and_oldest_order_mixed_release_precisions() {
+        // Slot 0 is the current entry; 1..=4 carry the release data.
+        let tracks = ids(5);
+        let info = HashMap::from([
+            (tracks[1], dated(Some("2020-06-15"), None)),
+            (tracks[2], dated(Some("2020"), None)),
+            (tracks[3], dated(None, Some(2019))),
+            (tracks[4], dated(Some("2020-06"), None)),
+        ]);
+        let none = HashMap::new();
+        let oldest = ShuffleMode::new(ShufflePreference::Oldest, 1);
+        let newest = ShuffleMode::new(ShufflePreference::Newest, 1);
+        for seed in 1..=50 {
+            assert_eq!(
+                order_of(&tracks, 0, &none, &info, oldest, seed),
+                vec![0, 3, 2, 4, 1]
+            );
+            assert_eq!(
+                order_of(&tracks, 0, &none, &info, newest, seed),
+                vec![0, 1, 4, 2, 3]
+            );
+        }
+    }
+
+    #[test]
+    fn added_time_falls_back_to_modified_time() {
+        let tracks = ids(5);
+        let info = HashMap::from([
+            (
+                tracks[1],
+                QueueTrackOrderInfo {
+                    created_at_utc_ms: Some(1_000),
+                    modified_at_utc_ms: Some(9_000),
+                    ..QueueTrackOrderInfo::default()
+                },
+            ),
+            (
+                tracks[2],
+                QueueTrackOrderInfo {
+                    created_at_utc_ms: None,
+                    modified_at_utc_ms: Some(2_000),
+                    ..QueueTrackOrderInfo::default()
+                },
+            ),
+            (
+                tracks[3],
+                QueueTrackOrderInfo {
+                    created_at_utc_ms: Some(3_000),
+                    ..QueueTrackOrderInfo::default()
+                },
+            ),
+        ]);
+        let none = HashMap::new();
+        let latest = ShuffleMode::new(ShufflePreference::LatestAdded, 1);
+        let earliest = ShuffleMode::new(ShufflePreference::EarliestAdded, 1);
+        let ranked_part = |order: Vec<usize>| -> Vec<usize> {
+            order.into_iter().filter(|i| (1..=3).contains(i)).collect()
+        };
+        for seed in 1..=50 {
+            let order = order_of(&tracks, 0, &none, &info, latest, seed);
+            assert_eq!(order.len(), 5);
+            assert_eq!(
+                ranked_part(order),
+                vec![3, 2, 1],
+                "created wins over modified"
+            );
+            let order = order_of(&tracks, 0, &none, &info, earliest, seed);
+            assert_eq!(ranked_part(order), vec![1, 2, 3]);
+        }
+    }
+
+    #[test]
+    fn tracks_without_data_are_scattered_uniformly_whatever_the_randomness() {
+        let n = 201;
+        let tracks = ids(n);
+        // Even indices have no release data; odd ones are ranked by index.
+        let info = info_by_index(&tracks, |index| index % 2 == 0);
+        let stats = HashMap::new();
+        for percent in [1, 20] {
+            let mode = ShuffleMode::new(ShufflePreference::Oldest, percent);
+            let unranked =
+                mean_position(&tracks, &stats, &info, mode, |i| i != 0 && i % 2 == 0, 200);
+            assert!(
+                (unranked - 0.5).abs() < 0.04,
+                "{percent}%: unranked mean {unranked:.3}"
+            );
+        }
+        let mode = ShuffleMode::new(ShufflePreference::Oldest, 1);
+        let early = mean_position(&tracks, &stats, &info, mode, |i| i % 2 == 1 && i < 40, 200);
+        let late = mean_position(&tracks, &stats, &info, mode, |i| i % 2 == 1 && i > 160, 200);
+        assert!(early < 0.3 && late > 0.7, "ranked: {early:.3} / {late:.3}");
+    }
+
+    #[test]
+    fn an_all_unranked_queue_is_uniform_and_ignores_listening_statistics() {
+        let n = 200;
+        let tracks = ids(n);
+        let stats = ratio_by_index(&tracks);
+        let none = HashMap::new();
+        for preference in [
+            ShufflePreference::Newest,
+            ShufflePreference::Oldest,
+            ShufflePreference::LatestAdded,
+            ShufflePreference::EarliestAdded,
+        ] {
+            let mode = ShuffleMode::new(preference, 1);
+            for group in [low as fn(usize, usize) -> bool, high] {
+                let mean = mean_position(&tracks, &stats, &none, mode, |i| group(i, n), 300);
+                assert!((mean - 0.5).abs() < 0.05, "{preference:?}: {mean:.3}");
+            }
+        }
+    }
+
+    #[test]
+    fn tiny_queues_and_the_pinned_entry_behave() {
+        for preference in ALL {
+            let mode = ShuffleMode::new(preference, 20);
+            let one = ids(1);
+            assert_eq!(
+                order_of(&one, 0, &HashMap::new(), &HashMap::new(), mode, 5),
+                vec![0]
+            );
+            let two = ids(2);
+            for current in 0..2 {
+                let order = order_of(&two, current, &HashMap::new(), &HashMap::new(), mode, 5);
+                assert_eq!(order, vec![current, 1 - current]);
+            }
+        }
+    }
+
+    #[test]
+    fn changing_the_mode_never_reorders_the_current_traversal() {
+        let tracks = ids(20);
+        let stats = ratio_by_index(&tracks);
+        let mut queue = PlaybackQueue::with_seed(tracks, 3, 11).unwrap();
+        queue.set_shuffle_with_stats(true, &stats, &HashMap::new(), ShuffleMode::default());
+        let before = queue.snapshot();
+        // Asking for shuffle again with a different mode is a no-op while already shuffled.
+        queue.set_shuffle_with_stats(
+            true,
+            &stats,
+            &HashMap::new(),
+            ShuffleMode::new(ShufflePreference::More, 100),
+        );
+        assert_eq!(queue.snapshot(), before);
     }
 }
