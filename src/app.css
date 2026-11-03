@@ -5009,30 +5009,35 @@ button.sg-button:disabled {
    title); once the equal side columns would squeeze it below that, the controls stop being centered and move right
    (the right column shrinks instead). Icons only hide when there is no room left, in this order: volume, favorite and
    queue, shuffle and repeat; then the compact layout (stage 4). The volume button also hides on its own whenever its
-   column is too narrow for it (see .dock-spacer). Breakpoints = 2 x side padding + 2 x gap + reserve + the controls'
-   width at that stage. */
+   column is too narrow for it (see .dock-spacer). The columns are 4px apart (the title column ends right at the controls).
+   Breakpoints = 2 x side padding + 2 x column gap + reserve + the controls' width at that stage. */
 .app-shell:not(.has-now-playing-backdrop) .player-dock {
   --dock-track-reserve: 231px;
   grid-template-columns: minmax(var(--dock-track-reserve), 1fr) auto minmax(0, 1fr);
+  column-gap: 4px;
+}
+
+.app-shell:not(.has-now-playing-backdrop) .dock-spacer {
+  padding-left: 4px;
 }
 
 /* Main dock stage 1: hide the volume button. */
-@media (max-width: 660px) {
+@media (max-width: 659px) {
   .app-shell:not(.has-now-playing-backdrop) .dock-spacer .dock-volume {
     display: none !important;
   }
 }
 
-/* Main dock stage 2: also hide favorite and the queue button. */
-@media (max-width: 586px) {
-  .app-shell:not(.has-now-playing-backdrop) .dock-favorite,
+/* Main dock stage 2: also hide favorite (its whole wrapper, so no empty flex item is left) and the queue button. */
+@media (max-width: 579px) {
+  .app-shell:not(.has-now-playing-backdrop) .favorite-control,
   .app-shell:not(.has-now-playing-backdrop) .dock-queue {
     display: none !important;
   }
 }
 
 /* Main dock stage 3: also hide shuffle + repeat; keep prev, play, next. */
-@media (max-width: 504px) {
+@media (max-width: 497px) {
   .app-shell:not(.has-now-playing-backdrop) .dock-controls .secondary-control {
     display: none !important;
   }
@@ -5040,7 +5045,7 @@ button.sg-button:disabled {
 
 /* Main dock stage 4: compact layout (times hidden); pin the cover left and transport right.
    Cover stays fixed at the dock content height (74px), square, with no radius. */
-@media (max-width: 416px) {
+@media (max-width: 409px) {
   .app-shell:not(.has-now-playing-backdrop) .player-dock {
     /* Keep label inset token even when side pad is 0 (times hidden in stage2). */
     --dock-pad-x: 0px;
@@ -5075,7 +5080,7 @@ button.sg-button:disabled {
     height: var(--dock-hide-height);
     max-height: var(--dock-hide-height);
     align-self: center;
-    padding-right: 8px;
+    padding-right: 0;
   }
   .app-shell:not(.has-now-playing-backdrop) .dock-art {
     box-sizing: border-box;
@@ -5104,7 +5109,7 @@ button.sg-button:disabled {
     grid-column: 2;
     grid-row: 1;
     height: auto;
-    gap: 6px;
+    gap: 4px;
     align-self: center;
     justify-self: end;
     margin-right: 8px;

@@ -17,17 +17,19 @@ test('main dock keeps its cover full size and hides controls in ordered stages',
   assert.doesNotMatch(css, /\.app-shell\[data-active-view="(?:albums|album-detail)"\] \.dock-art/);
   assert.doesNotMatch(css, /\.app-shell:not\(\.has-now-playing-backdrop\) \.dock-art-image\s*\{[^}]*border-radius/s);
 
-  const stageVolume = css.match(/\/\* Main dock stage 1:[\s\S]*?@media \(max-width: 660px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
-  const stageQueue = css.match(/\/\* Main dock stage 2:[\s\S]*?@media \(max-width: 586px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
-  const stageShuffle = css.match(/\/\* Main dock stage 3:[\s\S]*?@media \(max-width: 504px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
-  const stageTwo = css.match(/\/\* Main dock stage 4:[\s\S]*?@media \(max-width: 416px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
+  const stageVolume = css.match(/\/\* Main dock stage 1:[\s\S]*?@media \(max-width: 659px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
+  const stageQueue = css.match(/\/\* Main dock stage 2:[\s\S]*?@media \(max-width: 579px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
+  const stageShuffle = css.match(/\/\* Main dock stage 3:[\s\S]*?@media \(max-width: 497px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
+  const stageTwo = css.match(/\/\* Main dock stage 4:[\s\S]*?@media \(max-width: 409px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
 
   // The track column keeps its cover block + a 120px title; below that the controls stop being centered (the right column
   // shrinks) instead of hiding icons. Icons hide only when there is no room left: volume, favorite + queue, shuffle + repeat.
   const reserveRule = css.match(/\.app-shell:not\(\.has-now-playing-backdrop\) \.player-dock \{\s*--dock-track-reserve: 231px;([^}]*)\}/)?.[1] ?? '';
   assert.match(reserveRule, /grid-template-columns:\s*minmax\(var\(--dock-track-reserve\), 1fr\) auto minmax\(0, 1fr\)/);
+  // The title column ends 4px before the controls, with no right padding of its own.
+  assert.match(reserveRule, /column-gap:\s*4px/);
   assert.match(stageVolume, /\.dock-spacer \.dock-volume/);
-  assert.match(stageQueue, /\.dock-favorite/);
+  assert.match(stageQueue, /\.favorite-control/);
   assert.match(stageQueue, /\.dock-queue/);
   assert.doesNotMatch(stageQueue, /\.secondary-control/);
   assert.match(stageShuffle, /\.dock-controls \.secondary-control/);
