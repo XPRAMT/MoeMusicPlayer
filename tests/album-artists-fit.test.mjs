@@ -74,7 +74,7 @@ test('album detail artists: static source rules', () => {
   assert.match(artistsRule, /overflow-wrap:anywhere/);
   assert.match(css, /\.album-detail-summary \{[^}]*gap:var\(--space-4\)/);
   assert.match(css, /row-gap:var\(--space-4\)/);
-  assert.match(css, /column-gap:15px/);
+  assert.match(css, /column-gap:var\(--space-16\)/);
   assert.match(css, /height:var\(--album-detail-summary-height\); max-height:var\(--album-detail-summary-height\)/);
   const script = source.slice(0, source.indexOf('<style>'));
   assert.equal((script.match(/requestAnimationFrame/g) ?? []).length, 1);
