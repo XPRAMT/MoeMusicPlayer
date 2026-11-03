@@ -16,7 +16,7 @@
 
   interface Props { album: AlbumEntry; active: boolean; refreshKey: number; sortField: AlbumIndexSortField; onSelect: (album: AlbumEntry, coverSources: string[]) => void }
   let { album, active, refreshKey, sortField, onSelect }: Props = $props();
-  // The title follows the same setting as the track list columns (Settings > Track columns: hide middle / hide end / marquee).
+  // The title and the info line follow the same setting as the track list columns (Settings > Track columns: marquee / hide middle / hide end).
   const textOverflowStore = getContext<TrackTextOverflowStore | undefined>(TRACK_TEXT_OVERFLOW_CONTEXT) ?? readable<TrackTextOverflowMode>('marquee');
   let card = $state<HTMLElement | undefined>(undefined);
   let inViewport = $state(false);
@@ -130,7 +130,11 @@
   {:else}
     <span class="album-card-name"><MiddleEllipsis text={displayUnknown(album.displayName)} mode={$textOverflowStore === 'middle' ? 'middle' : 'end'} /></span>
   {/if}
-  <span class="album-card-summary"><MiddleEllipsis text={summary} mode="end" /></span>
+  {#if $textOverflowStore === 'marquee'}
+    <span class="album-card-summary loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{summary}</span></span></span>
+  {:else}
+    <span class="album-card-summary"><MiddleEllipsis text={summary} mode={$textOverflowStore === 'middle' ? 'middle' : 'end'} /></span>
+  {/if}
 </button>
 
 <style>
