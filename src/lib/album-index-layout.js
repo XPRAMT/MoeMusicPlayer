@@ -20,6 +20,16 @@ export function getAlbumCardTextHeight(bodyFontSize, captionFontSize) {
 }
 
 /**
+ * Empty space under the last text line of a card: the half-leading of its 1.4 line height. The spacing between card rows is
+ * measured from the text's own edge, so the row gap is the spacing minus this.
+ * @param {number} captionFontSize
+ */
+export function getAlbumCardTextBottomInset(captionFontSize) {
+  const caption = Number.isFinite(captionFontSize) && captionFontSize > 0 ? captionFontSize : 12;
+  return caption * (1.4 - 1) / 2;
+}
+
+/**
  * Build the virtual row geometry for the responsive album-card grid.
  * Group headings are full-width rows; cards remain in fixed-size grid rows.
  * @param {{ totalCount: number, columns: number, cardRowHeight: number, groups?: Array<{ label: string, beforeIndex: number }>, groupHeadingHeight?: number, groupCardGap?: number }} options

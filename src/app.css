@@ -1,4 +1,6 @@
 :root {
+  /* Album grid: padding, card gap and row gap are all this one spacing (8px in the narrow layout, see the 820px media rule). */
+  --album-grid-spacing: 16px;
   /* The main interface font (ADR 0042): `--app-font-family` is set on <html> when one is chosen. */
   --app-default-font: 'Segoe UI', 'Microsoft JhengHei', sans-serif;
   --app-font-stack: var(--app-font-family, var(--app-default-font));
@@ -4880,6 +4882,8 @@ button.sg-button:disabled {
   }
 
 @media (max-width: 820px) {
+  /* Narrow layout (navigation bar hidden): the album grid spacing shrinks from 16px to 8px. */
+  :root { --album-grid-spacing: 8px; }
   /* No sidebar column or top nav bar: the sidebar becomes an overlay panel opened by the MOE logo. */
   .app-shell { grid-template-columns: minmax(0, 1fr); }
   .workspace { grid-column: 1; }

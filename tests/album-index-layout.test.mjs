@@ -111,7 +111,6 @@ test('album card rows rematerialize cached page items when revision changes with
 });
 
 test('album group and card rows share compact vertical spacing and global group colors', () => {
-  assert.match(albumIndexSource, /physicalPixelsToCssPixels\(40, devicePixelRatio\)/);
   assert.match(albumIndexSource, /groupHeadingHeight = \$derived\(Math\.max\(30, rowHeightPx \* 0\.7\)\)/);
   assert.match(albumIndexSource, /class="album-index-group-row list-group-row-surface"/);
   assert.match(pagedVirtualListSource, /class="paged-virtual-group-cell list-group-row-surface"/);
@@ -121,8 +120,15 @@ test('album group and card rows share compact vertical spacing and global group 
   assert.match(albumIndexSource, /cardHeight = \$derived\(cardWidth \+ cardTextHeight\)/);
   assert.match(albumIndexSource, /rowHeight = \$derived\(cardHeight \+ verticalGap\)/);
   assert.match(albumIndexSource, /getAlbumCardTextHeight\([\s\S]*?--font-body[\s\S]*?--font-caption/);
-  assert.match(albumIndexSource, /--album-vertical-gap:\$\{verticalGap\}px/);
-  assert.match(albumIndexSource, /padding:16px clamp\(18px,2vw,34px\) var\(--album-vertical-gap\)/);
+  // One spacing token for the padding, the gap between cards and the row gap: 16px wide, 8px in the narrow layout (<= 820px).
+  assert.match(albumIndexSource, /padding:var\(--album-grid-spacing\) var\(--album-grid-spacing\) 0;/);
+  assert.match(albumIndexSource, /gap = \$state\(16\)/);
+  assert.match(albumIndexSource, /verticalGap = \$derived\(Math\.max\(0, gap - textBottomInset\)\)/);
+  assert.match(albumIndexSource, /textBottomInset = getAlbumCardTextBottomInset\(/);
+  assert.match(albumIndexSource, /getPropertyValue\('--album-grid-spacing'\)/);
+  assert.doesNotMatch(albumIndexSource, /--album-vertical-gap|clamp\(18px,2vw,34px\)/);
+  assert.match(appCssSource, /--album-grid-spacing: 16px;/);
+  assert.match(appCssSource, /@media \(max-width: 820px\) \{[\s\S]*?:root \{ --album-grid-spacing: 8px; \}/);
   assert.match(albumIndexSource, /devicePixelRatio = window\.devicePixelRatio > 0 \? window\.devicePixelRatio : 1/);
   assert.match(albumIndexSource, /column-gap:\$\{gap\}px/);
 });
@@ -168,4 +174,11 @@ test('album index sort header centers labels independently of the sort indicator
   assert.match(source, /\.album-index-sort-row :global\(\.column-sort-label\) \{ grid-column:2; \}/);
   assert.match(source, /\.album-index-sort-row :global\(\.column-sort-indicator\) \{ grid-column:3; justify-self:start; \}/);
   assert.match(css, /top: var\(--track-header-text-optical-offset, 0px\);/);
+});
+
+test('the row spacing is measured from the card text edge: the caption half-leading is taken off the row gap', async () => {
+  const { getAlbumCardTextBottomInset } = await import('../src/lib/album-index-layout.js');
+  assert.ok(Math.abs(getAlbumCardTextBottomInset(12) - 2.4) < 1e-9);
+  assert.ok(Math.abs(getAlbumCardTextBottomInset(0) - 2.4) < 1e-9);
+  assert.ok(Math.abs(getAlbumCardTextBottomInset(15) - 3) < 1e-9);
 });

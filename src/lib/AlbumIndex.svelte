@@ -11,7 +11,7 @@
   import { createAlbumCoverPrefetcher } from './album-card-cover';
   import { getAlbumPrefetchIndices } from './album-cover-prefetch.js';
   import { PagedListController } from './track-list-data.js';
-  import { buildAlbumIndexRenderRows, buildAlbumIndexRows, DEFAULT_ALBUM_CARD_MAX_WIDTH_PX, findVisibleAlbumIndexRows, getAlbumCardGrid, getAlbumCardTextHeight, physicalPixelsToCssPixels, shouldGroupAlbumIndex } from './album-index-layout.js';
+  import { buildAlbumIndexRenderRows, buildAlbumIndexRows, DEFAULT_ALBUM_CARD_MAX_WIDTH_PX, findVisibleAlbumIndexRows, getAlbumCardGrid, getAlbumCardTextBottomInset, getAlbumCardTextHeight, shouldGroupAlbumIndex } from './album-index-layout.js';
   import { getQuickIndexAvailableWidth, getQuickIndexCellSizePx, getQuickIndexColumnCount, getQuickIndexDisplayLabel } from './quick-index.js';
   import { topLayerPopover } from './top-layer-popover.js';
 
@@ -68,8 +68,12 @@
     }),
     { listName: tr('專輯'), onChange: () => { pageSnapshot = listData.snapshot(); } },
   );
-  const gap = 18;
-  const verticalGap = $derived(physicalPixelsToCssPixels(40, devicePixelRatio));
+  // One spacing for the grid padding, the gap between cards and the gap between rows: `--album-grid-spacing` (app.css:
+  // 16px wide layout, 8px once the navigation bar is hidden). Read in measure() so the virtual row height follows it.
+  let gap = $state(16);
+  let textBottomInset = $state(2.4);
+  // The spacing between rows is measured from the text's edge (the card's last line has empty space under it).
+  const verticalGap = $derived(Math.max(0, gap - textBottomInset));
   const groupHeadingHeight = $derived(Math.max(30, rowHeightPx * 0.7));
   const overscanRows = 2;
   const albumColumns = [
@@ -312,7 +316,10 @@
       Number.parseFloat(rootStyle.getPropertyValue('--font-body')),
       Number.parseFloat(rootStyle.getPropertyValue('--font-caption')),
     );
+    textBottomInset = getAlbumCardTextBottomInset(Number.parseFloat(rootStyle.getPropertyValue('--font-caption')));
     const style = getComputedStyle(viewport);
+    const spacing = Number.parseFloat(style.getPropertyValue('--album-grid-spacing'));
+    if (Number.isFinite(spacing) && spacing >= 0) gap = spacing;
     viewportWidth = Math.max(0, viewport.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight));
     viewportHeight = Math.max(0, viewport.clientHeight - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom));
     scrollTop = viewport.scrollTop;
@@ -413,7 +420,7 @@
   {:else if totalCount === 0}
     <div class="album-index-message" role="status">{tr("目前啟用的曲庫沒有專輯資料。")}</div>
   {:else}
-    <div class="album-grid-viewport" style={`--album-vertical-gap:${verticalGap}px`} bind:this={viewport} data-scroll-restored={scrollPositionRestored} onscroll={handleScroll}>
+    <div class="album-grid-viewport" bind:this={viewport} data-scroll-restored={scrollPositionRestored} onscroll={handleScroll}>
       <div class="album-grid-canvas" style={`height:${rowLayout.totalHeight}px;--album-card-width:${cardWidth}px;--album-card-text-height:${cardTextHeight}px`}>
         {#each visibleRenderRows as row (row.kind === 'group' ? `group:${row.beforeIndex}:${row.label}` : `cards:${row.start}`)}
           {#if row.kind === 'group'}
@@ -453,7 +460,7 @@
 
 <style>
   .album-index-shell { display:flex; min-width:0; min-height:0; flex:1 1 auto; flex-direction:column; }
-  .album-index-sort-header { position:relative; flex:0 0 auto; padding:0 clamp(18px,2vw,34px); }
+  .album-index-sort-header { position:relative; flex:0 0 auto; padding:0 var(--album-grid-spacing); }
   .album-index-sort-row { box-sizing:border-box; width:100%; min-width:0; --track-list-min-width:0px; --paged-grid-template:repeat(4,minmax(0,1fr)); }
   /* Center every label, including 專輯 (a non-numeric column that defaulted to left alignment).
      The 1fr | label | 1fr grid keeps the label centered whether or not the sort indicator is shown;
@@ -463,7 +470,7 @@
   .album-index-sort-row :global(.column-sort-label) { grid-column:2; }
   .album-index-sort-row :global(.column-sort-indicator) { grid-column:3; justify-self:start; }
   :global(.album-index-sort-row.track-list-header) { box-sizing:border-box; height:var(--paged-header-height,37px); min-height:var(--paged-header-height,37px); }
-  .album-grid-viewport { min-width:0; min-height:0; flex:1 1 auto; overflow:auto; overscroll-behavior:none; padding:16px clamp(18px,2vw,34px) var(--album-vertical-gap); scrollbar-color:rgba(var(--text-rgb),0.2) transparent; scrollbar-width:thin; }
+  .album-grid-viewport { min-width:0; min-height:0; flex:1 1 auto; overflow:auto; overscroll-behavior:none; padding:var(--album-grid-spacing) var(--album-grid-spacing) 0; scrollbar-color:rgba(var(--text-rgb),0.2) transparent; scrollbar-width:thin; }
   .album-grid-canvas { position:relative; min-width:0; }
   .album-index-group-row, .album-index-card-row { position:absolute; top:0; right:0; left:0; box-sizing:border-box; }
   .album-index-group-row { display:flex; align-items:center; }
@@ -483,5 +490,4 @@
   .album-quick-index-label.unavailable { color:var(--muted); }
   .album-index-message { display:flex; min-height:160px; flex:1; align-items:center; justify-content:center; gap:12px; color:var(--muted); font-size:var(--font-body); }
   .album-index-page-error { display:flex; flex:0 0 auto; align-items:center; justify-content:center; gap:12px; padding:8px 16px; color:var(--danger,var(--text)); font-size:var(--font-caption); }
-  @media (max-width:620px) { .album-index-sort-header { padding-right:14px; padding-left:14px; } .album-grid-viewport { padding-right:14px; padding-left:14px; } }
 </style>
