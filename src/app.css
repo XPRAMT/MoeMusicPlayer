@@ -3359,6 +3359,11 @@ input:focus-visible {
   gap: var(--settings-item-gap);
 }
 
+/* A row holding a single choice (e.g. 純隨機) uses the full width. */
+.layout-choice-row > button:only-child {
+  grid-column: 1 / -1;
+}
+
 /* Floating lyrics 面板 (ADR 0032): 狀態列 (Android), the D-pad (centre: lock), 重設位置, side by side. */
 /* 面板: 「移動到狀態列」 on its own row (Android), then the D-pad with the centre / reset buttons stacked beside it. */
 .floating-lyrics-panel-row {

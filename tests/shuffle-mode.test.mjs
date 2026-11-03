@@ -132,3 +132,8 @@ test('the 播放 settings have no heading above the sub-tabs, and the randomness
   const groups = panel.indexOf('{#each SHUFFLE_PREFERENCE_GROUPS');
   assert.ok(range > 0 && groups > range, 'the randomness slider card comes before the preference groups');
 });
+
+test('a choice row with a single card (純隨機) spans the full width through one shared rule', () => {
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(css, /\.layout-choice-row > button:only-child \{\s*grid-column: 1 \/ -1;\s*\}/);
+});
