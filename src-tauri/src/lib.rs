@@ -11753,12 +11753,12 @@ pub(crate) fn publish_shuffle_mode(mode: ShuffleMode) {
     let mode = mode.clamped();
     SHUFFLE_MODE_BITS.store(
         shuffle_preference_index(mode.preference) << 8 | u32::from(mode.randomness_percent),
-        Ordering::Relaxed,
+        std::sync::atomic::Ordering::Relaxed,
     );
 }
 
 pub(crate) fn current_shuffle_mode() -> ShuffleMode {
-    let bits = SHUFFLE_MODE_BITS.load(Ordering::Relaxed);
+    let bits = SHUFFLE_MODE_BITS.load(std::sync::atomic::Ordering::Relaxed);
     ShuffleMode::new(
         shuffle_preference_from_index(bits >> 8),
         (bits & 0xff) as u8,
