@@ -982,6 +982,96 @@ fn lenient_cover_zoom(value: Option<serde_json::Value>) -> CoverZoomSettings {
     CoverZoomSettings { scale }.normalized()
 }
 
+/// How the width of the Now Playing visual effect is chosen: the empty side areas (`auto`) or `widthPercent`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VisualizerWidthMode {
+    #[default]
+    Auto,
+    Manual,
+}
+
+/// The real-time visual effect of the Now Playing page (ADR 0056). The page keeps the same defaults
+/// (`tests/fixtures/visualizer-settings-defaults.json` holds both copies' values).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualizerSettings {
+    pub enabled: bool,
+    pub width_mode: VisualizerWidthMode,
+    /// Width of each side in manual mode, percent of the page width (1-50).
+    pub width_percent: u8,
+    /// Height scale of the bands (1-100).
+    pub intensity_percent: u8,
+    /// Opacity of the effect (1-100).
+    pub opacity_percent: u8,
+    /// How slowly the drawn levels follow the bands (0-100; 0 = no smoothing).
+    pub smoothing_percent: u8,
+}
+
+impl VisualizerSettings {
+    pub const WIDTH_PERCENT_RANGE: (u8, u8) = (1, 50);
+    pub const INTENSITY_PERCENT_RANGE: (u8, u8) = (1, 100);
+    pub const OPACITY_PERCENT_RANGE: (u8, u8) = (1, 100);
+    pub const SMOOTHING_PERCENT_RANGE: (u8, u8) = (0, 100);
+
+    pub fn normalized(self) -> Self {
+        let clamp = |value: u8, (low, high): (u8, u8)| value.clamp(low, high);
+        Self {
+            width_percent: clamp(self.width_percent, Self::WIDTH_PERCENT_RANGE),
+            intensity_percent: clamp(self.intensity_percent, Self::INTENSITY_PERCENT_RANGE),
+            opacity_percent: clamp(self.opacity_percent, Self::OPACITY_PERCENT_RANGE),
+            smoothing_percent: clamp(self.smoothing_percent, Self::SMOOTHING_PERCENT_RANGE),
+            ..self
+        }
+    }
+}
+
+impl Default for VisualizerSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            width_mode: VisualizerWidthMode::Auto,
+            width_percent: 12,
+            intensity_percent: 100,
+            opacity_percent: 85,
+            smoothing_percent: 60,
+        }
+    }
+}
+
+/// Field by field: a missing or malformed value takes its default, a number out of range is clamped.
+pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettings {
+    let defaults = VisualizerSettings::default();
+    let object = value.and_then(serde_json::Value::as_object);
+    let field = |name: &str| object.and_then(|object| object.get(name));
+    let percent = |name: &str, default: u8| {
+        field(name)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite())
+            .map_or(default, |value| value.round().clamp(0.0, 255.0) as u8)
+    };
+    VisualizerSettings {
+        enabled: field("enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(defaults.enabled),
+        width_mode: field("widthMode")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or(defaults.width_mode),
+        width_percent: percent("widthPercent", defaults.width_percent),
+        intensity_percent: percent("intensityPercent", defaults.intensity_percent),
+        opacity_percent: percent("opacityPercent", defaults.opacity_percent),
+        smoothing_percent: percent("smoothingPercent", defaults.smoothing_percent),
+    }
+    .normalized()
+}
+
+fn deserialize_visualizer<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<VisualizerSettings, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(lenient_visualizer(value.as_ref()))
+}
+
 /// Choices made inside panels and dialogs that the user sees again next time (moved here from the page's
 /// localStorage): the spectrogram options and A/B compare view (ADR 0013), the cover edit options of the song details
 /// panel, the dragged width of the artist column and the last tab of Settings -> lyrics. `None` means never chosen
@@ -996,7 +1086,7 @@ pub struct UiPreferences {
     pub cover_edit: Option<CoverEditPreferences>,
     pub artist_index_title_width_px: Option<u16>,
     pub lyrics_settings_tab: Option<String>,
-    /// The last sub-tab of Settings -> 播放 (`appearance` or `shuffle`).
+    /// The last sub-tab of Settings -> 播放 (`appearance`, `shuffle` or `effects`).
     pub now_playing_settings_tab: Option<String>,
 }
 
@@ -1053,7 +1143,7 @@ pub const SPECTROGRAM_COLORMAPS: [&str; 6] =
     ["spek", "fire", "magma", "inferno", "viridis", "grayscale"];
 pub const SPECTROGRAM_COMPARE_MODES: [&str; 5] = ["single", "sideH", "sideV", "overlay", "wipe"];
 pub const LYRICS_SETTINGS_TABS: [&str; 3] = ["general", "taskbar", "floating"];
-pub const NOW_PLAYING_SETTINGS_TABS: [&str; 2] = ["appearance", "shuffle"];
+pub const NOW_PLAYING_SETTINGS_TABS: [&str; 3] = ["appearance", "shuffle", "effects"];
 pub const ARTIST_INDEX_TITLE_WIDTH_RANGE: (u16, u16) = (120, 1200);
 
 fn finite_number(value: Option<&serde_json::Value>) -> Option<f64> {
@@ -2770,6 +2860,9 @@ pub struct AppSettings {
     /// Now Playing cover size remembered across restarts (shrunk only; see `CoverZoomSettings`).
     #[serde(default)]
     pub cover_zoom: CoverZoomSettings,
+    /// The real-time visual effect of the Now Playing page (ADR 0056).
+    #[serde(default, deserialize_with = "deserialize_visualizer")]
+    pub visualizer: VisualizerSettings,
     /// The page the app was on when it closed (restored at the next start; see `LastPageSettings`).
     #[serde(default)]
     pub last_page: LastPageSettings,
@@ -2962,6 +3055,7 @@ impl Default for AppSettings {
             output_volume_sync: true,
             library_source_scope: player_db::LibrarySourceScope::All,
             cover_zoom: CoverZoomSettings::default(),
+            visualizer: VisualizerSettings::default(),
             last_page: LastPageSettings::default(),
             taskbar_lyrics: TaskbarLyricsSettings::default(),
             floating_lyrics: FloatingLyricsSettings::default(),
@@ -3468,6 +3562,7 @@ struct RawSettings {
     output_volume_sync: Option<bool>,
     library_source_scope: Option<serde_json::Value>,
     cover_zoom: Option<serde_json::Value>,
+    visualizer: Option<serde_json::Value>,
     last_page: Option<serde_json::Value>,
     taskbar_lyrics: Option<serde_json::Value>,
     floating_lyrics: Option<serde_json::Value>,
@@ -3559,6 +3654,7 @@ fn read_settings(path: &Path) -> Result<(AppSettings, bool), SettingsError> {
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default(),
         cover_zoom: lenient_cover_zoom(raw.cover_zoom),
+        visualizer: lenient_visualizer(raw.visualizer.as_ref()),
         last_page: lenient_last_page(raw.last_page),
         taskbar_lyrics: lenient_taskbar_lyrics(raw.taskbar_lyrics),
         floating_lyrics: lenient_floating_lyrics(raw.floating_lyrics),
@@ -4286,6 +4382,105 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(persisted["dsd"]["nativePassthrough"], true);
         assert_eq!(persisted["dsd"]["nativeByteOrder"], "b");
+    }
+
+    #[test]
+    fn visualizer_defaults_match_the_shared_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/visualizer-settings-defaults.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(VisualizerSettings::default()).unwrap(),
+            fixture["defaults"]
+        );
+        let range = |name: &str| {
+            let pair = fixture["ranges"][name].as_array().unwrap();
+            (
+                pair[0].as_u64().unwrap() as u8,
+                pair[1].as_u64().unwrap() as u8,
+            )
+        };
+        assert_eq!(
+            VisualizerSettings::WIDTH_PERCENT_RANGE,
+            range("widthPercent")
+        );
+        assert_eq!(
+            VisualizerSettings::INTENSITY_PERCENT_RANGE,
+            range("intensityPercent")
+        );
+        assert_eq!(
+            VisualizerSettings::OPACITY_PERCENT_RANGE,
+            range("opacityPercent")
+        );
+        assert_eq!(
+            VisualizerSettings::SMOOTHING_PERCENT_RANGE,
+            range("smoothingPercent")
+        );
+        for mode in fixture["widthModes"].as_array().unwrap() {
+            let parsed: VisualizerWidthMode = serde_json::from_value(mode.clone()).unwrap();
+            assert_eq!(&serde_json::to_value(parsed).unwrap(), mode);
+        }
+    }
+
+    #[test]
+    fn visualizer_settings_are_clamped_and_lenient() {
+        assert_eq!(lenient_visualizer(None), VisualizerSettings::default());
+        assert_eq!(
+            lenient_visualizer(Some(&serde_json::json!("x"))),
+            VisualizerSettings::default()
+        );
+        let read = lenient_visualizer(Some(&serde_json::json!({
+            "enabled": false,
+            "widthMode": "manual",
+            "widthPercent": 80,
+            "intensityPercent": 0,
+            "opacityPercent": 300,
+            "smoothingPercent": -5,
+        })));
+        assert_eq!(
+            read,
+            VisualizerSettings {
+                enabled: false,
+                width_mode: VisualizerWidthMode::Manual,
+                width_percent: 50,
+                intensity_percent: 1,
+                opacity_percent: 100,
+                smoothing_percent: 0,
+            }
+        );
+        let partial = lenient_visualizer(Some(&serde_json::json!({
+            "widthMode": "wide",
+            "opacityPercent": "half",
+            "widthPercent": 20.4,
+        })));
+        assert_eq!(partial.width_mode, VisualizerWidthMode::Auto);
+        assert_eq!(partial.opacity_percent, 85);
+        assert_eq!(partial.width_percent, 20);
+
+        let directory = test_directory("visualizer");
+        let path = directory.join("settings.json");
+        let store = SettingsStore::open(&path, AppSettings::default()).expect("create settings");
+        assert_eq!(
+            store.snapshot().unwrap().visualizer,
+            VisualizerSettings::default()
+        );
+        store
+            .update(|settings| {
+                settings.visualizer = read;
+                Ok(())
+            })
+            .expect("persist visualizer");
+        let reopened = SettingsStore::open(&path, AppSettings::default()).expect("reopen settings");
+        assert_eq!(reopened.snapshot().unwrap().visualizer, read);
+        let json = fs::read_to_string(&path).unwrap();
+        assert!(json.contains("\"visualizer\""), "{json}");
+        // An `AppSettings` deserialized directly (e.g. a backup import) is clamped too.
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value["visualizer"] = serde_json::json!({ "widthPercent": 99 });
+        let settings: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.visualizer.width_percent, 50);
+        assert!(settings.visualizer.enabled);
     }
 
     #[test]

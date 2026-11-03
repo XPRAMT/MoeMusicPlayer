@@ -1,0 +1,54 @@
+﻿# Real-time visual effect on the Now Playing page
+
+Status: Accepted; analyzer, pipeline and settings implemented (unit tests only). The Windows and Android taps and the page are wired separately; nothing has run on a device yet.
+
+## Context
+
+The owner wants a live visual effect on the Now Playing page: flowing light ribbons, mirrored left and right, in the empty side areas, coloured with a gradient between the text colour and the accent colour. It must cost as little CPU as possible and behave the same on Windows and Android (one shared implementation; see the root `AGENTS.md`).
+
+The page has no access to the audio: Windows plays through the Rust output (WASAPI shared or exclusive), Android through Media3 / ExoPlayer (or the app's own USB driver). A Web Audio analyser would need the samples in the WebView, which neither platform has.
+
+## Decision
+
+### Analysis in native code, one shared crate
+
+`crates/player-visualizer` (`BandAnalyzer`, `BANDS = 48`, `WINDOW = 2048`) turns PCM into band levels:
+
+- The output taps push the interleaved `f32` PCM they are about to play (`push_interleaved(samples, sample_rate, channels)`). It is mixed down to mono (the mean of the channels) and the newest 2048 mono samples are kept in a ring; a chunk may end in the middle of a frame. A new sample rate or channel count resets the analyzer.
+- `bands()` windows the newest 2048 samples with a Hann window, runs a 2048-point real FFT (`realfft`, already used by `player-tags`), and reduces it to 48 log-spaced bands from 30 Hz to min(16 kHz, Nyquist). A band's level is the **maximum** bin magnitude whose centre lies in the band (not the RMS or sum: a pure tone then reads the same height in a narrow low band and a wide high band); a band narrower than one bin takes the bin nearest its geometric centre, so the lowest bands share bins. The magnitude is in dBFS relative to a full-scale sine (window sum / 2) and -70..0 dB maps to 0..255. `None` until 2048 samples arrived since the last reset.
+- Everything is preallocated; pushing and computing allocate nothing, so the push can run on the audio thread.
+- 2048 points at 44.1/48 kHz is about 43 ms of audio and 21-23 Hz per bin: enough resolution for the ribbons above ~200 Hz, and the frame is cheap (tens of microseconds).
+- Shared vectors: `tests/fixtures/visualizer-vectors.json` (tone -> peak band).
+
+### Pipeline: `src-tauri/src/visualizer.rs`
+
+- `pcm_tap()` returns the closure the taps call from the audio thread. While the effect is inactive (an `AtomicBool`) it returns at once. While active it `try_lock`s the shared analyzer and pushes; if the emitter holds the lock the chunk is skipped (it never waits). A skipped chunk only leaves a short gap in the window.
+- One emitter thread (`moe-visualizer`, started at the first activation). While active it computes the bands about 60 times per second and emits the Tauri event `visualizer-bands` with `{ "bands": [48 numbers 0..255] }`. While inactive it is parked; activation unparks it. No busy loop.
+- To save IPC it sends nothing when no new audio arrived since the last frame (`BandAnalyzer::generation`), before a full window arrived, and for the second and later all-zero frames in a row (the first zero frame is sent so the page can settle).
+- The page calls `set_visualizer_active(active)`: true while the effect is visible and audio is playing, false otherwise. Deactivating clears the analyzer so the next activation never shows old audio. `set_platform_active_hook(fn(bool))` lets the Android side forward the state to its Kotlin tap, so the tap costs nothing while the effect is off.
+- About 60 events per second matches common displays; the page interpolates (`smoothingPercent`) and draws at the display refresh rate.
+
+### Drawing in the page
+
+One WebGL fragment shader on a single canvas draws both mirrored sides from the 48 levels (uploaded as a small texture or uniform array each event). No per-frame DOM layout or rasterization; the canvas stops drawing when inactive. (Front-end detail: see `docs/status/now-playing-and-lyrics.md`.)
+
+### Taps
+
+- Windows: the PCM handed to the output (shared and exclusive PCM paths) in `player-audio-windows`.
+- Android: an `AudioProcessor` in the Media3 chain (`VisualizerTapAudioProcessor.kt`) forwarding to Rust (`android_visualizer_tap.rs`).
+- DSD native / DoP and Android USB exclusive (the app's own driver) carry no PCM in these places, so there is no effect for them. This is accepted, not special-cased.
+
+### Settings
+
+`settings.json` key `visualizer` (`get_visualizer_settings` / `set_visualizer_settings`, same pattern as other settings, included in backups like the rest of `settings.json`): `enabled` (true), `widthMode` `auto` | `manual` (auto: the empty side areas), `widthPercent` 1-50 (12), `intensityPercent` 1-100 (100), `opacityPercent` 1-100 (85), `smoothingPercent` 0-100 (60). Loading and saving clamp each field; a malformed field takes its default. Both default copies are locked by `tests/fixtures/visualizer-settings-defaults.json`.
+
+## Not done / future
+
+- **Output latency compensation.** The taps see audio before the device plays it (the output buffer, Bluetooth codec delay), so the effect runs slightly ahead. Compensating needs the output latency per path; deliberately out of scope for now.
+- No effect for DSD native / DoP and USB exclusive (no PCM).
+
+## Alternatives considered
+
+- Web Audio `AnalyserNode` in the page: no audio reaches the WebView.
+- Sending raw PCM or full FFT frames to the page: tens of times more IPC than 48 bytes per frame.
+- A higher event rate (120 Hz): doubles IPC and FFT work for little visible gain, since the page smooths between events.

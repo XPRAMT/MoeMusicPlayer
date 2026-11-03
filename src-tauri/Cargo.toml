@@ -22,6 +22,7 @@ player-dsd = { path = "../crates/player-dsd" }
 player-formats = { path = "../crates/player-formats" }
 player-fonts = { path = "../crates/player-fonts" }
 player-tags = { path = "../crates/player-tags" }
+player-visualizer = { path = "../crates/player-visualizer" }
 player-wavpack = { path = "../crates/player-wavpack" }
 player-flac = { path = "../crates/player-flac" }
 player-usb-audio = { path = "../crates/player-usb-audio" }

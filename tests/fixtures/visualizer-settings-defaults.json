@@ -1,0 +1,18 @@
+{
+  "description": "Defaults and ranges of the Now Playing visual effect settings (settings.json key visualizer, ADR 0056). Rust (src-tauri/src/settings.rs VisualizerSettings) and the page must both match this file.",
+  "defaults": {
+    "enabled": true,
+    "widthMode": "auto",
+    "widthPercent": 12,
+    "intensityPercent": 100,
+    "opacityPercent": 85,
+    "smoothingPercent": 60
+  },
+  "widthModes": ["auto", "manual"],
+  "ranges": {
+    "widthPercent": [1, 50],
+    "intensityPercent": [1, 100],
+    "opacityPercent": [1, 100],
+    "smoothingPercent": [0, 100]
+  }
+}
