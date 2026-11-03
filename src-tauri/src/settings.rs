@@ -30,7 +30,12 @@ pub enum RepeatMode {
 #[serde(rename_all = "camelCase")]
 pub struct ThemeSettings {
     pub background_hex: String,
+    /// The fixed accent; with `accent_mode` = auto it is the fallback when no image colour is available.
     pub accent_hex: String,
+    /// Where the accent comes from (ADR 0057): automatic = the visible image's colour. A missing or unknown value
+    /// loads as the default.
+    #[serde(default, deserialize_with = "deserialize_accent_mode")]
+    pub accent_mode: AccentMode,
     /// Opacity multiplier for shared control and surface borders (0–100).
     #[serde(default = "default_border_opacity_percent")]
     pub border_opacity_percent: u8,
@@ -83,6 +88,23 @@ pub enum ThemeColorMode {
     AutoTextColor,
     #[default]
     AutoBackgroundOpacity,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccentMode {
+    Fixed,
+    #[default]
+    Auto,
+}
+
+pub(crate) fn deserialize_accent_mode<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<AccentMode, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default())
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -162,6 +184,7 @@ impl Default for ThemeSettings {
         Self {
             background_hex: "#000000".to_owned(),
             accent_hex: "#A9C3FE".to_owned(),
+            accent_mode: AccentMode::default(),
             border_opacity_percent: default_border_opacity_percent(),
             divider_opacity_percent: default_divider_opacity_percent(),
             color_mode: ThemeColorMode::default(),
@@ -7236,6 +7259,32 @@ mod tests {
         let written = serde_json::to_value(&theme).expect("serialize theme");
         assert_eq!(written["mainBackgroundOpacityPercent"], 62);
         assert!(written.get("mainBackgroundBrightnessPercent").is_none());
+    }
+
+    #[test]
+    fn theme_accent_mode_defaults_to_auto_and_loads_leniently() {
+        assert_eq!(ThemeSettings::default().accent_mode, AccentMode::Auto);
+        let base = serde_json::json!({ "backgroundHex": "#000000", "accentHex": "#A9C3FE" });
+        let old: ThemeSettings = serde_json::from_value(base.clone()).expect("old theme");
+        assert_eq!(old.accent_mode, AccentMode::Auto);
+        for (stored, expected) in [
+            (serde_json::json!("fixed"), AccentMode::Fixed),
+            (serde_json::json!("auto"), AccentMode::Auto),
+            (serde_json::json!("rainbow"), AccentMode::Auto),
+            (serde_json::json!(3), AccentMode::Auto),
+            (serde_json::Value::Null, AccentMode::Auto),
+        ] {
+            let mut value = base.clone();
+            value["accentMode"] = stored.clone();
+            let theme: ThemeSettings = serde_json::from_value(value).expect("theme");
+            assert_eq!(theme.accent_mode, expected, "{stored}");
+        }
+        let fixed = ThemeSettings {
+            accent_mode: AccentMode::Fixed,
+            ..ThemeSettings::default()
+        };
+        let json = serde_json::to_value(&fixed).expect("serialize");
+        assert_eq!(json["accentMode"], "fixed");
     }
 
     #[test]

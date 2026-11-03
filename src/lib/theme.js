@@ -4,6 +4,7 @@
 export const DEFAULT_THEME_PREFERENCES = Object.freeze({
   backgroundHex: '#000000',
   accentHex: '#A9C3FE',
+  accentMode: 'auto',
   borderOpacityPercent: 10,
   dividerOpacityPercent: 10,
   colorMode: 'autoBackgroundOpacity',
@@ -50,6 +51,9 @@ export function normalizeThemePreferences(value) {
     accentHex: isHexColor(candidate.accentHex)
       ? candidate.accentHex.toUpperCase()
       : DEFAULT_THEME_PREFERENCES.accentHex,
+    accentMode: candidate.accentMode === 'fixed' || candidate.accentMode === 'auto'
+      ? candidate.accentMode
+      : DEFAULT_THEME_PREFERENCES.accentMode,
     borderOpacityPercent: normalizeRange(
       candidate.borderOpacityPercent,
       0,
@@ -231,8 +235,41 @@ function channels(color) {
 }
 
 /**
- * @typedef {{ contrastBackgroundHex?: string | null, pageBackgroundHex?: string | null }} ThemeCssOptions
+ * @typedef {{ url: string | null, accentHex: string | null }} ImageAccentPick
+ * An image the page shows (its object URL) and the accent picked from it in Rust (`null` = no usable colour).
+ */
+
+/**
+ * The accent the theme uses (ADR 0057). Fixed mode, or no visible image: the user's `accentHex`. Auto mode: the
+ * Now Playing page shows its cover when it has one, otherwise (and on the main interface) the main background image;
+ * the pick of that image, or `accentHex` when the image has no usable colour. Both picks are kept, so opening and
+ * closing the Now Playing page switches between them at once. An image without a pick yet (still loading) keeps
+ * `currentHex`, never the fixed colour in between.
+ * @param {{
+ *   preferences: ThemePreferences | unknown,
+ *   nowPlayingOpen: boolean,
+ *   coverUrl: string | null,
+ *   mainUrl: string | null,
+ *   picks: ImageAccentPick[],
+ *   currentHex?: string | null,
+ * }} input
+ * @returns {string}
+ */
+export function selectAccentHex(input) {
+  const preferences = normalizeThemePreferences(input.preferences);
+  const fixed = preferences.accentHex;
+  if (preferences.accentMode !== 'auto') return fixed;
+  const visibleUrl = input.nowPlayingOpen && input.coverUrl ? input.coverUrl : input.mainUrl;
+  if (!visibleUrl) return fixed;
+  const pick = input.picks.find((candidate) => candidate.url === visibleUrl);
+  if (!pick) return isHexColor(input.currentHex) ? input.currentHex.toUpperCase() : fixed;
+  return isHexColor(pick.accentHex) ? pick.accentHex.toUpperCase() : fixed;
+}
+
+/**
+ * @typedef {{ contrastBackgroundHex?: string | null, pageBackgroundHex?: string | null, accentHex?: string | null }} ThemeCssOptions
  * `contrastBackgroundHex` is the visual average after page+image mix; `--page` stays the solid theme color.
+ * `accentHex` is the effective accent (`selectAccentHex`); without it the preferences' fixed `accentHex`.
  */
 
 /** @param {ThemePreferences | unknown} value @param {ThemeCssOptions} [options] */
@@ -245,6 +282,7 @@ export function createThemeCssVariables(value, options = {}) {
     ? options.pageBackgroundHex.toUpperCase()
     : preferences.backgroundHex;
   const threshold = preferences.autoTextColorThresholdPercent;
+  const accent = isHexColor(options.accentHex) ? options.accentHex.toUpperCase() : preferences.accentHex;
   const textColor = preferences.colorMode === 'autoBackgroundOpacity'
     ? (preferences.backgroundOpacityTextColor === 'black' ? '#000000' : '#FFFFFF')
     : contrastingTextColor(contrastBackground, threshold);
@@ -278,10 +316,10 @@ export function createThemeCssVariables(value, options = {}) {
     '--quiet': textColor,
     '--line': `rgba(${textChannels}, ${preferences.borderOpacityPercent / 100})`,
     '--divider-color': `rgba(${textChannels}, ${preferences.dividerOpacityPercent / 100})`,
-    '--accent': preferences.accentHex,
-    '--accent-rgb': channels(preferences.accentHex),
-    '--accent-bright': blend(preferences.accentHex, textColor, 0.18),
-    '--accent-foreground': contrastingTextColor(preferences.accentHex, threshold),
+    '--accent': accent,
+    '--accent-rgb': channels(accent),
+    '--accent-bright': blend(accent, textColor, 0.18),
+    '--accent-foreground': contrastingTextColor(accent, threshold),
     '--status-danger': statusText('#A61B1B'),
     '--status-success': statusText('#1F6B4F'),
     '--status-warning': statusText('#805500'),

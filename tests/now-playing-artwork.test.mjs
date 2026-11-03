@@ -56,3 +56,48 @@ test('the Now Playing page uses the retained cover for its layout; the dock cove
   const decoder = readFileSync(path.join(root, 'src/lib/decoded-image-object-url.js'), 'utf8');
   assert.match(decoder, /await image\.decode\(\)/);
 });
+
+test('the cover accent is published in the same state as its cover, and the old pair stays while the next loads (ADR 0057)', async () => {
+  const pendingBytes = new Map();
+  const pendingAccent = new Map();
+  const published = [];
+  let urls = 0;
+  const controller = createActiveTrackArtworkController({
+    fetchBytes: (id) => new Promise((resolve) => pendingBytes.set(id, resolve)),
+    fetchAccent: (id) => new Promise((resolve) => pendingAccent.set(id, resolve)),
+    createObjectUrl: async () => `blob:${++urls}`,
+    revokeObjectUrl() {},
+    onChange: (state) => published.push(state),
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  controller.setTrack('a');
+  pendingBytes.get('a')(png());
+  await settle();
+  // The image is decoded but the accent is not known yet: nothing new is published.
+  assert.equal(published.at(-1).status, 'loading');
+  pendingAccent.get('a')('#FFC9A8');
+  await settle();
+  assert.deepEqual(
+    { url: published.at(-1).objectUrl, accent: published.at(-1).accentHex, status: published.at(-1).status },
+    { url: 'blob:1', accent: '#FFC9A8', status: 'ready' },
+  );
+  controller.setTrack('b');
+  assert.deepEqual({ url: published.at(-1).objectUrl, accent: published.at(-1).accentHex }, { url: 'blob:1', accent: '#FFC9A8' });
+  pendingBytes.get('b')(png());
+  await settle();
+  pendingAccent.get('b')(null);
+  await settle();
+  // No usable colour: the cover switches with accent null (the theme then uses the fixed accent).
+  assert.deepEqual({ url: published.at(-1).objectUrl, accent: published.at(-1).accentHex }, { url: 'blob:2', accent: null });
+  // Every published state pairs an image with its own accent: never the new image with the old accent.
+  assert.ok(!published.some((state) => state.objectUrl === 'blob:2' && state.accentHex === '#FFC9A8'));
+  controller.dispose();
+});
+
+test('the app asks Rust for the accent of the same bytes it shows (ADR 0057)', () => {
+  const app = readFileSync(path.join(root, 'src/App.svelte'), 'utf8');
+  assert.match(app, /fetchBytes: \(trackId\) => getTrackArtworkBytes\(trackId, \{ accent: true \}\)/);
+  assert.match(app, /fetchAccent: \(trackId\) => getImageAccent\('cover', trackId\)/);
+  assert.match(app, /createDecodedImageObjectUrl\(bytes, mimeType\),\s*getImageAccent\('mainBackground'\)/);
+  assert.match(app, /mainBackgroundUrl = nextObjectUrl;\s*mainBackgroundAccentHex = nextAccentHex;/);
+});

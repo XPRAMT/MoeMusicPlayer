@@ -64,6 +64,7 @@ MoeMusicPlayer 是以本機音樂庫為核心的 Windows／Android 播放器。�
 - 介面語言 `tr()`／`zh-CN.json`（ADR 0019）；字型選擇 `FontPicker.svelte`／`crates/player-fonts`（ADR 0042）。
 - 左側導覽與窄版導覽面板、浮動面板外觀 `.floating-surface`、睡眠定時 `sleep_timer.rs`（ADR 0036）。
 - 記住上次的頁面並於啟動時還原 `lastPage`、`start-page.js`（ADR 0053）。
+- 自動主色 `accentMode`（播放頁封面／主背景圖取色，`crates/player-accent`、`appearance_image_accent`、`selectAccentHex`；ADR 0057）。
 - 專輯詳情捲動（ADR 0012）與資料、專輯首頁、列表、曲目欄位、歌曲來源篩選開關 `LibrarySourceScope`（ADR 0037）、同步結果顯示、頻譜圖（ADR 0038；Windows 啟動參數 `--spectrum [檔案A] [檔案B]` 與 exe 啟動時自動建立／修正的旁邊捷徑 `moemusicplayer-spectrum.lnk`；未執行時以 `--spectrum` 啟動為「只開頻譜」模式（不還原播放工作階段、不開輸出設備、不改寫上次播放狀態），見 `docs/status/ui.md`）。
 
 **歌曲資訊面板** → `track-details.md`：`TrackDetailsDialog`、`crates/player-tags` 寫檔流程、封面計畫、儲存後重讀（ADR 0013）。
@@ -84,7 +85,7 @@ MoeMusicPlayer 是以本機音樂庫為核心的 Windows／Android 播放器。�
 
 ## 程式預設值
 
-設定的預設值取自維護者當時的 `settings.json`，涵蓋主介面（`theme`：主色 `#A9C3FE`、邊框／分隔線 10%、自動背景透明度模式、背景清晰度 65／封面 50、快速設定透明度 20%／模糊 5 px、主背景模糊 5 px／透明度 60%、幻燈片間隔 2 分鐘）、曲目欄位（欄位順序「長度」在「音訊格式」前、欄寬 184／144／257、文字不足時跑馬燈（`textOverflowMode`＝`marquee`，另有隱藏中段／隱藏後段；專輯卡片標題跟隨）、專輯卡片最大寬度 200、曲庫預設依新增時間排序）、播放頁（封面背景模糊 10 px／透明度 80%）、歌詞（顯示譯文、簡轉繁開、主要透明度 100%／次要透明度 50%（播放頁、工作列、浮動各自儲存）、原文 20 px／譯文與羅馬拼音 90%（相對原文，`auxiliaryScalePercent`）、字體粗細 500（`fontWeight`）、字型皆為預設字型（`null`，含主介面 `interfaceFontFamily`）、行距 10 px、工作列歌詞預設啟用且置中、20 px、譯文 100%、自訂色 `#00e1ff`、陰影；工作列與浮動歌詞「暫停時隱藏」預設開）、輸出（音量同步預設開）與快捷鍵（鍵盤加手把按鍵／搖桿，沒有滑鼠綁定）；個別播放裝置設定、音樂來源、排除資料夾、視窗位置與語言不屬於預設值。預設值有兩份且必須一致：Rust `src-tauri/src/settings.rs`（`Default` 與 `#[serde(default = …)]` 函式，舊檔缺欄位時也套用）與前端 `theme.js`、`lyrics-preferences.js`、`now-playing-appearance.js`、`taskbar-lyrics-settings.js`、`shortcuts.js`、`track-columns.js`、`album-index-layout.js`、`App.svelte`（文字省略模式）、`OutputDevicesSettings.svelte`（音量同步）與 `app.css` 的主色變數；測試鎖定這些值。
+設定的預設值取自維護者當時的 `settings.json`，涵蓋主介面（`theme`：主色 `#A9C3FE`（`accentMode` 預設自動取色，此色為備援）、邊框／分隔線 10%、自動背景透明度模式、背景清晰度 65／封面 50、快速設定透明度 20%／模糊 5 px、主背景模糊 5 px／透明度 60%、幻燈片間隔 2 分鐘）、曲目欄位（欄位順序「長度」在「音訊格式」前、欄寬 184／144／257、文字不足時跑馬燈（`textOverflowMode`＝`marquee`，另有隱藏中段／隱藏後段；專輯卡片標題跟隨）、專輯卡片最大寬度 200、曲庫預設依新增時間排序）、播放頁（封面背景模糊 10 px／透明度 80%）、歌詞（顯示譯文、簡轉繁開、主要透明度 100%／次要透明度 50%（播放頁、工作列、浮動各自儲存）、原文 20 px／譯文與羅馬拼音 90%（相對原文，`auxiliaryScalePercent`）、字體粗細 500（`fontWeight`）、字型皆為預設字型（`null`，含主介面 `interfaceFontFamily`）、行距 10 px、工作列歌詞預設啟用且置中、20 px、譯文 100%、自訂色 `#00e1ff`、陰影；工作列與浮動歌詞「暫停時隱藏」預設開）、輸出（音量同步預設開）與快捷鍵（鍵盤加手把按鍵／搖桿，沒有滑鼠綁定）；個別播放裝置設定、音樂來源、排除資料夾、視窗位置與語言不屬於預設值。預設值有兩份且必須一致：Rust `src-tauri/src/settings.rs`（`Default` 與 `#[serde(default = …)]` 函式，舊檔缺欄位時也套用）與前端 `theme.js`、`lyrics-preferences.js`、`now-playing-appearance.js`、`taskbar-lyrics-settings.js`、`shortcuts.js`、`track-columns.js`、`album-index-layout.js`、`App.svelte`（文字省略模式）、`OutputDevicesSettings.svelte`（音量同步）與 `app.css` 的主色變數；測試鎖定這些值。
 
 ## 重要資料與架構邊界
 

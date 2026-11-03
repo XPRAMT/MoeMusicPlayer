@@ -9,6 +9,7 @@ import {
   normalizeThemePreferences,
   relativeLuminance,
   applyTheme,
+  selectAccentHex,
 } from '../src/lib/theme.js';
 
 /** A plain black, white-text baseline for the colour tests; the shipped defaults are checked separately. */
@@ -36,6 +37,7 @@ test('default appearance is the maintainer chosen look: black page, pale-blue ac
   assert.deepEqual(SHIPPED_DEFAULTS, {
     backgroundHex: '#000000',
     accentHex: '#A9C3FE',
+    accentMode: 'auto',
     borderOpacityPercent: 10,
     dividerOpacityPercent: 10,
     colorMode: 'autoBackgroundOpacity',
@@ -211,6 +213,7 @@ test('invalid persisted values fall back to safe defaults', () => {
   assert.deepEqual(normalizeThemePreferences({ backgroundHex: 'red', accentHex: '#fff' }), {
     backgroundHex: '#000000',
     accentHex: '#A9C3FE',
+    accentMode: 'auto',
     borderOpacityPercent: 10,
     dividerOpacityPercent: 10,
     colorMode: 'autoBackgroundOpacity',
@@ -274,4 +277,71 @@ test('the automatic text colour is only black or white: no variable carries the 
       }
     }
   }
+});
+
+// Automatic accent (ADR 0057): which image's pick the theme uses.
+const COVER = 'blob:cover';
+const MAIN = 'blob:main';
+const autoTheme = { ...SHIPPED_DEFAULTS, accentHex: '#123456', accentMode: 'auto' };
+const picks = [
+  { url: COVER, accentHex: '#FFC9A8' },
+  { url: MAIN, accentHex: '#B4E8FF' },
+];
+
+test('accent mode is fixed or auto and anything else loads as auto', () => {
+  assert.equal(normalizeThemePreferences({}).accentMode, 'auto');
+  assert.equal(normalizeThemePreferences({ accentMode: 'fixed' }).accentMode, 'fixed');
+  assert.equal(normalizeThemePreferences({ accentMode: 'rainbow' }).accentMode, 'auto');
+});
+
+test('fixed mode always uses the chosen accent', () => {
+  const preferences = { ...autoTheme, accentMode: 'fixed' };
+  for (const nowPlayingOpen of [false, true]) {
+    assert.equal(selectAccentHex({ preferences, nowPlayingOpen, coverUrl: COVER, mainUrl: MAIN, picks }), '#123456');
+  }
+});
+
+test('auto mode uses the cover on the Now Playing page and the main background elsewhere', () => {
+  assert.equal(selectAccentHex({ preferences: autoTheme, nowPlayingOpen: true, coverUrl: COVER, mainUrl: MAIN, picks }), '#FFC9A8');
+  assert.equal(selectAccentHex({ preferences: autoTheme, nowPlayingOpen: false, coverUrl: COVER, mainUrl: MAIN, picks }), '#B4E8FF');
+  // A track without a cover: the Now Playing page shows the main background image, so its accent.
+  assert.equal(selectAccentHex({ preferences: autoTheme, nowPlayingOpen: true, coverUrl: null, mainUrl: MAIN, picks }), '#B4E8FF');
+});
+
+test('opening, closing and reopening the Now Playing page switches between the two kept picks at once', () => {
+  let current = null;
+  const sequence = [false, true, false, true].map((nowPlayingOpen) => {
+    current = selectAccentHex({ preferences: autoTheme, nowPlayingOpen, coverUrl: COVER, mainUrl: MAIN, picks, currentHex: current });
+    return current;
+  });
+  // Each step is the target accent directly, never the fixed one in between.
+  assert.deepEqual(sequence, ['#B4E8FF', '#FFC9A8', '#B4E8FF', '#FFC9A8']);
+});
+
+test('no visible image or no usable colour falls back to the fixed accent', () => {
+  // Solid background on the main interface.
+  assert.equal(selectAccentHex({ preferences: autoTheme, nowPlayingOpen: false, coverUrl: COVER, mainUrl: null, picks, currentHex: '#FFC9A8' }), '#123456');
+  // Now Playing without a cover and a solid main background.
+  assert.equal(selectAccentHex({ preferences: autoTheme, nowPlayingOpen: true, coverUrl: null, mainUrl: null, picks, currentHex: '#FFC9A8' }), '#123456');
+  // An all-white cover: Rust found no colour.
+  assert.equal(selectAccentHex({
+    preferences: autoTheme, nowPlayingOpen: true, coverUrl: COVER, mainUrl: MAIN,
+    picks: [{ url: COVER, accentHex: null }, { url: MAIN, accentHex: '#B4E8FF' }],
+  }), '#123456');
+});
+
+test('an image whose pick is not known yet keeps the current accent', () => {
+  assert.equal(selectAccentHex({
+    preferences: autoTheme, nowPlayingOpen: false, coverUrl: null, mainUrl: 'blob:loading', picks, currentHex: '#B4E8FF',
+  }), '#B4E8FF');
+});
+
+test('the theme derives every accent variable from the effective accent', () => {
+  const variables = createThemeCssVariables(autoTheme, { accentHex: '#FFC9A8' });
+  const fixed = createThemeCssVariables({ ...autoTheme, accentHex: '#FFC9A8' });
+  assert.equal(variables['--accent'], '#FFC9A8');
+  for (const name of ['--accent-rgb', '--accent-bright', '--accent-foreground']) assert.equal(variables[name], fixed[name]);
+  // Re-applying (cover change, opacity recalculation) with the same effective accent writes the same value, never the fixed one.
+  assert.equal(createThemeCssVariables(autoTheme, { accentHex: '#FFC9A8', contrastBackgroundHex: '#202020' })['--accent'], '#FFC9A8');
+  assert.equal(createThemeCssVariables(autoTheme)['--accent'], '#123456');
 });

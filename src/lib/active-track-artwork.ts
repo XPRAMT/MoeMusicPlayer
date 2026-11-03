@@ -6,6 +6,8 @@ export interface ActiveArtworkState {
   trackId: string | null;
   status: ActiveArtworkStatus;
   objectUrl: string | null;
+  /** The automatic accent of `objectUrl`'s image (ADR 0057), published together with it; `null` = no usable colour. */
+  accentHex?: string | null;
 }
 
 export interface ActiveTrackArtworkController {
@@ -20,6 +22,9 @@ export interface ActiveTrackArtworkController {
 interface ActiveTrackArtworkOptions {
   fetchBytes(trackId: string): Promise<ArrayBuffer>;
   createObjectUrl(bytes: ArrayBuffer, mimeType: string): string | Promise<string>;
+  /** The automatic accent of the bytes `fetchBytes` just returned for this track (ADR 0057); asked for while the image
+   * decodes, and published with it, so the cover and its accent switch in the same frame. */
+  fetchAccent?(trackId: string): Promise<string | null>;
   revokeObjectUrl(objectUrl: string): void;
   onChange(state: ActiveArtworkState): void;
   /** Wait until subscribers have applied the published state to their DOM. */
@@ -141,13 +146,19 @@ export function createActiveTrackArtworkController(
           await releaseAfterChange(previousObjectUrl);
           return;
         }
-        const objectUrl = await options.createObjectUrl(bytes, mimeType);
+        const accentRequest = options.fetchAccent
+          ? options.fetchAccent(requestTrackId).catch(() => null)
+          : Promise.resolve(null);
+        const [objectUrl, accentHex] = await Promise.all([
+          Promise.resolve(options.createObjectUrl(bytes, mimeType)),
+          accentRequest,
+        ]);
         ownedUrls.add(objectUrl);
         if (disposed || requestGeneration !== generation || requestTrackId !== currentTrackId) {
           releaseUrl(objectUrl);
           return;
         }
-        publish({ trackId: requestTrackId, status: 'ready', objectUrl });
+        publish({ trackId: requestTrackId, status: 'ready', objectUrl, accentHex: accentHex ?? null });
         await releaseAfterChange(previousObjectUrl);
       } catch (error) {
         if (!disposed && requestGeneration === generation && requestTrackId === currentTrackId) {
@@ -180,7 +191,8 @@ export function createActiveTrackArtworkController(
         return;
       }
 
-      publish({ trackId: nextTrackId, status: 'loading', objectUrl: state.objectUrl });
+      // The previous cover and its accent stay until the next one is ready.
+      publish({ trackId: nextTrackId, status: 'loading', objectUrl: state.objectUrl, accentHex: state.accentHex ?? null });
       startRequest();
     },
 

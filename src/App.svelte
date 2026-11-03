@@ -58,6 +58,7 @@
     getErrorText,
     getNowPlayingAppearancePreferences,
     getTrackArtworkBytes,
+    getImageAccent,
     getMainBackgroundBytes,
     nextSlideshowBackgroundBytes,
     invokeCommand,
@@ -96,6 +97,7 @@
   } from './lib/ipc';
   import {
     applyTheme,
+    selectAccentHex,
     DEFAULT_THEME_PREFERENCES,
     isHexColor,
     normalizeThemePreferences,
@@ -822,6 +824,10 @@
   let lyricsPreferencesError = $state<string | null>(null);
   let themePreferences = $state<ThemePreferences>({ ...DEFAULT_THEME_PREFERENCES });
   let mainBackgroundUrl = $state<string | null>(null);
+  // The automatic accent of `mainBackgroundUrl`'s image (ADR 0057), set in the same step as the URL.
+  let mainBackgroundAccentHex = $state<string | null>(null);
+  // The accent last written to the root: an image whose pick is not known yet keeps it (ADR 0057).
+  let appliedAccentHex: string | null = null;
   let mainBackgroundObjectUrl: string | null = null;
   let mainBackgroundBytesHash = '';
   let mainBackgroundReadRevision = 0;
@@ -1049,7 +1055,8 @@
   let unlistenSyncProgress: UnlistenFn | undefined;
 
   const artworkController = createActiveTrackArtworkController({
-    fetchBytes: getTrackArtworkBytes,
+    fetchBytes: (trackId) => getTrackArtworkBytes(trackId, { accent: true }),
+    fetchAccent: (trackId) => getImageAccent('cover', trackId),
     createObjectUrl(bytes, mimeType) {
       return createDecodedImageObjectUrl(bytes, mimeType);
     },
@@ -1391,7 +1398,19 @@
     const contrastBackgroundHex = isNowPlayingOpen && activeArtwork.objectUrl !== null
       ? (nowPlayingContrastBackgroundHex ?? pageBackgroundHex)
       : (mainContrastBackgroundHex ?? pageBackgroundHex);
-    applyTheme(document.documentElement, themePreferences, { contrastBackgroundHex, pageBackgroundHex });
+    const accentHex = selectAccentHex({
+      preferences: themePreferences,
+      nowPlayingOpen: isNowPlayingOpen,
+      coverUrl: activeArtwork.objectUrl,
+      mainUrl: effectiveMainBackgroundUrl,
+      picks: [
+        { url: activeArtwork.objectUrl, accentHex: activeArtwork.accentHex ?? null },
+        { url: mainBackgroundUrl, accentHex: mainBackgroundAccentHex },
+      ],
+      currentHex: appliedAccentHex,
+    });
+    appliedAccentHex = accentHex;
+    applyTheme(document.documentElement, themePreferences, { contrastBackgroundHex, pageBackgroundHex, accentHex });
   }
 
   $effect(() => {
@@ -1574,7 +1593,13 @@
     void themePreferences.colorMode;
     void themePreferences.backgroundOpacityTextColor;
     void themePreferences.accentHex;
+    void themePreferences.accentMode;
     void themePreferences.autoTextColorThresholdPercent;
+    void activeArtwork.objectUrl;
+    void activeArtwork.accentHex;
+    void effectiveMainBackgroundUrl;
+    void mainBackgroundUrl;
+    void mainBackgroundAccentHex;
     applyActiveTheme();
   });
 
@@ -2139,7 +2164,11 @@
       if (revision !== mainBackgroundReadRevision) return;
       return;
     }
-    const nextObjectUrl = await createDecodedImageObjectUrl(bytes, mimeType);
+    // The accent is picked in Rust from the same bytes while the page decodes them; both switch together (ADR 0057).
+    const [nextObjectUrl, nextAccentHex] = await Promise.all([
+      createDecodedImageObjectUrl(bytes, mimeType),
+      getImageAccent('mainBackground'),
+    ]);
     if (revision !== mainBackgroundReadRevision) {
       URL.revokeObjectURL(nextObjectUrl);
       return;
@@ -2148,6 +2177,7 @@
     const previousObjectUrl = mainBackgroundObjectUrl;
     mainBackgroundObjectUrl = nextObjectUrl;
     mainBackgroundUrl = nextObjectUrl;
+    mainBackgroundAccentHex = nextAccentHex;
     mainBackgroundBytesHash = nextHash;
     await tick();
     if (previousObjectUrl && previousObjectUrl !== nextObjectUrl) {
@@ -2160,6 +2190,7 @@
     mainBackgroundObjectUrl = null;
     mainBackgroundBytesHash = '';
     mainBackgroundUrl = null;
+    mainBackgroundAccentHex = null;
     if (previousObjectUrl) {
       void tick().then(() => URL.revokeObjectURL(previousObjectUrl));
     }
@@ -4750,6 +4781,24 @@
                   </div>
                 </div>
                 <div class="color-mode-settings">
+                  <div class="layout-choice-row" role="group" aria-label={tr("主色來源")}>
+                    <button
+                      type="button"
+                      aria-pressed={themePreferences.accentMode === 'fixed'}
+                      class:is-active={themePreferences.accentMode === 'fixed'}
+                      onclick={() => { updateMainBackgroundLook({ accentMode: 'fixed' }); saveThemePreferencesNow(); }}
+                    >
+                      <strong>{tr("固定主色")}</strong><span>{tr("一律使用下面選的主色。")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={themePreferences.accentMode === 'auto'}
+                      class:is-active={themePreferences.accentMode === 'auto'}
+                      onclick={() => { updateMainBackgroundLook({ accentMode: 'auto' }); saveThemePreferencesNow(); }}
+                    >
+                      <strong>{tr("自動取色")}</strong><span>{tr("從播放頁封面或主介面背景圖片取色；沒有圖片或取不到顏色時使用下面選的主色。")}</span>
+                    </button>
+                  </div>
                   <div class="appearance-color-grid">
                     <label class="theme-color-control">
                       <input

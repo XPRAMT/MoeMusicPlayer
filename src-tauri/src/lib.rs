@@ -159,6 +159,8 @@ fn album_artwork_cache_namespace(root: &std::path::Path) -> std::path::PathBuf {
 struct ThemePreferencesDto {
     background_hex: String,
     accent_hex: String,
+    #[serde(default, deserialize_with = "settings::deserialize_accent_mode")]
+    accent_mode: settings::AccentMode,
     #[serde(default = "default_border_opacity_percent")]
     border_opacity_percent: u8,
     #[serde(default = "default_divider_opacity_percent")]
@@ -581,6 +583,7 @@ impl From<ThemePreferences> for ThemePreferencesDto {
         Self {
             background_hex: preferences.background_hex,
             accent_hex: preferences.accent_hex,
+            accent_mode: settings::AccentMode::default(),
             border_opacity_percent: default_border_opacity_percent(),
             divider_opacity_percent: default_divider_opacity_percent(),
             color_mode: ThemeColorMode::default(),
@@ -614,6 +617,7 @@ impl From<ThemeSettings> for ThemePreferencesDto {
         Self {
             background_hex: preferences.background_hex,
             accent_hex: preferences.accent_hex,
+            accent_mode: preferences.accent_mode,
             border_opacity_percent: preferences.border_opacity_percent,
             divider_opacity_percent: preferences.divider_opacity_percent,
             color_mode: preferences.color_mode,
@@ -6575,6 +6579,7 @@ fn theme_set_preferences(
     let preferences = ThemeSettings {
         background_hex: preferences.background_hex,
         accent_hex: preferences.accent_hex,
+        accent_mode: preferences.accent_mode,
         border_opacity_percent: preferences.border_opacity_percent,
         divider_opacity_percent: preferences.divider_opacity_percent,
         color_mode: preferences.color_mode,
@@ -6843,7 +6848,7 @@ fn appearance_clear_main_background(state: State<'_, AppState>) -> Result<(), St
 async fn appearance_get_main_background(app: AppHandle) -> Result<Response, String> {
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        main_background_bytes(&app, &state)
+        main_background_bytes(&app, &state).map(stash_main_background_accent)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -6931,11 +6936,48 @@ async fn appearance_next_slideshow_background(app: AppHandle) -> Result<Response
         if theme.main_background_mode != MainBackgroundMode::Slideshow {
             return Err("目前沒有啟用幻燈片背景。".to_owned());
         }
-        next_slideshow_bytes(&app, &state, &theme)
+        next_slideshow_bytes(&app, &state, &theme).map(stash_main_background_accent)
     })
     .await
     .map_err(|error| error.to_string())??;
     Ok(Response::new(bytes))
+}
+
+/// The automatic accent's image slots (ADR 0057): the Now Playing cover and the main background image.
+const ACCENT_SLOT_COVER: &str = "cover";
+const ACCENT_SLOT_MAIN_BACKGROUND: &str = "mainBackground";
+
+fn accent_service() -> &'static player_accent::AccentService {
+    static SERVICE: std::sync::OnceLock<player_accent::AccentService> = std::sync::OnceLock::new();
+    SERVICE.get_or_init(player_accent::AccentService::new)
+}
+
+fn stash_cover_accent(wanted: bool, track_id: &str, bytes: Vec<u8>) -> Vec<u8> {
+    if wanted {
+        accent_service().stash(ACCENT_SLOT_COVER, track_id, bytes.clone());
+    }
+    bytes
+}
+
+fn stash_main_background_accent(bytes: Vec<u8>) -> Vec<u8> {
+    // An empty read (no image, slideshow not ready) leaves the page's image and accent as they are.
+    if !bytes.is_empty() {
+        accent_service().stash(ACCENT_SLOT_MAIN_BACKGROUND, "", bytes.clone());
+    }
+    bytes
+}
+
+/// The automatic accent (`#RRGGBB`) of the image a slot last handed the page: `slot` is "cover" (with `tag` = the
+/// track ID given to `library_get_track_artwork`) or "mainBackground" (`tag` empty). `None` = no usable colour, or the
+/// slot now holds another image. Picked once per image content on a blocking worker (ADR 0057).
+#[tauri::command]
+async fn appearance_image_accent(slot: String, tag: String) -> Result<Option<String>, String> {
+    if slot != ACCENT_SLOT_COVER && slot != ACCENT_SLOT_MAIN_BACKGROUND {
+        return Err(format!("未知的取色來源：{slot}"));
+    }
+    tauri::async_runtime::spawn_blocking(move || accent_service().accent(&slot, &tag))
+        .await
+        .map_err(|error| format!("取色工作失敗：{error}"))
 }
 
 #[cfg(target_os = "android")]
@@ -10463,7 +10505,10 @@ async fn library_get_track_artwork(
     app: AppHandle,
     state: State<'_, AppState>,
     track_id: String,
+    accent: Option<bool>,
 ) -> Result<Response, String> {
+    // The Now Playing cover asks for its accent too (ADR 0057): the same bytes are kept for `appearance_image_accent`.
+    let accent = accent.unwrap_or(false);
     #[cfg(target_os = "windows")]
     {
         let _ = &app;
@@ -10500,7 +10545,11 @@ async fn library_get_track_artwork(
         .await
         .map_err(|error| format!("封面讀取工作失敗：{error}"))?;
         match artwork {
-            ArtworkLookup::Found(image) => Ok(Response::new(image.into_bytes())),
+            ArtworkLookup::Found(image) => Ok(Response::new(stash_cover_accent(
+                accent,
+                &track_id,
+                image.into_bytes(),
+            ))),
             ArtworkLookup::Missing if may_have_failed => Err("REMOTE_UNAVAILABLE".to_owned()),
             ArtworkLookup::Missing => Ok(Response::new(Vec::new())),
             ArtworkLookup::Oversized => Err("ARTWORK_TOO_LARGE".to_owned()),
@@ -10540,7 +10589,11 @@ async fn library_get_track_artwork(
             }
         );
         match artwork {
-            Ok(image) => Ok(Response::new(image.into_bytes())),
+            Ok(image) => Ok(Response::new(stash_cover_accent(
+                accent,
+                &track_id,
+                image.into_bytes(),
+            ))),
             Err(android_artwork::ArtworkError::Missing) if may_have_failed => {
                 Err("REMOTE_UNAVAILABLE".to_owned())
             }
@@ -10551,7 +10604,7 @@ async fn library_get_track_artwork(
     }
     #[cfg(not(any(target_os = "windows", target_os = "android")))]
     {
-        let _ = (app, state, track_id);
+        let _ = (app, state, track_id, accent);
         Err("此平台尚未提供本機封面讀取服務。".to_owned())
     }
 }
@@ -13978,6 +14031,7 @@ pub fn run() {
             appearance_clear_main_background,
             appearance_get_main_background,
             appearance_next_slideshow_background,
+            appearance_image_accent,
             appearance_set_android_wallpaper_backdrop,
             lyrics_timing_offset::lyrics_timing_offset_get,
             lyrics_timing_offset::lyrics_timing_offset_set,

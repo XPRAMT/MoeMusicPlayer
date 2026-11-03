@@ -84,6 +84,9 @@ export interface BackupImportResult {
 export interface ThemePreferences {
   backgroundHex: string;
   accentHex: string;
+  /** `auto` takes the accent from the visible image (Now Playing cover / main background, ADR 0057); `accentHex`
+   * stays the fallback when there is no image or no usable colour. */
+  accentMode: 'fixed' | 'auto';
   /** Opacity multiplier for shared control and surface borders (0–100). */
   borderOpacityPercent: number;
   /** Opacity multiplier for shared content separators (0–100). */
@@ -1232,6 +1235,11 @@ interface IpcContract {
     args: { requestId: number; path: string | null };
     result: boolean;
   };
+  /** The automatic accent of the image a slot last handed the page (ADR 0057). */
+  appearance_image_accent: {
+    args: { slot: 'cover' | 'mainBackground'; tag: string };
+    result: string | null;
+  };
   appearance_set_android_wallpaper_backdrop: {
     args: { enabled: boolean; blurPx: number };
     result: AndroidWallpaperBackdropStatus | null;
@@ -1941,13 +1949,20 @@ export function seekPlayback(positionMs: number, durationMs?: number | null): Pr
 }
 
 /** Fetch one active track's raw binary cover payload without JSON/base64 conversion. */
-export function getTrackArtworkBytes(trackId: string): Promise<ArrayBuffer> {
+/** `accent`: also keep the bytes for `appearance_image_accent` (the Now Playing cover, ADR 0057). */
+export function getTrackArtworkBytes(trackId: string, options: { accent?: boolean } = {}): Promise<ArrayBuffer> {
   if (!isTauri()) {
     return Promise.reject(
       new Error(tr('目前是瀏覽器預覽；請從 MoeMusicPlayer 桌面程式開啟本機曲庫。')),
     );
   }
-  return invoke<ArrayBuffer>('library_get_track_artwork', { trackId });
+  return invoke<ArrayBuffer>('library_get_track_artwork', options.accent ? { trackId, accent: true } : { trackId });
+}
+
+/** The automatic accent of the image a slot last loaded; `null` on no usable colour or any failure (ADR 0057). */
+export function getImageAccent(slot: 'cover' | 'mainBackground', tag = ''): Promise<string | null> {
+  if (!isTauri()) return Promise.resolve(null);
+  return invokeCommand('appearance_image_accent', { slot, tag }).catch(() => null);
 }
 
 /** Retrieve a previously generated square album-card thumbnail by source-artwork SHA-256. */
