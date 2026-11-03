@@ -355,6 +355,7 @@
   "音訊格式": "Audio format",
   "音訊輸出尚未開啟。": "The audio output is not open yet.",
   "音量": "Volume",
+  "播放音量": "Playback volume",
   "音量同步": "Link volumes",
   "音量控制": "Volume control",
   "音量滑桿": "Volume slider",

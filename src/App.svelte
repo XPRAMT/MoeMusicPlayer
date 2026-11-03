@@ -877,6 +877,7 @@
   let volumeSettledGeneration = 0;
   let confirmedVolume = $state<number | null>(null);
   /** The speaker icon of the bottom bar follows the volume shown (also while the slider is dragged). */
+  let volumeText = $derived(playback ? formatVolume(volumeDraft ?? playback.volume) : confirmedVolume === null ? '—' : formatVolume(volumeDraft ?? confirmedVolume));
   let volumeIconLevel = $derived(getVolumeIconLevel(volumeDraft ?? playback?.volume ?? confirmedVolume ?? 0));
   let volumeExpanded = $state(false);
   let volumePanelElement = $state<HTMLElement | null>(null);
@@ -4906,6 +4907,26 @@
               </div>
             {:else if settingsSection === 'playback'}
               <div id="{scope}playback-panel" class="settings-panel" role="tabpanel" aria-labelledby="{scope}playback-tab" tabindex="0">
+                <div class="settings-panel-header">
+                  <div>
+                    <h3>{tr("音量")}</h3>
+                  </div>
+                </div>
+                <label class="lyrics-preference-range">
+                  <span><strong>{tr("播放音量")}</strong><output>{volumeText}</output></span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    value={volumeDraft ?? playback?.volume ?? confirmedVolume ?? 0}
+                    aria-label={tr("播放音量")}
+                    disabled={!playbackReady}
+                    onpointerdown={startVolumeInteraction}
+                    oninput={setPlaybackVolume}
+                    onchange={finishVolumeChange}
+                  />
+                </label>
                 {#if capabilities?.platform === 'windows'}
                 <OutputDevicesSettings outputFormat={playback?.outputFormat ?? null} onExclusiveChange={(value) => (outputExclusive = value)} />
                 <div class="resampling-section settings-subsection" class:is-inactive={outputExclusive} inert={outputExclusive}>
@@ -6198,7 +6219,7 @@
               oninput={setPlaybackVolume}
               onchange={finishVolumeChange}
             />
-            <span class="volume-value">{playback ? formatVolume(volumeDraft ?? playback.volume) : confirmedVolume === null ? '—' : formatVolume(volumeDraft ?? confirmedVolume)}</span>
+            <span class="volume-value">{volumeText}</span>
           </div>
         </div>
     </div>

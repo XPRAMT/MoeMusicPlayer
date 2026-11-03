@@ -4025,6 +4025,7 @@ input:focus-visible {
 .resampling-section.is-inactive,
 .settings-check:has(> input:disabled),
 .settings-check-inline:has(> input:disabled),
+.lyrics-preference-range:has(> input:disabled),
 .ui-disabled-look[aria-disabled="true"],
 .soft-button:disabled,
 .player-dock .navigation-control:disabled,
