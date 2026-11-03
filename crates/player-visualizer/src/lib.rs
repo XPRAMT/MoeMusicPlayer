@@ -5,9 +5,14 @@
 //! One implementation for every platform.
 //!
 //! How a frame is made:
-//! - The interleaved PCM is mixed down to mono (the mean of the channels) and the newest [`WINDOW`] mono samples are
-//!   kept in a ring. A chunk may end in the middle of a frame; the rest of that frame is completed by the next chunk.
-//! - A Hann window and a real FFT of [`WINDOW`] points.
+//! - The interleaved PCM is mixed down to mono (the mean of the channels) and kept in a [`RING`]-sample ring. A chunk
+//!   may end in the middle of a frame; the rest of that frame is completed by the next chunk.
+//! - A **playhead** (in mono samples) says which part of the ring the next frame shows. The caller advances it by the
+//!   wall time between two frames ([`BandAnalyzer::advance`]); it never passes the newest received sample and never
+//!   lags it by more than [`MAX_LEAD_SECONDS`] (then it jumps forward). Audio that arrives in bursts (Android's Media3
+//!   processes ~100 ms decoder buffers at once) is thus spread over the frames at the pace it is played; with smooth
+//!   input (Windows, 10 ms pieces) the playhead stays within the newest piece, so the frame shows the newest audio.
+//! - A Hann window and a real FFT of the [`WINDOW`] samples ending at the playhead.
 //! - [`BANDS`] log-spaced bands from [`LOW_HZ`] to `min(HIGH_HZ, Nyquist)`. A band's level is the **largest** bin
 //!   magnitude whose centre frequency falls inside it (the maximum, not the RMS or the sum, so a pure tone reads the
 //!   same height whether its band is narrow or wide). A band narrower than one bin (the low bands) takes the bin
@@ -15,18 +20,24 @@
 //! - The magnitude is turned into dBFS (a full-scale sine reads 0 dB at its bin) and [`FLOOR_DB`]..0 dB is mapped to
 //!   0..255.
 //!
-//! Everything is allocated in [`BandAnalyzer::new`]; pushing and computing allocate nothing, so the push may run on an
-//! audio thread.
+//! Everything is allocated in [`BandAnalyzer::new`]; pushing, advancing and computing allocate nothing, so the push may
+//! run on an audio thread (a reset only rewinds counters, it does not clear the ring).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
 /// Number of band levels per frame.
 pub const BANDS: usize = 48;
-/// FFT length and the number of newest mono samples a frame is computed from.
+/// FFT length and the number of mono samples (ending at the playhead) a frame is computed from.
 pub const WINDOW: usize = 2048;
+/// Mono samples kept (a power of two): over 0.5 s at up to 384 kHz, so the playhead's window is always still in it.
+pub const RING: usize = 1 << 18;
+/// The playhead never lags the newest received sample by more than this (nor by more than [`RING`] - [`WINDOW`]
+/// samples).
+pub const MAX_LEAD_SECONDS: f64 = 0.25;
 /// Lower edge of the lowest band.
 pub const LOW_HZ: f32 = 30.0;
 /// Upper edge of the highest band (lowered to the Nyquist frequency for low sample rates).
@@ -34,13 +45,18 @@ pub const HIGH_HZ: f32 = 16_000.0;
 /// The level that maps to 0; 0 dBFS maps to 255.
 pub const FLOOR_DB: f32 = -70.0;
 
-/// Mono downmix ring plus the FFT that turns its newest [`WINDOW`] samples into [`BANDS`] levels.
+const RING_MASK: u64 = RING as u64 - 1;
+
+/// Mono downmix ring, the paced playhead, and the FFT that turns the [`WINDOW`] samples ending at the playhead into
+/// [`BANDS`] levels.
 pub struct BandAnalyzer {
     ring: Box<[f32]>,
-    /// Next write index in `ring`.
-    write: usize,
-    /// Mono samples pushed since the last reset, saturating at `WINDOW`.
-    filled: usize,
+    /// Mono samples pushed since the last reset; the next one goes to `ring[received % RING]`.
+    received: u64,
+    /// End of the next frame's window in mono samples since the last reset (fractional: it moves by wall time).
+    playhead: f64,
+    /// Whole samples the playhead moved forward since creation (never reset); a new value means a new frame.
+    cursor: u64,
     /// Mono samples pushed since creation (never reset); lets a caller see whether new audio arrived.
     generation: u64,
     sample_rate: u32,
@@ -77,9 +93,10 @@ impl BandAnalyzer {
             .collect();
         let reference = window.iter().sum::<f32>() / 2.0;
         Self {
-            ring: vec![0.0; WINDOW].into_boxed_slice(),
-            write: 0,
-            filled: 0,
+            ring: vec![0.0; RING].into_boxed_slice(),
+            received: 0,
+            playhead: 0.0,
+            cursor: 0,
             generation: 0,
             sample_rate: 0,
             channels: 0,
@@ -96,10 +113,11 @@ impl BandAnalyzer {
         }
     }
 
-    /// Forget all pushed audio (the next frame needs [`WINDOW`] new samples). The sample rate is kept.
+    /// Forget all pushed audio and rewind the playhead (the next frame needs [`WINDOW`] new samples). The sample rate
+    /// is kept. Only counters are rewound, so it is cheap enough for the audio thread.
     pub fn reset(&mut self) {
-        self.write = 0;
-        self.filled = 0;
+        self.received = 0;
+        self.playhead = 0.0;
         self.partial_sum = 0.0;
         self.partial_count = 0;
     }
@@ -108,6 +126,22 @@ impl BandAnalyzer {
     /// audio arrived since it last looked.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Whole samples the playhead moved forward since creation. It only grows (a reset does not lower it); an
+    /// unchanged value means the next frame would show the same audio as the last one.
+    pub fn cursor(&self) -> u64 {
+        self.cursor
+    }
+
+    /// Mono samples pushed since the last reset.
+    pub fn received(&self) -> u64 {
+        self.received
+    }
+
+    /// The playhead in whole mono samples since the last reset: a frame shows the [`WINDOW`] samples before it.
+    pub fn playhead(&self) -> u64 {
+        self.playhead as u64
     }
 
     /// Push interleaved PCM (`channels` samples per frame). A different sample rate or channel count than the last
@@ -126,9 +160,8 @@ impl BandAnalyzer {
             self.partial_sum += if sample.is_finite() { sample } else { 0.0 };
             self.partial_count += 1;
             if self.partial_count == channels {
-                self.ring[self.write] = self.partial_sum * scale;
-                self.write = (self.write + 1) % WINDOW;
-                self.filled = (self.filled + 1).min(WINDOW);
+                self.ring[(self.received & RING_MASK) as usize] = self.partial_sum * scale;
+                self.received += 1;
                 self.generation += 1;
                 self.partial_sum = 0.0;
                 self.partial_count = 0;
@@ -136,22 +169,48 @@ impl BandAnalyzer {
         }
     }
 
-    /// Band levels (0..=255) of the newest [`WINDOW`] mono samples; `None` until that many arrived since the last
-    /// reset.
+    /// Move the playhead by `elapsed` wall time at the current sample rate, then keep it within
+    /// `[received - max lead, received]`: it stops at the newest sample and jumps forward when it fell too far behind.
+    pub fn advance(&mut self, elapsed: Duration) {
+        let before = self.playhead as u64;
+        self.playhead += elapsed.as_secs_f64() * f64::from(self.sample_rate);
+        self.clamp_playhead(before);
+    }
+
+    /// Samples the playhead may lag the newest one: [`MAX_LEAD_SECONDS`] at the current rate, at most what the ring
+    /// holds besides one window.
+    fn max_lead(&self) -> u64 {
+        let lead = (MAX_LEAD_SECONDS * f64::from(self.sample_rate)) as u64;
+        lead.min((RING - WINDOW) as u64)
+    }
+
+    fn clamp_playhead(&mut self, before: u64) {
+        let newest = self.received as f64;
+        let oldest = self.received.saturating_sub(self.max_lead()) as f64;
+        self.playhead = self.playhead.clamp(oldest, newest);
+        self.cursor += (self.playhead as u64).saturating_sub(before);
+    }
+
+    /// Band levels (0..=255) of the [`WINDOW`] mono samples ending at the playhead; `None` while the playhead is less
+    /// than one window past the last reset. A playhead that fell more than the maximum lead behind jumps forward first.
     pub fn bands(&mut self) -> Option<[u8; BANDS]> {
-        if self.filled < WINDOW {
+        self.clamp_playhead(self.playhead as u64);
+        let end = self.playhead as u64;
+        if end < WINDOW as u64 {
             return None;
         }
         if self.table_rate != self.sample_rate {
             self.table = band_table(self.sample_rate);
             self.table_rate = self.sample_rate;
         }
-        // Oldest sample first: the ring from the write index, then from the start.
-        let (newer, older) = self.ring.split_at(self.write);
+        // Oldest sample first; the window may wrap around the end of the ring.
+        let start = ((end - WINDOW as u64) & RING_MASK) as usize;
+        let first = &self.ring[start..(start + WINDOW).min(RING)];
+        let second = &self.ring[..WINDOW - first.len()];
         for ((slot, &sample), &weight) in self
             .input
             .iter_mut()
-            .zip(older.iter().chain(newer))
+            .zip(first.iter().chain(second))
             .zip(self.window.iter())
         {
             *slot = sample * weight;
@@ -173,9 +232,18 @@ impl BandAnalyzer {
         }
         Some(out)
     }
+
+    /// The samples the next frame is computed from (oldest first), for tests.
+    #[cfg(test)]
+    fn window_samples(&self) -> Vec<f32> {
+        let end = self.playhead as u64;
+        (end.saturating_sub(WINDOW as u64)..end)
+            .map(|index| self.ring[(index & RING_MASK) as usize])
+            .collect()
+    }
 }
 
-/// Magnitude relative to full scale -> 0..=255 over [`FLOOR_DB`]..0 dB.
+// Magnitude relative to full scale -> 0..=255 over [`FLOOR_DB`]..0 dB.
 fn level_from_magnitude(relative: f32) -> u8 {
     if relative.is_nan() || relative <= 0.0 {
         return 0;
@@ -243,19 +311,159 @@ mod tests {
     fn analyze(samples: &[f32], sample_rate: u32, channels: u16) -> [u8; BANDS] {
         let mut analyzer = BandAnalyzer::new();
         analyzer.push_interleaved(samples, sample_rate, channels);
-        analyzer.bands().expect("enough samples")
+        catch_up(&mut analyzer).expect("enough samples")
+    }
+
+    /// Advance the playhead far enough to reach the newest sample, then compute the frame.
+    fn catch_up(analyzer: &mut BandAnalyzer) -> Option<[u8; BANDS]> {
+        analyzer.advance(Duration::from_secs(10));
+        analyzer.bands()
+    }
+
+    /// One emitter frame (1/60 s of wall time).
+    const TICK: Duration = Duration::from_nanos(1_000_000_000 / 60);
+
+    /// Mono samples whose value is their index, so a window shows exactly which samples it holds.
+    fn ramp(from: u64, count: usize) -> Vec<f32> {
+        (from..from + count as u64).map(|n| n as f32).collect()
+    }
+
+    fn assert_window_ends_at_playhead(analyzer: &BandAnalyzer) {
+        let end = analyzer.playhead();
+        let window = analyzer.window_samples();
+        assert_eq!(window.len(), WINDOW);
+        for (offset, &sample) in window.iter().enumerate() {
+            assert_eq!(
+                sample,
+                (end - WINDOW as u64 + offset as u64) as f32,
+                "end {end}"
+            );
+        }
+    }
+
+    #[test]
+    fn bursty_input_is_spread_over_about_60_frames_a_second() {
+        // Android: Media3 processes 100 ms decoder buffers, and the tap hands off their six 800-sample pieces at once.
+        let mut analyzer = BandAnalyzer::new();
+        let mut pushed = 0u64;
+        let mut last_cursor = analyzer.cursor();
+        let mut last_playhead = 0;
+        let mut frames_in_second_second = 0;
+        for tick in 0..120 {
+            if tick % 6 == 0 {
+                for _ in 0..6 {
+                    analyzer.push_interleaved(&ramp(pushed, 800), 48_000, 1);
+                    pushed += 800;
+                }
+            }
+            analyzer.advance(TICK);
+            assert!(analyzer.playhead() >= last_playhead, "monotonic");
+            assert!(analyzer.playhead() <= analyzer.received());
+            last_playhead = analyzer.playhead();
+            let cursor = analyzer.cursor();
+            let new_frame = cursor != last_cursor && analyzer.bands().is_some();
+            last_cursor = cursor;
+            if analyzer.playhead() >= WINDOW as u64 {
+                assert_window_ends_at_playhead(&analyzer);
+            }
+            if tick >= 60 && new_frame {
+                frames_in_second_second += 1;
+            }
+        }
+        assert_eq!(
+            analyzer.received(),
+            pushed,
+            "every sample once, none duplicated"
+        );
+        assert!(frames_in_second_second >= 58, "{frames_in_second_second}");
+    }
+
+    #[test]
+    fn with_smooth_input_the_playhead_stays_within_the_newest_piece() {
+        // Windows: the output hands 10 ms pieces; the emitter wakes about every 17 ms (a sleep never ends early).
+        let mut analyzer = BandAnalyzer::new();
+        let mut pushed = 0u64;
+        for ms in 1..=2_000u64 {
+            if ms % 10 == 0 {
+                analyzer.push_interleaved(&stereo(&ramp(pushed, 480)), 48_000, 2);
+                pushed += 480;
+            }
+            if ms % 17 == 0 {
+                analyzer.advance(Duration::from_millis(17));
+                let behind = analyzer.received() - analyzer.playhead();
+                assert!(behind < 480, "less than the latest piece behind: {behind}");
+            }
+        }
+        assert!(analyzer.bands().is_some());
+        assert_window_ends_at_playhead(&analyzer);
+    }
+
+    #[test]
+    fn after_a_burst_and_silence_the_playhead_stops_at_the_last_sample() {
+        let mut analyzer = BandAnalyzer::new();
+        analyzer.push_interleaved(&ramp(0, 4_800), 48_000, 1);
+        for _ in 0..20 {
+            analyzer.advance(TICK);
+        }
+        assert_eq!(analyzer.playhead(), 4_800);
+        let cursor = analyzer.cursor();
+        analyzer.advance(TICK);
+        assert_eq!(analyzer.cursor(), cursor, "no new audio, no new frame");
+        assert!(analyzer.bands().is_some());
+    }
+
+    #[test]
+    fn a_playhead_too_far_behind_jumps_forward() {
+        let mut analyzer = BandAnalyzer::new();
+        // One second at once: more than the maximum lead ahead of the playhead.
+        analyzer.push_interleaved(&ramp(0, 48_000), 48_000, 1);
+        analyzer.advance(TICK);
+        let lead = (MAX_LEAD_SECONDS * 48_000.0) as u64;
+        assert_eq!(analyzer.playhead(), 48_000 - lead);
+        assert!(analyzer.bands().is_some());
+        assert_window_ends_at_playhead(&analyzer);
+        // At 384 kHz the window still fits in the ring behind the maximum lead; the ring wraps.
+        let mut analyzer = BandAnalyzer::new();
+        let mut pushed = 0u64;
+        for _ in 0..4 {
+            analyzer.push_interleaved(&ramp(pushed, RING / 2), 384_000, 1);
+            pushed += (RING / 2) as u64;
+        }
+        analyzer.advance(TICK);
+        assert_eq!(
+            analyzer.playhead(),
+            pushed - (MAX_LEAD_SECONDS * 384_000.0) as u64
+        );
+        let window = analyzer.window_samples();
+        let end = analyzer.playhead();
+        assert_eq!(*window.last().unwrap(), (end - 1) as f32);
+        assert_eq!(window[0], (end - WINDOW as u64) as f32);
+    }
+
+    #[test]
+    fn a_rate_change_rewinds_the_playhead() {
+        let mut analyzer = BandAnalyzer::new();
+        analyzer.push_interleaved(&ramp(0, 4_800), 44_100, 1);
+        assert!(catch_up(&mut analyzer).is_some());
+        let cursor = analyzer.cursor();
+        analyzer.push_interleaved(&ramp(0, 100), 48_000, 1);
+        assert_eq!((analyzer.received(), analyzer.playhead()), (100, 0));
+        assert_eq!(analyzer.bands(), None);
+        assert_eq!(analyzer.cursor(), cursor, "the cursor never goes back");
+        analyzer.advance(TICK);
+        assert!(analyzer.cursor() > cursor);
     }
 
     #[test]
     fn needs_a_full_window_after_reset() {
         let mut analyzer = BandAnalyzer::new();
-        assert_eq!(analyzer.bands(), None);
+        assert_eq!(catch_up(&mut analyzer), None);
         analyzer.push_interleaved(&vec![0.0; WINDOW - 1], 48_000, 1);
-        assert_eq!(analyzer.bands(), None);
+        assert_eq!(catch_up(&mut analyzer), None);
         analyzer.push_interleaved(&[0.0], 48_000, 1);
-        assert!(analyzer.bands().is_some());
+        assert!(catch_up(&mut analyzer).is_some());
         analyzer.reset();
-        assert_eq!(analyzer.bands(), None);
+        assert_eq!(catch_up(&mut analyzer), None);
         assert_eq!(analyzer.generation(), WINDOW as u64);
     }
 
@@ -324,20 +532,20 @@ mod tests {
             analyzer.push_interleaved(chunk, 48_000, 2);
             rest = tail;
         }
-        assert_eq!(analyzer.bands(), Some(whole));
+        assert_eq!(catch_up(&mut analyzer), Some(whole));
     }
 
     #[test]
     fn a_sample_rate_or_channel_change_resets() {
         let mut analyzer = BandAnalyzer::new();
         analyzer.push_interleaved(&vec![0.1; WINDOW], 44_100, 1);
-        assert!(analyzer.bands().is_some());
+        assert!(catch_up(&mut analyzer).is_some());
         analyzer.push_interleaved(&[0.1; 10], 48_000, 1);
-        assert_eq!(analyzer.bands(), None);
+        assert_eq!(catch_up(&mut analyzer), None);
         analyzer.push_interleaved(&vec![0.1; WINDOW], 48_000, 1);
-        assert!(analyzer.bands().is_some());
+        assert!(catch_up(&mut analyzer).is_some());
         analyzer.push_interleaved(&[0.1, 0.1], 48_000, 2);
-        assert_eq!(analyzer.bands(), None);
+        assert_eq!(catch_up(&mut analyzer), None);
     }
 
     #[test]
@@ -350,7 +558,7 @@ mod tests {
         samples[5] = f32::NAN;
         samples[6] = f32::INFINITY;
         analyzer.push_interleaved(&samples, 48_000, 1);
-        assert_eq!(analyzer.bands(), Some([0; BANDS]));
+        assert_eq!(catch_up(&mut analyzer), Some([0; BANDS]));
     }
 
     #[test]

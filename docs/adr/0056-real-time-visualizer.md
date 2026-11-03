@@ -14,8 +14,9 @@ The page has no access to the audio: Windows plays through the Rust output (WASA
 
 `crates/player-visualizer` (`BandAnalyzer`, `BANDS = 48`, `WINDOW = 2048`) turns PCM into band levels:
 
-- The output taps push the interleaved `f32` PCM they are about to play (`push_interleaved(samples, sample_rate, channels)`). It is mixed down to mono (the mean of the channels) and the newest 2048 mono samples are kept in a ring; a chunk may end in the middle of a frame. A new sample rate or channel count resets the analyzer.
-- `bands()` windows the newest 2048 samples with a Hann window, runs a 2048-point real FFT (`realfft`, already used by `player-tags`), and reduces it to 48 log-spaced bands from 30 Hz to min(16 kHz, Nyquist). A band's level is the **maximum** bin magnitude whose centre lies in the band (not the RMS or sum: a pure tone then reads the same height in a narrow low band and a wide high band); a band narrower than one bin takes the bin nearest its geometric centre, so the lowest bands share bins. The magnitude is in dBFS relative to a full-scale sine (window sum / 2) and -70..0 dB maps to 0..255. `None` until 2048 samples arrived since the last reset.
+- The output taps push the interleaved `f32` PCM they are about to play (`push_interleaved(samples, sample_rate, channels)`). It is mixed down to mono (the mean of the channels) and kept in a ring (`RING` = 2^18 mono samples); a chunk may end in the middle of a frame. A new sample rate or channel count resets the analyzer. Pushed audio must be continuous (each sample once); see "Paced playhead" below.
+- A playhead (`advance(elapsed)`) chooses the window: `bands()` uses the 2048 samples ending at the playhead (see below).
+- `bands()` windows those 2048 samples with a Hann window, runs a 2048-point real FFT (`realfft`, already used by `player-tags`), and reduces it to 48 log-spaced bands from 30 Hz to min(16 kHz, Nyquist). A band's level is the **maximum** bin magnitude whose centre lies in the band (not the RMS or sum: a pure tone then reads the same height in a narrow low band and a wide high band); a band narrower than one bin takes the bin nearest its geometric centre, so the lowest bands share bins. The magnitude is in dBFS relative to a full-scale sine (window sum / 2) and -70..0 dB maps to 0..255. `None` until the playhead is 2048 samples past the last reset.
 - Everything is preallocated; pushing and computing allocate nothing, so the push can run on the audio thread.
 - 2048 points at 44.1/48 kHz is about 43 ms of audio and 21-23 Hz per bin: enough resolution for the ribbons above ~200 Hz, and the frame is cheap (tens of microseconds).
 - Shared vectors: `tests/fixtures/visualizer-vectors.json` (tone -> peak band).
@@ -24,7 +25,8 @@ The page has no access to the audio: Windows plays through the Rust output (WASA
 
 - `pcm_tap()` returns the closure the taps call from the audio thread. While the effect is inactive (an `AtomicBool`) it returns at once. While active it `try_lock`s the shared analyzer and pushes; if the emitter holds the lock the chunk is skipped (it never waits). A skipped chunk only leaves a short gap in the window.
 - One emitter thread (`moe-visualizer`, started at the first activation). While active it computes the bands about 60 times per second and emits the Tauri event `visualizer-bands` with `{ "bands": [48 numbers 0..255] }`. While inactive it is parked; activation unparks it. No busy loop.
-- To save IPC it sends nothing when no new audio arrived since the last frame (`BandAnalyzer::generation`), before a full window arrived, and for the second and later all-zero frames in a row (the first zero frame is sent so the page can settle).
+- Each frame it first advances the analyzer's playhead by the wall time since the previous frame (`next_frame`).
+- To save IPC it sends nothing when the playhead did not move since the last frame (`BandAnalyzer::cursor`; no new audio to show), before a full window arrived, and for the second and later all-zero frames in a row (the first zero frame is sent so the page can settle).
 - The page calls `set_visualizer_active(active)`: true while the effect is visible and audio is playing, false otherwise. Deactivating clears the analyzer so the next activation never shows old audio. `set_platform_active_hook(fn(bool))` lets the Android side forward the state to its Kotlin tap, so the tap costs nothing while the effect is off.
 - About 60 events per second matches common displays; the page interpolates (`smoothingPercent`) and draws at the display refresh rate.
 
@@ -35,7 +37,7 @@ One WebGL fragment shader on a single canvas draws the effect from the 48 levels
 ### Taps
 
 - Windows: the PCM handed to the output (shared and exclusive PCM paths) in `player-audio-windows`.
-- Android: an `AudioProcessor` in the Media3 chain (`VisualizerTapAudioProcessor.kt`) forwarding to Rust (`android_visualizer_tap.rs`).
+- Android: an `AudioProcessor` in the Media3 chain (`VisualizerTapAudioProcessor.kt`) forwarding to Rust (`android_visualizer_tap.rs`): every `sampleRate / 60` frames of audio it hands off exactly those new mono samples (continuous, never overlapping; one reused array sized at the flush).
 - DSD native / DoP and Android USB exclusive (the app's own driver) carry no PCM in these places, so there is no effect for them. This is accepted, not special-cased.
 
 ### Settings
@@ -66,6 +68,16 @@ The owner compared side zones above the content with one effect behind it and ch
 - 96 bars = the 48 bands mirrored left and right (`u = |angle| / pi`), the bands texture sampled NEAREST per segment; bar length `reach × (0.04 + 0.96 a)`, `a = level²`; half width 0.26 of the segment arc with a 1.5 px edge; faded in over the first and out over the last 45 % of the bar; no glow and no inner ring line.
 - Levels: after the shared smoothing, each band is divided by its own running mean (time constant 3 s): `clamp(shown / (mean × 1.8 + 0.04), 0, 1)`, so an always-loud band is not always the tallest bar. This is the ring's own `prepareBands` step (with its `bandState`); the shared pipeline is unchanged for the other styles.
 - Rotation `rot += dt × speed × (0.02 + energy × 0.04 + bass × 0.6)`; the bars turn by `-rot` in angle while the colour gradient (`0.5 + 0.5 sin(angle + rot)` between the text and accent colours) turns the other way at the same rate.
+
+### 2026-11-04: paced playhead and non-overlapping Android hand-offs (both platforms)
+
+- Measured on the phone NX809J (debug build, CDP, Now Playing open, playing): the page drew, the levels were fine (max ~206), but `visualizer-bands` arrived only ~8 times per second (Windows: 60). The page treats more than 150 ms without data as silence (`VISUALIZER_STALE_MS`) and let the bands fall, so the particles stayed minimal.
+- Cause: Media3 hands the processors ~100 ms decoder buffers; the Kotlin tap's ~6 hand-offs of one buffer arrived almost at once, and the emitter only ever saw the newest state each 1/60 s, so about 8 distinct frames per second. Second bug: each hand-off was the full newest 2048-sample window (overlapping its predecessors) and `push_interleaved` appended them as continuous audio, so the ring held duplicated audio.
+- Fix, Android tap: each hand-off carries only the mono samples since the previous one (`sampleRate / 60` per hand-off, continuous; the concatenated hand-offs are the mono signal). The JNI signature `(FloatArray, Int)` is unchanged; the array is sized once per stream format at the flush and reused. A flush or the tap switching on drops a partial hand-off.
+- Fix, shared analyzer (`player-visualizer`, used by `visualizer.rs` for both platforms): a playhead in mono samples since the last reset. Each emitter frame advances it by `elapsed wall time × sample rate` and clamps it to `[received − max lead, received]` with max lead = `MAX_LEAD_SECONDS` (0.25 s) at the current rate, at most `RING − WINDOW` samples: it never passes the newest received sample, and when it falls further behind (a large burst, e.g. the sink filling up at a track start) it jumps forward. The FFT uses the 2048 samples ending at the playhead. `RING` = 2^18 samples (over 0.5 s at up to 384 kHz; allocated once, a reset only rewinds the counters, so the audio thread never clears or allocates). A rate/channel change or reset rewinds the ring and the playhead. The gate's "no new audio" test uses `cursor()` (whole samples the playhead moved since creation, never reset), not the arrival counter, so a frame is sent each tick while the playhead moves and nothing once it stops at the last sample.
+- Effect: bursts of 100 ms every 100 ms give about 60 distinct frames per second (unit test with a fake clock), the playhead is monotonic and no sample is duplicated. With smooth input (Windows' 10 ms pieces) the playhead stays within the newest piece, i.e. the frames show the newest audio as before. No platform-specific rule: the same analyzer and emitter run on both platforms.
+- The pacing adds up to about one decoder buffer (~100 ms) of delay to Android's frames on top of the existing, uncompensated output latency. A hand-off that meets the emitter holding the analyzer lock is still dropped (`try_lock`); it now leaves a gap of 1/60 s in the ring instead of being covered by the next overlapping window.
+- Not verified on a device yet: the frame rate and CPU on the phone after the fix.
 
 ## Not done / future
 

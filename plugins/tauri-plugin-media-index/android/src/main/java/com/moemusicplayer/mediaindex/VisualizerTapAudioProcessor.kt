@@ -12,13 +12,11 @@ import java.nio.ByteBuffer
  * only forwards the PCM Media3 is about to play.
  *
  * [active] is flipped by Rust through the plugin command `setVisualizerTapActive` (`android_visualizer_tap.rs`); while
- * it is false [VisualizerTapAudioProcessor] only copies the bytes through. [nativeOnVisualizerPcm] hands the newest
- * [WINDOW] mono samples to Rust, which passes them to the tap it was given (or drops them when none is set).
+ * it is false [VisualizerTapAudioProcessor] only copies the bytes through. [nativeOnVisualizerPcm] hands the mono
+ * samples played since the previous hand-off (the whole array, oldest first; consecutive hand-offs are continuous and
+ * never overlap) to Rust, which passes them to the tap it was given (or drops them when none is set).
  */
 object VisualizerTap {
-    /** The mono samples in one hand-off. A power of two (the ring index wraps with a mask). */
-    const val WINDOW = 2048
-
     /** Hand-offs per second of audio: one every `sampleRate / HANDOFFS_PER_SECOND` frames. */
     const val HANDOFFS_PER_SECOND = 60
 
@@ -43,12 +41,13 @@ object VisualizerTap {
 /**
  * A pass-through tap at the end of [FloatAwareAudioProcessorChain] (after the float converter and the DSD gain): the
  * output is the input's bytes, unchanged and without delay. While [tapping] is true it also downmixes every frame to
- * mono (the mean of the channels) into a [VisualizerTap.WINDOW]-sample ring and, every `sampleRate / 60` frames of
- * audio (counted in samples, not by a timer), hands [handOff] a copy of the newest window, oldest sample first, in
- * one reused array: nothing is allocated per buffer.
+ * mono (the mean of the channels) and, every `sampleRate / 60` frames of audio (counted in samples, not by a timer),
+ * hands [handOff] exactly those new mono samples, oldest first, in one reused array (sized once per stream format at
+ * the flush, never per buffer). Concatenated, the hand-offs are the mono signal itself: no sample is sent twice.
  *
  * Media3 hands the processors whole decoder buffers (a converted WAV track arrives in 100 ms pieces), so the hand-offs
- * of one buffer arrive together; each one still carries the window that ends at its own frame.
+ * of one buffer arrive together; Rust (`BandAnalyzer`'s playhead) spreads them over its frames at the pace of the wall
+ * clock. A flush (a new track, a seek) or the tap switching on drops the samples not handed off yet.
  *
  * It is active for float PCM only; native DSD (raw slots) never reaches it, the chain leaves it out with the converter.
  */
@@ -57,11 +56,9 @@ class VisualizerTapAudioProcessor(
     private val tapping: () -> Boolean = { VisualizerTap.active },
     private val handOff: (FloatArray, Int) -> Unit = VisualizerTap::handOff,
 ) : BaseAudioProcessor() {
-    private val ring = FloatArray(VisualizerTap.WINDOW)
-    private val window = FloatArray(VisualizerTap.WINDOW)
-    private var next = 0
-    private var sinceHandOff = 0
-    private var interval = 1
+    /** The samples of the next hand-off; its size is the hand-off interval of the current stream format. */
+    private var pending = FloatArray(0)
+    private var filled = 0
     private var wasTapping = false
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat =
@@ -72,21 +69,14 @@ class VisualizerTapAudioProcessor(
         }
 
     override fun onFlush(streamMetadata: StreamMetadata) {
-        interval = maxOf(1, inputAudioFormat.sampleRate / VisualizerTap.HANDOFFS_PER_SECOND)
-        restart()
+        val interval = maxOf(1, inputAudioFormat.sampleRate / VisualizerTap.HANDOFFS_PER_SECOND)
+        if (pending.size != interval) pending = FloatArray(interval)
+        filled = 0
     }
 
     override fun onReset() {
-        interval = 1
-        restart()
+        filled = 0
         wasTapping = false
-    }
-
-    /** A new stream (a track, a seek) or a tap just switched on: the window starts from silence. */
-    private fun restart() {
-        ring.fill(0f)
-        next = 0
-        sinceHandOff = 0
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -94,9 +84,10 @@ class VisualizerTapAudioProcessor(
         val end = inputBuffer.limit()
         val size = end - start
         if (size == 0) return
-        val on = tapping()
+        val on = tapping() && pending.isNotEmpty()
         if (on) {
-            if (!wasTapping) restart()
+            // A tap that just switched on starts with the audio played from now on.
+            if (!wasTapping) filled = 0
             // Media3 hands processors direct buffers in native byte order; absolute reads leave the position alone.
             downmixAndHandOff(inputBuffer, start, end)
         }
@@ -108,7 +99,7 @@ class VisualizerTapAudioProcessor(
         val channels = inputAudioFormat.channelCount
         val frameBytes = 4 * channels
         val scale = 1f / channels
-        val mask = VisualizerTap.WINDOW - 1
+        val samples = pending
         var position = start
         while (position + frameBytes <= end) {
             var sum = 0f
@@ -116,15 +107,10 @@ class VisualizerTapAudioProcessor(
                 sum += input.getFloat(position)
                 position += 4
             }
-            ring[next] = sum * scale
-            next = (next + 1) and mask
-            if (++sinceHandOff >= interval) {
-                sinceHandOff = 0
-                // Oldest first: the ring from the write index to its end, then its start.
-                val tail = VisualizerTap.WINDOW - next
-                System.arraycopy(ring, next, window, 0, tail)
-                System.arraycopy(ring, 0, window, tail, next)
-                handOff(window, inputAudioFormat.sampleRate)
+            samples[filled] = sum * scale
+            if (++filled == samples.size) {
+                filled = 0
+                handOff(samples, inputAudioFormat.sampleRate)
             }
         }
     }

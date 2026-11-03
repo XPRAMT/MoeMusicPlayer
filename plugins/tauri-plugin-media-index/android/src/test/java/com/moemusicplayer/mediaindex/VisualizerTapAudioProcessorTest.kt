@@ -72,18 +72,21 @@ class VisualizerTapAudioProcessorTest {
         }
     }
 
+    /** All hand-offs one after another. */
+    private fun concatenated(recorder: Recorder): FloatArray =
+        recorder.windows.fold(FloatArray(0)) { all, samples -> all + samples }
+
     @Test
-    fun framesAreDownmixedToMonoNewestLastAfterSilence() {
+    fun framesAreDownmixedToMonoOldestFirst() {
         val recorder = Recorder()
         val processor = processor({ true }, recorder, 48_000, 2)
         // Frame n: left = n, right = n + 2, so the mono sample is n + 1.
         processor.queueInput(floats(FloatArray(800 * 2) { if (it % 2 == 0) (it / 2).toFloat() else (it / 2 + 2).toFloat() }))
         assertEquals(1, recorder.windows.size)
-        val window = recorder.windows.single()
-        assertEquals(VisualizerTap.WINDOW, window.size)
-        // The ring started from silence at the flush: 1248 zeros, then the 800 frames oldest first.
-        for (i in 0 until VisualizerTap.WINDOW - 800) assertEquals(0f, window[i], 0f)
-        for (n in 0 until 800) assertEquals(n + 1f, window[VisualizerTap.WINDOW - 800 + n], 0f)
+        val samples = recorder.windows.single()
+        // Exactly the 800 new frames, nothing older (no window padded with silence).
+        assertEquals(800, samples.size)
+        for (n in 0 until 800) assertEquals(n + 1f, samples[n], 0f)
         assertEquals(listOf(48_000), recorder.rates)
     }
 
@@ -92,7 +95,7 @@ class VisualizerTapAudioProcessorTest {
         val recorder = Recorder()
         val processor = processor({ true }, recorder, 48_000, 6)
         processor.queueInput(floats(FloatArray(800 * 6) { (it % 6).toFloat() }))
-        assertEquals(2.5f, recorder.windows.single().last(), 1e-6f)
+        recorder.windows.single().forEach { assertEquals(2.5f, it, 1e-6f) }
     }
 
     @Test
@@ -106,41 +109,46 @@ class VisualizerTapAudioProcessorTest {
         assertEquals(60, recorder.windows.size)
         feed(processor, 1, 1) { 0.1f }
         assertEquals(61, recorder.windows.size)
+        recorder.windows.forEach { assertEquals(800, it.size) }
     }
 
     @Test
-    fun handOffsFollowTheSampleCountAt44_1kHzWhateverTheBufferSize() {
+    fun theHandOffsTogetherAreTheMonoSignalWhateverTheBufferSize() {
         for (chunk in listOf(1, 512, 735, 4_410, 44_100)) {
             val recorder = Recorder()
             val processor = processor({ true }, recorder, 44_100, 2)
+            // Frame k: left = 2k, right = 2k + 1, so the mono sample is 2k + 0.5.
             feed(processor, 44_100, chunk) { it.toFloat() }
             assertEquals("chunk $chunk", 60, recorder.windows.size)
-            // Every hand-off ends at its own 735th frame: frame k has left = 2k, right = 2k + 1, mono 2k + 0.5.
-            recorder.windows.forEachIndexed { index, window ->
-                val lastFrame = (index + 1) * 735 - 1
-                assertEquals("chunk $chunk hand-off $index", 2f * lastFrame + 0.5f, window.last(), 0f)
-            }
+            recorder.windows.forEach { assertEquals("chunk $chunk", 735, it.size) }
+            val all = concatenated(recorder)
+            assertEquals(44_100, all.size)
+            for (k in 0 until 44_100) assertEquals("chunk $chunk frame $k", 2f * k + 0.5f, all[k], 0f)
         }
     }
 
     @Test
-    fun nothingIsHandedOffWhileInactiveAndASwitchOnStartsFromSilence() {
+    fun nothingIsHandedOffWhileInactiveAndASwitchOnStartsWithTheNewAudio() {
         var on = false
         val recorder = Recorder()
         val processor = processor({ on }, recorder, 48_000, 2)
         feed(processor, 48_000, 4_800) { 1f }
         assertTrue(recorder.windows.isEmpty())
+        feed(processor, 500, 500) { 1f }
         on = true
         feed(processor, 800, 800) { 0.5f }
-        assertEquals(1, recorder.windows.size)
-        // The frames played while inactive are not in the window.
-        val window = recorder.windows.single()
-        assertEquals(0f, window[VisualizerTap.WINDOW - 801], 0f)
-        assertEquals(0.5f, window.last(), 0f)
+        // The frames played while inactive are not handed off.
+        recorder.windows.single().forEach { assertEquals(0.5f, it, 0f) }
+        on = false
+        feed(processor, 300, 300) { 1f }
+        on = true
+        feed(processor, 800, 800) { 0.25f }
+        assertEquals(2, recorder.windows.size)
+        recorder.windows.last().forEach { assertEquals(0.25f, it, 0f) }
     }
 
     @Test
-    fun aFlushRestartsTheCountAndTheWindow() {
+    fun aFlushDropsThePartialHandOff() {
         val recorder = Recorder()
         val processor = processor({ true }, recorder, 48_000, 2)
         feed(processor, 700, 700) { 1f }
@@ -148,9 +156,20 @@ class VisualizerTapAudioProcessorTest {
         feed(processor, 700, 700) { 0.25f }
         assertTrue(recorder.windows.isEmpty())
         feed(processor, 100, 100) { 0.25f }
-        val window = recorder.windows.single()
-        assertEquals(0f, window[VisualizerTap.WINDOW - 801], 0f)
-        assertEquals(0.25f, window[VisualizerTap.WINDOW - 800], 0f)
+        recorder.windows.single().forEach { assertEquals(0.25f, it, 0f) }
+    }
+
+    @Test
+    fun aNewSampleRateSizesTheHandOffAtTheFlush() {
+        val sizes = mutableListOf<Int>()
+        val processor = VisualizerTapAudioProcessor(tapping = { true }, handOff = { samples, _ -> sizes += samples.size })
+        processor.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        feed(processor, 800, 800) { 0f }
+        processor.configure(AudioProcessor.AudioFormat(96_000, 2, C.ENCODING_PCM_FLOAT))
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        feed(processor, 1_600, 1_600) { 0f }
+        assertEquals(listOf(800, 1_600), sizes)
     }
 
     @Test
@@ -163,6 +182,6 @@ class VisualizerTapAudioProcessorTest {
     @Test
     fun theDefaultHandOffSurvivesAMissingRustBridge() {
         // No native library in a JVM test: the UnsatisfiedLinkError is swallowed.
-        VisualizerTap.handOff(FloatArray(VisualizerTap.WINDOW), 48_000)
+        VisualizerTap.handOff(FloatArray(800), 48_000)
     }
 }

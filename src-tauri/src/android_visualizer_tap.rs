@@ -2,10 +2,12 @@
 //!
 //! The FFT runs in Rust and is shared with Windows; Android only forwards what Media3 is about to play. The Kotlin
 //! `VisualizerTapAudioProcessor`, last in `FloatAwareAudioProcessorChain` (after the float converter and the DSD gain),
-//! passes the bytes through unchanged and, while `VisualizerTap.active` is on, downmixes to mono and hands the newest
-//! 2048 samples to `nativeOnVisualizerPcm` every `sampleRate / 60` frames of audio (counted in
-//! samples, not by a timer). Media3 processes whole decoder buffers (a converted WAV track in 100 ms pieces), so the
-//! hand-offs of one buffer arrive together, ahead of the output by the sink's buffer; latency is not compensated here.
+//! passes the bytes through unchanged and, while `VisualizerTap.active` is on, downmixes to mono and, every
+//! `sampleRate / 60` frames of audio (counted in samples, not by a timer), hands exactly those new mono samples to
+//! `nativeOnVisualizerPcm` (consecutive hand-offs are continuous and never overlap, so the analyzer's ring holds the
+//! signal itself). Media3 processes whole decoder buffers (a converted WAV track in 100 ms pieces), so the hand-offs of
+//! one buffer arrive together, ahead of the output by the sink's buffer; the shared analyzer's playhead spreads them
+//! over its ~60 frames per second (`player_visualizer::BandAnalyzer::advance`). Latency is not compensated here.
 //!
 //! Native DSD (raw slots, ADR 0049) has no tap: the chain leaves the processor out with the float converter. The USB
 //! exclusive output (ADR 0047) takes this same chain's output, so its PCM is tapped like the AudioTrack's.
@@ -120,7 +122,8 @@ mod jni_exports {
     use jni::sys::jint;
     use jni::JNIEnv;
 
-    /// `VisualizerTap.nativeOnVisualizerPcm(samples, sampleRate)`: the newest mono window, oldest sample first.
+    /// `VisualizerTap.nativeOnVisualizerPcm(samples, sampleRate)`: the mono samples played since the previous
+    /// hand-off (the whole array), oldest first.
     #[no_mangle]
     pub extern "system" fn Java_com_moemusicplayer_mediaindex_VisualizerTap_nativeOnVisualizerPcm(
         env: JNIEnv,
