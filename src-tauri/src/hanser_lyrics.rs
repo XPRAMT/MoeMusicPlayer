@@ -50,7 +50,28 @@ pub struct ManifestSong {
 
 /// Parse the manifest. `Err` means the whole manifest is unusable (not JSON, not an object, wrong version, no
 /// `songs` array); a single bad entry is skipped and the rest kept.
+#[cfg(test)]
 pub fn parse_manifest(bytes: &[u8]) -> Result<Vec<ManifestSong>, ProviderError> {
+    parse_manifest_with_name(bytes).map(|(_, songs)| songs)
+}
+
+/// Longest source name kept (in characters); a longer or non-string `name` is ignored.
+pub const MAX_PROVIDER_NAME_CHARS: usize = 64;
+
+/// The optional top-level `name` of the manifest: the label the UI shows for this source. Trimmed; absent, not a
+/// string, empty or longer than `MAX_PROVIDER_NAME_CHARS` means `None` (the manifest stays valid).
+fn parse_provider_name(root: &Value) -> Option<String> {
+    let name = root.get("name")?.as_str()?.trim();
+    (!name.is_empty()
+        && name.chars().count() <= MAX_PROVIDER_NAME_CHARS
+        && !name.chars().any(char::is_control))
+    .then(|| name.to_owned())
+}
+
+/// `parse_manifest` plus the optional source name.
+pub fn parse_manifest_with_name(
+    bytes: &[u8],
+) -> Result<(Option<String>, Vec<ManifestSong>), ProviderError> {
     let root: Value = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes))
         .map_err(|error| ProviderError::InvalidResponse(error.to_string()))?;
     if root.get("version").and_then(Value::as_u64) != Some(MANIFEST_VERSION) {
@@ -62,11 +83,58 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Vec<ManifestSong>, ProviderError> 
         .get("songs")
         .and_then(Value::as_array)
         .ok_or_else(|| ProviderError::InvalidResponse("manifest has no songs array".to_owned()))?;
-    Ok(songs
-        .iter()
-        .filter_map(parse_song)
-        .take(MAX_MANIFEST_SONGS)
-        .collect())
+    Ok((
+        parse_provider_name(&root),
+        songs
+            .iter()
+            .filter_map(parse_song)
+            .take(MAX_MANIFEST_SONGS)
+            .collect(),
+    ))
+}
+
+/// The source name of the manifest read most recently (process-wide, like the manifest cache it mirrors). The DTO
+/// builders of `lyrics_service` attach it as `providerName` to hanser candidates and applied lyrics, so the label is
+/// read live from `index.json`. `None` until a manifest with a valid `name` has been read; the UI then falls back to
+/// its generic label.
+#[cfg(not(test))]
+static KNOWN_PROVIDER_NAME: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+// Tests run in parallel; each test (its own thread) gets its own name so they cannot see each other's manifests.
+#[cfg(test)]
+thread_local! {
+    static KNOWN_PROVIDER_NAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(not(test))]
+fn set_known_provider_name(name: Option<String>) {
+    *KNOWN_PROVIDER_NAME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = name;
+}
+
+#[cfg(test)]
+fn set_known_provider_name(name: Option<String>) {
+    KNOWN_PROVIDER_NAME.with(|known| *known.borrow_mut() = name);
+}
+
+#[cfg(not(test))]
+fn known_provider_name() -> Option<String> {
+    KNOWN_PROVIDER_NAME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+#[cfg(test)]
+fn known_provider_name() -> Option<String> {
+    KNOWN_PROVIDER_NAME.with(|known| known.borrow().clone())
+}
+
+/// `providerName` for a DTO of `provider`: only the hanser source has a live name.
+pub fn provider_name_for(provider: LyricProvider) -> Option<String> {
+    (provider == LyricProvider::HanserLyrics)
+        .then(known_provider_name)
+        .flatten()
 }
 
 fn parse_song(entry: &Value) -> Option<ManifestSong> {
@@ -193,6 +261,8 @@ pub struct ManifestCache {
 #[derive(Default)]
 struct CacheState {
     songs: Arc<Vec<ManifestSong>>,
+    /// The manifest's `name`, refreshed with the songs.
+    name: Option<String>,
     etag: Option<String>,
     /// When the manifest was last settled (answered or failed) and for how long that answer is reused.
     settled: Option<(Instant, Duration)>,
@@ -247,15 +317,19 @@ impl<T: HttpTransport> LyricsProviderClient<T> {
             .await;
         let valid_for = match outcome {
             Err(ProviderError::Cancelled) => return Err(ProviderError::Cancelled),
-            Ok(response) => match parse_manifest(&response.body) {
-                Ok(songs) => {
+            Ok(response) => match parse_manifest_with_name(&response.body) {
+                Ok((name, songs)) => {
                     state.songs = Arc::new(songs);
+                    state.name = name.clone();
+                    set_known_provider_name(name);
                     state.etag = response.etag;
                     state.has_manifest = true;
                     cache.ttl()
                 }
                 Err(_) => {
                     state.songs = Arc::default();
+                    state.name = None;
+                    set_known_provider_name(None);
                     state.etag = None;
                     state.has_manifest = false;
                     MANIFEST_FAILURE_RETRY
@@ -264,6 +338,8 @@ impl<T: HttpTransport> LyricsProviderClient<T> {
             Err(ProviderError::HttpStatus(304)) if state.has_manifest => cache.ttl(),
             Err(ProviderError::HttpStatus(404)) => {
                 state.songs = Arc::default();
+                state.name = None;
+                set_known_provider_name(None);
                 state.etag = None;
                 state.has_manifest = false;
                 MANIFEST_FAILURE_RETRY
@@ -431,6 +507,107 @@ mod tests {
             ]
         })
         .to_string()
+    }
+
+    #[test]
+    fn the_manifest_name_is_trimmed_and_optional() {
+        let name = |json: serde_json::Value| {
+            parse_manifest_with_name(json.to_string().as_bytes())
+                .unwrap()
+                .0
+        };
+        let with =
+            |name: serde_json::Value| serde_json::json!({"version": 1, "name": name, "songs": []});
+        assert_eq!(
+            name(with(" hanser歌詞庫 ".into())),
+            Some("hanser歌詞庫".to_owned())
+        );
+        assert_eq!(name(serde_json::json!({"version": 1, "songs": []})), None);
+        assert_eq!(name(with("".into())), None);
+        assert_eq!(name(with("   ".into())), None);
+        assert_eq!(name(with(5.into())), None);
+        assert_eq!(name(with(serde_json::Value::Null)), None);
+        assert_eq!(name(with("a\u{1}b".into())), None);
+        assert_eq!(
+            name(with("x".repeat(MAX_PROVIDER_NAME_CHARS).into())).map(|n| n.len()),
+            Some(MAX_PROVIDER_NAME_CHARS)
+        );
+        assert_eq!(
+            name(with("x".repeat(MAX_PROVIDER_NAME_CHARS + 1).into())),
+            None
+        );
+        // A bad name never invalidates the manifest or its songs.
+        let mut bom = vec![0xEF_u8, 0xBB, 0xBF];
+        bom.extend_from_slice(br#"{"version":1,"name":"N","songs":[]}"#);
+        assert_eq!(
+            parse_manifest_with_name(&bom).unwrap().0,
+            Some("N".to_owned())
+        );
+        assert_eq!(parse_manifest(manifest_json().as_bytes()).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_title_with_a_trailing_bracket_label_finds_the_plain_manifest_title() {
+        let songs = parse_manifest(
+            serde_json::json!({"version": 1, "songs": [
+                {"title": "不眠之夜", "artists": ["x"], "file": "lyrics/x - 不眠之夜.lrc"}
+            ]})
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let found = matching_songs(&songs, &meta("不眠之夜 (DSEE HX)", Some("x"), None));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "不眠之夜");
+    }
+
+    #[tokio::test]
+    async fn the_name_is_read_live_with_the_manifest_and_reaches_the_dtos() {
+        let transport = RoutedTransport::default();
+        let body = serde_json::json!({"version": 1, "name": "My Lyrics", "songs": [
+            {"title": "Song", "artists": ["A"], "durationMs": 180000, "file": "lyrics/A - Song.lrc"}
+        ]})
+        .to_string();
+        transport.ok(MANIFEST_URL, &body, Some("\"e1\""));
+        let client = client_with(&transport);
+        assert_eq!(provider_name_for(LyricProvider::HanserLyrics), None);
+        let hits = client
+            .search_hanser_lyrics(
+                &meta("Song", None, Some(180_000)),
+                1,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            provider_name_for(LyricProvider::HanserLyrics),
+            Some("My Lyrics".to_owned())
+        );
+        assert_eq!(provider_name_for(LyricProvider::NetEase), None);
+        // Renamed in the repository: the next refresh changes the label with no app change.
+        let renamed = body.replace("My Lyrics", "Renamed");
+        transport.ok(MANIFEST_URL, &renamed, Some("\"e2\""));
+        let client = {
+            let mut fresh = client_with(&transport);
+            fresh.hanser = ManifestCache::with_ttl(Duration::ZERO);
+            fresh
+        };
+        client
+            .search_hanser_lyrics(&meta("Song", None, None), 1, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            provider_name_for(LyricProvider::HanserLyrics),
+            Some("Renamed".to_owned())
+        );
+        // A manifest without a name clears it: the repository name is shown.
+        transport.ok(MANIFEST_URL, &manifest_json(), None);
+        client
+            .search_hanser_lyrics(&meta("Song", None, None), 1, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(provider_name_for(LyricProvider::HanserLyrics), None);
     }
 
     fn meta(title: &str, artist: Option<&str>, duration_ms: Option<u64>) -> LyricsTrackMetadata {

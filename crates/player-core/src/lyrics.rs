@@ -419,14 +419,51 @@ pub fn rank_lyric_candidates(
 
 fn candidate_title_similarity(local: &LyricsTrackMetadata, candidate: &LyricCandidate) -> f32 {
     match (&local.title, &candidate.title) {
-        (Some(local), Some(remote)) => text_similarity(local, remote),
+        (Some(local), Some(remote)) => title_similarity(local, remote),
         _ => 0.0,
     }
 }
 
-/// Normalized (NFKC, lower case, Traditional folded to Simplified) title similarity in 0..=1.
+/// Normalized (NFKC, lower case, Traditional folded to Simplified) title similarity in 0..=1. The one rule for
+/// every TITLE comparison (all providers): the better of the full titles and the titles each without their trailing
+/// bracket groups (see `strip_trailing_bracket_groups`), so `Song (DSEE HX)` still matches `Song`. Artist and album
+/// comparisons keep the plain `text_similarity`.
 pub fn title_similarity(left: &str, right: &str) -> f32 {
-    text_similarity(left, right)
+    let full = text_similarity(left, right);
+    let stripped = text_similarity(
+        &strip_trailing_bracket_groups(left),
+        &strip_trailing_bracket_groups(right),
+    );
+    full.max(stripped)
+}
+
+/// Closing bracket and its opener, on NFKC text (full-width `（）［］` fold to ASCII; `【】` stay).
+const TRAILING_BRACKET_PAIRS: [(char, char); 3] = [(')', '('), (']', '['), ('】', '【')];
+
+/// NFKC-normalizes `value` and removes every bracket group `(...)`, `[...]` or `【...】` that ends the title
+/// (spaces allowed before it), repeatedly while one remains. Only a group at the very end is removed (a bracket in
+/// the middle stays), and a result that would be empty keeps the previous text.
+fn strip_trailing_bracket_groups(value: &str) -> String {
+    let mut text = value.nfkc().collect::<String>().trim().to_string();
+    loop {
+        let Some(last) = text.chars().next_back() else {
+            return text;
+        };
+        let Some(&(_, opener)) = TRAILING_BRACKET_PAIRS
+            .iter()
+            .find(|(close, _)| *close == last)
+        else {
+            return text;
+        };
+        let Some(open_at) = text.rfind(opener) else {
+            return text;
+        };
+        let remainder = text[..open_at].trim_end();
+        if remainder.is_empty() {
+            return text;
+        }
+        text = remainder.to_string();
+    }
 }
 
 /// Pass/fail for automatic use: title close AND duration close (see the gate constants). One rule for every provider,
@@ -434,7 +471,7 @@ pub fn title_similarity(left: &str, right: &str) -> f32 {
 pub fn passes_auto_match_gates(local: &LyricsTrackMetadata, candidate: &LyricCandidate) -> bool {
     let title_close = matches!(
         (&local.title, &candidate.title),
-        (Some(local), Some(remote)) if text_similarity(local, remote) >= AUTO_MATCH_TITLE_MIN_SIMILARITY
+        (Some(local), Some(remote)) if title_similarity(local, remote) >= AUTO_MATCH_TITLE_MIN_SIMILARITY
     );
     let duration_close = matches!(
         (local.duration_ms, candidate.duration_ms),
@@ -466,7 +503,7 @@ pub fn score_lyric_candidate(
 ) -> LyricMatchScore {
     let mut score = 0.0_f32;
     if let (Some(local), Some(remote)) = (&local.title, &candidate.title) {
-        score += 0.55 * text_similarity(local, remote);
+        score += 0.55 * title_similarity(local, remote);
     }
     if let (Some(local), Some(remote)) = (&local.artist, &candidate.artist) {
         score += 0.25 * text_similarity(local, remote);
@@ -1650,6 +1687,55 @@ mod tests {
         untimed.lyrics = parse_lrc("plain lyrics").expect("fixture plain lyrics");
         assert!(!untimed.lyrics.synced);
         assert!(auto_lyric_candidate(&local, &[untimed]).is_none());
+    }
+
+    #[test]
+    fn title_similarity_also_tries_the_titles_without_a_trailing_bracket_group() {
+        let gate = |a: &str, b: &str| title_similarity(a, b) >= AUTO_MATCH_TITLE_MIN_SIMILARITY;
+        assert!(
+            text_similarity("不眠之夜 (DSEE HX)", "不眠之夜") < AUTO_MATCH_TITLE_MIN_SIMILARITY
+        );
+        assert!(gate("不眠之夜 (DSEE HX)", "不眠之夜"));
+        assert!(gate("不眠之夜", "不眠之夜 (DSEE HX)"));
+        assert_eq!(title_similarity("X (Remastered)", "X"), 1.0);
+        assert_eq!(title_similarity("X（Live）", "X"), 1.0);
+        assert_eq!(title_similarity("X【Live】", "X [2020]"), 1.0);
+        assert_eq!(title_similarity("X (Live)", "X (Live)"), 1.0);
+        assert_eq!(title_similarity("X (A) (B)", "X"), 1.0);
+        // No trailing group: exactly the plain similarity.
+        assert_eq!(
+            title_similarity("Hello World", "Hello Word"),
+            text_similarity("Hello World", "Hello Word")
+        );
+        assert!(!gate("Alpha (Live)", "Beta"));
+    }
+
+    #[test]
+    fn stripping_only_removes_a_group_at_the_very_end_and_never_empties_the_title() {
+        assert_eq!(strip_trailing_bracket_groups("A (B) C"), "A (B) C");
+        assert_eq!(strip_trailing_bracket_groups("A (B)  "), "A");
+        assert_eq!(strip_trailing_bracket_groups("A（B）［C］"), "A");
+        assert_eq!(strip_trailing_bracket_groups("(Only)"), "(Only)");
+        assert_eq!(strip_trailing_bracket_groups("(A) (B)"), "(A)");
+        assert!(title_similarity("(Only)", "(Only)") == 1.0);
+        assert_eq!(
+            title_similarity("(Only)", "Other"),
+            text_similarity("(Only)", "Other")
+        );
+    }
+
+    #[test]
+    fn a_bracket_free_title_orders_above_a_different_one_when_ranking() {
+        let local = LyricsTrackMetadata {
+            title: Some("Song (DSEE HX)".into()),
+            artist: Some("Artist".into()),
+            album: None,
+            duration_ms: Some(180_000),
+        };
+        let exact = candidate("a", "Song", "Artist", None, Some(180_000));
+        let other = candidate("b", "Other", "Artist", None, Some(180_000));
+        let ranked = rank_lyric_candidates(&local, vec![other, exact]);
+        assert_eq!(ranked[0].candidate_id, "a");
     }
 
     #[test]

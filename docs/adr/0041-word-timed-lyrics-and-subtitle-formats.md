@@ -306,7 +306,7 @@ ADR 0034 的繪製器是 Windows.UI.Composition，以音訊時鐘每幀提交，
 
 ### D11 hanser歌詞庫：使用者自己的線上歌詞來源（2026-11-04，使用者核准）
 
-來源是使用者自己的 GitHub 倉庫 `XPRAMT/hanser-lyrics`（分支 `main`），內含人工校正的逐字 LRC，放在 `lyrics/`，檔名 `<演出者> - <曲名>.lrc`（UTF-8 含 BOM；每行 `[行起點]<行起點>文字<行結束>`，同一檔可含譯文行，同時間戳的額外行依 D9 分成譯文／羅馬音）。倉庫會成長，所以 App 靠根目錄的清單檔 `index.json` 找歌，不掃描檔名。實作：`src-tauri/src/hanser_lyrics.rs`（`LyricProvider::HanserLyrics`，序列化 `hanserlyrics`；介面標籤 `hanser歌詞庫`）。
+來源是使用者自己的 GitHub 倉庫 `XPRAMT/hanser-lyrics`（分支 `main`），內含人工校正的逐字 LRC，放在 `lyrics/`，檔名 `<演出者> - <曲名>.lrc`（UTF-8 含 BOM；每行 `[行起點]<行起點>文字<行結束>`，同一檔可含譯文行，同時間戳的額外行依 D9 分成譯文／羅馬音）。倉庫會成長，所以 App 靠根目錄的清單檔 `index.json` 找歌，不掃描檔名。實作：`src-tauri/src/hanser_lyrics.rs`（`LyricProvider::HanserLyrics`，序列化 `hanserlyrics`；介面標籤＝清單的 `name`，缺少時為倉庫名 `hanser-lyrics`，見下）。
 
 - 清單（版本 1）：`{ "version": 1, "songs": [ { "title", "artists": [..], "album", "durationMs", "file" } ] }`。`title`（非空字串）、`artists`（非空字串陣列）、`file` 必填；`album`、`durationMs` 可省略或 null。`file` 必須以 `lyrics/` 開頭、不含 `..`／`.`／空區段、`:`（協定）、反斜線、控制字元，且 ≤ 128 位元組；任一欄位違規的條目略過、其餘保留。清單不是 JSON、版本不是 1、沒有 `songs` 陣列、超過 1 MiB（`MAX_MANIFEST_BYTES`）、404 或網路失敗，一律視為「沒有候選」，不顯示錯誤（也不讓搜尋失敗），本機歌詞與播放不受影響。
 - 網址：清單 `https://raw.githubusercontent.com/XPRAMT/hanser-lyrics/main/index.json`，歌詞檔＝同一基底加上逐區段百分比編碼的 `file`（空白與中日文都編碼，`/` 保留）。請求與其他來源相同：`LyricsProviderClient::request_limited`（5 秒逾時、取消權杖、大小上限、`HttpTransport` 可注入），歌詞檔上限 512 KiB。沒有新的設定開關：搜尋固定同時查網易雲、QQ 音樂與本來源（`load_search_page`），預設就開。
@@ -315,5 +315,7 @@ ADR 0034 的繪製器是 Windows.UI.Composition，以音訊時鐘每幀提交，
 - 自動套用：沒有專屬規則，`HanserLyrics` 與其他來源走同一條 `passes_auto_match_gates`（標題相似度 ≥ 0.88、雙方時長都已知且差 ≤ 2 秒、同步歌詞）。理由：清單 `index.json` 現在為每首歌記錄 `durationMs`，不需要特殊閘門；`durationMs` 為 null 的歌不會自動套用，只在候選清單中供手動挑選。
 - 優先序：同時有其他來源通過閘門時，`auto_lyric_candidate` 先取通過閘門的 `HanserLyrics`，沒有才照原順序；`rank_lyric_candidates` 讓 `HanserLyrics` 候選排在所有標題相似度不高於它的候選之前（其他排序不變）。
 - 資料：沒有 schema 變更；自動套用的結果照既有規則寫入歌詞快取（provider 欄位是 JSON 內的 `hanserlyrics`），手動選擇照舊。授權：歌詞是使用者自己的倉庫，仍只在搜尋歌詞時連線，不內建、不在曲庫同步時抓取。
+- 來源名稱（2026-11-04，使用者決定）：介面標籤不寫在 App 裡，由清單頂層的字串 `name`（例如 `hanser歌詞庫`）即時決定；前後空白去掉，空字串、非字串、含控制字元或超過 64 字（`MAX_PROVIDER_NAME_CHARS`）一律當作沒有，清單仍有效。`name` 與歌曲一起存在 `ManifestCache`，隨既有的 ETag／TTL 重新讀取而更新（清單失效或 404 時一併清掉）。沒有 `name`（缺、壞或尚未讀過清單）時用倉庫名 `hanser-lyrics`，它取自同一個倉庫字串 `XPRAMT/hanser-lyrics`（`repo_slug!`，網址也由它組成），不另存第二份。後端永遠在 hanser 的候選與已套用歌詞 DTO 帶 `providerName`（`provider_name_for`，其他來源不帶），前端 `lyricsProviderLabel`（`lyrics-source-label.js`）原樣顯示、不經 `tr()`；舊的 `hanser歌詞庫` 翻譯鍵已刪除。已套用的 hanser 歌詞標籤用的是行程內最近一次讀到的名稱，本次執行還沒讀過清單時顯示倉庫名。這不是專屬規則：只是各來源共用的「來源可自帶顯示名稱」欄位，目前只有 hanser 提供。
+- 標題比對的共用規則（2026-11-04，使用者決定）：所有來源的標題比較（候選資格、自動套用閘門、分數、排序）一律走 `title_similarity`，取兩者較高者：完整標題相似度，以及兩邊各自去掉「結尾的括號群組」後的相似度。括號群組指 NFKC 正規化後結尾的 `(...)`、`[...]`、`【...】`（全形 `（）［］` 已折成半形），前面可有空白；只去掉最後面的，可連續去掉多組，中間的括號保留，去完會變空就保留原樣。理由：Sony 軟體會在曲名後加 `(DSEE HX)` 之類標籤，而倉庫標題是 `不眠之夜`（完整比對只有約 0.36）。取捨：`X (Live)` 與 `X` 現在也是 1.0，使用者接受，時長閘門仍是第二道防線。演出者與專輯照舊用單純的 `text_similarity`；沒有標籤清單，也沒有來源專屬分支。
 - 測試：`hanser_lyrics.rs`（清單解析與壞條目、網址編碼、比對、快取／ETag／304／失敗退避、檔案抓取、兩個真實樣本 `tests/fixtures/hanser-lyrics-*.lrc`）、`lyrics.rs`（各來源共用閘門、排序優先序）、`lyrics_service.rs`（整條搜尋與自動套用）。
 - 未驗證：真正的 `index.json` 與 GitHub raw 實連（清單由使用者另行產生與推送）。

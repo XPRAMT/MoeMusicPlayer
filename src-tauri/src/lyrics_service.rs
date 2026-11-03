@@ -107,6 +107,10 @@ pub struct TrackLyricsDto {
     /// Underlying provider even when `source` is `manual` (the song panel's import button
     /// only accepts online providers).
     pub provider: LyricsProviderDto,
+    /// The provider's own display name when it publishes one (the hanser-lyrics manifest `name`, read live);
+    /// the UI shows it verbatim and otherwise its built-in label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
@@ -156,6 +160,9 @@ pub enum LyricsConfidenceDto {
 pub struct LyricsCandidateDto {
     pub id: String,
     pub provider: LyricsProviderDto,
+    /// See `TrackLyricsDto::provider_name`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
@@ -1086,6 +1093,7 @@ fn candidate_dto(
             LyricProvider::Sidecar => LyricsProviderDto::Local,
             LyricProvider::Embedded => LyricsProviderDto::Embedded,
         },
+        provider_name: crate::hanser_lyrics::provider_name_for(candidate.provider),
         title: candidate.title.clone().unwrap_or_default(),
         artist: candidate.artist.clone().unwrap_or_default(),
         album: candidate.album.clone(),
@@ -1769,6 +1777,7 @@ fn local_source_candidate_dto(
     Some(LyricsCandidateDto {
         id: id.to_owned(),
         provider: dto_provider,
+        provider_name: None,
         title: track.title.clone().unwrap_or_default(),
         artist: track.artist.clone().unwrap_or_default(),
         album: track.album.clone(),
@@ -2064,6 +2073,7 @@ fn track_lyrics_dto(
             LyricProvider::Sidecar => LyricsProviderDto::Local,
             LyricProvider::Embedded => LyricsProviderDto::Embedded,
         },
+        provider_name: crate::hanser_lyrics::provider_name_for(provider),
         title: track.title.clone().unwrap_or_default(),
         artist: track.artist.clone(),
         album: track.album.clone(),

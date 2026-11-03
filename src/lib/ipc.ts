@@ -947,6 +947,8 @@ export type LyricsSource = 'local' | 'embedded' | 'netease' | 'qqmusic' | 'hanse
 export interface TrackLyrics {
   trackId: string;
   source: LyricsSource;
+  /** The provider's own display name (hanser-lyrics manifest `name`), shown verbatim when present. */
+  providerName?: string;
   title: string;
   artist: string | null;
   album: string | null;
@@ -962,6 +964,8 @@ export type LyricsConfidence = 'high' | 'medium' | 'low';
 export interface LyricsCandidate {
   id: string;
   provider: LyricsProvider;
+  /** See `TrackLyrics.providerName`. */
+  providerName?: string;
   title: string;
   artist: string;
   album: string | null;

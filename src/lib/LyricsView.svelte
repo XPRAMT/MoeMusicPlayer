@@ -17,6 +17,7 @@
     TrackLyrics,
   } from './ipc';
   import { createLyricsController } from './lyrics-controller.js';
+  import { lyricsProviderLabel } from './lyrics-source-label.js';
   import { lyricsForDisplay } from './lyrics-traditional.js';
   import { karaokeLineAnimation, karaokeWordsOf, LYRIC_LINE_ANIMATION, wordTexts } from './lyrics-word-highlight.js';
   import { estimatePlaybackPosition, msUntilPlaybackPosition, playbackClockRunning, type PlaybackClock } from './playback-clock';
@@ -607,7 +608,7 @@
     plainLayout.generation;
     timingPanelOpen;
     timingOffsetSec;
-    const source = viewState.lyrics ? sourceLabel(viewState.lyrics.source) : tr('尚未載入');
+    const source = viewState.lyrics ? sourceLabel(viewState.lyrics) : tr('尚未載入');
     const sync = viewState.lyrics ? (isTimed ? tr('同步歌詞') : tr('純歌詞')) : tr('沒有歌詞');
     onStatusChange?.({
       source,
@@ -859,25 +860,20 @@
 
   onDestroy(() => { stopCueScroll(); onStatusChange?.(null); if (!sharedController) controller.dispose(); rowObserver?.disconnect(); });
 
-  function sourceLabel(source: TrackLyrics['source']): string {
-    switch (source) {
+  function sourceLabel(lyrics: TrackLyrics): string {
+    switch (lyrics.source) {
       case 'local': return tr('本機 LRC');
       case 'embedded': return tr('內嵌歌詞');
       case 'netease': return tr('網易雲');
       case 'qqmusic': return tr('QQ 音樂');
-      case 'hanserlyrics': return tr('hanser歌詞庫');
+      case 'hanserlyrics': return lyricsProviderLabel('hanserlyrics', lyrics.providerName, tr);
       case 'manual': return tr('手動指定');
     }
   }
 
-  function providerLabel(provider: LyricsCandidate['provider']): string {
-    if (provider === 'qqmusic') return tr('QQ 音樂');
-    if (provider === 'hanserlyrics') return tr('hanser歌詞庫');
-    if (provider === 'local') return tr('本機 LRC');
-    if (provider === 'embedded') return tr('內嵌歌詞');
-    return tr('網易雲');
+  function providerLabel(candidate: LyricsCandidate): string {
+    return lyricsProviderLabel(candidate.provider, candidate.providerName, tr);
   }
-
 
   function formatCandidateDuration(durationMs: number | null): string {
     if (durationMs === null || !Number.isFinite(durationMs) || durationMs < 0) return tr('長度未知');
@@ -1148,7 +1144,7 @@
               <div class="candidate-copy">
                 <strong>{candidate.title}</strong>
                 <span>{candidate.artist}{candidate.album ? ` · ${candidate.album}` : ''}</span>
-                <small>{providerLabel(candidate.provider)} {tr("· 分數")} {candidate.score.toFixed(2)} · {formatCandidateDuration(candidate.durationMs)} · {presentation.formatLabel}</small>
+                <small>{providerLabel(candidate)} {tr("· 分數")} {candidate.score.toFixed(2)} · {formatCandidateDuration(candidate.durationMs)} · {presentation.formatLabel}</small>
                 {#if candidate.previewLines.length > 0}
                   <span class="candidate-preview">{candidate.previewLines.slice(0, 2).join(' / ')}</span>
                 {:else if presentation.previewNotice}
