@@ -677,9 +677,9 @@
   .sg-plots { flex: 1; min-width: 0; min-height: 0; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 10px; }
   .sg-plots.is-vertical { grid-auto-flow: row; grid-auto-rows: 1fr; grid-auto-columns: auto; }
   .sg-plot-cell { min-width: 0; min-height: 0; display: flex; }
-  .sg-plot-area { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-columns: 34px 1fr; grid-template-rows: 1fr 18px; }
+  .sg-plot-area { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-columns: 26px 1fr; grid-template-rows: 1fr 18px; }
   .sg-yaxis, .sg-xaxis { position: relative; font-size: 11px; opacity: 0.8; overflow: visible; }
-  .sg-yaxis span { position: absolute; right: 5px; translate: 0 -50%; white-space: nowrap; }
+  .sg-yaxis span { position: absolute; right: 4px; translate: 0 -50%; white-space: nowrap; }
   .sg-yaxis em { position: absolute; left: 0; translate: 0 -50%; font-style: normal; font-weight: 600; color: #8a7dff; }
   .sg-xaxis span { position: absolute; top: 2px; translate: -50% 0; white-space: nowrap; }
   .sg-plot { position: relative; min-height: 0; overflow: hidden; cursor: crosshair; background: #000; touch-action: none; }
@@ -695,6 +695,6 @@
   .sg-wipe { position: absolute; top: 0; bottom: 0; width: 14px; translate: -50% 0; cursor: ew-resize; z-index: 2; display: flex; justify-content: center; }
   .sg-wipe::before { content: ''; width: 2px; height: 100%; background: #fff; box-shadow: 0 0 4px #000; }
   .sg-wipe span { position: absolute; top: 50%; translate: 0 -50%; background: #fff; color: #000; font-size: 11px; padding: 1px 4px; border-radius: 3px; white-space: nowrap; }
-  .sg-legend { display: flex; align-items: center; gap: 8px; margin-left: 34px; font-size: 11px; opacity: 0.85; flex-wrap: wrap; }
+  .sg-legend { display: flex; align-items: center; gap: 8px; margin-left: 26px; font-size: 11px; opacity: 0.85; flex-wrap: wrap; }
   .sg-drop-hint { position: absolute; inset: 0; display: grid; place-items: center; font-size: 18px; background: rgb(20 16 40 / 0.55); pointer-events: none; }
 </style>
