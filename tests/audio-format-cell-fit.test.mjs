@@ -36,7 +36,7 @@ test('a shortened audio format cell shows the full text again once the column is
 
 test('the audio format cell sizes its ellipsis host from the full text, not the shown text', async () => {
   const cells = await readFile(new URL('../src/lib/TrackColumnCells.svelte', import.meta.url), 'utf8');
-  assert.match(cells, /<MiddleEllipsis text=\{cell\.text\} mode=\{\$textOverflowStore\} contentSized=\{true\} \/>\s*\{#if cell\.hiRes\}/);
+  assert.match(cells, /<MiddleEllipsis text=\{cell\.text\} mode=\{ellipsisMode\} contentSized=\{true\} \/>\s*\{#if cell\.hiRes\}/);
   const host = await readFile(new URL('../src/lib/MiddleEllipsis.svelte', import.meta.url), 'utf8');
   assert.ok(host.includes('sharedFitter.measureWidth(font, text)'));
   assert.ok(host.includes('style:width='));

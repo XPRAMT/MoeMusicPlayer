@@ -5,6 +5,7 @@
   import type { TrackTextOverflowMode, TrackTextOverflowStore } from './track-text-overflow-context';
   import { TRACK_TEXT_OVERFLOW_CONTEXT } from './track-text-overflow-context';
   import MiddleEllipsis from './MiddleEllipsis.svelte';
+  import { loopMarquee } from './loop-marquee.js';
   import { appTooltip } from './app-tooltip.js';
   import hiResBadgeUrl from '../assets/hi-res-badge.svg';
   import { isNumericListColumn, RESIZABLE_TRACK_COLUMN_IDS } from './track-columns.js';
@@ -68,6 +69,8 @@
 
   const textOverflowStore = getContext<TrackTextOverflowStore | undefined>(TRACK_TEXT_OVERFLOW_CONTEXT)
     ?? readable<TrackTextOverflowMode>('end');
+  // Cells that still ellipsize while the marquee mode is on (the audio format column) cut the end.
+  const ellipsisMode = $derived<'middle' | 'end'>($textOverflowStore === 'middle' ? 'middle' : 'end');
 
   let resizeSession: {
     id: string;
@@ -179,13 +182,17 @@
     <span class={`list-column list-column-${cell.id}`} class:is-numeric={isNumericListColumn(cell.id)} class:is-audio-format-cell={cell.id === 'audioFormat'} role="gridcell" use:appTooltip={cell.title || cell.text || undefined}>
       {#if cell.id === 'audioFormat'}
         <span class="list-audio-format">
-          <MiddleEllipsis text={cell.text} mode={$textOverflowStore} contentSized={true} />
+          <MiddleEllipsis text={cell.text} mode={ellipsisMode} contentSized={true} />
           {#if cell.hiRes}
             <img class="list-hi-res-badge" src={hiResBadgeUrl} alt="Hi-Res" use:appTooltip={'Hi-Res'} />
           {/if}
         </span>
       {:else if cell.id === 'title' || cell.id === 'artist' || cell.id === 'album'}
-        <MiddleEllipsis text={cell.text} mode={$textOverflowStore} />
+        {#if $textOverflowStore === 'marquee'}
+          <span class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{cell.text}</span></span></span>
+        {:else}
+          <MiddleEllipsis text={cell.text} mode={ellipsisMode} />
+        {/if}
       {:else}
         {cell.text}
       {/if}

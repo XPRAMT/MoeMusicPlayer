@@ -148,7 +148,7 @@ export interface TrackListColumnSettings {
   rowHeightPx?: number;
   albumCardMaxWidthPx?: number;
   groupingEnabled: boolean;
-  textOverflowMode: 'middle' | 'end';
+  textOverflowMode: 'middle' | 'end' | 'marquee';
 }
 
 export type NowPlayingLayout = 'a' | 'b';

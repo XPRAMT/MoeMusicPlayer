@@ -160,7 +160,7 @@
   import { formatSyncResultLine } from './lib/sync-result-line.js';
   import { normalizeSourceScope, shouldShowSourceScopeSwitch, sourceScopeSwitchAppliesTo } from './lib/source-scope.js';
   import SourceSections from './lib/SourceSections.svelte';
-  import { TRACK_TEXT_OVERFLOW_CONTEXT, type TrackTextOverflowMode } from './lib/track-text-overflow-context';
+  import { TRACK_TEXT_OVERFLOW_CONTEXT, normalizeTrackTextOverflowMode, type TrackTextOverflowMode } from './lib/track-text-overflow-context';
   import { QUEUE_REORDER_LONG_PRESS_MS, QUEUE_REORDER_MOVE_CANCEL_PX } from './lib/queue-reorder.js';
   import { exceedsLongPressSlop, longPressDragGuard } from './lib/long-press-reorder.js';
 
@@ -2396,7 +2396,7 @@
       trackRowHeightPx = normalizeTrackRowHeightPx(stored.rowHeightPx);
       albumCardMaxWidthPx = normalizeAlbumCardMaxWidthPx(stored.albumCardMaxWidthPx);
       groupingEnabled = stored.groupingEnabled !== false;
-      trackTextOverflowMode = stored.textOverflowMode === 'middle' ? 'middle' : 'end';
+      trackTextOverflowMode = normalizeTrackTextOverflowMode(stored.textOverflowMode);
       trackTextOverflowStore.set(trackTextOverflowMode);
       librarySort = normalizeLibrarySort(stored.librarySort);
       trackColumnSettingsState = 'saved';
@@ -2468,7 +2468,7 @@
         trackRowHeightPx = normalizeTrackRowHeightPx(saved.rowHeightPx);
         albumCardMaxWidthPx = normalizeAlbumCardMaxWidthPx(saved.albumCardMaxWidthPx);
         groupingEnabled = saved.groupingEnabled !== false;
-        trackTextOverflowMode = saved.textOverflowMode === 'middle' ? 'middle' : 'end';
+        trackTextOverflowMode = normalizeTrackTextOverflowMode(saved.textOverflowMode);
         trackTextOverflowStore.set(trackTextOverflowMode);
         librarySort = normalizeLibrarySort(saved.librarySort);
         trackColumnSettingsState = 'saved';
@@ -4936,6 +4936,7 @@
                 <div class="track-text-overflow-setting" role="group" aria-label={tr("欄位文字不足時的隱藏方式")}>
                   <button class="soft-button" class:is-active={trackTextOverflowMode === 'middle'} type="button" aria-pressed={trackTextOverflowMode === 'middle'} onclick={() => persistTrackColumnSettings({ textOverflowMode: 'middle' })}>{tr("隱藏中段")}</button>
                   <button class="soft-button" class:is-active={trackTextOverflowMode === 'end'} type="button" aria-pressed={trackTextOverflowMode === 'end'} onclick={() => persistTrackColumnSettings({ textOverflowMode: 'end' })}>{tr("隱藏後段")}</button>
+                  <button class="soft-button" class:is-active={trackTextOverflowMode === 'marquee'} type="button" aria-pressed={trackTextOverflowMode === 'marquee'} onclick={() => persistTrackColumnSettings({ textOverflowMode: 'marquee' })}>{tr("跑馬燈")}</button>
                 </div>
                 <ol class="track-column-settings" use:longPressDragGuard={() => trackColumnOrderDrag !== null} aria-label={tr("曲目資訊欄位設定")}>
                   {#each trackColumnPreferences as preference, index (preference.id)}

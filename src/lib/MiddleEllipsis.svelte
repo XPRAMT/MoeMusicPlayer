@@ -11,7 +11,7 @@
 
   interface Props {
     text: string;
-    mode?: TrackTextOverflowMode;
+    mode?: Exclude<TrackTextOverflowMode, 'marquee'>;
     /** Available width in CSS px, when the caller knows it; otherwise the width comes from the shared ResizeObserver. */
     maxWidth?: number;
     /** Cells that draw with the same font share one font lookup; defaults to the parent/grandparent class names. */

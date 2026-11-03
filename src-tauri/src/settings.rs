@@ -699,6 +699,7 @@ pub enum TrackTextOverflowMode {
     Middle,
     #[default]
     End,
+    Marquee,
 }
 
 /// Whether the "created" column (新增時間) is on by default: Android's storage records no creation time, so there it is
@@ -6404,6 +6405,15 @@ mod tests {
         assert_eq!(end_elision.text_overflow_mode, TrackTextOverflowMode::End);
         let encoded = serde_json::to_value(end_elision).unwrap();
         assert_eq!(encoded["textOverflowMode"], "end");
+
+        let marquee: TrackListColumnSettings = serde_json::from_value(serde_json::json!({
+            "columns": TrackListColumnSettings::default().columns,
+            "textOverflowMode": "marquee",
+        }))
+        .expect("marquee preference should deserialize");
+        assert_eq!(marquee.text_overflow_mode, TrackTextOverflowMode::Marquee);
+        let encoded = serde_json::to_value(marquee).unwrap();
+        assert_eq!(encoded["textOverflowMode"], "marquee");
 
         let grouping_disabled: TrackListColumnSettings =
             serde_json::from_value(serde_json::json!({
