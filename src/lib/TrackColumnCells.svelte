@@ -68,7 +68,7 @@
   });
 
   const textOverflowStore = getContext<TrackTextOverflowStore | undefined>(TRACK_TEXT_OVERFLOW_CONTEXT)
-    ?? readable<TrackTextOverflowMode>('end');
+    ?? readable<TrackTextOverflowMode>('marquee');
   // Cells that still ellipsize while the marquee mode is on (the audio format column) cut the end.
   const ellipsisMode = $derived<'middle' | 'end'>($textOverflowStore === 'middle' ? 'middle' : 'end');
 

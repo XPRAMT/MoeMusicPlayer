@@ -293,7 +293,7 @@
     normalizeLyricsPreferences,
   } from './lib/lyrics-preferences.js';
 
-  const trackTextOverflowStore = writable<TrackTextOverflowMode>('end');
+  const trackTextOverflowStore = writable<TrackTextOverflowMode>('marquee');
   setContext(TRACK_TEXT_OVERFLOW_CONTEXT, trackTextOverflowStore);
 
   type AndroidWindowInsets = {
@@ -629,7 +629,7 @@
   let trackRowHeightPx = $state(DEFAULT_TRACK_ROW_HEIGHT_PX);
   let albumCardMaxWidthPx = $state(DEFAULT_ALBUM_CARD_MAX_WIDTH_PX);
   let groupingEnabled = $state(true);
-  let trackTextOverflowMode = $state<TrackTextOverflowMode>('end');
+  let trackTextOverflowMode = $state<TrackTextOverflowMode>('marquee');
   let librarySort = $state<LibraryListSort>({ ...DEFAULT_LIBRARY_SORT });
   let queueSort = $state<LibraryListSort | null>(null);
   let queueSortBusy = false;
@@ -4934,9 +4934,9 @@
                   <span class="settings-check-copy"><strong>{tr("啟用分組模式")}</strong><small>{tr("啟用後可能增加載入時間")}</small></span>
                 </label>
                 <div class="track-text-overflow-setting" role="group" aria-label={tr("欄位文字不足時的隱藏方式")}>
+                  <button class="soft-button" class:is-active={trackTextOverflowMode === 'marquee'} type="button" aria-pressed={trackTextOverflowMode === 'marquee'} onclick={() => persistTrackColumnSettings({ textOverflowMode: 'marquee' })}>{tr("跑馬燈")}</button>
                   <button class="soft-button" class:is-active={trackTextOverflowMode === 'middle'} type="button" aria-pressed={trackTextOverflowMode === 'middle'} onclick={() => persistTrackColumnSettings({ textOverflowMode: 'middle' })}>{tr("隱藏中段")}</button>
                   <button class="soft-button" class:is-active={trackTextOverflowMode === 'end'} type="button" aria-pressed={trackTextOverflowMode === 'end'} onclick={() => persistTrackColumnSettings({ textOverflowMode: 'end' })}>{tr("隱藏後段")}</button>
-                  <button class="soft-button" class:is-active={trackTextOverflowMode === 'marquee'} type="button" aria-pressed={trackTextOverflowMode === 'marquee'} onclick={() => persistTrackColumnSettings({ textOverflowMode: 'marquee' })}>{tr("跑馬燈")}</button>
                 </div>
                 <ol class="track-column-settings" use:longPressDragGuard={() => trackColumnOrderDrag !== null} aria-label={tr("曲目資訊欄位設定")}>
                   {#each trackColumnPreferences as preference, index (preference.id)}

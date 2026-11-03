@@ -690,16 +690,16 @@ fn default_grouping_enabled() -> bool {
 }
 
 fn default_track_text_overflow_mode() -> TrackTextOverflowMode {
-    TrackTextOverflowMode::End
+    TrackTextOverflowMode::Marquee
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TrackTextOverflowMode {
-    Middle,
     #[default]
-    End,
     Marquee,
+    Middle,
+    End,
 }
 
 /// Whether the "created" column (新增時間) is on by default: Android's storage records no creation time, so there it is
@@ -6395,7 +6395,7 @@ mod tests {
         .expect("old track list settings remain readable");
         assert_eq!(old.row_height_px, 50);
         assert!(old.grouping_enabled);
-        assert_eq!(old.text_overflow_mode, TrackTextOverflowMode::End);
+        assert_eq!(old.text_overflow_mode, TrackTextOverflowMode::Marquee);
 
         let end_elision: TrackListColumnSettings = serde_json::from_value(serde_json::json!({
             "columns": TrackListColumnSettings::default().columns,

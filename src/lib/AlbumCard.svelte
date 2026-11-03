@@ -17,7 +17,7 @@
   interface Props { album: AlbumEntry; active: boolean; refreshKey: number; sortField: AlbumIndexSortField; onSelect: (album: AlbumEntry, coverSources: string[]) => void }
   let { album, active, refreshKey, sortField, onSelect }: Props = $props();
   // The title follows the same setting as the track list columns (Settings > Track columns: hide middle / hide end / marquee).
-  const textOverflowStore = getContext<TrackTextOverflowStore | undefined>(TRACK_TEXT_OVERFLOW_CONTEXT) ?? readable<TrackTextOverflowMode>('end');
+  const textOverflowStore = getContext<TrackTextOverflowStore | undefined>(TRACK_TEXT_OVERFLOW_CONTEXT) ?? readable<TrackTextOverflowMode>('marquee');
   let card = $state<HTMLElement | undefined>(undefined);
   let inViewport = $state(false);
   let imageUrls = $state<string[]>([]);
