@@ -1663,6 +1663,12 @@
     }, START_PAGE_NOW_PLAYING_WAIT_MS);
   }
 
+  /** The restore is logged to stderr (Android logcat) so a start can be checked afterwards. */
+  function logStartPage(line: string): void {
+    console.info(line);
+    void invokeCommand('debug_log_line', { line }).catch(() => {});
+  }
+
   /** One lookup of a playlist, artist or album page target; `failed` means the answer cannot be trusted. */
   async function lookUpStartPageTarget(page: StartPagePlan['page']): Promise<{
     found: { playlistIds?: string[]; artistFound?: boolean; albumFound?: boolean };
@@ -1719,7 +1725,7 @@
           resolved = resolveStartPage(page, lookup.found);
         }
         const { artist, album } = lookup;
-        console.info(
+        logStartPage(
           `[start-page] lookup view=${page.view} found=${resolved === page} failed=${lookup.failed} retries=${retries} syncing=${isSyncing}`,
         );
         if (resolved === page && lateRestoreStillWanted(activeView, viewAtStart)) {
@@ -1738,9 +1744,9 @@
           // The Now Playing page may already be open over the page that was lookup-pending.
           if (isNowPlayingOpen) nowPlayingReturnView = activeView;
         }
-        console.info(`[start-page] result view=${activeView} restored=${activeView === page.view}`);
+        logStartPage(`[start-page] result view=${activeView} restored=${activeView === page.view}`);
       } else if (plan.restore) {
-        console.info(`[start-page] result view=${activeView} restored=${activeView === plan.page.view}`);
+        logStartPage(`[start-page] result view=${activeView} restored=${activeView === plan.page.view}`);
       }
     } finally {
       startPageSaver.setBaseline(plan.page);
@@ -1865,7 +1871,7 @@
       unlistenSyncFinished = unlistenFinished;
       const startPagePlan = await startPagePlanRequest;
       startTimingMark('last page read');
-      console.info(
+      logStartPage(
         `[start-page] read view=${startPagePlan.page.view} target=${startPagePlan.page.playlistId ?? startPagePlan.page.artistKey ?? startPagePlan.page.albumKey ?? startPagePlan.page.settingsSection ?? '-'} nowPlaying=${startPagePlan.page.nowPlaying} restore=${startPagePlan.restore}`,
       );
       const viewAtStart = activeView;

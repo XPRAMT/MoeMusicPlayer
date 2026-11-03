@@ -7470,6 +7470,13 @@ fn settings_get_last_page(
         .map_err(|error| error.to_string())
 }
 
+/// One diagnostic line from the front end into stderr (Android logcat shows Rust output, not the WebView console).
+#[tauri::command]
+fn debug_log_line(line: String) {
+    let line: String = line.chars().take(400).collect();
+    eprintln!("{line}");
+}
+
 /// Remember the page the app is on (ADR 0053). Anything unknown is stored as the library.
 #[tauri::command]
 fn settings_set_last_page(
@@ -13933,6 +13940,7 @@ pub fn run() {
             settings_set_ui_preferences,
             settings_get_last_page,
             settings_set_last_page,
+            debug_log_line,
             settings_get_shortcuts,
             settings_set_shortcuts,
             get_runtime_capabilities,

@@ -1471,6 +1471,11 @@ interface IpcContract {
     args: Record<string, never>;
     result: boolean;
   };
+  /** One diagnostic line into stderr (Android logcat shows Rust output, not the WebView console). */
+  debug_log_line: {
+    args: { line: string };
+    result: void;
+  };
   settings_set_last_page: {
     args: { page: LastPageSettings };
     result: void;
