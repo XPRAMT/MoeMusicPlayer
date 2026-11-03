@@ -3133,7 +3133,8 @@ mod tests {
     #[tokio::test]
     async fn a_hanser_lyrics_match_wins_and_is_word_timed_with_its_translation() {
         let (database, _directory, track) = seeded_test_database("Song", "Artist", "Album");
-        let result = search_with_hanser(Some(hanser_manifest(None)), &track, &database).await;
+        let result =
+            search_with_hanser(Some(hanser_manifest(Some(180_000))), &track, &database).await;
         let lyrics = result.lyrics.expect("hanser lyrics auto-applied");
         assert_eq!(lyrics.source, super::LyricsSourceDto::HanserLyrics);
         assert_eq!(lyrics.provider, super::LyricsProviderDto::HanserLyrics);
@@ -3152,23 +3153,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hanser_lyrics_applies_with_an_unknown_duration_while_other_providers_do_not() {
+    async fn a_hanser_song_without_a_duration_is_a_candidate_but_not_auto_applied() {
         let (database, _directory, mut track) = seeded_test_database("Song", "Artist", "Album");
         track.duration_ms = None;
-        // Other providers cannot verify a missing duration (the existing rule): without the manifest nothing applies.
-        let without = search_with_hanser(None, &track, &database).await;
-        assert!(without.lyrics.is_none());
+        let result = search_with_hanser(Some(hanser_manifest(None)), &track, &database).await;
+        assert!(result.lyrics.is_none());
         assert!(database.get_track_lyrics(track.id).unwrap().is_none());
-        // The manifest has no duration for the song: the exact title and artist are enough.
-        let with = search_with_hanser(Some(hanser_manifest(None)), &track, &database).await;
-        assert_eq!(
-            with.lyrics.expect("applied").source,
-            super::LyricsSourceDto::HanserLyrics
-        );
+        assert!(result
+            .candidates
+            .iter()
+            .any(|candidate| candidate.provider == super::LyricsProviderDto::HanserLyrics));
     }
 
     #[tokio::test]
-    async fn a_known_manifest_duration_must_still_match_and_a_broken_manifest_changes_nothing() {
+    async fn a_manifest_duration_must_match_and_a_broken_manifest_changes_nothing() {
         let (database, _directory, track) = seeded_test_database("Song", "Artist", "Album");
         // Local 180 s against a manifest 200 s: not hanser, the usual providers apply.
         let far = search_with_hanser(Some(hanser_manifest(Some(200_000))), &track, &database).await;

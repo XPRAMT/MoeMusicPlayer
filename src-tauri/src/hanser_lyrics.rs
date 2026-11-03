@@ -150,10 +150,9 @@ pub fn file_url(file: &str) -> String {
 }
 
 /// Manifest songs that are candidates for `local`: the normalized title is at least
-/// `AUTO_MATCH_TITLE_MIN_SIMILARITY` similar (an exact one is what auto-apply later requires) and at least one
+/// `AUTO_MATCH_TITLE_MIN_SIMILARITY` similar and at least one
 /// manifest artist is one of the track's artists (the track's artist string may list several, see
-/// `ARTIST_SEPARATORS`). A track without an artist cannot be checked and is matched by title alone; such a
-/// candidate never auto-applies.
+/// `ARTIST_SEPARATORS`). A track without an artist cannot be checked and is matched by title alone.
 pub fn matching_songs<'a>(
     songs: &'a [ManifestSong],
     local: &LyricsTrackMetadata,
