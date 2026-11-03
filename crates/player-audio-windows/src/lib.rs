@@ -26,6 +26,7 @@ mod mirror;
 #[cfg(windows)]
 mod opus;
 pub mod output_devices;
+mod pcm_tap;
 #[cfg(windows)]
 mod remote_guard;
 #[cfg(windows)]
@@ -39,6 +40,8 @@ mod wavpack;
 
 #[cfg(windows)]
 pub mod system_media;
+
+pub use pcm_tap::{set_pcm_tap, PcmTap};
 
 /// Query a Windows process creation time as UTC milliseconds since the Unix
 /// epoch. This identity is used with a PID to distinguish a reused PID from

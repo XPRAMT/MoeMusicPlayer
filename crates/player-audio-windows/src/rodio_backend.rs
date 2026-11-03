@@ -52,6 +52,7 @@ use crate::output_devices::{
     active_devices, classify_shared_open_failure, find_output_device, ChannelMixer, ChannelRoute,
     DeviceState, OutputDeviceSetting, OutputDeviceStatus, OutputRetry, DEVICE_NOT_FOUND_TEXT,
 };
+use crate::pcm_tap::TapSource;
 use crate::remote_guard::{HeldRebuild, HoldProbe, HOLD_TEXT};
 use crate::resample::{needs_resampling, Resampled};
 use crate::{
@@ -1831,14 +1832,16 @@ impl TrackPlayer {
             Arc::clone(&self.hub),
             Arc::clone(&self.silence),
         );
+        // The PCM tap (`TapSource`, last in the chain) sees the primary device's samples only, since mirrors would be
+        // duplicates, and sees them before the `Player` applies the volume.
         match self.map.as_deref() {
             Some(map) => {
                 let mixer = ChannelMixer::new(Some(map), channels, self.device_channels);
                 // The silence the mixer's output counts is per output channel.
                 self.silence_rate = f64::from(delayed.sample_rate().get()) * channels as f64;
-                player.append(MixSource::new(delayed, mixer));
+                player.append(TapSource::new(MixSource::new(delayed, mixer)));
             }
-            None => player.append(delayed),
+            None => player.append(TapSource::new(delayed)),
         }
     }
 
@@ -3026,6 +3029,56 @@ mod tests {
         assert!(!native.in_app);
         native.stop();
         assert_eq!(native.loaded_source_rate(), None);
+    }
+
+    #[test]
+    fn the_pcm_tap_sees_the_primary_device_only_and_before_the_volume() {
+        let _guard = crate::pcm_tap::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // A mixer rate no other test uses, so other tests' audio does not reach this tap.
+        let tap_rate = 32_000;
+        let seen = crate::pcm_tap::testing::record_at(tap_rate);
+        let (mixer, mut output) = rodio::mixer::mixer(NonZeroU16::new(2).unwrap(), rate(tap_rate));
+        let mut track = TrackPlayer::new(mixer, rate(tap_rate));
+        // A second device: a mirror ring fed by the tee, read by its own MirrorSource at the same rate.
+        let ring = track.hub.add_ring();
+        let mut mirror = MirrorSource::new(
+            Arc::clone(&ring),
+            MirrorControl::new(1.0, 0),
+            2,
+            tap_rate,
+            None,
+        );
+        track.load(&fixture("seek-tone.wav")).unwrap();
+        track.set_volume(0.25);
+        track.play().unwrap();
+        let mut output_peak = 0.0f32;
+        let pulled = tap_rate as usize / 4 * 2;
+        for _ in 0..pulled {
+            output_peak = output_peak.max(output.next().unwrap().abs());
+            mirror.next();
+        }
+        track.stop();
+        crate::pcm_tap::set_pcm_tap(None);
+        let seen = seen.lock().unwrap();
+        // The fixture is mono; the tap reports the chain's own channel count (the mixer upmixes after it).
+        assert!(seen.iter().all(|b| b.channels == 1));
+        let tapped_frames: usize = seen.iter().map(|b| b.samples.len()).sum();
+        let pulled_frames = pulled / 2;
+        assert!(
+            tapped_frames <= pulled_frames && tapped_frames + 512 >= pulled_frames,
+            "the primary's frames are tapped once and the mirror's not at all: {tapped_frames} of {pulled_frames}"
+        );
+        let tap_peak = seen
+            .iter()
+            .flat_map(|b| b.samples.iter())
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert!(output_peak > 0.01, "the tone was audible");
+        assert!(
+            (tap_peak / output_peak - 4.0).abs() < 0.2,
+            "the tap is before the 0.25 volume: tap {tap_peak}, output {output_peak}"
+        );
     }
 
     #[test]

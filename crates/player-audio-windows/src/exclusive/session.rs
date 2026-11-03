@@ -510,6 +510,10 @@ fn render_loop(
             if got < samples.len() && ring.expecting_audio() {
                 control.underruns.fetch_add(1, Ordering::Relaxed);
             }
+            // The PCM tap sees the buffer before the volume below scales it. DoP carries DSD bits, not PCM: no tap.
+            if got > 0 && !dop {
+                crate::pcm_tap::emit(&samples, format.rate, format.channels);
+            }
         }
         if dop {
             // DoP is the DSD bits themselves: no gain, no volume.
@@ -796,6 +800,88 @@ mod tests {
         assert!(session.control.underruns.load(Ordering::Relaxed) > 0);
         assert!(session.control.failure().is_none());
         session.close();
+    }
+
+    #[test]
+    fn the_pcm_tap_sees_each_buffer_once_before_the_volume() {
+        let _guard = crate::pcm_tap::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // A rate no other test plays at, so other tests' audio does not reach this tap.
+        let rate = 23_000;
+        let seen = crate::pcm_tap::testing::record_at(rate);
+        let (session, capture) = start(
+            vec![format(rate, 2, Container::Int24In32)],
+            rate,
+            2,
+            0.5,
+            false,
+        );
+        let source: Vec<f32> = std::iter::repeat_n([0.5f32, -0.25], 3_000)
+            .flatten()
+            .collect();
+        session.play_source(Box::new(source.clone().into_iter()));
+        wait_for("the track to finish", || session.ring.finished());
+        thread::sleep(Duration::from_millis(30));
+        session.close();
+        crate::pcm_tap::set_pcm_tap(None);
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().all(|b| b.rate == rate && b.channels == 2));
+        // Each tapped buffer is one device write (the fake asks for whole periods).
+        assert!(seen.iter().all(|b| b.samples.len() % 2 == 0));
+        let tapped: Vec<f32> = seen
+            .iter()
+            .flat_map(|b| b.samples.iter().copied())
+            .collect();
+        let start = tapped
+            .iter()
+            .position(|&value| value != 0.0)
+            .expect("audio was tapped");
+        assert_eq!(
+            &tapped[start..start + source.len()],
+            &source[..],
+            "the tap sees the samples unscaled (volume 0.5 is applied after it), each once"
+        );
+        assert!(tapped[start + source.len()..].iter().all(|&v| v == 0.0));
+        // The device itself got the scaled samples.
+        let values = decode_24_in_32(&capture.bytes.lock().unwrap());
+        assert_eq!(
+            values.iter().filter(|&&value| value == 2_097_152).count(),
+            3_000
+        );
+    }
+
+    #[test]
+    fn dop_output_is_never_tapped() {
+        let _guard = crate::pcm_tap::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let rate = 25_000;
+        let seen = crate::pcm_tap::testing::record_at(rate);
+        let capture = Arc::new(Capture::default());
+        let device_capture = Arc::clone(&capture);
+        let session = Session::start_route(
+            move || {
+                Ok(Box::new(FakeEndpoint {
+                    accepts: vec![format(rate, 2, Container::Int24In32)],
+                    capture: device_capture,
+                    period_frames: 256,
+                    tick: Duration::from_micros(300),
+                }) as Box<dyn Endpoint>)
+            },
+            Route::Dop { rate },
+            1.0,
+            false,
+        )
+        .expect("session");
+        assert!(session.negotiated.dop);
+        session.play_source(Box::new(ramp(5_000).into_iter()));
+        wait_for("the track to finish", || session.ring.finished());
+        thread::sleep(Duration::from_millis(30));
+        session.close();
+        crate::pcm_tap::set_pcm_tap(None);
+        assert!(!capture.bytes.lock().unwrap().is_empty());
+        assert!(seen.lock().unwrap().is_empty(), "DoP has no PCM to tap");
     }
 
     #[test]
