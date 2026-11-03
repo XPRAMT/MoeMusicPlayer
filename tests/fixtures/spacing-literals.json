@@ -45,13 +45,6 @@
     },
     {
       "where": "src/app.css",
-      "value": "15px",
-      "count": 5,
-      "category": "pending-migration",
-      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
-    },
-    {
-      "where": "src/app.css",
       "value": "19px",
       "count": 4,
       "category": "pending-migration",
@@ -124,13 +117,6 @@
       "where": "src/app.css",
       "value": "59px",
       "count": 2,
-      "category": "pending-migration",
-      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
-    },
-    {
-      "where": "src/lib/AlbumDetail.svelte",
-      "value": "15px",
-      "count": 1,
       "category": "pending-migration",
       "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
     },

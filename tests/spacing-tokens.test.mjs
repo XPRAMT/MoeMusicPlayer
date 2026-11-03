@@ -1,7 +1,7 @@
 // Guard: spacing (gap / row-gap / column-gap / margin* / padding*) uses the shared scale tokens, never a px literal
 // (the scale is --space-2 / --space-4 / --space-8 / --space-16 in src/app.css; see src/lib/AGENTS.md).
 // Scans src/app.css, the <style> blocks of every src/**/*.svelte and the inline style="..." attributes of those files.
-// Rules: (a) a literal 2px / 4px / 8px / 16px fails, and so does a snapped value (5px -> --space-4, 7px / 9px / 10px -> --space-8, 14px / 18px -> --space-16); (b) any other px literal fails unless tests/fixtures/spacing-literals.json
+// Rules: (a) a literal 2px / 4px / 8px / 16px fails, and so does a snapped value (5px -> --space-4, 7px / 9px / 10px -> --space-8, 14px / 15px / 18px -> --space-16); (b) any other px literal fails unless tests/fixtures/spacing-literals.json
 // lists it for that file with the exact current count (c) in both directions. 0px is zero and always allowed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const SCALE = new Set([2, 4, 8, 16]);
 // Off-scale values the user decided to snap to a scale step; they must never come back.
-const SNAPPED = new Map([[5, 4], [7, 8], [9, 8], [10, 8], [14, 16], [18, 16]]);
+const SNAPPED = new Map([[5, 4], [7, 8], [9, 8], [10, 8], [14, 16], [15, 16], [18, 16]]);
 const tokenFor = (value) => SCALE.has(value) ? value : SNAPPED.get(value);
 const PROPERTY = /(?<![\w-])((?:row-|column-)?gap|margin(?:-[a-z]+)*|padding(?:-[a-z]+)*)(\s*:\s*)([^;}"'`\n]*\d[^;}"'`\n]*)/g;
 const PX = /(?<![\w.])-?(\d+(?:\.\d+)?)px(?![\w])/g;

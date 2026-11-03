@@ -490,7 +490,7 @@
   .album-detail-stats { flex:0 0 auto; }
   .album-detail-stats,
   .album-detail-stats > span { display:flex; min-width:0; flex-wrap:wrap; align-items:baseline; gap:var(--space-8); }
-  .album-detail-stats { column-gap:15px; row-gap:var(--space-4); }
+  .album-detail-stats { column-gap:var(--space-16); row-gap:var(--space-4); }
   .album-detail-summary .album-detail-label { color:var(--muted); font-size:var(--font-caption); }
   .album-detail-summary .album-detail-value { color:var(--text-soft); font-size:var(--font-body); }
   .album-detail-summary .album-detail-error,

@@ -469,8 +469,8 @@ input:focus-visible {
 
 .now-playing-overlay-topbar {
   justify-content: flex-start;
-  padding-right: clamp(15px, 3vw, 40px);
-  padding-left: clamp(15px, 3vw, 40px);
+  padding-right: clamp(var(--space-16), 3vw, 40px);
+  padding-left: clamp(var(--space-16), 3vw, 40px);
 }
 
 .now-playing-overlay.is-open .now-playing-overlay-topbar {
@@ -1817,7 +1817,7 @@ input:focus-visible {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 15px;
+  gap: var(--space-16);
   padding: 20px;
   border: 1px solid var(--line);
   border-radius: 13px;
@@ -4941,7 +4941,7 @@ button.sg-button:disabled {
 }
 
 @media (max-width: 620px) {
-  .topbar { padding: 0 15px; }
+  .topbar { padding: 0 var(--space-16); }
   .now-playing-overlay-topbar .topbar-actions { display: none; }
   .topbar-actions { gap: var(--space-8); }
   .page-content { padding: var(--space-16) var(--space-16) 26px; }
@@ -5158,7 +5158,7 @@ button.sg-button:disabled {
 
 @media (max-height: 680px) and (min-width: 621px) {
   .sidebar { --sidebar-brand-inset: 19px; }
-  .sidebar-rule { margin-top: 15px; margin-bottom: 12px; }
+  .sidebar-rule { margin-top: var(--space-16); margin-bottom: 12px; }
   .sidebar-bottom { gap: var(--space-8); padding-top: 12px; }
   :root { --chrome-bar-height: 58px; }
   .page-content { padding-top: var(--space-16); }
