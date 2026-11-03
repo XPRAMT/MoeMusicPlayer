@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import {
-  LOOP_MARQUEE_GAP_PX,
   LOOP_MARQUEE_SPEED_PX_PER_S,
   isLoopOverflowing,
   loopDistancePx,
@@ -10,9 +10,11 @@ import {
 } from '../src/lib/loop-marquee-geometry.js';
 import { spectrogramDuration, spectrogramFormatText, spectrogramInfoText } from '../src/lib/spectrogram-info.js';
 
-test('the loop marquee constants are the decided ones', () => {
+test('the loop marquee speed is the decided one and the gap is one full-width character (1em)', () => {
   assert.equal(LOOP_MARQUEE_SPEED_PX_PER_S, 20);
-  assert.equal(LOOP_MARQUEE_GAP_PX, 20);
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+  assert.match(css, /\.loop-marquee-copy \{\s*margin-left: 1em;/);
+  assert.doesNotMatch(css, /--loop-marquee-gap/);
 });
 
 test('content that fits (within 1 px) does not loop', () => {
@@ -24,13 +26,15 @@ test('content that fits (within 1 px) does not loop', () => {
   assert.equal(isLoopOverflowing(200, -1), false);
 });
 
-test('one loop moves the content plus the gap, at constant speed', () => {
-  assert.equal(loopDistancePx(280), 300);
-  assert.equal(loopDurationSeconds(280), 15);
-  assert.deepEqual(loopMarqueeLayout(100, 580), { overflowing: true, distancePx: 600, durationS: 30 });
+test('one loop moves the content plus the gap (one full-width character = the font size), at constant speed', () => {
+  assert.equal(loopDistancePx(280, 14), 294);
+  assert.equal(loopDurationSeconds(280, 20), 15);
+  assert.deepEqual(loopMarqueeLayout(100, 580, false, 20), { overflowing: true, distancePx: 600, durationS: 30 });
+  // A smaller font has a smaller gap.
+  assert.equal(loopMarqueeLayout(100, 580, false, 12).distancePx, 592);
   // Longer content: a longer cycle at the same speed.
-  const short = loopMarqueeLayout(100, 280);
-  const long = loopMarqueeLayout(100, 580);
+  const short = loopMarqueeLayout(100, 280, false, 14);
+  const long = loopMarqueeLayout(100, 580, false, 14);
   assert.equal(short.distancePx / short.durationS, long.distancePx / long.durationS);
   assert.ok(long.durationS > short.durationS);
 });

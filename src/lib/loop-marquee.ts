@@ -1,4 +1,4 @@
-import { LOOP_MARQUEE_GAP_PX, loopMarqueeLayout } from './loop-marquee-geometry.js';
+import { loopMarqueeLayout } from './loop-marquee-geometry.js';
 
 /** The one looping marquee (play dock title/artist, channel-matrix device names, spectrogram info row).
  * Markup: `<span class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">…`.
@@ -28,20 +28,20 @@ export function loopMarquee(clip: HTMLElement): { destroy: () => void } {
       clip.getBoundingClientRect().width,
       content.getBoundingClientRect().width,
       reduced?.matches === true,
+      // The gap before the copy is one full-width character: 1em, the content's own font size (the copy's margin-left in app.css).
+      Number.parseFloat(getComputedStyle(content).fontSize),
     );
     clip.classList.toggle('is-overflowing', layout.overflowing);
     if (!layout.overflowing) {
       removeCopy();
       clip.style.removeProperty('--loop-marquee-distance');
       clip.style.removeProperty('--loop-marquee-duration');
-      clip.style.removeProperty('--loop-marquee-gap');
       return;
     }
     if (!copy) {
       copy = makeCopy();
       track.appendChild(copy);
     }
-    clip.style.setProperty('--loop-marquee-gap', `${LOOP_MARQUEE_GAP_PX}px`);
     clip.style.setProperty('--loop-marquee-distance', `-${layout.distancePx}px`);
     clip.style.setProperty('--loop-marquee-duration', `${layout.durationS}s`);
   };

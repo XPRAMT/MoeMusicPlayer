@@ -53,7 +53,7 @@
     {
       "where": "src/app.css",
       "value": "20px",
-      "count": 9,
+      "count": 8,
       "category": "pending-migration",
       "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
     },

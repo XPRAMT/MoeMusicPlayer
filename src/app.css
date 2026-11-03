@@ -3942,7 +3942,7 @@ input:focus-visible {
 }
 
 .loop-marquee-copy {
-  margin-left: var(--loop-marquee-gap, 20px);
+  margin-left: 1em;
 }
 
 .loop-marquee.is-overflowing .loop-marquee-track {
