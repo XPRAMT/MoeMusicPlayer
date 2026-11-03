@@ -40,7 +40,7 @@ One WebGL fragment shader on a single canvas draws the effect from the 48 levels
 
 ### Settings
 
-`settings.json` key `visualizer` (`get_visualizer_settings` / `set_visualizer_settings`, same pattern as other settings, included in backups like the rest of `settings.json`): `enabled` (true), `style` `ribbons` | `particles` (ribbons), `particleDirection` `outward` | `inward` | `linear` (outward), `particleAngleDeg` 0-360 (90), `speedPercent` 10-200 (100), `intensityPercent` 1-100 (100), `opacityPercent` 1-100 (85), `smoothingPercent` 0-100 (60). (`widthMode` / `widthPercent` were removed on 2026-11-04; old files still load, the fields are ignored.) Loading and saving clamp each field; a malformed field takes its default. Both default copies are locked by `tests/fixtures/visualizer-settings-defaults.json`.
+`settings.json` key `visualizer` (`get_visualizer_settings` / `set_visualizer_settings`, same pattern as other settings, included in backups like the rest of `settings.json`): `enabled` (true), `style` `ribbons` | `particles` | `ring` (ribbons), `particleDirection` `outward` | `inward` | `linear` (outward), `particleAngleDeg` 0-360 (90), `speedPercent` 10-200 (100), `intensityPercent` 1-100 (100), `opacityPercent` 1-100 (85), `smoothingPercent` 0-100 (60). (`widthMode` / `widthPercent` were removed on 2026-11-04; old files still load, the fields are ignored.) Loading and saving clamp each field; a malformed field takes its default. Both default copies are locked by `tests/fixtures/visualizer-settings-defaults.json`.
 
 ### 2026-11-04: whole window, behind everything; side zones removed
 
@@ -58,6 +58,14 @@ The owner compared side zones above the content with one effect behind it and ch
 - `speedPercent` is one setting for both styles (no style-specific rule): the shader time is accumulated on the CPU as `dt * speed` (so a change never jumps) and the particles' flow is multiplied by the same factor.
 - Styles are entries of `VISUALIZER_EFFECTS` (shaders, static vertex data, primitive, blending); each has its own program, switching swaps the program on the same canvas, and the band data, smoothing, colours, activation and context-loss handling stay shared.
 - Not verified: the particles read the bands texture in the vertex shader; a GPU without vertex texture units fails to build the program and the effect stops (no device test yet).
+
+### 2026-11-04: ring spectrum style
+
+- Third style `ring` (approved preview), on the same full-window canvas and pipeline; no ring-specific settings (speed, intensity, opacity and smoothing apply).
+- Centre: the centre of the lyrics area (`.now-playing-lyrics`), measured on layout changes only (ResizeObserver on the cover, the lyrics and the card, a MutationObserver on the card's children for pane swaps, window resize); the window centre without it. m = 2 × the shortest distance from the centre to a window edge; inner radius 0.31 m, pulsing with the bass (× (1 + 0.12 × bass)), the longest bar 0.15 m, so the outer edge stays in the window.
+- 96 bars = the 48 bands mirrored left and right (`u = |angle| / pi`), the bands texture sampled NEAREST per segment; bar length `reach × (0.04 + 0.96 a)`, `a = level²`; half width 0.26 of the segment arc with a 1.5 px edge; faded in over the first and out over the last 45 % of the bar; no glow and no inner ring line.
+- Levels: after the shared smoothing, each band is divided by its own running mean (time constant 3 s): `clamp(shown / (mean × 1.8 + 0.04), 0, 1)`, so an always-loud band is not always the tallest bar. This is the ring's own `prepareBands` step (with its `bandState`); the shared pipeline is unchanged for the other styles.
+- Rotation `rot += dt × speed × (0.02 + energy × 0.04 + bass × 0.6)`; the bars turn by `-rot` in angle while the colour gradient (`0.5 + 0.5 sin(angle + rot)` between the text and accent colours) turns the other way at the same rate.
 
 ## Not done / future
 

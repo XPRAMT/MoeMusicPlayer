@@ -23,6 +23,8 @@
     visualizerFlowStep,
     visualizerLowMean,
     visualizerParticleUniforms,
+    visualizerRingGeometry,
+    visualizerRingRotationStep,
     visualizerSpeedFactor,
     visualizerTargetsFromBands,
     visualizerVertexCount,
@@ -30,7 +32,8 @@
   } from './now-playing-visualizer.js';
 
   let { cover, open, playing, settings }: {
-    /** `.cover-stage`; its centre is where the radial particles start (the window centre without a cover). */
+    /** `.cover-stage`; its centre is where the radial particles start (the window centre without a cover). The ring
+     *  is centred on `.now-playing-lyrics`, found inside the same overlay. */
     cover: HTMLElement | null;
     open: boolean;
     playing: boolean;
@@ -40,13 +43,15 @@
   let canvas = $state<HTMLCanvasElement | undefined>();
   /** CSS px size of the window (the canvas covers it through CSS); read on resize only. */
   let viewport = $state<{ width: number; height: number } | null>(null);
-  /** The cover centre in clip space; read only when the cover or the window changes size. */
+  /** The cover centre in clip space; read only when the layout changes. */
   let coverCenter = $state<[number, number]>([0, 0]);
+  /** The lyrics area in CSS px (the ring's centre); read only when the layout changes. */
+  let lyricsRect = $state<{ left: number; top: number; width: number; height: number } | null>(null);
   let documentVisible = $state(typeof document === 'undefined' || document.visibilityState === 'visible');
   /** False after WebGL failed to start or while the context is lost. */
   let drawable = $state(true);
 
-  const styleId = $derived(settings.style === 'particles' ? 'particles' : 'ribbons');
+  const styleId = $derived(settings.style === 'particles' || settings.style === 'ring' ? settings.style : 'ribbons');
   /** Measuring needs the overlay to be open; it is skipped while nothing could be shown. */
   const measuring = $derived(settings.enabled && open && documentVisible);
   const active = $derived(isVisualizerActive({
@@ -57,27 +62,42 @@
     drawable,
   }));
 
-  // ---- Layout (on window / cover resize, never per frame) ----
+  // ---- Layout (on window / cover / lyrics / card changes, never per frame) ----
+  function lyricsElement(): HTMLElement | null {
+    return canvas?.parentElement?.querySelector<HTMLElement>('.now-playing-lyrics') ?? null;
+  }
+
   function measure(): void {
     viewport = { width: window.innerWidth, height: window.innerHeight };
     coverCenter = visualizerCoverCenter(cover?.getBoundingClientRect(), window.innerWidth, window.innerHeight);
+    const rect = lyricsElement()?.getBoundingClientRect();
+    lyricsRect = rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : null;
   }
 
   $effect(() => {
     const stage = cover;
     if (!measuring) return;
     let observer: ResizeObserver | null = null;
+    let mutations: MutationObserver | null = null;
     untrack(() => {
       measure();
       window.addEventListener('resize', measure);
-      if (stage) {
-        observer = new ResizeObserver(() => measure());
-        observer.observe(stage);
+      observer = new ResizeObserver(() => measure());
+      if (stage) observer.observe(stage);
+      const lyrics = lyricsElement();
+      if (lyrics) observer.observe(lyrics);
+      // Swapping the cover and lyrics panes moves them without resizing either; the card's children change then.
+      const card = lyrics?.parentElement;
+      if (card) {
+        observer.observe(card);
+        mutations = new MutationObserver(() => measure());
+        mutations.observe(card, { childList: true });
       }
     });
     return () => {
       window.removeEventListener('resize', measure);
       observer?.disconnect();
+      mutations?.disconnect();
     };
   });
 
@@ -181,6 +201,10 @@
     for (let index = attributes.length; index < Math.min(maxAttributes, 4); index += 1) context.disableVertexAttribArray(index);
     if (entry.effect.blend === 'add') context.blendFunc(context.ONE, context.ONE);
     else context.blendFunc(context.ONE, context.ONE_MINUS_SRC_ALPHA);
+    const filter = entry.effect.bandFilter === 'nearest' ? context.NEAREST : context.LINEAR;
+    context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MIN_FILTER, filter);
+    context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MAG_FILTER, filter);
+    bandState = entry.effect.bandState?.() ?? null;
     current = entry;
     currentId = id;
     geometryDirty = true;
@@ -213,12 +237,16 @@
   const shown = new Float32Array(VISUALIZER_BAND_COUNT);
   const bytes = new Uint8Array(VISUALIZER_BAND_COUNT);
   let lastBandsAt = -Infinity;
+  /** The current style's own band state (`bandState` / `prepareBands`, e.g. the ring's running means). */
+  let bandState: Float32Array | null = null;
   let energy = 0;
   let bass = 0;
   /** Motion time, advanced by dt × speed (so a speed change never jumps). */
   let time = 0;
   /** The particles' flow: time sped up by the loudness and the bass, × speed. */
   let flow = 0;
+  /** The ring's rotation (radians), × speed. */
+  let rot = 0;
   let frameId = 0;
   let lastFrameAt = 0;
   let canvasDpr = 0;
@@ -249,6 +277,12 @@
     if (uniforms.size) context.uniform2f(uniforms.size, width, height);
     setFloat(uniforms, 'dpr', dpr);
     if (uniforms.center) context.uniform2f(uniforms.center, coverCenter[0], coverCenter[1]);
+    if (uniforms.ringCenter) {
+      const ring = visualizerRingGeometry(lyricsRect, viewport.width, viewport.height, dpr);
+      context.uniform2f(uniforms.ringCenter, ring.center[0], ring.center[1]);
+      setFloat(uniforms, 'radius', ring.radius);
+      setFloat(uniforms, 'reach', ring.reach);
+    }
     geometryDirty = false;
   }
 
@@ -263,11 +297,13 @@
     lastFrameAt = now;
     if (now - lastBandsAt > VISUALIZER_STALE_MS) target.fill(0);
     const mean = stepVisualizerBands(shown, target, dt, settings.smoothingPercent, bytes);
+    if (entry.effect.prepareBands && bandState) entry.effect.prepareBands(shown, bandState, dt, bytes);
     energy = stepVisualizerEnergy(energy, mean, dt);
     bass = stepVisualizerBass(bass, visualizerLowMean(shown), dt);
     const speed = visualizerSpeedFactor(settings);
     time += dt * speed;
     flow += visualizerFlowStep(dt, speed, energy, bass);
+    rot += visualizerRingRotationStep(dt, speed, energy, bass);
     if (geometryDirty || window.devicePixelRatio !== canvasDpr) applyGeometry(context, uniforms);
     if (colorsDirty) {
       context.uniform3fv(uniforms.cText, colorText);
@@ -282,6 +318,7 @@
     setFloat(uniforms, 'energy', energy);
     setFloat(uniforms, 'flow', flow);
     setFloat(uniforms, 'bass', bass);
+    setFloat(uniforms, 'rot', rot);
     const direction = visualizerParticleUniforms(settings);
     setFloat(uniforms, 'inward', direction.inward);
     setFloat(uniforms, 'linear', direction.linear);
@@ -310,6 +347,8 @@
     energy = 0;
     bass = 0;
     lastBandsAt = -Infinity;
+    // The next start begins the style's own band state from scratch.
+    bandState = current?.effect.bandState?.() ?? null;
   }
 
   $effect(() => {
@@ -327,6 +366,7 @@
   $effect(() => {
     void viewport;
     void coverCenter;
+    void lyricsRect;
     geometryDirty = true;
   });
 

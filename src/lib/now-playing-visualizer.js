@@ -20,13 +20,13 @@ export const VISUALIZER_SPEED_PERCENT_MIN = 10;
 export const VISUALIZER_SPEED_PERCENT_MAX = 200;
 export const VISUALIZER_PARTICLE_ANGLE_MIN = 0;
 export const VISUALIZER_PARTICLE_ANGLE_MAX = 360;
-export const VISUALIZER_STYLES = Object.freeze(/** @type {const} */ (['ribbons', 'particles']));
+export const VISUALIZER_STYLES = Object.freeze(/** @type {const} */ (['ribbons', 'particles', 'ring']));
 export const VISUALIZER_PARTICLE_DIRECTIONS = Object.freeze(/** @type {const} */ (['outward', 'inward', 'linear']));
 
 /** The front-end copy of the Rust defaults (`get_visualizer_settings` when settings.json has no value); they must agree. */
 export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
   enabled: true,
-  style: /** @type {'ribbons' | 'particles'} */ ('ribbons'),
+  style: /** @type {'ribbons' | 'particles' | 'ring'} */ ('ribbons'),
   particleDirection: /** @type {'outward' | 'inward' | 'linear'} */ ('outward'),
   particleAngleDeg: 90,
   speedPercent: 100,
@@ -51,7 +51,7 @@ export function normalizeVisualizerSettings(value = {}) {
   const d = DEFAULT_VISUALIZER_SETTINGS;
   return {
     enabled: typeof value?.enabled === 'boolean' ? value.enabled : d.enabled,
-    style: value?.style === 'particles' ? 'particles' : 'ribbons',
+    style: value?.style === 'particles' || value?.style === 'ring' ? value.style : 'ribbons',
     particleDirection: value?.particleDirection === 'inward' || value?.particleDirection === 'linear' ? value.particleDirection : 'outward',
     particleAngleDeg: clampPercent(value?.particleAngleDeg, VISUALIZER_PARTICLE_ANGLE_MIN, VISUALIZER_PARTICLE_ANGLE_MAX, d.particleAngleDeg),
     speedPercent: clampPercent(value?.speedPercent, VISUALIZER_SPEED_PERCENT_MIN, VISUALIZER_SPEED_PERCENT_MAX, d.speedPercent),
@@ -314,6 +314,103 @@ export const VISUALIZER_PARTICLES_FRAGMENT_SHADER = [
   '}',
 ].join('\n');
 
+/** Ring: bands per half circle (the 48 bands, mirrored left and right = 96 bars). */
+export const VISUALIZER_RING_SEGMENTS = VISUALIZER_BAND_COUNT;
+/** Ring: time constant (s) of each band's running mean, and the mean every band starts from. */
+export const VISUALIZER_RING_MEAN_TIME_CONSTANT_SEC = 3;
+export const VISUALIZER_RING_MEAN_START = 0.3;
+
+/**
+ * The ring's own band step (its `prepareBands` hook, after the shared smoothing): each band is measured against its
+ * own running mean (about 3 s), so an always-loud band (the bass) is not always the tallest bar.
+ * `level = clamp(shown / (mean * 1.8 + 0.04), 0, 1)`, written as 0..255 into `bytes`.
+ * @param {Float32Array | number[]} shown @param {Float32Array} mean @param {number} dt @param {Uint8Array} bytes
+ */
+export function visualizerRingLevels(shown, mean, dt, bytes) {
+  const follow = dt > 0 ? 1 - Math.exp(-dt / VISUALIZER_RING_MEAN_TIME_CONSTANT_SEC) : 0;
+  for (let i = 0; i < mean.length; i += 1) {
+    const value = shown[i] ?? 0;
+    mean[i] += (value - mean[i]) * follow;
+    const level = Math.min(1, Math.max(0, value / (mean[i] * 1.8 + 0.04)));
+    bytes[i] = Math.round(level * 255);
+  }
+  return bytes;
+}
+
+/**
+ * Ring placement in device pixels (origin bottom left, as the shader's `vPx`): centred on the lyrics area (the
+ * window centre without it); m = 2 × the smallest distance from that centre to a window edge, inner radius 0.31 m,
+ * longest bar 0.15 m (with the bass pulse of at most +12 % on the radius the outer edge stays inside the window).
+ * @param {{ left: number, top: number, width: number, height: number } | null | undefined} rect
+ * @param {number} windowWidth @param {number} windowHeight @param {number} dpr
+ */
+export function visualizerRingGeometry(rect, windowWidth, windowHeight, dpr) {
+  const has = !!rect && rect.width > 0;
+  const x = has ? rect.left + rect.width / 2 : windowWidth / 2;
+  const y = has ? rect.top + rect.height / 2 : windowHeight / 2;
+  const m = 2 * Math.max(0, Math.min(x, windowWidth - x, y, windowHeight - y));
+  return { center: /** @type {[number, number]} */ ([x * dpr, (windowHeight - y) * dpr]), radius: m * 0.31 * dpr, reach: m * 0.15 * dpr };
+}
+
+/** How far the ring turns in `dt` seconds (radians): faster with the loudness and the bass, scaled by the speed. @param {number} dt @param {number} speed @param {number} energy @param {number} bass */
+export function visualizerRingRotationStep(dt, speed, energy, bass) {
+  return dt * speed * (0.02 + energy * 0.04 + bass * 0.6);
+}
+
+/**
+ * The ring's colour mix (0 = text colour, 1 = accent) at offset (dx, dy) from the centre; the gradient turns the
+ * opposite way to the bars (`angle - rot`) at the same rate. Mirrors the shader. @param {number} dx @param {number} dy @param {number} rot
+ */
+export function visualizerRingHue(dx, dy, rot) {
+  return 0.5 + 0.5 * Math.sin(Math.atan2(dx, -dy) + rot);
+}
+
+/** Positions only (x, y per vertex) of the full-window quad, for shaders that work in pixels (ring). */
+export function visualizerQuadPositions() {
+  return new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]);
+}
+
+/** Ring vertex shader: passes the device-pixel position (origin bottom left). */
+export const VISUALIZER_RING_VERTEX_SHADER = 'attribute vec2 p; varying vec2 vPx; uniform vec2 size; void main(){ vPx = (p * .5 + .5) * size; gl_Position = vec4(p,0.,1.); }';
+
+/**
+ * Ring spectrum (approved preview): polar coordinates around `ringCenter`; 48 bands per half, mirrored left and right
+ * (`u = |angle| / pi`), each segment one band (NEAREST texture), bars fading in over the first and out over the last
+ * 45 % of their length, rotating by `rot` while the colour gradient turns the other way.
+ */
+export const VISUALIZER_RING_FRAGMENT_SHADER = [
+  'precision mediump float;',
+  'varying vec2 vPx;',
+  'uniform sampler2D spec; uniform vec3 cText; uniform vec3 cAccent; uniform float opacity; uniform float bass;',
+  'uniform vec2 ringCenter; uniform float radius; uniform float reach; uniform float rot;',
+  'float tap(float x){ return texture2D(spec, vec2(clamp(x,0.,1.)*0.98+0.01, .5)).r; }',
+  'void main(){',
+  '  vec2 d = vPx - ringCenter;',
+  '  float r = length(d);',
+  '  float ang = mod(atan(d.x, -d.y) - rot + 3.14159265, 6.2831853) - 3.14159265;',
+  '  float u = abs(ang) / 3.14159265;',
+  '  float segs = 48.;',
+  '  float idx = floor(u * segs);',
+  '  float f = fract(u * segs);',
+  '  float a0 = tap((idx + .5) / segs); float a = a0 * a0;',
+  '  float r0 = radius * (1. + 0.12 * bass);',
+  '  float len = reach * (0.04 + 0.96 * a);',
+  '  float arc = r * 3.14159265 / segs;',
+  '  float halfW = 0.26;',
+  '  float side = abs(f - .5) * arc;',
+  '  float wPx = halfW * arc;',
+  '  float along = r - r0;',
+  '  float edge = smoothstep(wPx, wPx - 1.5, side);',
+  '  float tipFade = smoothstep(len, len * 0.55, along) * smoothstep(0., len * 0.45, along);',
+  '  float bar = edge * tipFade;',
+  '  float col = bar * (0.7 + 0.6 * a);',
+  '  float hue = 0.5 + 0.5 * sin(atan(d.x, -d.y) + rot);',
+  '  vec3 tint = mix(cText, cAccent, hue);',
+  '  float alpha = clamp(col, 0., 1.) * opacity;',
+  '  gl_FragColor = vec4(tint * alpha, alpha);',
+  '}',
+].join('\n');
+
 /**
  * @typedef {{
  *   vertexShader: string,
@@ -322,6 +419,9 @@ export const VISUALIZER_PARTICLES_FRAGMENT_SHADER = [
  *   vertices: () => Float32Array,
  *   primitive: 'triangles' | 'points',
  *   blend: 'over' | 'add',
+ *   bandFilter: 'linear' | 'nearest',
+ *   bandState?: () => Float32Array,
+ *   prepareBands?: (shown: Float32Array, state: Float32Array, dt: number, bytes: Uint8Array) => unknown,
  * }} VisualizerEffect
  */
 
@@ -329,8 +429,10 @@ export const VISUALIZER_PARTICLES_FRAGMENT_SHADER = [
  * The drawing styles. Each has its own program (built on first use) and static vertex data (created once per
  * program); all of them get the same per-frame inputs from the component (bands texture, `t`, colors, opacity,
  * energy, canvas size) plus whatever of the shared extras they declare (`flow`, `bass`, `center`, direction).
- * `over` blends premultiplied colour over what is below; `add` sums the light (particles).
- * @type {Readonly<Record<'ribbons' | 'particles', Readonly<VisualizerEffect>>>}
+ * `over` blends premultiplied colour over what is below; `add` sums the light (particles). `bandFilter` is how the
+ * bands texture is sampled; `prepareBands` (with its `bandState`) is a style's own step on the smoothed bands before
+ * the upload (the ring's per-band normalization); without it the smoothed bands are uploaded as they are.
+ * @type {Readonly<Record<'ribbons' | 'particles' | 'ring', Readonly<VisualizerEffect>>>}
  */
 export const VISUALIZER_EFFECTS = Object.freeze({
   ribbons: Object.freeze({
@@ -340,6 +442,7 @@ export const VISUALIZER_EFFECTS = Object.freeze({
     vertices: visualizerQuadVertices,
     primitive: /** @type {const} */ ('triangles'),
     blend: /** @type {const} */ ('over'),
+    bandFilter: /** @type {const} */ ('linear'),
   }),
   particles: Object.freeze({
     vertexShader: VISUALIZER_PARTICLES_VERTEX_SHADER,
@@ -348,16 +451,29 @@ export const VISUALIZER_EFFECTS = Object.freeze({
     vertices: () => visualizerParticleSeeds(),
     primitive: /** @type {const} */ ('points'),
     blend: /** @type {const} */ ('add'),
+    bandFilter: /** @type {const} */ ('linear'),
+  }),
+  ring: Object.freeze({
+    vertexShader: VISUALIZER_RING_VERTEX_SHADER,
+    fragmentShader: VISUALIZER_RING_FRAGMENT_SHADER,
+    attributes: Object.freeze([{ name: 'p', size: 2 }]),
+    vertices: visualizerQuadPositions,
+    primitive: /** @type {const} */ ('triangles'),
+    blend: /** @type {const} */ ('over'),
+    bandFilter: /** @type {const} */ ('nearest'),
+    bandState: () => new Float32Array(VISUALIZER_BAND_COUNT).fill(VISUALIZER_RING_MEAN_START),
+    prepareBands: visualizerRingLevels,
   }),
 });
 export const VISUALIZER_DEFAULT_EFFECT = 'ribbons';
 
 /** Every uniform a style may declare; the component sets those the linked program has. */
-export const VISUALIZER_UNIFORMS = Object.freeze(['t', 'cText', 'cAccent', 'opacity', 'energy', 'px', 'size', 'dpr', 'flow', 'bass', 'center', 'inward', 'spread', 'heading', 'linear']);
+export const VISUALIZER_UNIFORMS = Object.freeze(['t', 'cText', 'cAccent', 'opacity', 'energy', 'px', 'size', 'dpr', 'flow', 'bass', 'center', 'inward', 'spread', 'heading', 'linear', 'ringCenter', 'radius', 'reach', 'rot']);
 
 /** The style with that id; unknown ids fall back to the default style. @param {unknown} id */
 export function visualizerEffect(id) {
-  return id === 'particles' ? VISUALIZER_EFFECTS.particles : VISUALIZER_EFFECTS[VISUALIZER_DEFAULT_EFFECT];
+  if (id === 'particles' || id === 'ring') return VISUALIZER_EFFECTS[id];
+  return VISUALIZER_EFFECTS[VISUALIZER_DEFAULT_EFFECT];
 }
 
 /** Vertex count of a style's vertex data (floats per vertex = the sum of its attribute sizes). @param {VisualizerEffect} effect @param {Float32Array} vertices */

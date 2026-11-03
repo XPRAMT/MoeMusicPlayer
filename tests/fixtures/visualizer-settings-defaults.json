@@ -10,7 +10,7 @@
     "opacityPercent": 85,
     "smoothingPercent": 60
   },
-  "styles": ["ribbons", "particles"],
+  "styles": ["ribbons", "particles", "ring"],
   "particleDirections": ["outward", "inward", "linear"],
   "ranges": {
     "particleAngleDeg": [0, 360],

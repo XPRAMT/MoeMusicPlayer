@@ -989,6 +989,7 @@ pub enum VisualizerStyle {
     #[default]
     Ribbons,
     Particles,
+    Ring,
 }
 
 /// How the particles move: away from the cover centre, toward it, or all in one direction (`particleAngleDeg`).
@@ -4504,6 +4505,10 @@ mod tests {
             "speedPercent": 999,
         })));
         assert_eq!(partial.style, VisualizerStyle::Ribbons);
+        assert_eq!(
+            lenient_visualizer(Some(&serde_json::json!({ "style": "ring" }))).style,
+            VisualizerStyle::Ring
+        );
         assert_eq!(
             partial.particle_direction,
             VisualizerParticleDirection::Outward

@@ -722,6 +722,7 @@
   const VISUALIZER_STYLE_CHOICES = [
     ['ribbons', tr('流動光帶'), tr('五道跟著頻譜起伏的光帶橫越整個視窗')],
     ['particles', tr('粒子'), tr('跟著聲音流動的光點，低音越重流得越快')],
+    ['ring', tr('環形頻譜'), tr('以歌詞區為中心的環形頻譜，跟著聲音旋轉')],
   ] as const;
   const VISUALIZER_DIRECTION_CHOICES = [
     ['outward', tr('由內向外'), tr('從封面中央向四周散開')],
@@ -5292,7 +5293,7 @@
                   <div class="settings-panel-header">
                     <div>
                       <h3>{tr("播放頁特效")}</h3>
-                      <p>{tr("在播放頁跟著正在播放的聲音畫出流動光帶或粒子，鋪滿整個視窗並畫在封面、歌詞與所有按鈕後面；顏色是文字顏色到主色的漸層。")}</p>
+                      <p>{tr("在播放頁跟著正在播放的聲音畫出流動光帶、粒子或環形頻譜，鋪滿整個視窗並畫在封面、歌詞與所有按鈕後面；顏色是文字顏色到主色的漸層。")}</p>
                     </div>
                   </div>
                   <label class="settings-check">

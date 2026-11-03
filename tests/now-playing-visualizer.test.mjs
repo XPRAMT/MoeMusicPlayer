@@ -11,6 +11,8 @@ import {
   VISUALIZER_PARTICLES_FRAGMENT_SHADER,
   VISUALIZER_PARTICLES_VERTEX_SHADER,
   VISUALIZER_RIBBONS_FRAGMENT_SHADER,
+  VISUALIZER_RING_FRAGMENT_SHADER,
+  VISUALIZER_RING_MEAN_START,
   VISUALIZER_SHADER_PRELUDE,
   VISUALIZER_UNIFORMS,
   isVisualizerActive,
@@ -26,6 +28,10 @@ import {
   visualizerParticleSeeds,
   visualizerParticleUniforms,
   visualizerQuadVertices,
+  visualizerRingGeometry,
+  visualizerRingHue,
+  visualizerRingLevels,
+  visualizerRingRotationStep,
   visualizerSpeedFactor,
   visualizerTargetsFromBands,
   visualizerTimeConstants,
@@ -51,7 +57,7 @@ test('front-end defaults equal the shared fixture and the Rust Default', () => {
     assert.deepEqual(fixture.ranges, {
       particleAngleDeg: [0, 360], speedPercent: [10, 200], intensityPercent: [1, 100], opacityPercent: [1, 100], smoothingPercent: [0, 100],
     });
-    assert.deepEqual(fixture.styles, ['ribbons', 'particles']);
+    assert.deepEqual(fixture.styles, ['ribbons', 'particles', 'ring']);
     assert.deepEqual(fixture.particleDirections, ['outward', 'inward', 'linear']);
     assert.deepEqual(Object.keys(VISUALIZER_EFFECTS), fixture.styles);
   }
@@ -86,6 +92,7 @@ test('settings normalize: defaults for missing or malformed values, clamped and 
     intensityPercent: 100, opacityPercent: 43, smoothingPercent: 60,
   });
   assert.equal(normalizeVisualizerSettings({ particleDirection: 'inward' }).particleDirection, 'inward');
+  assert.equal(normalizeVisualizerSettings({ style: 'ring' }).style, 'ring');
   // A value saved before the side zones were removed.
   assert.deepEqual(normalizeVisualizerSettings(/** @type {any} */ ({ enabled: false, widthMode: 'manual', widthPercent: 30 })),
     { ...DEFAULT_VISUALIZER_SETTINGS, enabled: false });
@@ -234,6 +241,64 @@ test('speed, flow and bass: shared speed factor, frame-rate independent bass fol
   assert.equal(stepVisualizerBass(0, 0.4, 1 / 60), 0);
 });
 
+test('ring: per-band normalization against each band own ~3 s mean (its prepareBands hook)', () => {
+  const ring = VISUALIZER_EFFECTS.ring;
+  assert.equal(visualizerEffect('ring'), ring);
+  assert.equal(ring.prepareBands, visualizerRingLevels);
+  assert.equal(ring.bandFilter, 'nearest');
+  assert.equal(VISUALIZER_EFFECTS.ribbons.bandFilter, 'linear');
+  assert.equal(VISUALIZER_EFFECTS.particles.bandFilter, 'linear');
+  assert.equal(VISUALIZER_EFFECTS.ribbons.prepareBands, undefined);
+  assert.equal(VISUALIZER_EFFECTS.particles.prepareBands, undefined);
+  assert.ok(ring.bandState().every((value) => Math.abs(value - VISUALIZER_RING_MEAN_START) < 1e-6));
+  assert.equal(visualizerVertexCount(ring, ring.vertices()), 6);
+  // dt 0: the mean stays; level = shown / (mean * 1.8 + 0.04), clamped.
+  const mean = new Float32Array([0.3, 0.3, 0.3]);
+  const bytes = new Uint8Array(3);
+  visualizerRingLevels([0.29, 0, 1], mean, 0, bytes);
+  assert.ok(Math.abs(bytes[0] - 127.5) <= 1 && bytes[1] === 0 && bytes[2] === 255, String([...bytes]));
+  // The mean follows with 1 - exp(-dt / 3).
+  const m = new Float32Array([0]);
+  visualizerRingLevels([1], m, 3, new Uint8Array(1));
+  assert.ok(Math.abs(m[0] - (1 - Math.exp(-1))) < 1e-6);
+  // A band that stays loud is no longer the tallest after its mean caught up.
+  const loud = new Float32Array([0.3, 0.3]);
+  const out = new Uint8Array(2);
+  for (let i = 0; i < 600; i += 1) visualizerRingLevels([0.9, 0.2], loud, 1 / 60, out);
+  assert.ok(out[0] < 255 && Math.abs(out[0] - out[1]) < 30, `${out[0]} ${out[1]}`);
+});
+
+test('ring: geometry from the lyrics centre, rotation and the counter-rotating colour', () => {
+  // Lyrics centre (600, 400) in a 1000 x 800 window: m = 2 * min(600, 400, 400, 400) = 800.
+  const g = visualizerRingGeometry({ left: 400, top: 200, width: 400, height: 400 }, 1000, 800, 2);
+  assert.deepEqual(g.center, [1200, 800]);
+  assert.ok(Math.abs(g.radius - 800 * 0.31 * 2) < 1e-9 && Math.abs(g.reach - 800 * 0.15 * 2) < 1e-9);
+  // The outer edge (radius with the full bass pulse + the longest bar) stays inside the window.
+  assert.ok(g.radius * 1.12 + g.reach <= 800 * 2 / 2 + 1e-9);
+  const none = visualizerRingGeometry(null, 1000, 800, 1);
+  assert.deepEqual(none.center, [500, 400]);
+  assert.equal(visualizerRingGeometry({ left: 0, top: 0, width: 0, height: 0 }, 1000, 800, 1).center[0], 500);
+  assert.ok(Math.abs(visualizerRingRotationStep(0.5, 2, 0.5, 0.25) - 0.5 * 2 * (0.02 + 0.5 * 0.04 + 0.25 * 0.6)) < 1e-12);
+  // The hue turns the opposite way: rotating the point by -rot under a rotation of rot leaves the same hue.
+  assert.equal(visualizerRingHue(0, 1, 0), 0.5 + 0.5 * Math.sin(Math.atan2(0, -1)));
+  const rot = 0.7;
+  const angle = 1.2;
+  const point = (a) => [Math.sin(a), -Math.cos(a)]; // atan2(x, -y) === a
+  assert.ok(Math.abs(visualizerRingHue(...point(angle - rot), rot) - visualizerRingHue(...point(angle), 0)) < 1e-12);
+  const fs = VISUALIZER_RING_FRAGMENT_SHADER;
+  assert.match(fs, /float ang = mod\(atan\(d\.x, -d\.y\) - rot \+ 3\.14159265, 6\.2831853\) - 3\.14159265;/);
+  assert.match(fs, /float u = abs\(ang\) \/ 3\.14159265;/);
+  assert.match(fs, /float a0 = tap\(\(idx \+ \.5\) \/ segs\); float a = a0 \* a0;/);
+  assert.match(fs, /float r0 = radius \* \(1\. \+ 0\.12 \* bass\);/);
+  assert.match(fs, /float len = reach \* \(0\.04 \+ 0\.96 \* a\);/);
+  assert.match(fs, /float halfW = 0\.26;/);
+  assert.match(fs, /smoothstep\(wPx, wPx - 1\.5, side\)/);
+  assert.match(fs, /smoothstep\(len, len \* 0\.55, along\) \* smoothstep\(0\., len \* 0\.45, along\)/);
+  assert.match(fs, /float col = bar \* \(0\.7 \+ 0\.6 \* a\);/);
+  assert.match(fs, /float hue = 0\.5 \+ 0\.5 \* sin\(atan\(d\.x, -d\.y\) \+ rot\);/);
+  assert.ok(!/glow|ringLine/.test(fs), 'no glow and no inner ring line');
+});
+
 test('IPC contract names match the Rust agreement', () => {
   assert.match(ipc, /export const VISUALIZER_BANDS_EVENT = 'visualizer-bands';/);
   assert.match(ipc, /invokeCommand\('get_visualizer_settings', \{\}\)/);
@@ -290,6 +355,11 @@ test('the component: one canvas, no pointer events, loop only while active, colo
   assert.match(component, /setFloat\(uniforms, 't', time\);/);
   // The cover centre is measured on cover / window resize only.
   assert.match(component, /observer\.observe\(stage\)/);
+  assert.match(component, /observer\.observe\(lyrics\)/);
+  // A style's own band step runs after the shared smoothing; the ring rotation advances with the shared speed.
+  assert.match(component, /stepVisualizerBands\(shown, target, dt, settings\.smoothingPercent, bytes\);\s*if \(entry\.effect\.prepareBands && bandState\) entry\.effect\.prepareBands\(shown, bandState, dt, bytes\);/);
+  assert.match(component, /rot \+= visualizerRingRotationStep\(dt, speed, energy, bass\);/);
+  assert.ok(!/querySelector/.test(component.slice(component.indexOf('function frame('), component.indexOf('function startLoop('))));
   // Colors and layout are not read inside the frame.
   const frame = component.slice(component.indexOf('function frame('), component.indexOf('function startLoop('));
   assert.ok(!/getComputedStyle|getBoundingClientRect|innerWidth|innerHeight/.test(frame));
@@ -314,7 +384,7 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab ho
   assert.match(particles, /^\{#if visualizerSettings\.style === 'particles'\}\s*<div class="cover-corner-setting" role="group" aria-label="粒子方向">[\s\S]*?\{#each VISUALIZER_DIRECTION_CHOICES as \[direction, label, hint\] \(direction\)\}[\s\S]*?\{#if visualizerSettings\.particleDirection === 'linear'\}\s*<label class="lyrics-preference-range">[\s\S]*?min=\{VISUALIZER_PARTICLE_ANGLE_MIN\}\s+max=\{VISUALIZER_PARTICLE_ANGLE_MAX\}[\s\S]*?\{\/if\}\s*\{\/if\}\s*<label class="lyrics-preference-range">\s*<span><strong>速度<\/strong>/);
   assert.equal((tab.match(/particleAngleDeg: Number/g) ?? []).length, 1);
   const choices = app.slice(app.indexOf('const VISUALIZER_STYLE_CHOICES'), app.indexOf('const NOW_PLAYING_SETTINGS_TAB_LABELS'));
-  for (const [id, label] of [['ribbons', '流動光帶'], ['particles', '粒子'], ['outward', '由內向外'], ['inward', '由外向內'], ['linear', '單一方向']]) {
+  for (const [id, label] of [['ribbons', '流動光帶'], ['particles', '粒子'], ['ring', '環形頻譜'], ['outward', '由內向外'], ['inward', '由外向內'], ['linear', '單一方向']]) {
     assert.match(choices, new RegExp(`\\['${id}', '${label}',`), id);
   }
   // Only shared classes.
