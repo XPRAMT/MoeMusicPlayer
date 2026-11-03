@@ -1704,6 +1704,7 @@
       if (plan.restore && startPageKind(plan.page) !== 'direct') {
         const page = plan.page;
         startPageHold = true;
+        let retries = 0;
         let lookup = await lookUpStartPageTarget(page);
         let resolved = resolveStartPage(page, lookup.found);
         for (
@@ -1713,10 +1714,14 @@
           attempt += 1
         ) {
           await new Promise((resolve) => setTimeout(resolve, START_PAGE_LOOKUP_RETRY_MS));
+          retries += 1;
           lookup = await lookUpStartPageTarget(page);
           resolved = resolveStartPage(page, lookup.found);
         }
         const { artist, album } = lookup;
+        console.info(
+          `[start-page] lookup view=${page.view} found=${resolved === page} failed=${lookup.failed} retries=${retries} syncing=${isSyncing}`,
+        );
         if (resolved === page && lateRestoreStillWanted(activeView, viewAtStart)) {
           if (page.view === 'playlists' && page.playlistId) {
             await selectPlaylist(page.playlistId);
@@ -1733,6 +1738,9 @@
           // The Now Playing page may already be open over the page that was lookup-pending.
           if (isNowPlayingOpen) nowPlayingReturnView = activeView;
         }
+        console.info(`[start-page] result view=${activeView} restored=${activeView === page.view}`);
+      } else if (plan.restore) {
+        console.info(`[start-page] result view=${activeView} restored=${activeView === plan.page.view}`);
       }
     } finally {
       startPageSaver.setBaseline(plan.page);
@@ -1857,6 +1865,9 @@
       unlistenSyncFinished = unlistenFinished;
       const startPagePlan = await startPagePlanRequest;
       startTimingMark('last page read');
+      console.info(
+        `[start-page] read view=${startPagePlan.page.view} target=${startPagePlan.page.playlistId ?? startPagePlan.page.artistKey ?? startPagePlan.page.albumKey ?? startPagePlan.page.settingsSection ?? '-'} nowPlaying=${startPagePlan.page.nowPlaying} restore=${startPagePlan.restore}`,
+      );
       const viewAtStart = activeView;
       applyDirectStartPage(startPagePlan);
       await Promise.all([
