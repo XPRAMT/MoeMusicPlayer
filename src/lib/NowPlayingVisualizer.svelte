@@ -1,29 +1,37 @@
 ﻿<script lang="ts">
-  // Now-playing "flowing light ribbons" (ADR 0056): one WebGL canvas fixed over the whole window (title bar and dock
-  // included), painted behind every now-playing control. The style is one entry of `VISUALIZER_EFFECTS` (one WebGL
-  // program per style, built on first use); the band data, smoothing, colors and activation below are shared by every
-  // style. Runs (and asks Rust for bands) only while the effect is enabled, the overlay is open, playback is playing
-  // and the window is visible; otherwise the rAF loop is stopped.
+  // Now-playing visual effect (ADR 0056): one WebGL canvas fixed over the whole window (title bar and dock included),
+  // painted behind every now-playing control. The style (`settings.style`) is one entry of `VISUALIZER_EFFECTS`: its
+  // own WebGL program and static vertex data, built on first use, so switching the style swaps the program on the
+  // same canvas. The band data, smoothing, speed-scaled time, colors and activation below are shared by every style.
+  // Runs (and asks Rust for bands) only while the effect is enabled, the overlay is open, playback is playing and the
+  // window is visible; otherwise the rAF loop is stopped.
   import { onDestroy, onMount, untrack } from 'svelte';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { isTauri } from '@tauri-apps/api/core';
   import { VISUALIZER_BANDS_EVENT, setVisualizerActive, type VisualizerBandsEvent, type VisualizerSettings } from './ipc';
   import {
     VISUALIZER_BAND_COUNT,
-    VISUALIZER_DEFAULT_EFFECT,
     VISUALIZER_STALE_MS,
     VISUALIZER_UNIFORMS,
-    VISUALIZER_VERTEX_SHADER,
     isVisualizerActive,
     parseRgbToken,
     stepVisualizerBands,
+    stepVisualizerBass,
     stepVisualizerEnergy,
+    visualizerCoverCenter,
     visualizerEffect,
-    visualizerQuadVertices,
+    visualizerFlowStep,
+    visualizerLowMean,
+    visualizerParticleUniforms,
+    visualizerSpeedFactor,
     visualizerTargetsFromBands,
+    visualizerVertexCount,
+    type VisualizerEffect,
   } from './now-playing-visualizer.js';
 
-  let { open, playing, settings }: {
+  let { cover, open, playing, settings }: {
+    /** `.cover-stage`; its centre is where the radial particles start (the window centre without a cover). */
+    cover: HTMLElement | null;
     open: boolean;
     playing: boolean;
     settings: VisualizerSettings;
@@ -32,10 +40,13 @@
   let canvas = $state<HTMLCanvasElement | undefined>();
   /** CSS px size of the window (the canvas covers it through CSS); read on resize only. */
   let viewport = $state<{ width: number; height: number } | null>(null);
+  /** The cover centre in clip space; read only when the cover or the window changes size. */
+  let coverCenter = $state<[number, number]>([0, 0]);
   let documentVisible = $state(typeof document === 'undefined' || document.visibilityState === 'visible');
   /** False after WebGL failed to start or while the context is lost. */
   let drawable = $state(true);
 
+  const styleId = $derived(settings.style === 'particles' ? 'particles' : 'ribbons');
   /** Measuring needs the overlay to be open; it is skipped while nothing could be shown. */
   const measuring = $derived(settings.enabled && open && documentVisible);
   const active = $derived(isVisualizerActive({
@@ -46,40 +57,53 @@
     drawable,
   }));
 
-  // ---- Size (on window resize, never per frame) ----
+  // ---- Layout (on window / cover resize, never per frame) ----
   function measure(): void {
     viewport = { width: window.innerWidth, height: window.innerHeight };
+    coverCenter = visualizerCoverCenter(cover?.getBoundingClientRect(), window.innerWidth, window.innerHeight);
   }
 
   $effect(() => {
+    const stage = cover;
     if (!measuring) return;
-    untrack(measure);
-    window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
+    let observer: ResizeObserver | null = null;
+    untrack(() => {
+      measure();
+      window.addEventListener('resize', measure);
+      if (stage) {
+        observer = new ResizeObserver(() => measure());
+        observer.observe(stage);
+      }
+    });
+    return () => {
+      window.removeEventListener('resize', measure);
+      observer?.disconnect();
+    };
   });
 
   // ---- WebGL ----
-  type EffectProgram = { program: WebGLProgram; uniforms: Record<string, WebGLUniformLocation | null> };
+  type EffectProgram = {
+    effect: VisualizerEffect;
+    program: WebGLProgram;
+    buffer: WebGLBuffer | null;
+    vertexCount: number;
+    uniforms: Record<string, WebGLUniformLocation | null>;
+  };
   let gl: WebGLRenderingContext | null = null;
   let texture: WebGLTexture | null = null;
-  let vertexBuffer: WebGLBuffer | null = null;
-  /** One linked program per style, built the first time that style is drawn. */
+  /** One linked program (with its static vertex buffer) per style, built the first time that style is drawn. */
   let programs = new Map<string, EffectProgram>();
   let current: EffectProgram | null = null;
-  let currentEffect = '';
+  let currentId = '';
   let geometryDirty = true;
   let colorsDirty = true;
   let colorText = [1, 1, 1];
   let colorAccent = [1, 1, 1];
-  // Both attributes are bound to fixed locations before linking, so every program shares one vertex layout.
-  const POSITION_ATTRIBUTE = 0;
-  const UV_ATTRIBUTE = 1;
-  const QUAD = visualizerQuadVertices();
 
   function forgetPrograms(): void {
     programs = new Map();
     current = null;
-    currentEffect = '';
+    currentId = '';
   }
 
   function initGl(): boolean {
@@ -87,13 +111,6 @@
     if (!canvas) return false;
     const context = canvas.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: false });
     if (!context) { drawable = false; return false; }
-    vertexBuffer = context.createBuffer();
-    context.bindBuffer(context.ARRAY_BUFFER, vertexBuffer);
-    context.bufferData(context.ARRAY_BUFFER, QUAD, context.STATIC_DRAW);
-    context.enableVertexAttribArray(POSITION_ATTRIBUTE);
-    context.vertexAttribPointer(POSITION_ATTRIBUTE, 2, context.FLOAT, false, 16, 0);
-    context.enableVertexAttribArray(UV_ATTRIBUTE);
-    context.vertexAttribPointer(UV_ATTRIBUTE, 2, context.FLOAT, false, 16, 8);
     texture = context.createTexture();
     context.bindTexture(context.TEXTURE_2D, texture);
     context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MIN_FILTER, context.LINEAR);
@@ -103,13 +120,12 @@
     context.pixelStorei(context.UNPACK_ALIGNMENT, 1);
     context.texImage2D(context.TEXTURE_2D, 0, context.LUMINANCE, VISUALIZER_BAND_COUNT, 1, 0, context.LUMINANCE, context.UNSIGNED_BYTE, bytes);
     context.enable(context.BLEND);
-    context.blendFunc(context.ONE, context.ONE_MINUS_SRC_ALPHA);
     gl = context;
     forgetPrograms();
     return true;
   }
 
-  function buildProgram(context: WebGLRenderingContext, fragmentShader: string): EffectProgram {
+  function buildProgram(context: WebGLRenderingContext, effect: VisualizerEffect): EffectProgram {
     const compile = (type: number, source: string): WebGLShader => {
       const shader = context.createShader(type)!;
       context.shaderSource(shader, source);
@@ -118,25 +134,32 @@
       return shader;
     };
     const linked = context.createProgram()!;
-    context.attachShader(linked, compile(context.VERTEX_SHADER, VISUALIZER_VERTEX_SHADER));
-    context.attachShader(linked, compile(context.FRAGMENT_SHADER, fragmentShader));
-    context.bindAttribLocation(linked, POSITION_ATTRIBUTE, 'p');
-    context.bindAttribLocation(linked, UV_ATTRIBUTE, 'uv');
+    context.attachShader(linked, compile(context.VERTEX_SHADER, effect.vertexShader));
+    context.attachShader(linked, compile(context.FRAGMENT_SHADER, effect.fragmentShader));
+    // Attributes get the locations 0, 1, ... in their declared order, so a switch only re-points those.
+    effect.attributes.forEach((attribute, index) => context.bindAttribLocation(linked, index, attribute.name));
     context.linkProgram(linked);
     if (!context.getProgramParameter(linked, context.LINK_STATUS)) throw new Error(context.getProgramInfoLog(linked) ?? 'link');
+    const vertices = effect.vertices();
+    const buffer = context.createBuffer();
+    context.bindBuffer(context.ARRAY_BUFFER, buffer);
+    context.bufferData(context.ARRAY_BUFFER, vertices, context.STATIC_DRAW);
     return {
+      effect,
       program: linked,
+      buffer,
+      vertexCount: visualizerVertexCount(effect, vertices),
       uniforms: Object.fromEntries(VISUALIZER_UNIFORMS.map((name) => [name, context.getUniformLocation(linked, name)])),
     };
   }
 
-  /** Switches to the program of style `id` (built on first use); its uniforms are re-sent after a switch. */
+  /** Switches to the program of style `id` (built on first use): vertex layout, blending, then its uniforms are re-sent. */
   function selectEffect(context: WebGLRenderingContext, id: string): EffectProgram | null {
-    if (current && currentEffect === id) return current;
+    if (current && currentId === id) return current;
     let entry = programs.get(id);
     if (!entry) {
       try {
-        entry = buildProgram(context, visualizerEffect(id).fragmentShader);
+        entry = buildProgram(context, visualizerEffect(id));
       } catch (error) {
         console.warn('[visualizer] WebGL setup failed', error);
         drawable = false;
@@ -145,8 +168,21 @@
       programs.set(id, entry);
     }
     context.useProgram(entry.program);
+    context.bindBuffer(context.ARRAY_BUFFER, entry.buffer);
+    const { attributes } = entry.effect;
+    const stride = attributes.reduce((sum, attribute) => sum + attribute.size, 0) * 4;
+    let offset = 0;
+    attributes.forEach((attribute, index) => {
+      context.enableVertexAttribArray(index);
+      context.vertexAttribPointer(index, attribute.size, context.FLOAT, false, stride, offset);
+      offset += attribute.size * 4;
+    });
+    const maxAttributes = context.getParameter(context.MAX_VERTEX_ATTRIBS) as number;
+    for (let index = attributes.length; index < Math.min(maxAttributes, 4); index += 1) context.disableVertexAttribArray(index);
+    if (entry.effect.blend === 'add') context.blendFunc(context.ONE, context.ONE);
+    else context.blendFunc(context.ONE, context.ONE_MINUS_SRC_ALPHA);
     current = entry;
-    currentEffect = id;
+    currentId = id;
     geometryDirty = true;
     colorsDirty = true;
     return entry;
@@ -178,6 +214,11 @@
   const bytes = new Uint8Array(VISUALIZER_BAND_COUNT);
   let lastBandsAt = -Infinity;
   let energy = 0;
+  let bass = 0;
+  /** Motion time, advanced by dt × speed (so a speed change never jumps). */
+  let time = 0;
+  /** The particles' flow: time sped up by the loudness and the bass, × speed. */
+  let flow = 0;
   let frameId = 0;
   let lastFrameAt = 0;
   let canvasDpr = 0;
@@ -186,6 +227,11 @@
     if (!active) return;
     visualizerTargetsFromBands(payload?.bands, settings.intensityPercent, target);
     lastBandsAt = performance.now();
+  }
+
+  function setFloat(uniforms: EffectProgram['uniforms'], name: string, value: number): void {
+    const location = uniforms[name];
+    if (location && gl) gl.uniform1f(location, value);
   }
 
   function applyGeometry(context: WebGLRenderingContext, uniforms: EffectProgram['uniforms']): void {
@@ -199,7 +245,10 @@
     }
     canvasDpr = dpr;
     context.viewport(0, 0, width, height);
-    context.uniform2f(uniforms.px, 1 / width, 1 / height);
+    if (uniforms.px) context.uniform2f(uniforms.px, 1 / width, 1 / height);
+    if (uniforms.size) context.uniform2f(uniforms.size, width, height);
+    setFloat(uniforms, 'dpr', dpr);
+    if (uniforms.center) context.uniform2f(uniforms.center, coverCenter[0], coverCenter[1]);
     geometryDirty = false;
   }
 
@@ -207,14 +256,18 @@
     frameId = requestAnimationFrame(frame);
     const context = gl;
     if (!context || context.isContextLost()) return;
-    const effect = selectEffect(context, VISUALIZER_DEFAULT_EFFECT);
-    if (!effect) return;
-    const { uniforms } = effect;
+    const entry = selectEffect(context, styleId);
+    if (!entry) return;
+    const { uniforms } = entry;
     const dt = lastFrameAt > 0 ? Math.min(0.1, (now - lastFrameAt) / 1000) : 0;
     lastFrameAt = now;
     if (now - lastBandsAt > VISUALIZER_STALE_MS) target.fill(0);
     const mean = stepVisualizerBands(shown, target, dt, settings.smoothingPercent, bytes);
     energy = stepVisualizerEnergy(energy, mean, dt);
+    bass = stepVisualizerBass(bass, visualizerLowMean(shown), dt);
+    const speed = visualizerSpeedFactor(settings);
+    time += dt * speed;
+    flow += visualizerFlowStep(dt, speed, energy, bass);
     if (geometryDirty || window.devicePixelRatio !== canvasDpr) applyGeometry(context, uniforms);
     if (colorsDirty) {
       context.uniform3fv(uniforms.cText, colorText);
@@ -224,10 +277,17 @@
     context.clearColor(0, 0, 0, 0);
     context.clear(context.COLOR_BUFFER_BIT);
     context.texSubImage2D(context.TEXTURE_2D, 0, 0, 0, VISUALIZER_BAND_COUNT, 1, context.LUMINANCE, context.UNSIGNED_BYTE, bytes);
-    context.uniform1f(uniforms.t, now / 1000);
-    context.uniform1f(uniforms.opacity, settings.opacityPercent / 100);
-    context.uniform1f(uniforms.energy, energy);
-    context.drawArrays(context.TRIANGLES, 0, QUAD.length / 4);
+    setFloat(uniforms, 't', time);
+    setFloat(uniforms, 'opacity', settings.opacityPercent / 100);
+    setFloat(uniforms, 'energy', energy);
+    setFloat(uniforms, 'flow', flow);
+    setFloat(uniforms, 'bass', bass);
+    const direction = visualizerParticleUniforms(settings);
+    setFloat(uniforms, 'inward', direction.inward);
+    setFloat(uniforms, 'linear', direction.linear);
+    setFloat(uniforms, 'heading', direction.heading);
+    setFloat(uniforms, 'spread', direction.spread);
+    context.drawArrays(entry.effect.primitive === 'points' ? context.POINTS : context.TRIANGLES, 0, entry.vertexCount);
   }
 
   function startLoop(): void {
@@ -248,6 +308,7 @@
     shown.fill(0);
     bytes.fill(0);
     energy = 0;
+    bass = 0;
     lastBandsAt = -Infinity;
   }
 
@@ -262,9 +323,10 @@
     };
   });
 
-  // The canvas size follows the window; the next frame applies it.
+  // The canvas size and the cover centre follow the layout; the next frame applies them.
   $effect(() => {
     void viewport;
+    void coverCenter;
     geometryDirty = true;
   });
 
@@ -315,11 +377,12 @@
 <canvas bind:this={canvas} class="now-playing-visualizer" aria-hidden="true" hidden={!active}></canvas>
 
 <style>
-  /* Stacking: the canvas is a child of `.now-playing-overlay`, its own stacking context (z-index 20; above the cover
-     backdrop at 15, below the dock at 21 and the window title bar at 50, all in `.app-shell`). Fixed (a fixed box is
-     not clipped by the overlay's overflow and not positioned by it) over the whole window, with a negative z-index so
-     it paints right after the overlay's own transparent background and under every in-flow child of the overlay (the
-     top bar and the body: cover, lyrics, buttons); the dock and the title bar are above the whole overlay. */
+  /* Stacking: the canvas is the first child of `.now-playing-overlay`, its own stacking context (z-index 20; above
+     the cover backdrop at 15, below the dock at 21 and the window title bar at 50, all in `.app-shell`). Fixed (a
+     fixed box is not clipped by the overlay's overflow and not positioned by it) over the whole window, with a
+     negative z-index so it paints right after the overlay's own transparent background and under every in-flow child
+     of the overlay (the top bar and the body: cover, lyrics, buttons); the dock and the title bar are above the whole
+     overlay. */
   .now-playing-visualizer {
     position: fixed;
     z-index: -1;

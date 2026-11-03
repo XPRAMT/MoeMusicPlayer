@@ -1028,6 +1028,13 @@ export interface NowPlayingAppearancePreferences {
 /** Now-playing "flowing light ribbons" effect over the whole window (settings.json; defaults in `now-playing-visualizer.js` equal the Rust ones). */
 export interface VisualizerSettings {
   enabled: boolean;
+  style: 'ribbons' | 'particles';
+  /** Particles: away from / toward the cover centre, or all along `particleAngleDeg`. */
+  particleDirection: 'outward' | 'inward' | 'linear';
+  /** 0..360, counter-clockwise from the right (90 = up); used by `linear`. */
+  particleAngleDeg: number;
+  /** 10..200, both styles (100 = the approved previews). */
+  speedPercent: number;
   /** 1..100 */
   intensityPercent: number;
   /** 1..100 */

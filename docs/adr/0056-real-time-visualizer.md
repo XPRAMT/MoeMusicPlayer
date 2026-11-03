@@ -40,7 +40,7 @@ One WebGL fragment shader on a single canvas draws the effect from the 48 levels
 
 ### Settings
 
-`settings.json` key `visualizer` (`get_visualizer_settings` / `set_visualizer_settings`, same pattern as other settings, included in backups like the rest of `settings.json`): `enabled` (true), `intensityPercent` 1-100 (100), `opacityPercent` 1-100 (85), `smoothingPercent` 0-100 (60). (`widthMode` / `widthPercent` were removed on 2026-11-04; old files still load, the fields are ignored.) Loading and saving clamp each field; a malformed field takes its default. Both default copies are locked by `tests/fixtures/visualizer-settings-defaults.json`.
+`settings.json` key `visualizer` (`get_visualizer_settings` / `set_visualizer_settings`, same pattern as other settings, included in backups like the rest of `settings.json`): `enabled` (true), `style` `ribbons` | `particles` (ribbons), `particleDirection` `outward` | `inward` | `linear` (outward), `particleAngleDeg` 0-360 (90), `speedPercent` 10-200 (100), `intensityPercent` 1-100 (100), `opacityPercent` 1-100 (85), `smoothingPercent` 0-100 (60). (`widthMode` / `widthPercent` were removed on 2026-11-04; old files still load, the fields are ignored.) Loading and saving clamp each field; a malformed field takes its default. Both default copies are locked by `tests/fixtures/visualizer-settings-defaults.json`.
 
 ### 2026-11-04: whole window, behind everything; side zones removed
 
@@ -50,6 +50,14 @@ The owner compared side zones above the content with one effect behind it and ch
 - One effect over the whole area: five horizontal ribbons, the band axis is x (low frequencies left), a 5-tap weighted blur of the bands (`band(x)`), ribbon width in device pixels of the height (the approved preview). No mirroring, no side zones, no width calculation, no minimum-width condition.
 - `widthMode` / `widthPercent` and their controls are removed.
 - Styles: each style is a fragment shader on a shared prelude (uniforms + `band()`), drawn on the full-window quad with its own WebGL program; band data, smoothing, colours and activation are shared, so another style is one more shader with the same inputs.
+
+### 2026-11-04: particles style and a shared speed
+
+- Second style `particles` (approved preview): 700 points drawn with `gl.POINTS` and additive blending (`ONE, ONE`). Each particle has a static vec3 seed (one buffer, created once); everything else is computed in the vertex shader from the seed, the time, the bands texture and a single CPU-integrated `flow` (`dt * speed * (0.15 + energy * 1.25 + bass * 1.5)`, bass = the part of the 6 lowest bands' mean above 0.45, doubled, rising with 0.5 and falling with 0.08 per 1/60 s, made frame-rate independent). Each particle's colour is a fixed random mix between the text and accent colours.
+- Direction: `outward` / `inward` move radially from the cover centre over the full circle (1.4 spread factor, aspect corrected); `linear` covers the whole window along `particleAngleDeg` (0 = right, 90 = up, counter-clockwise; D = half the diagonal). The cover centre is measured only when the cover or the window is resized (window centre without a cover), never per frame.
+- `speedPercent` is one setting for both styles (no style-specific rule): the shader time is accumulated on the CPU as `dt * speed` (so a change never jumps) and the particles' flow is multiplied by the same factor.
+- Styles are entries of `VISUALIZER_EFFECTS` (shaders, static vertex data, primitive, blending); each has its own program, switching swaps the program on the same canvas, and the band data, smoothing, colours, activation and context-loss handling stay shared.
+- Not verified: the particles read the bands texture in the vertex shader; a GPU without vertex texture units fails to build the program and the effect stops (no device test yet).
 
 ## Not done / future
 

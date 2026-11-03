@@ -7,6 +7,9 @@ import {
   VISUALIZER_BAND_COUNT,
   VISUALIZER_DEFAULT_EFFECT,
   VISUALIZER_EFFECTS,
+  VISUALIZER_PARTICLE_COUNT,
+  VISUALIZER_PARTICLES_FRAGMENT_SHADER,
+  VISUALIZER_PARTICLES_VERTEX_SHADER,
   VISUALIZER_RIBBONS_FRAGMENT_SHADER,
   VISUALIZER_SHADER_PRELUDE,
   VISUALIZER_UNIFORMS,
@@ -14,11 +17,19 @@ import {
   normalizeVisualizerSettings,
   parseRgbToken,
   stepVisualizerBands,
+  stepVisualizerBass,
   stepVisualizerEnergy,
+  visualizerCoverCenter,
   visualizerEffect,
+  visualizerFlowStep,
+  visualizerLowMean,
+  visualizerParticleSeeds,
+  visualizerParticleUniforms,
   visualizerQuadVertices,
+  visualizerSpeedFactor,
   visualizerTargetsFromBands,
   visualizerTimeConstants,
+  visualizerVertexCount,
 } from '../src/lib/now-playing-visualizer.js';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -31,18 +42,26 @@ const fixtureUrl = new URL('./fixtures/visualizer-settings-defaults.json', impor
 
 test('front-end defaults equal the shared fixture and the Rust Default', () => {
   assert.deepEqual({ ...DEFAULT_VISUALIZER_SETTINGS }, {
-    enabled: true, intensityPercent: 100, opacityPercent: 85, smoothingPercent: 60,
+    enabled: true, style: 'ribbons', particleDirection: 'outward', particleAngleDeg: 90, speedPercent: 100,
+    intensityPercent: 100, opacityPercent: 85, smoothingPercent: 60,
   });
   if (existsSync(fixtureUrl)) {
     const fixture = JSON.parse(readFileSync(fixtureUrl, 'utf8'));
     assert.deepEqual({ ...DEFAULT_VISUALIZER_SETTINGS }, fixture.defaults);
     assert.deepEqual(fixture.ranges, {
-      intensityPercent: [1, 100], opacityPercent: [1, 100], smoothingPercent: [0, 100],
+      particleAngleDeg: [0, 360], speedPercent: [10, 200], intensityPercent: [1, 100], opacityPercent: [1, 100], smoothingPercent: [0, 100],
     });
+    assert.deepEqual(fixture.styles, ['ribbons', 'particles']);
+    assert.deepEqual(fixture.particleDirections, ['outward', 'inward', 'linear']);
+    assert.deepEqual(Object.keys(VISUALIZER_EFFECTS), fixture.styles);
   }
   const block = settingsRs.match(/impl Default for VisualizerSettings \{[\s\S]*?\n\}/)?.[0];
   assert.ok(block, 'Rust has impl Default for VisualizerSettings');
   assert.match(block, /enabled: true,/);
+  assert.match(block, /style: VisualizerStyle::Ribbons,/);
+  assert.match(block, /particle_direction: VisualizerParticleDirection::Outward,/);
+  assert.match(block, /particle_angle_deg: 90,/);
+  assert.match(block, /speed_percent: 100,/);
   assert.match(block, /intensity_percent: 100,/);
   assert.match(block, /opacity_percent: 85,/);
   assert.match(block, /smoothing_percent: 60,/);
@@ -53,11 +72,20 @@ test('settings normalize: defaults for missing or malformed values, clamped and 
   assert.deepEqual(normalizeVisualizerSettings(), { ...DEFAULT_VISUALIZER_SETTINGS });
   assert.deepEqual(normalizeVisualizerSettings(null), { ...DEFAULT_VISUALIZER_SETTINGS });
   assert.deepEqual(normalizeVisualizerSettings({
-    enabled: false, intensityPercent: 0, opacityPercent: 140, smoothingPercent: -5,
-  }), { enabled: false, intensityPercent: 1, opacityPercent: 100, smoothingPercent: 0 });
-  assert.deepEqual(normalizeVisualizerSettings({
-    enabled: 'yes', intensityPercent: Number.NaN, opacityPercent: '42.6', smoothingPercent: null,
-  }), { enabled: true, intensityPercent: 100, opacityPercent: 43, smoothingPercent: 60 });
+    enabled: false, style: 'particles', particleDirection: 'linear', particleAngleDeg: 400, speedPercent: 5,
+    intensityPercent: 0, opacityPercent: 140, smoothingPercent: -5,
+  }), {
+    enabled: false, style: 'particles', particleDirection: 'linear', particleAngleDeg: 360, speedPercent: 10,
+    intensityPercent: 1, opacityPercent: 100, smoothingPercent: 0,
+  });
+  assert.deepEqual(normalizeVisualizerSettings(/** @type {any} */ ({
+    enabled: 'yes', style: 'stars', particleDirection: 'up', particleAngleDeg: -3, speedPercent: 999,
+    intensityPercent: Number.NaN, opacityPercent: '42.6', smoothingPercent: null,
+  })), {
+    enabled: true, style: 'ribbons', particleDirection: 'outward', particleAngleDeg: 0, speedPercent: 200,
+    intensityPercent: 100, opacityPercent: 43, smoothingPercent: 60,
+  });
+  assert.equal(normalizeVisualizerSettings({ particleDirection: 'inward' }).particleDirection, 'inward');
   // A value saved before the side zones were removed.
   assert.deepEqual(normalizeVisualizerSettings(/** @type {any} */ ({ enabled: false, widthMode: 'manual', widthPercent: 30 })),
     { ...DEFAULT_VISUALIZER_SETTINGS, enabled: false });
@@ -125,16 +153,23 @@ test('one full-window quad and theme colors', () => {
   assert.deepEqual(parseRgbToken(''), [1, 1, 1]);
 });
 
-test('styles share one prelude (uniforms and the 5-tap band blur); ribbons are the approved background preview', () => {
-  assert.deepEqual(Object.keys(VISUALIZER_EFFECTS), ['ribbons']);
+test('ribbons: the approved background preview on the shared prelude (uniforms and the 5-tap band blur)', () => {
   assert.equal(VISUALIZER_DEFAULT_EFFECT, 'ribbons');
   assert.equal(visualizerEffect('unknown'), VISUALIZER_EFFECTS.ribbons);
+  assert.equal(visualizerEffect('particles'), VISUALIZER_EFFECTS.particles);
   assert.match(VISUALIZER_SHADER_PRELUDE,
     /float band\(float x\)\{ return \(tap\(x - 0\.04\) \+ tap\(x - 0\.02\) \* 2\. \+ tap\(x\) \* 3\. \+ tap\(x \+ 0\.02\) \* 2\. \+ tap\(x \+ 0\.04\)\) \/ 9\.; \}/);
-  for (const name of VISUALIZER_UNIFORMS) assert.match(VISUALIZER_SHADER_PRELUDE, new RegExp(`uniform \\w+ ${name};`), name);
+  const ribbons = VISUALIZER_EFFECTS.ribbons;
+  assert.ok(ribbons.fragmentShader.startsWith(VISUALIZER_SHADER_PRELUDE));
+  assert.equal(ribbons.fragmentShader.split('float band(').length, 2, 'band() only in the prelude');
+  assert.equal(ribbons.primitive, 'triangles');
+  assert.equal(ribbons.blend, 'over');
+  assert.equal(visualizerVertexCount(ribbons, ribbons.vertices()), 6);
+  // Every uniform a shader declares is one the component knows.
   for (const effect of Object.values(VISUALIZER_EFFECTS)) {
-    assert.ok(effect.fragmentShader.startsWith(VISUALIZER_SHADER_PRELUDE));
-    assert.equal(effect.fragmentShader.split('float band(').length, 2, 'band() only in the prelude');
+    for (const [, name] of `${effect.vertexShader}\n${effect.fragmentShader}`.matchAll(/uniform (?:float|vec2|vec3) (\w+);/g)) {
+      assert.ok(VISUALIZER_UNIFORMS.includes(name), name);
+    }
   }
   const shader = VISUALIZER_RIBBONS_FRAGMENT_SHADER;
   assert.match(shader, /float a = band\(x\);/);
@@ -146,6 +181,57 @@ test('styles share one prelude (uniforms and the 5-tap band blur); ribbons are t
   assert.match(shader, /\(w \/ \(d \+ w\)\) \* 0\.10 \* \(0\.3 \+ a\)/);
   assert.match(shader, /smoothstep\(0\., \.06, x\) \* smoothstep\(1\., \.94, x\) \* smoothstep\(0\., \.1, y\) \* smoothstep\(1\., \.9, y\)/);
   assert.match(shader, /mix\(cText, cAccent, clamp\(x \* 0\.9 \+ a \* 0\.4, 0\., 1\.\)\)/);
+});
+
+test('particles: the approved preview (700 seeded points, additive, flow and bass on the CPU)', () => {
+  const particles = VISUALIZER_EFFECTS.particles;
+  assert.equal(VISUALIZER_PARTICLE_COUNT, 700);
+  assert.equal(particles.primitive, 'points');
+  assert.equal(particles.blend, 'add');
+  assert.deepEqual(particles.attributes, [{ name: 'seed', size: 3 }]);
+  assert.equal(visualizerVertexCount(particles, particles.vertices()), 700);
+  let n = 0;
+  const seeds = visualizerParticleSeeds(4, () => (n += 1) / 10);
+  assert.deepEqual([...seeds].map((v) => Math.round(v * 10)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  const vs = VISUALIZER_PARTICLES_VERTEX_SHADER;
+  assert.match(vs, /float life = fract\(seed\.z \+ flow \* speed\);/);
+  assert.match(vs, /float travel = mix\(life, 1\. - life, inward\);/);
+  assert.match(vs, /vec2 p = center \+ dir \* r \* vec2\(1\., size\.x \/ size\.y\) \* 1\.4;/);
+  assert.match(vs, /float D = length\(size\) \* 0\.5;/);
+  assert.match(vs, /p = mix\(p, lin, linear\);/);
+  assert.match(vs, /gl_PointSize = s \* dpr;/);
+  assert.match(vs, /vHue = fract\(sin\(dot\(seed, vec3\(12\.9898, 78\.233, 37\.719\)\)\) \* 43758\.5453\);/);
+  assert.match(VISUALIZER_PARTICLES_FRAGMENT_SHADER, /vec3 tint = mix\(cText, cAccent, vHue\);/);
+  assert.match(VISUALIZER_PARTICLES_FRAGMENT_SHADER, /if \(r2 > 1\.\) discard;/);
+});
+
+test('particle settings map to the shader uniforms', () => {
+  const full = 2 * Math.PI;
+  assert.deepEqual(visualizerParticleUniforms({ particleDirection: 'outward', particleAngleDeg: 45 }), { inward: 0, linear: 0, heading: 0, spread: full });
+  assert.deepEqual(visualizerParticleUniforms({ particleDirection: 'inward', particleAngleDeg: 45 }), { inward: 1, linear: 0, heading: 0, spread: full });
+  const linear = visualizerParticleUniforms({ particleDirection: 'linear', particleAngleDeg: 90 });
+  assert.equal(linear.linear, 1);
+  assert.equal(linear.inward, 0);
+  assert.ok(Math.abs(linear.heading - Math.PI / 2) < 1e-12);
+  // The cover centre in clip space; the window centre without a cover.
+  assert.deepEqual(visualizerCoverCenter({ left: 100, top: 100, width: 200, height: 200 }, 1000, 800), [-0.6, 0.5]);
+  assert.deepEqual(visualizerCoverCenter(null, 1000, 800), [0, 0]);
+  assert.deepEqual(visualizerCoverCenter({ left: 0, top: 0, width: 0, height: 0 }, 1000, 800), [0, 0]);
+});
+
+test('speed, flow and bass: shared speed factor, frame-rate independent bass follower', () => {
+  assert.equal(visualizerSpeedFactor({ speedPercent: 100 }), 1);
+  assert.equal(visualizerSpeedFactor({ speedPercent: 50 }), 0.5);
+  assert.ok(Math.abs(visualizerFlowStep(0.5, 2, 0.4, 0.2) - 0.5 * 2 * (0.15 + 0.4 * 1.25 + 0.2 * 1.5)) < 1e-12);
+  assert.equal(visualizerFlowStep(0.016, 1, 0, 0), 0.016 * 0.15);
+  assert.equal(visualizerLowMean([0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 1, 1]), 0.6);
+  // At 60 Hz one step equals the preview's per-frame factor; the same time at 120 Hz gives the same result.
+  assert.ok(Math.abs(stepVisualizerBass(0, 0.7, 1 / 60) - 0.25) < 1e-12);
+  let a = 0; let b = 0;
+  for (let i = 0; i < 6; i += 1) a = stepVisualizerBass(a, 0.7, 1 / 60);
+  for (let i = 0; i < 12; i += 1) b = stepVisualizerBass(b, 0.7, 1 / 120);
+  assert.ok(Math.abs(a - b) < 1e-9);
+  assert.equal(stepVisualizerBass(0, 0.4, 1 / 60), 0);
 });
 
 test('IPC contract names match the Rust agreement', () => {
@@ -164,8 +250,8 @@ test('stacking: the canvas is fixed over the whole window, behind every now-play
   assert.match(rule, /inset: 0;/);
   assert.match(rule, /pointer-events: none;/);
   // The canvas is mounted inside the overlay section, so the negative z-index puts it under the overlay's children.
-  const section = app.slice(app.indexOf('class="now-playing-overlay"'), app.indexOf('{#if trackDetailsTrackId}'));
-  assert.match(section, /<NowPlayingVisualizer\s+open=\{isNowPlayingOpen\}/);
+  assert.match(app, /class="now-playing-overlay"[^>]*?inert=\{!isNowPlayingOpen\}\s*>\s*<NowPlayingVisualizer\s+cover=\{coverStageElement\}\s+open=\{isNowPlayingOpen\}/,
+    'the canvas is the first child of the overlay');
   // The overlay is the stacking context above the cover backdrop and below the dock and the title bar.
   const zIndex = (selector) => Number(css.match(new RegExp(`\\n${selector.replace(/[.-]/g, (c) => `\\${c}`)} \\{[^}]*?z-index: (\\d+);`))?.[1]);
   const overlay = zIndex('.now-playing-overlay');
@@ -195,7 +281,15 @@ test('the component: one canvas, no pointer events, loop only while active, colo
   assert.match(component, /webglcontextrestored/);
   // One program per style, built from VISUALIZER_EFFECTS on first use; the band data and the loop are shared.
   assert.match(component, /programs\.get\(id\)/);
-  assert.match(component, /visualizerEffect\(id\)\.fragmentShader/);
+  assert.match(component, /buildProgram\(context, visualizerEffect\(id\)\)/);
+  assert.match(component, /selectEffect\(context, styleId\)/);
+  assert.match(component, /context\.blendFunc\(context\.ONE, context\.ONE\)/);
+  // Speed scales the shared motion time and the flow; no wall-clock time reaches the shaders.
+  assert.match(component, /time \+= dt \* speed;/);
+  assert.match(component, /flow \+= visualizerFlowStep\(dt, speed, energy, bass\);/);
+  assert.match(component, /setFloat\(uniforms, 't', time\);/);
+  // The cover centre is measured on cover / window resize only.
+  assert.match(component, /observer\.observe\(stage\)/);
   // Colors and layout are not read inside the frame.
   const frame = component.slice(component.indexOf('function frame('), component.indexOf('function startLoop('));
   assert.ok(!/getComputedStyle|getBoundingClientRect|innerWidth|innerHeight/.test(frame));
@@ -203,22 +297,31 @@ test('the component: one canvas, no pointer events, loop only while active, colo
 });
 
 test('App places the effect in the now-playing overlay and the 特效 sub-tab holds its controls', () => {
-  assert.match(app, /<NowPlayingVisualizer\s+open=\{isNowPlayingOpen\}/);
   const start = app.indexOf("{#if visibleNowPlayingSettingsTab === 'effects'}");
   const end = app.indexOf("{:else if settingsSection === 'lyrics'}", start);
   assert.ok(start > 0 && end > start);
   const tab = app.slice(start, end);
   assert.match(tab, /<label class="settings-check">[\s\S]*checked=\{visualizerSettings\.enabled\}/);
-  assert.ok(!/widthMode|widthPercent|layout-choice-row/.test(tab), 'no width controls');
-  for (const field of ['intensityPercent', 'opacityPercent', 'smoothingPercent']) {
+  assert.ok(!/widthMode|widthPercent/.test(tab), 'no width controls');
+  for (const field of ['speedPercent', 'intensityPercent', 'opacityPercent', 'smoothingPercent']) {
     assert.match(tab, new RegExp(`<output>\\{visualizerSettings\\.${field}\\}%</output>`), field);
   }
-  for (const label of ['流動光帶', '強度', '透明度', '平滑']) assert.match(tab, new RegExp(`<strong>${label}</strong>`), label);
+  for (const label of ['啟用特效', '樣式', '方向', '角度', '速度', '強度', '透明度', '平滑']) assert.match(tab, new RegExp(`<strong>${label}</strong>`), label);
+  // Style choice for both styles; the direction row only for particles; the angle slider only for 單一方向.
+  assert.match(tab, /\{#each VISUALIZER_STYLE_CHOICES as \[style, label, hint\] \(style\)\}[\s\S]*?updateVisualizerSettings\(\{ style \}, true\)/);
+  const particles = tab.slice(tab.indexOf("{#if visualizerSettings.style === 'particles'}"));
+  assert.ok(particles.length < tab.length);
+  assert.match(particles, /^\{#if visualizerSettings\.style === 'particles'\}\s*<div class="cover-corner-setting" role="group" aria-label="粒子方向">[\s\S]*?\{#each VISUALIZER_DIRECTION_CHOICES as \[direction, label, hint\] \(direction\)\}[\s\S]*?\{#if visualizerSettings\.particleDirection === 'linear'\}\s*<label class="lyrics-preference-range">[\s\S]*?min=\{VISUALIZER_PARTICLE_ANGLE_MIN\}\s+max=\{VISUALIZER_PARTICLE_ANGLE_MAX\}[\s\S]*?\{\/if\}\s*\{\/if\}\s*<label class="lyrics-preference-range">\s*<span><strong>速度<\/strong>/);
+  assert.equal((tab.match(/particleAngleDeg: Number/g) ?? []).length, 1);
+  const choices = app.slice(app.indexOf('const VISUALIZER_STYLE_CHOICES'), app.indexOf('const NOW_PLAYING_SETTINGS_TAB_LABELS'));
+  for (const [id, label] of [['ribbons', '流動光帶'], ['particles', '粒子'], ['outward', '由內向外'], ['inward', '由外向內'], ['linear', '單一方向']]) {
+    assert.match(choices, new RegExp(`\\['${id}', '${label}',`), id);
+  }
   // Only shared classes.
   for (const match of tab.matchAll(/class="([^"]+)"/g)) {
     for (const name of match[1].split(/\s+/)) {
-      assert.ok(['settings-panel-header', 'settings-check', 'settings-check-copy',
-        'lyrics-preference-range', 'source-muted-note', 'source-error-message'].includes(name), name);
+      assert.ok(['settings-panel-header', 'settings-check', 'settings-check-copy', 'cover-corner-setting', 'cover-corner-setting-label',
+        'layout-choice-row', 'lyrics-preference-range', 'source-muted-note', 'source-error-message'].includes(name), name);
     }
   }
   // Saved through the shared debounced writer.

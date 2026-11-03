@@ -1,11 +1,12 @@
 ﻿/** @typedef {import('./ipc').VisualizerSettings} VisualizerSettings */
 
-// The now-playing "flowing light ribbons" effect: settings, band smoothing, activation and the shaders.
-// Pure functions only; NowPlayingVisualizer.svelte owns the canvas, the WebGL programs and the rAF loop.
+// The now-playing visual effect (styles "flowing light ribbons" and "particles"): settings, band smoothing, activation
+// and the shaders. Pure functions only; NowPlayingVisualizer.svelte owns the canvas, the WebGL programs and the rAF loop.
 //
 // The effect is drawn over the whole window, behind every now-playing control. Every style is one entry of
-// `VISUALIZER_EFFECTS`: a fragment shader built on `VISUALIZER_SHADER_PRELUDE`, so all styles take the same inputs
-// (the bands texture, time, colors, opacity, energy, pixel size) and share the band data, smoothing and activation.
+// `VISUALIZER_EFFECTS` (its shaders, vertex data, primitive and blending), and all styles take the same inputs: the
+// bands texture, the speed-scaled time, colors, opacity, energy and the canvas size. The band data, smoothing, speed,
+// colors and activation are shared.
 
 /** Bands per `visualizer-bands` event (Rust sends 48 values 0..255). */
 export const VISUALIZER_BAND_COUNT = 48;
@@ -15,10 +16,20 @@ export const VISUALIZER_STALE_MS = 150;
 export const VISUALIZER_PERCENT_MIN = 1;
 export const VISUALIZER_PERCENT_MAX = 100;
 export const VISUALIZER_SMOOTHING_PERCENT_MIN = 0;
+export const VISUALIZER_SPEED_PERCENT_MIN = 10;
+export const VISUALIZER_SPEED_PERCENT_MAX = 200;
+export const VISUALIZER_PARTICLE_ANGLE_MIN = 0;
+export const VISUALIZER_PARTICLE_ANGLE_MAX = 360;
+export const VISUALIZER_STYLES = Object.freeze(/** @type {const} */ (['ribbons', 'particles']));
+export const VISUALIZER_PARTICLE_DIRECTIONS = Object.freeze(/** @type {const} */ (['outward', 'inward', 'linear']));
 
 /** The front-end copy of the Rust defaults (`get_visualizer_settings` when settings.json has no value); they must agree. */
 export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
   enabled: true,
+  style: /** @type {'ribbons' | 'particles'} */ ('ribbons'),
+  particleDirection: /** @type {'outward' | 'inward' | 'linear'} */ ('outward'),
+  particleAngleDeg: 90,
+  speedPercent: 100,
   intensityPercent: 100,
   opacityPercent: 85,
   smoothingPercent: 60,
@@ -40,6 +51,10 @@ export function normalizeVisualizerSettings(value = {}) {
   const d = DEFAULT_VISUALIZER_SETTINGS;
   return {
     enabled: typeof value?.enabled === 'boolean' ? value.enabled : d.enabled,
+    style: value?.style === 'particles' ? 'particles' : 'ribbons',
+    particleDirection: value?.particleDirection === 'inward' || value?.particleDirection === 'linear' ? value.particleDirection : 'outward',
+    particleAngleDeg: clampPercent(value?.particleAngleDeg, VISUALIZER_PARTICLE_ANGLE_MIN, VISUALIZER_PARTICLE_ANGLE_MAX, d.particleAngleDeg),
+    speedPercent: clampPercent(value?.speedPercent, VISUALIZER_SPEED_PERCENT_MIN, VISUALIZER_SPEED_PERCENT_MAX, d.speedPercent),
     intensityPercent: clampPercent(value?.intensityPercent, VISUALIZER_PERCENT_MIN, VISUALIZER_PERCENT_MAX, d.intensityPercent),
     opacityPercent: clampPercent(value?.opacityPercent, VISUALIZER_PERCENT_MIN, VISUALIZER_PERCENT_MAX, d.opacityPercent),
     smoothingPercent: clampPercent(value?.smoothingPercent, VISUALIZER_SMOOTHING_PERCENT_MIN, VISUALIZER_PERCENT_MAX, d.smoothingPercent),
@@ -98,6 +113,70 @@ export function stepVisualizerEnergy(energy, mean, dt) {
   return energy + (mean - energy) * followFactor(dt, VISUALIZER_ENERGY_TIME_CONSTANT_SEC);
 }
 
+/** Bass = the mean of the lowest 6 bands (the approved particles preview). */
+export const VISUALIZER_BASS_BANDS = 6;
+
+/** @param {Float32Array | number[]} shown */
+export function visualizerLowMean(shown) {
+  let sum = 0;
+  for (let i = 0; i < VISUALIZER_BASS_BANDS; i += 1) sum += shown[i] ?? 0;
+  return sum / VISUALIZER_BASS_BANDS;
+}
+
+/** Per-1/60 s factor `k` as a frame-rate independent step for `dt` seconds. @param {number} k @param {number} dt */
+function perFrameFactor(k, dt) {
+  return dt > 0 ? 1 - Math.pow(1 - k, dt * 60) : 0;
+}
+
+/**
+ * The bass kick of the particles (approved preview): the part of the low-band mean above 0.45, doubled; rises with
+ * 0.5 and falls with 0.08 per 1/60 s (frame-rate independent).
+ * @param {number} bass @param {number} lowMean @param {number} dt
+ */
+export function stepVisualizerBass(bass, lowMean, dt) {
+  const goal = Math.max(0, lowMean - 0.45) * 2;
+  return bass + (goal - bass) * perFrameFactor(lowMean > bass ? 0.5 : 0.08, dt);
+}
+
+/** The shared speed setting as a factor (100 % = 1, the approved previews). @param {{ speedPercent: number }} settings */
+export function visualizerSpeedFactor(settings) {
+  return Math.max(0, Number(settings?.speedPercent) || 0) / 100;
+}
+
+/**
+ * How far the particles' flow advances in `dt` seconds: faster with the loudness and the bass, scaled by the speed.
+ * @param {number} dt @param {number} speed @param {number} energy @param {number} bass
+ */
+export function visualizerFlowStep(dt, speed, energy, bass) {
+  return dt * speed * (0.15 + energy * 1.25 + bass * 1.5);
+}
+
+/**
+ * Particle direction settings as shader uniforms: outward / inward move radially from the cover centre over the full
+ * circle; linear moves the whole window along `particleAngleDeg` (0 = right, 90 = up, counter-clockwise).
+ * @param {{ particleDirection: string, particleAngleDeg: number }} settings
+ */
+export function visualizerParticleUniforms(settings) {
+  const linear = settings?.particleDirection === 'linear';
+  return {
+    inward: settings?.particleDirection === 'inward' ? 1 : 0,
+    linear: linear ? 1 : 0,
+    heading: linear ? (Number(settings.particleAngleDeg) || 0) * Math.PI / 180 : 0,
+    spread: 2 * Math.PI,
+  };
+}
+
+/**
+ * Centre of the cover in the canvas's clip space (the canvas covers the window); the window centre without a cover.
+ * @param {{ left: number, top: number, width: number, height: number } | null | undefined} rect
+ * @param {number} windowWidth @param {number} windowHeight
+ * @returns {[number, number]}
+ */
+export function visualizerCoverCenter(rect, windowWidth, windowHeight) {
+  if (!rect || !(rect.width > 0) || !(windowWidth > 0) || !(windowHeight > 0)) return [0, 0];
+  return [((rect.left + rect.width / 2) / windowWidth) * 2 - 1, 1 - ((rect.top + rect.height / 2) / windowHeight) * 2];
+}
+
 /**
  * Event payload bands (0..255) scaled by the intensity, written as 0..1 targets into `out`.
  * Missing or malformed values count as 0.
@@ -128,6 +207,19 @@ export function visualizerQuadVertices() {
   return new Float32Array([-1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, -1, 1, 0, 1, 1, -1, 1, 0, 1, 1, 1, 1]);
 }
 
+/** Particles per draw (approved preview). */
+export const VISUALIZER_PARTICLE_COUNT = 700;
+
+/**
+ * The fixed seed of every particle (vec3 of 0..1: band, speed / angle, phase), created once per program.
+ * @param {number} [count] @param {() => number} [random]
+ */
+export function visualizerParticleSeeds(count = VISUALIZER_PARTICLE_COUNT, random = Math.random) {
+  const seeds = new Float32Array(count * 3);
+  for (let i = 0; i < seeds.length; i += 1) seeds[i] = random();
+  return seeds;
+}
+
 /** `"245, 251, 255"` (an `--*-rgb` token) as 0..1 channels; unreadable input is white. @param {string} value */
 export function parseRgbToken(value) {
   const parts = String(value ?? '').split(',').map((part) => Number(part.trim()));
@@ -135,13 +227,11 @@ export function parseRgbToken(value) {
   return parts.slice(0, 3).map((part) => Math.max(0, Math.min(255, part)) / 255);
 }
 
-export const VISUALIZER_VERTEX_SHADER = 'attribute vec2 p; attribute vec2 uv; varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(p, 0., 1.); }';
-
-/** Uniform names every style's fragment shader declares (through `VISUALIZER_SHADER_PRELUDE`). */
-export const VISUALIZER_UNIFORMS = Object.freeze(['t', 'cText', 'cAccent', 'opacity', 'energy', 'px']);
+/** Vertex shader of the full-window quad (ribbons). */
+export const VISUALIZER_QUAD_VERTEX_SHADER = 'attribute vec2 p; attribute vec2 uv; varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(p, 0., 1.); }';
 
 /**
- * Shared by every style's fragment shader: the uniforms (48-band LUMINANCE texture `spec`, time `t`, colors, opacity,
+ * Shared by the ribbons fragment shader: the uniforms (48-band LUMINANCE texture `spec`, time `t`, colors, opacity,
  * energy, `px` = 1 / canvas size in device pixels) and `band(x)`, a 5-tap weighted blur of the bands at x (0..1).
  */
 export const VISUALIZER_SHADER_PRELUDE = [
@@ -177,18 +267,101 @@ export const VISUALIZER_RIBBONS_FRAGMENT_SHADER = [
 ].join('\n');
 
 /**
- * The drawing styles, each a fragment shader on the shared prelude drawn on the full-window quad. Another style
- * (e.g. particles) is one more entry here; the component builds one WebGL program per style on first use.
+ * Particles (approved preview): every particle is computed in the vertex shader from its fixed seed, the time, the
+ * flow (time sped up by the loudness, integrated on the CPU as one number) and its band's level; no per-particle CPU
+ * work per frame. `inward` / `linear` / `heading` / `spread` choose the motion (`visualizerParticleUniforms`).
+ */
+export const VISUALIZER_PARTICLES_VERTEX_SHADER = [
+  'attribute vec3 seed;',
+  'uniform sampler2D spec; uniform float t; uniform float flow; uniform float bass; uniform vec2 size; uniform float dpr; uniform vec2 center; uniform float inward; uniform float spread; uniform float heading; uniform float linear;',
+  'varying float vLevel; varying float vBand; varying float vLife; varying float vHue;',
+  'float band(float x){ return texture2D(spec, vec2(clamp(x,0.,1.)*0.98+0.01, .5)).r; }',
+  'void main(){',
+  '  float b = seed.x;',
+  '  float a = band(b);',
+  '  float speed = 0.04 + 0.10 * seed.y;',
+  '  float life = fract(seed.z + flow * speed);',
+  '  float ang = heading + (seed.y - 0.5) * spread + sin(t * 0.2 + seed.z * 7.) * 0.15 * min(1., spread / 6.2831);',
+  '  float travel = mix(life, 1. - life, inward);',
+  '  float r = travel * (0.75 + 0.35 * seed.z) * (1. + 0.25 * a);',
+  '  vec2 dir = vec2(cos(ang), sin(ang));',
+  '  vec2 p = center + dir * r * vec2(1., size.x / size.y) * 1.4;',
+  '  p += vec2(sin(t * (0.5 + seed.z) + seed.y * 40.), cos(t * (0.4 + seed.y) + seed.z * 40.)) * 0.015;',
+  '  vec2 hd = vec2(cos(heading), sin(heading)); vec2 pp = vec2(-hd.y, hd.x);',
+  '  float D = length(size) * 0.5;',
+  '  vec2 lp = (hd * (life * 2. - 1.) * D + pp * (b * 2. - 1.) * D) + vec2(sin(t * (0.3 + seed.y) + seed.z * 31.), cos(t * (0.4 + seed.z) + seed.y * 23.)) * 0.02 * D;',
+  '  vec2 lin = lp / (size * 0.5);',
+  '  p = mix(p, lin, linear);',
+  '  gl_Position = vec4(p, 0., 1.);',
+  '  float s = (3. + 9. * a + 6. * bass * (1. - b)) * (0.6 + 0.8 * seed.y);',
+  '  gl_PointSize = s * dpr;',
+  '  vLevel = a; vBand = b; vLife = life; vHue = fract(sin(dot(seed, vec3(12.9898, 78.233, 37.719))) * 43758.5453);',
+  '}',
+].join('\n');
+export const VISUALIZER_PARTICLES_FRAGMENT_SHADER = [
+  'precision mediump float;',
+  'varying float vLevel; varying float vBand; varying float vLife; varying float vHue;',
+  'uniform vec3 cText; uniform vec3 cAccent; uniform float opacity;',
+  'void main(){',
+  '  vec2 q = gl_PointCoord * 2. - 1.;',
+  '  float r2 = dot(q, q);',
+  '  if (r2 > 1.) discard;',
+  '  float core = exp(-r2 * 4.) + 0.35 * (1. - r2);',
+  '  float fade = smoothstep(0., .08, vLife) * smoothstep(1., .9, vLife);',
+  '  float alpha = clamp(core * fade * (0.35 + 1.2 * vLevel), 0., 1.) * opacity;',
+  '  vec3 tint = mix(cText, cAccent, vHue);',
+  '  gl_FragColor = vec4(tint * alpha, alpha);',
+  '}',
+].join('\n');
+
+/**
+ * @typedef {{
+ *   vertexShader: string,
+ *   fragmentShader: string,
+ *   attributes: readonly { name: string, size: number }[],
+ *   vertices: () => Float32Array,
+ *   primitive: 'triangles' | 'points',
+ *   blend: 'over' | 'add',
+ * }} VisualizerEffect
+ */
+
+/**
+ * The drawing styles. Each has its own program (built on first use) and static vertex data (created once per
+ * program); all of them get the same per-frame inputs from the component (bands texture, `t`, colors, opacity,
+ * energy, canvas size) plus whatever of the shared extras they declare (`flow`, `bass`, `center`, direction).
+ * `over` blends premultiplied colour over what is below; `add` sums the light (particles).
+ * @type {Readonly<Record<'ribbons' | 'particles', Readonly<VisualizerEffect>>>}
  */
 export const VISUALIZER_EFFECTS = Object.freeze({
-  ribbons: Object.freeze({ fragmentShader: VISUALIZER_RIBBONS_FRAGMENT_SHADER }),
+  ribbons: Object.freeze({
+    vertexShader: VISUALIZER_QUAD_VERTEX_SHADER,
+    fragmentShader: VISUALIZER_RIBBONS_FRAGMENT_SHADER,
+    attributes: Object.freeze([{ name: 'p', size: 2 }, { name: 'uv', size: 2 }]),
+    vertices: visualizerQuadVertices,
+    primitive: /** @type {const} */ ('triangles'),
+    blend: /** @type {const} */ ('over'),
+  }),
+  particles: Object.freeze({
+    vertexShader: VISUALIZER_PARTICLES_VERTEX_SHADER,
+    fragmentShader: VISUALIZER_PARTICLES_FRAGMENT_SHADER,
+    attributes: Object.freeze([{ name: 'seed', size: 3 }]),
+    vertices: () => visualizerParticleSeeds(),
+    primitive: /** @type {const} */ ('points'),
+    blend: /** @type {const} */ ('add'),
+  }),
 });
-/** The style drawn today (there is no style setting yet). */
 export const VISUALIZER_DEFAULT_EFFECT = 'ribbons';
+
+/** Every uniform a style may declare; the component sets those the linked program has. */
+export const VISUALIZER_UNIFORMS = Object.freeze(['t', 'cText', 'cAccent', 'opacity', 'energy', 'px', 'size', 'dpr', 'flow', 'bass', 'center', 'inward', 'spread', 'heading', 'linear']);
 
 /** The style with that id; unknown ids fall back to the default style. @param {unknown} id */
 export function visualizerEffect(id) {
-  return Object.hasOwn(VISUALIZER_EFFECTS, String(id))
-    ? VISUALIZER_EFFECTS[/** @type {keyof typeof VISUALIZER_EFFECTS} */ (id)]
-    : VISUALIZER_EFFECTS[VISUALIZER_DEFAULT_EFFECT];
+  return id === 'particles' ? VISUALIZER_EFFECTS.particles : VISUALIZER_EFFECTS[VISUALIZER_DEFAULT_EFFECT];
+}
+
+/** Vertex count of a style's vertex data (floats per vertex = the sum of its attribute sizes). @param {VisualizerEffect} effect @param {Float32Array} vertices */
+export function visualizerVertexCount(effect, vertices) {
+  const stride = effect.attributes.reduce((sum, attribute) => sum + attribute.size, 0);
+  return stride > 0 ? Math.floor(vertices.length / stride) : 0;
 }

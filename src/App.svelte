@@ -297,9 +297,13 @@
   } from './lib/lyrics-preferences.js';
   import {
     DEFAULT_VISUALIZER_SETTINGS,
+    VISUALIZER_PARTICLE_ANGLE_MAX,
+    VISUALIZER_PARTICLE_ANGLE_MIN,
     VISUALIZER_PERCENT_MAX,
     VISUALIZER_PERCENT_MIN,
     VISUALIZER_SMOOTHING_PERCENT_MIN,
+    VISUALIZER_SPEED_PERCENT_MAX,
+    VISUALIZER_SPEED_PERCENT_MIN,
     normalizeVisualizerSettings,
   } from './lib/now-playing-visualizer.js';
   import NowPlayingVisualizer from './lib/NowPlayingVisualizer.svelte';
@@ -715,6 +719,15 @@
     nowPlayingSettingsTab = tab;
     if (isTauri()) saveUiPreferences({ nowPlayingSettingsTab: tab });
   }
+  const VISUALIZER_STYLE_CHOICES = [
+    ['ribbons', tr('流動光帶'), tr('五道跟著頻譜起伏的光帶橫越整個視窗')],
+    ['particles', tr('粒子'), tr('跟著聲音流動的光點，低音越重流得越快')],
+  ] as const;
+  const VISUALIZER_DIRECTION_CHOICES = [
+    ['outward', tr('由內向外'), tr('從封面中央向四周散開')],
+    ['inward', tr('由外向內'), tr('從四周聚向封面中央')],
+    ['linear', tr('單一方向'), tr('整個視窗往同一個角度流動')],
+  ] as const;
   const NOW_PLAYING_SETTINGS_TAB_LABELS = [['appearance', tr('外觀')], ['shuffle', tr('隨機模式')], ['effects', tr('特效')]] as const;
   // Now-playing effect (flowing light ribbons, ADR 0056), shared by the settings page and the quick-settings drawer.
   let visualizerSettings = $state<VisualizerSettings>(normalizeVisualizerSettings(DEFAULT_VISUALIZER_SETTINGS));
@@ -5279,7 +5292,7 @@
                   <div class="settings-panel-header">
                     <div>
                       <h3>{tr("播放頁特效")}</h3>
-                      <p>{tr("在播放頁跟著正在播放的聲音畫出流動光帶，鋪滿整個視窗並畫在封面、歌詞與所有按鈕後面；顏色是文字顏色到主色的漸層。")}</p>
+                      <p>{tr("在播放頁跟著正在播放的聲音畫出流動光帶或粒子，鋪滿整個視窗並畫在封面、歌詞與所有按鈕後面；顏色是文字顏色到主色的漸層。")}</p>
                     </div>
                   </div>
                   <label class="settings-check">
@@ -5289,9 +5302,70 @@
                       onchange={(event) => updateVisualizerSettings({ enabled: event.currentTarget.checked }, true)}
                     />
                     <span class="settings-check-copy">
-                      <strong>{tr("流動光帶")}</strong>
+                      <strong>{tr("啟用特效")}</strong>
                       <small>{tr("只在播放頁開著且正在播放時繪製；暫停或離開播放頁時停止。")}</small>
                     </span>
+                  </label>
+                  <div class="cover-corner-setting" role="group" aria-label={tr("特效樣式")}>
+                    <span class="cover-corner-setting-label"><strong>{tr("樣式")}</strong></span>
+                    <div class="layout-choice-row">
+                      {#each VISUALIZER_STYLE_CHOICES as [style, label, hint] (style)}
+                        <button
+                          type="button"
+                          aria-pressed={visualizerSettings.style === style}
+                          class:is-active={visualizerSettings.style === style}
+                          onclick={() => updateVisualizerSettings({ style }, true)}
+                        >
+                          <strong>{label}</strong><span>{hint}</span>
+                        </button>
+                      {/each}
+                    </div>
+                  </div>
+                  {#if visualizerSettings.style === 'particles'}
+                    <div class="cover-corner-setting" role="group" aria-label={tr("粒子方向")}>
+                      <span class="cover-corner-setting-label"><strong>{tr("方向")}</strong></span>
+                      <div class="layout-choice-row">
+                        {#each VISUALIZER_DIRECTION_CHOICES as [direction, label, hint] (direction)}
+                          <button
+                            type="button"
+                            aria-pressed={visualizerSettings.particleDirection === direction}
+                            class:is-active={visualizerSettings.particleDirection === direction}
+                            onclick={() => updateVisualizerSettings({ particleDirection: direction }, true)}
+                          >
+                            <strong>{label}</strong><span>{hint}</span>
+                          </button>
+                        {/each}
+                      </div>
+                    </div>
+                    {#if visualizerSettings.particleDirection === 'linear'}
+                      <label class="lyrics-preference-range">
+                        <span><strong>{tr("角度")}</strong><output>{visualizerSettings.particleAngleDeg}°</output></span>
+                        <input
+                          type="range"
+                          min={VISUALIZER_PARTICLE_ANGLE_MIN}
+                          max={VISUALIZER_PARTICLE_ANGLE_MAX}
+                          step="1"
+                          value={visualizerSettings.particleAngleDeg}
+                          aria-label={tr("粒子角度")}
+                          oninput={(event) => updateVisualizerSettings({ particleAngleDeg: Number(event.currentTarget.value) })}
+                          onchange={() => updateVisualizerSettings({}, true)}
+                        />
+                      </label>
+                      <p class="source-muted-note">{tr("0° 往右、90° 往上，逆時針增加。")}</p>
+                    {/if}
+                  {/if}
+                  <label class="lyrics-preference-range">
+                    <span><strong>{tr("速度")}</strong><output>{visualizerSettings.speedPercent}%</output></span>
+                    <input
+                      type="range"
+                      min={VISUALIZER_SPEED_PERCENT_MIN}
+                      max={VISUALIZER_SPEED_PERCENT_MAX}
+                      step="1"
+                      value={visualizerSettings.speedPercent}
+                      aria-label={tr("特效速度")}
+                      oninput={(event) => updateVisualizerSettings({ speedPercent: Number(event.currentTarget.value) })}
+                      onchange={() => updateVisualizerSettings({}, true)}
+                    />
                   </label>
                   <label class="lyrics-preference-range">
                     <span><strong>{tr("強度")}</strong><output>{visualizerSettings.intensityPercent}%</output></span>
@@ -6077,6 +6151,12 @@
       aria-hidden={!isNowPlayingOpen}
       inert={!isNowPlayingOpen}
     >
+      <NowPlayingVisualizer
+        cover={coverStageElement}
+        open={isNowPlayingOpen}
+        playing={playback?.isPlaying === true && playback.state === 'playing'}
+        settings={visualizerSettings}
+      />
       <header class="topbar now-playing-overlay-topbar" inert={isQuickSettingsOpen}>
         <button
           bind:this={nowPlayingBackButton}
@@ -6287,11 +6367,6 @@
           </section>
         </div>
       </div>
-      <NowPlayingVisualizer
-        open={isNowPlayingOpen}
-        playing={playback?.isPlaying === true && playback.state === 'playing'}
-        settings={visualizerSettings}
-      />
       {#if trackDetailsTrackId}
         <TrackDetailsDialog trackId={trackDetailsTrackId} onClose={() => { trackDetailsTrackId = null; }} onSaved={() => void reloadAfterTrackDetailsSaved(trackDetailsTrackId)} onOpenSpectrogram={(id) => void openSpectrogram(id)} />
       {/if}

@@ -2,11 +2,19 @@
   "description": "Defaults and ranges of the Now Playing visual effect settings (settings.json key visualizer, ADR 0056). Rust (src-tauri/src/settings.rs VisualizerSettings) and the page must both match this file.",
   "defaults": {
     "enabled": true,
+    "style": "ribbons",
+    "particleDirection": "outward",
+    "particleAngleDeg": 90,
+    "speedPercent": 100,
     "intensityPercent": 100,
     "opacityPercent": 85,
     "smoothingPercent": 60
   },
+  "styles": ["ribbons", "particles"],
+  "particleDirections": ["outward", "inward", "linear"],
   "ranges": {
+    "particleAngleDeg": [0, 360],
+    "speedPercent": [10, 200],
     "intensityPercent": [1, 100],
     "opacityPercent": [1, 100],
     "smoothingPercent": [0, 100]
