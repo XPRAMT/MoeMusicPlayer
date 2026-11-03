@@ -257,3 +257,13 @@ test('the restored page is the baseline: it is not written back', () => {
   clock.fireAll();
   assert.deepEqual(written, []);
 });
+
+test('a target not found at start is looked up again and nothing is written meanwhile (a busy start keeps the memory)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(app, /startPageReady && !startPageHold\) startPageSaver\.schedule/);
+  const finish = app.match(/async function finishStartPage[\s\S]*?\n  \}\n/)?.[0] ?? '';
+  assert.match(finish, /startPageHold = true/);
+  assert.match(finish, /START_PAGE_LOOKUP_RETRIES/);
+  assert.match(finish, /finally \{[\s\S]*startPageHold = false/);
+});

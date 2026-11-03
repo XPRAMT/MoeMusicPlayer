@@ -194,6 +194,8 @@
   import { swipeDismiss } from './lib/swipe-dismiss.js';
   import {
     START_PAGE_NOW_PLAYING_WAIT_MS,
+    START_PAGE_LOOKUP_RETRIES,
+    START_PAGE_LOOKUP_RETRY_MS,
     START_PAGE_SAVE_DELAY_MS,
     createStartPageSaver,
     lateRestoreStillWanted,
@@ -1535,6 +1537,8 @@
   // Remembering the page (ADR 0053): the page the app is on is written to settings.json after a short quiet time
   // (and at once when the page is hidden or closing); the next start opens it again.
   let startPageReady = $state(false);
+  /** True while a remembered page's target is still being looked up: the current page is not written yet. */
+  let startPageHold = $state(false);
   let nowPlayingRestoreWanted = $state(false);
   let nowPlayingRestoreTimedOut = $state(false);
   let nowPlayingRestoreTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1556,7 +1560,7 @@
       albumKey: selectedAlbum?.key ?? null,
       nowPlayingOpen: isNowPlayingOpen || nowPlayingRestoreWanted,
     });
-    if (startPageReady) startPageSaver.schedule(page);
+    if (startPageReady && !startPageHold) startPageSaver.schedule(page);
   });
 
   $effect(() => {
@@ -1659,28 +1663,60 @@
     }, START_PAGE_NOW_PLAYING_WAIT_MS);
   }
 
-  /** Playlist, artist and album pages: the target is looked up first; a missing one is the default page. */
+  /** One lookup of a playlist, artist or album page target; `failed` means the answer cannot be trusted. */
+  async function lookUpStartPageTarget(page: StartPagePlan['page']): Promise<{
+    found: { playlistIds?: string[]; artistFound?: boolean; albumFound?: boolean };
+    artist: ArtistEntry | null;
+    album: AlbumEntry | null;
+    failed: boolean;
+  }> {
+    const found: { playlistIds?: string[]; artistFound?: boolean; albumFound?: boolean } = {};
+    let artist: ArtistEntry | null = null;
+    let album: AlbumEntry | null = null;
+    let failed = false;
+    try {
+      if (!libraryReady) {
+        failed = true;
+      } else if (page.view === 'playlists') {
+        found.playlistIds = (await invokeCommand('playlist_list', {})).map((playlist) => playlist.id);
+      } else if (page.view === 'artist-detail' && page.artistKey) {
+        artist = await resolveArtistEntryByKey(page.artistKey);
+        found.artistFound = artist !== null;
+      } else if (page.view === 'album-detail' && page.albumKey) {
+        album = await resolveAlbumEntryByKey(page.albumKey);
+        found.albumFound = album !== null;
+      }
+    } catch (error) {
+      failed = true;
+      console.warn(tr('無法確認上次的頁面：'), getErrorText(error));
+    }
+    return { found, artist, album, failed };
+  }
+
+  /**
+   * Playlist, artist and album pages: the target is looked up first. A target that is not found (or a lookup that
+   * fails) while the library is still starting up or syncing is looked up again for a while, and nothing is written
+   * meanwhile, so the remembered page is not lost to a start that was busy; only a target that is still missing
+   * afterwards is the default page.
+   */
   async function finishStartPage(plan: StartPagePlan, viewAtStart: View): Promise<void> {
     try {
       if (plan.restore && startPageKind(plan.page) !== 'direct') {
         const page = plan.page;
-        const found: { playlistIds?: string[]; artistFound?: boolean; albumFound?: boolean } = {};
-        let artist: ArtistEntry | null = null;
-        let album: AlbumEntry | null = null;
-        try {
-          if (page.view === 'playlists' && libraryReady) {
-            found.playlistIds = (await invokeCommand('playlist_list', {})).map((playlist) => playlist.id);
-          } else if (page.view === 'artist-detail' && page.artistKey && libraryReady) {
-            artist = await resolveArtistEntryByKey(page.artistKey);
-            found.artistFound = artist !== null;
-          } else if (page.view === 'album-detail' && page.albumKey && libraryReady) {
-            album = await resolveAlbumEntryByKey(page.albumKey);
-            found.albumFound = album !== null;
-          }
-        } catch (error) {
-          console.warn(tr('無法確認上次的頁面：'), getErrorText(error));
+        startPageHold = true;
+        let lookup = await lookUpStartPageTarget(page);
+        let resolved = resolveStartPage(page, lookup.found);
+        for (
+          let attempt = 0;
+          resolved !== page && attempt < START_PAGE_LOOKUP_RETRIES &&
+          lateRestoreStillWanted(activeView, viewAtStart);
+          attempt += 1
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, START_PAGE_LOOKUP_RETRY_MS));
+          lookup = await lookUpStartPageTarget(page);
+          resolved = resolveStartPage(page, lookup.found);
         }
-        const resolved = resolveStartPage(page, found);
+        const { artist, album } = lookup;
         if (resolved === page && lateRestoreStillWanted(activeView, viewAtStart)) {
           if (page.view === 'playlists' && page.playlistId) {
             await selectPlaylist(page.playlistId);
@@ -1700,6 +1736,7 @@
       }
     } finally {
       startPageSaver.setBaseline(plan.page);
+      startPageHold = false;
       startPageReady = true;
     }
   }

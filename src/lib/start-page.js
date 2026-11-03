@@ -45,6 +45,11 @@ export const START_PAGE_SAVE_DELAY_MS = 400;
 /** How long a remembered Now Playing page waits for the playback snapshot to name a current track. */
 export const START_PAGE_NOW_PLAYING_WAIT_MS = 5000;
 
+/** A page target that is not found yet (the library is still starting or syncing) is looked up again this often... */
+export const START_PAGE_LOOKUP_RETRY_MS = 1000;
+/** ...this many times (about 20 s) before the page counts as gone. */
+export const START_PAGE_LOOKUP_RETRIES = 20;
+
 const KEY_MAX_CHARS = 1024;
 
 /** @typedef {{ view: string, playlistId: string | null, settingsSection: string | null, artistKey: string | null, albumKey: string | null, nowPlaying: boolean }} StartPage */
