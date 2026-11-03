@@ -1,0 +1,15 @@
+{
+  "description": "Shared test vectors of the real-time visualizer bands (crates/player-visualizer, ADR 0056): a full-scale sine of frequencyHz at sampleRate peaks in band peakBand (0-based, 48 log-spaced bands from 30 Hz to min(16 kHz, Nyquist)).",
+  "bands": 48,
+  "window": 2048,
+  "lowHz": 30,
+  "highHz": 16000,
+  "floorDb": -70,
+  "tones": [
+    { "sampleRate": 48000, "frequencyHz": 440, "peakBand": 20 },
+    { "sampleRate": 48000, "frequencyHz": 1000, "peakBand": 26 },
+    { "sampleRate": 44100, "frequencyHz": 1000, "peakBand": 26 },
+    { "sampleRate": 48000, "frequencyHz": 3000, "peakBand": 35 },
+    { "sampleRate": 96000, "frequencyHz": 8000, "peakBand": 42 }
+  ]
+}

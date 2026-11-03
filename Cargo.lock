@@ -4260,6 +4260,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "player-visualizer"
+version = "0.1.0"
+dependencies = [
+ "realfft",
+ "serde_json",
+]
+
+[[package]]
 name = "player-wavpack"
 version = "0.1.0"
 dependencies = [

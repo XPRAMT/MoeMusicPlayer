@@ -19,6 +19,7 @@ members = [
     "crates/player-platform-windows",
     "crates/player-audio-windows",
     "crates/player-tags",
+    "crates/player-visualizer",
     "plugins/tauri-plugin-media-index",
 ]
 default-members = ["src-tauri"]
