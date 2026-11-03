@@ -11,11 +11,11 @@ use std::{
 
 use player_core::{
     auto_lyric_candidate, merge_lrc_auxiliary, merge_lrc_auxiliary_nearest,
-    merge_same_timestamp_lines, parse_lrc, parse_qrc, parse_yrc, preserve_qrc,
+    merge_same_timestamp_lines, parse_any_lyrics, parse_lrc, parse_qrc, parse_yrc, preserve_qrc,
     rank_lyric_candidates, restore_words_from_raw_karaoke, traditional_word_texts,
     with_raw_karaoke, yrc_matches_lrc, LyricAuxiliaryKind, LyricCandidate, LyricFormat, LyricLine,
-    LyricProvider, LyricSidecarLookup, LyricsTrackMetadata, ParsedLyrics, TrackId, TrackLyrics,
-    TrackSummary,
+    LyricProvider, LyricSidecarLookup, LyricsContent, LyricsTrackMetadata, ParsedLyrics, TrackId,
+    TrackLyrics, TrackSummary,
 };
 use player_db::Database;
 use serde::Serialize;
@@ -59,6 +59,8 @@ pub enum LyricsSourceDto {
     NetEase,
     #[serde(rename = "qqmusic")]
     QqMusic,
+    #[serde(rename = "hanserlyrics")]
+    HanserLyrics,
     #[serde(rename = "manual")]
     Manual,
 }
@@ -133,6 +135,8 @@ pub enum LyricsProviderDto {
     NetEase,
     #[serde(rename = "qqmusic")]
     QqMusic,
+    #[serde(rename = "hanserlyrics")]
+    HanserLyrics,
     #[serde(rename = "local")]
     Local,
     #[serde(rename = "embedded")]
@@ -674,10 +678,23 @@ async fn load_search_page<T: crate::lyrics_provider::HttpTransport + 'static>(
         if cancellation.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
-        let (netease, mut qqmusic) = tokio::join!(
+        let (netease, mut qqmusic, hanser) = tokio::join!(
             client.search_page(LyricProvider::NetEase, metadata, page, cancellation),
             client.search_page(LyricProvider::Qq, metadata, page, cancellation),
+            client.search_page(LyricProvider::HanserLyrics, metadata, page, cancellation),
         );
+        // The hanser-lyrics repository (ADR 0041 D11) is fail-soft: its failure is never an error of the search,
+        // and it only counts as a successful request when it found something.
+        match hanser {
+            Ok(mut hanser_hits) => {
+                if !hanser_hits.is_empty() {
+                    successful_requests += 1;
+                    variant_hits[variant_index].append(&mut hanser_hits);
+                }
+            }
+            Err(ProviderError::Cancelled) => return Err(ProviderError::Cancelled),
+            Err(_) => {}
+        }
         let qq_missing = match &qqmusic {
             Ok(hits) => hits.is_empty(),
             Err(ProviderError::Cancelled) => return Err(ProviderError::Cancelled),
@@ -878,7 +895,18 @@ fn provider_hit_to_lyric_candidate(hit: &ProviderCandidate) -> LyricCandidate {
 }
 
 fn raw_to_lyric_candidate(raw: RawLyricCandidate) -> Result<LyricCandidate, ProviderError> {
-    let mut lyrics = if let Some(text) = raw.synced_lyrics.as_deref() {
+    let mut lyrics = if let Some(text) = raw
+        .synced_lyrics
+        .as_deref()
+        .filter(|_| raw.provider == LyricProvider::HanserLyrics)
+    {
+        // One file holds the word-timed lines and their translation lines (enhanced LRC, ADR 0041).
+        match parse_any_lyrics(text) {
+            Ok(LyricsContent::Parsed(parsed)) => Ok(parsed),
+            Ok(LyricsContent::Unusable) => Ok(empty_parsed_lyrics()),
+            Err(error) => Err(error),
+        }
+    } else if let Some(text) = raw.synced_lyrics.as_deref() {
         if looks_like_yrc(text) {
             parse_yrc(text)
         } else {
@@ -1054,6 +1082,7 @@ fn candidate_dto(
         provider: match candidate.provider {
             LyricProvider::NetEase => LyricsProviderDto::NetEase,
             LyricProvider::Qq => LyricsProviderDto::QqMusic,
+            LyricProvider::HanserLyrics => LyricsProviderDto::HanserLyrics,
             LyricProvider::Sidecar => LyricsProviderDto::Local,
             LyricProvider::Embedded => LyricsProviderDto::Embedded,
         },
@@ -1735,7 +1764,7 @@ fn local_source_candidate_dto(
             LyricsProviderDto::Embedded,
             "音訊檔內嵌歌詞",
         ),
-        LyricProvider::NetEase | LyricProvider::Qq => return None,
+        LyricProvider::NetEase | LyricProvider::Qq | LyricProvider::HanserLyrics => return None,
     };
     Some(LyricsCandidateDto {
         id: id.to_owned(),
@@ -2022,6 +2051,7 @@ fn track_lyrics_dto(
             LyricProvider::Embedded => LyricsSourceDto::Embedded,
             LyricProvider::NetEase => LyricsSourceDto::NetEase,
             LyricProvider::Qq => LyricsSourceDto::QqMusic,
+            LyricProvider::HanserLyrics => LyricsSourceDto::HanserLyrics,
         }
     };
     TrackLyricsDto {
@@ -2030,6 +2060,7 @@ fn track_lyrics_dto(
         provider: match provider {
             LyricProvider::NetEase => LyricsProviderDto::NetEase,
             LyricProvider::Qq => LyricsProviderDto::QqMusic,
+            LyricProvider::HanserLyrics => LyricsProviderDto::HanserLyrics,
             LyricProvider::Sidecar => LyricsProviderDto::Local,
             LyricProvider::Embedded => LyricsProviderDto::Embedded,
         },
@@ -2222,6 +2253,7 @@ mod tests {
                     ));
                 };
                 Ok(HttpResponse {
+                    etag: None,
                     status: 200,
                     body: serde_json::to_vec(&response)
                         .map_err(|error| ProviderError::InvalidResponse(error.to_string()))?,
@@ -2696,11 +2728,15 @@ mod tests {
                 {
                     // No NetEase hits, so the batch holds QQ hits only.
                     return Ok(HttpResponse {
+                        etag: None,
                         status: 200,
                         body: br#"{"result":{"songs":[]}}"#.to_vec(),
                     });
                 }
-                if !request.url.contains("raw.githubusercontent.com") {
+                // The hanser-lyrics manifest fails here (the fixture has no route): that source is fail-soft.
+                if !request.url.contains("raw.githubusercontent.com")
+                    || request.url.contains("/hanser-lyrics/")
+                {
                     return self.inner.send(request, cancellation).await;
                 }
                 self.inner
@@ -2710,15 +2746,18 @@ mod tests {
                     .push(request);
                 match self.mode {
                     AmllMode::Found => Ok(HttpResponse {
+                        etag: None,
                         status: 200,
                         body: include_bytes!("../../tests/fixtures/amll-qq-sample.qrc").to_vec(),
                     }),
                     AmllMode::NotFound => Ok(HttpResponse {
+                        etag: None,
                         status: 404,
                         body: b"404: Not Found".to_vec(),
                     }),
                     AmllMode::Failing => Err(ProviderError::Timeout),
                     AmllMode::Oversized => Ok(HttpResponse {
+                        etag: None,
                         status: 200,
                         body: vec![b'x'; crate::lyrics_provider::AMLL_MAX_BYTES + 1],
                     }),
@@ -2761,7 +2800,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter(|request| request.url.contains("raw.githubusercontent.com"))
+            .filter(|request| request.url.contains("amll-ttml-db"))
             .cloned()
             .collect();
         (ranked, requests)
@@ -2967,6 +3006,7 @@ mod tests {
         match stored.provider {
             LyricProvider::NetEase => assert!(candidate_id.starts_with("netease:")),
             LyricProvider::Qq => assert!(candidate_id.starts_with("qqmusic:")),
+            LyricProvider::HanserLyrics => assert!(candidate_id.starts_with("hanserlyrics:")),
             LyricProvider::Sidecar | LyricProvider::Embedded => {
                 panic!("automatic provider cache must be remote")
             }
@@ -3007,6 +3047,155 @@ mod tests {
             .get_track_lyrics(track.id)
             .expect("read selected lyric cache")
             .is_none());
+    }
+
+    /// The provider fixtures plus a hanser-lyrics manifest and file; the real GitHub is never contacted.
+    #[derive(Clone)]
+    struct HanserFixtureTransport {
+        inner: FixtureTransport,
+        manifest: Arc<Mutex<Option<String>>>,
+    }
+
+    impl HanserFixtureTransport {
+        fn new(manifest: Option<String>) -> Self {
+            Self {
+                inner: FixtureTransport::default(),
+                manifest: Arc::new(Mutex::new(manifest)),
+            }
+        }
+    }
+
+    impl HttpTransport for HanserFixtureTransport {
+        #[allow(clippy::manual_async_fn)]
+        fn send<'a>(
+            &'a self,
+            request: HttpRequest,
+            cancellation: &'a CancellationToken,
+        ) -> impl Future<Output = Result<HttpResponse, ProviderError>> + Send + 'a {
+            async move {
+                if request.url.ends_with("/hanser-lyrics/main/index.json") {
+                    return match self.manifest.lock().unwrap().clone() {
+                        Some(body) => Ok(HttpResponse {
+                            status: 200,
+                            body: body.into_bytes(),
+                            etag: None,
+                        }),
+                        None => Ok(HttpResponse {
+                            status: 404,
+                            body: Vec::new(),
+                            etag: None,
+                        }),
+                    };
+                }
+                if request.url.contains("/hanser-lyrics/main/lyrics/") {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        body: include_str!("../../tests/fixtures/hanser-lyrics-mercury.lrc")
+                            .as_bytes()
+                            .to_vec(),
+                        etag: None,
+                    });
+                }
+                self.inner.send(request, cancellation).await
+            }
+        }
+    }
+
+    fn hanser_manifest(duration_ms: Option<u64>) -> String {
+        serde_json::json!({
+            "version": 1,
+            "songs": [{"title": "Song", "artists": ["Artist"], "durationMs": duration_ms,
+                       "file": "lyrics/Artist - Song.lrc"}]
+        })
+        .to_string()
+    }
+
+    async fn search_with_hanser(
+        manifest: Option<String>,
+        track: &TrackSummary,
+        database: &Database,
+    ) -> super::LyricsTrackResultDto {
+        LyricsService::new(LyricsProviderClient::new(HanserFixtureTransport::new(
+            manifest,
+        )))
+        .search_track(
+            database,
+            track.id,
+            track,
+            CancellationToken::new(),
+            true,
+            None,
+        )
+        .await
+        .expect("search")
+    }
+
+    #[tokio::test]
+    async fn a_hanser_lyrics_match_wins_and_is_word_timed_with_its_translation() {
+        let (database, _directory, track) = seeded_test_database("Song", "Artist", "Album");
+        let result = search_with_hanser(Some(hanser_manifest(None)), &track, &database).await;
+        let lyrics = result.lyrics.expect("hanser lyrics auto-applied");
+        assert_eq!(lyrics.source, super::LyricsSourceDto::HanserLyrics);
+        assert_eq!(lyrics.provider, super::LyricsProviderDto::HanserLyrics);
+        assert_eq!(
+            lyrics.lines[0].translation.as_deref(),
+            Some("你知道吗？不跳舞就会死的那件事")
+        );
+        assert!(!lyrics.lines[0].words.is_empty());
+        let stored = database.get_track_lyrics(track.id).unwrap().unwrap();
+        assert_eq!(stored.provider, LyricProvider::HanserLyrics);
+        assert_eq!(
+            stored.candidate_id.as_deref(),
+            Some("hanserlyrics:lyrics/Artist - Song.lrc")
+        );
+        assert!(!stored.manually_selected);
+    }
+
+    #[tokio::test]
+    async fn hanser_lyrics_applies_with_an_unknown_duration_while_other_providers_do_not() {
+        let (database, _directory, mut track) = seeded_test_database("Song", "Artist", "Album");
+        track.duration_ms = None;
+        // Other providers cannot verify a missing duration (the existing rule): without the manifest nothing applies.
+        let without = search_with_hanser(None, &track, &database).await;
+        assert!(without.lyrics.is_none());
+        assert!(database.get_track_lyrics(track.id).unwrap().is_none());
+        // The manifest has no duration for the song: the exact title and artist are enough.
+        let with = search_with_hanser(Some(hanser_manifest(None)), &track, &database).await;
+        assert_eq!(
+            with.lyrics.expect("applied").source,
+            super::LyricsSourceDto::HanserLyrics
+        );
+    }
+
+    #[tokio::test]
+    async fn a_known_manifest_duration_must_still_match_and_a_broken_manifest_changes_nothing() {
+        let (database, _directory, track) = seeded_test_database("Song", "Artist", "Album");
+        // Local 180 s against a manifest 200 s: not hanser, the usual providers apply.
+        let far = search_with_hanser(Some(hanser_manifest(Some(200_000))), &track, &database).await;
+        assert_ne!(
+            far.lyrics.expect("another provider applies").source,
+            super::LyricsSourceDto::HanserLyrics
+        );
+        let (database, _directory, track) = seeded_test_database("Song", "Artist", "Album");
+        let near =
+            search_with_hanser(Some(hanser_manifest(Some(181_500))), &track, &database).await;
+        assert_eq!(
+            near.lyrics.expect("applied").source,
+            super::LyricsSourceDto::HanserLyrics
+        );
+        // Missing, malformed or wrong-version manifests: the other providers behave exactly as before.
+        for manifest in [
+            None,
+            Some("{ nope".to_owned()),
+            Some(r#"{"version":7,"songs":[]}"#.to_owned()),
+        ] {
+            let (database, _directory, track) = seeded_test_database("Song", "Artist", "Album");
+            let result = search_with_hanser(manifest, &track, &database).await;
+            assert!(matches!(
+                result.lyrics.expect("other provider").source,
+                super::LyricsSourceDto::NetEase | super::LyricsSourceDto::QqMusic
+            ));
+        }
     }
 
     #[tokio::test]

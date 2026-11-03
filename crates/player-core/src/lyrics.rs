@@ -9,6 +9,11 @@ pub const AUTO_MATCH_TITLE_MIN_SIMILARITY: f32 = 0.88;
 /// Duration: the full-credit bucket of the duration score (|local - remote| <= 2 s).
 /// Both durations must be known; an unverifiable duration never auto-applies.
 pub const AUTO_MATCH_MAX_DURATION_DIFF_MS: u64 = 2_000;
+/// `HanserLyrics` (the user's hand-corrected repository, ADR 0041 D11) auto-applies only on an EXACT normalized
+/// title; the other providers keep `AUTO_MATCH_TITLE_MIN_SIMILARITY`.
+pub const HANSER_AUTO_MATCH_TITLE_MIN_SIMILARITY: f32 = 1.0;
+/// Separators between several artists in one artist string (`A / B`, `A, B`, `A & B`, `A; B`, `A | B`).
+pub const ARTIST_SEPARATORS: [char; 5] = ['/', ',', '&', ';', '|'];
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum LyricProvider {
@@ -20,6 +25,9 @@ pub enum LyricProvider {
     NetEase,
     #[serde(rename = "qqmusic", alias = "qq")]
     Qq,
+    /// The user's own repository of hand-corrected word-timed LRC files (ADR 0041 D11).
+    #[serde(rename = "hanserlyrics")]
+    HanserLyrics,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -373,6 +381,8 @@ fn has_words(candidate: &LyricCandidate) -> bool {
 }
 
 /// Order by score (best first); equal scores prefer word-timed lyrics, then the provider track id.
+/// A `HanserLyrics` candidate then moves ahead of every candidate whose title similarity is not higher than its
+/// own, so the hand-corrected file leads the list even when a provider's known duration scored it higher.
 pub fn rank_lyric_candidates(
     local: &LyricsTrackMetadata,
     candidates: impl IntoIterator<Item = LyricCandidate>,
@@ -393,11 +403,76 @@ pub fn rank_lyric_candidates(
             .then_with(|| left.provider_track_id.cmp(&right.provider_track_id))
             .then_with(|| left.candidate_id.cmp(&right.candidate_id))
     });
-    ranked
+    let mut ordered: Vec<LyricCandidate> = Vec::with_capacity(ranked.len());
+    for candidate in ranked {
+        if candidate.provider == LyricProvider::HanserLyrics {
+            let own = candidate_title_similarity(local, &candidate);
+            let slot = ordered.iter().position(|earlier| {
+                earlier.provider != LyricProvider::HanserLyrics
+                    && candidate_title_similarity(local, earlier) <= own
+            });
+            match slot {
+                Some(slot) => ordered.insert(slot, candidate),
+                None => ordered.push(candidate),
+            }
+        } else {
+            ordered.push(candidate);
+        }
+    }
+    ordered
+}
+
+fn candidate_title_similarity(local: &LyricsTrackMetadata, candidate: &LyricCandidate) -> f32 {
+    match (&local.title, &candidate.title) {
+        (Some(local), Some(remote)) => text_similarity(local, remote),
+        _ => 0.0,
+    }
+}
+
+/// Normalized (NFKC, lower case, Traditional folded to Simplified) title similarity in 0..=1.
+pub fn title_similarity(left: &str, right: &str) -> f32 {
+    text_similarity(left, right)
+}
+
+/// Whether two artist strings share at least one artist after normalization; each string may list several
+/// artists separated by `ARTIST_SEPARATORS`.
+pub fn artists_share_a_name(left: &str, right: &str) -> bool {
+    let names = |value: &str| {
+        value
+            .split(ARTIST_SEPARATORS)
+            .map(normalized_tokens)
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>()
+    };
+    let left = names(left);
+    names(right).iter().any(|name| left.contains(name))
 }
 
 /// Pass/fail for automatic use: title close AND duration close (see the gate constants).
+///
+/// `HanserLyrics` is the one exception, because its manifest rarely knows the duration: its candidate passes with an
+/// EXACT normalized title, at least one artist in common with the track, and a duration that is either unknown on
+/// the candidate or within `AUTO_MATCH_MAX_DURATION_DIFF_MS` of the track's (a known candidate duration against an
+/// unknown track duration cannot be verified and fails). Every other provider still needs both durations.
 pub fn passes_auto_match_gates(local: &LyricsTrackMetadata, candidate: &LyricCandidate) -> bool {
+    if candidate.provider == LyricProvider::HanserLyrics {
+        let title_exact = matches!(
+            (&local.title, &candidate.title),
+            (Some(local), Some(remote)) if text_similarity(local, remote) >= HANSER_AUTO_MATCH_TITLE_MIN_SIMILARITY
+        );
+        let artist_shared = matches!(
+            (&local.artist, &candidate.artist),
+            (Some(local), Some(remote)) if artists_share_a_name(local, remote)
+        );
+        let duration_ok = match (local.duration_ms, candidate.duration_ms) {
+            (_, None) => true,
+            (Some(local), Some(remote)) => {
+                local.abs_diff(remote) <= AUTO_MATCH_MAX_DURATION_DIFF_MS
+            }
+            (None, Some(_)) => false,
+        };
+        return title_exact && artist_shared && duration_ok;
+    }
     let title_close = matches!(
         (&local.title, &candidate.title),
         (Some(local), Some(remote)) if text_similarity(local, remote) >= AUTO_MATCH_TITLE_MIN_SIMILARITY
@@ -411,13 +486,19 @@ pub fn passes_auto_match_gates(local: &LyricsTrackMetadata, candidate: &LyricCan
 
 /// Highest-scored timed candidate among those passing the gates. `ranked` is sorted by score
 /// (see `rank_lyric_candidates`), so the score only orders; it no longer decides acceptance.
+/// A qualifying `HanserLyrics` candidate always wins over the other providers.
 pub fn auto_lyric_candidate<'a>(
     local: &LyricsTrackMetadata,
     ranked: &'a [LyricCandidate],
 ) -> Option<&'a LyricCandidate> {
+    let qualifies = |candidate: &&LyricCandidate| {
+        candidate.lyrics.synced && passes_auto_match_gates(local, candidate)
+    };
     ranked
         .iter()
-        .find(|candidate| candidate.lyrics.synced && passes_auto_match_gates(local, candidate))
+        .filter(|candidate| candidate.provider == LyricProvider::HanserLyrics)
+        .find(qualifies)
+        .or_else(|| ranked.iter().find(qualifies))
 }
 
 pub fn score_lyric_candidate(
@@ -1628,5 +1709,140 @@ mod tests {
         };
         let remote = candidate("zh", "爱", "邓紫棋", None, Some(200_500));
         assert!(passes_auto_match_gates(&local, &remote));
+    }
+
+    fn hanser(id: &str, title: &str, artist: &str, duration_ms: Option<u64>) -> LyricCandidate {
+        let mut found = candidate(id, title, artist, None, duration_ms);
+        found.provider = LyricProvider::HanserLyrics;
+        found
+    }
+
+    fn hanser_local(title: &str, artist: &str, duration_ms: Option<u64>) -> LyricsTrackMetadata {
+        LyricsTrackMetadata {
+            title: Some(title.into()),
+            artist: Some(artist.into()),
+            album: None,
+            duration_ms,
+        }
+    }
+
+    #[test]
+    fn hanser_lyrics_auto_applies_with_an_unknown_duration_on_an_exact_title_and_a_shared_artist() {
+        let local = hanser_local("水星", "hanser", Some(240_000));
+        assert!(passes_auto_match_gates(
+            &local,
+            &hanser("h", "水星", "hanser", None)
+        ));
+        // Simplified/traditional folding, several artists on either side.
+        assert!(passes_auto_match_gates(
+            &hanser_local("元素协奏", "2233 / x", None),
+            &hanser("h", "元素協奏", "2233", None)
+        ));
+        assert!(passes_auto_match_gates(
+            &hanser_local("水星", "x; hanser", Some(1)),
+            &hanser("h", "水星", "a / hanser", None)
+        ));
+        // A known candidate duration is still checked against the track's.
+        assert!(passes_auto_match_gates(
+            &local,
+            &hanser("h", "水星", "hanser", Some(241_500))
+        ));
+        assert!(!passes_auto_match_gates(
+            &local,
+            &hanser("h", "水星", "hanser", Some(243_000))
+        ));
+        assert!(!passes_auto_match_gates(
+            &hanser_local("水星", "hanser", None),
+            &hanser("h", "水星", "hanser", Some(240_000))
+        ));
+        // The title must be exact (the other providers' 0.88 similarity is not enough) and an artist must match.
+        assert!(!passes_auto_match_gates(
+            &local,
+            &hanser("h", "水星之歌", "hanser", None)
+        ));
+        assert!(!passes_auto_match_gates(
+            &local,
+            &hanser("h", "水星", "someone", None)
+        ));
+        assert!(!passes_auto_match_gates(
+            &LyricsTrackMetadata {
+                artist: None,
+                ..local.clone()
+            },
+            &hanser("h", "水星", "hanser", None)
+        ));
+    }
+
+    #[test]
+    fn other_providers_still_need_both_durations_and_a_close_title() {
+        let local = hanser_local("Song", "Artist", Some(180_000));
+        for provider in [LyricProvider::NetEase, LyricProvider::Qq] {
+            let mut unknown = candidate("c", "Song", "Artist", None, None);
+            unknown.provider = provider;
+            assert!(!passes_auto_match_gates(&local, &unknown));
+            assert!(auto_lyric_candidate(&local, &[unknown]).is_none());
+            let mut known = candidate("c", "Song", "Artist", None, Some(180_500));
+            known.provider = provider;
+            assert!(passes_auto_match_gates(&local, &known));
+            // No artist check and no exact-title rule for them.
+            let mut other_artist = candidate("c", "Song!", "Nobody", None, Some(180_500));
+            other_artist.provider = provider;
+            assert!(passes_auto_match_gates(&local, &other_artist));
+        }
+        assert!(!passes_auto_match_gates(
+            &hanser_local("Song", "Artist", None),
+            &candidate("c", "Song", "Artist", None, Some(180_000))
+        ));
+    }
+
+    #[test]
+    fn a_qualifying_hanser_candidate_wins_over_a_higher_scored_provider_candidate() {
+        let local = hanser_local("Song", "Artist", Some(180_000));
+        let provider = candidate("netease:1", "Song", "Artist", None, Some(180_000));
+        let hand_made = hanser(
+            "hanserlyrics:lyrics/Artist - Song.lrc",
+            "Song",
+            "Artist",
+            None,
+        );
+        let ranked = rank_lyric_candidates(&local, [provider.clone(), hand_made.clone()]);
+        // The provider candidate scores higher (it knows the duration) but the hand-corrected file leads.
+        assert_eq!(ranked[0].provider, LyricProvider::HanserLyrics);
+        assert!(ranked[1].score > ranked[0].score);
+        assert_eq!(
+            auto_lyric_candidate(&local, &ranked).map(|found| found.provider),
+            Some(LyricProvider::HanserLyrics)
+        );
+        // Even in an order that puts the provider first, a qualifying hanser candidate is the one applied.
+        let reversed = vec![ranked[1].clone(), ranked[0].clone()];
+        assert_eq!(
+            auto_lyric_candidate(&local, &reversed).map(|found| found.provider),
+            Some(LyricProvider::HanserLyrics)
+        );
+        // A hanser candidate that does not qualify does not block the others.
+        let wrong_artist = hanser("h2", "Song", "Nobody", None);
+        let ranked = rank_lyric_candidates(&local, [provider, wrong_artist]);
+        assert_eq!(
+            auto_lyric_candidate(&local, &ranked).map(|found| found.candidate_id.as_str()),
+            Some("netease:1")
+        );
+        // A provider candidate with a clearly better title still ranks ahead of a weaker hanser title.
+        let better = candidate("netease:2", "Song", "Artist", None, Some(180_000));
+        let weaker = hanser("h3", "Songs", "Artist", None);
+        let ranked = rank_lyric_candidates(&local, [better, weaker]);
+        assert_eq!(ranked[0].candidate_id, "netease:2");
+    }
+
+    #[test]
+    fn artist_names_are_compared_one_by_one() {
+        assert!(artists_share_a_name("A / B", "b"));
+        assert!(artists_share_a_name("a, b & c", "z | c"));
+        assert!(!artists_share_a_name("ab", "a"));
+        assert!(!artists_share_a_name("", ""));
+        assert!(artists_share_a_name("鄧紫棋", "邓紫棋"));
+        assert_eq!(
+            serde_json::to_string(&LyricProvider::HanserLyrics).unwrap(),
+            "\"hanserlyrics\""
+        );
     }
 }

@@ -104,6 +104,7 @@ mod android_root;
 mod android_usb_output;
 mod external_open;
 mod favorites;
+mod hanser_lyrics;
 mod lyrics_provider;
 mod lyrics_service;
 mod lyrics_timing_offset;

@@ -4873,7 +4873,10 @@ impl Database {
     /// Automatic cache entries are LRU-evicted once their serialized size exceeds the cap.
     pub fn save_automatic_track_lyrics(&self, lyrics: &TrackLyrics) -> Result<bool, DatabaseError> {
         if lyrics.manually_selected
-            || !matches!(lyrics.provider, LyricProvider::NetEase | LyricProvider::Qq)
+            || !matches!(
+                lyrics.provider,
+                LyricProvider::NetEase | LyricProvider::Qq | LyricProvider::HanserLyrics
+            )
             || !lyrics.lyrics.synced
         {
             return Err(DatabaseError::CorruptData(

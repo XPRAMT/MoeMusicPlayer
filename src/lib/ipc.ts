@@ -940,7 +940,7 @@ export interface LyricWord {
   t: string;
 }
 
-export type LyricsSource = 'local' | 'embedded' | 'netease' | 'qqmusic' | 'manual';
+export type LyricsSource = 'local' | 'embedded' | 'netease' | 'qqmusic' | 'hanserlyrics' | 'manual';
 
 export interface TrackLyrics {
   trackId: string;
@@ -954,7 +954,7 @@ export interface TrackLyrics {
   lines: LyricLine[];
 }
 
-export type LyricsProvider = 'netease' | 'qqmusic' | 'local' | 'embedded';
+export type LyricsProvider = 'netease' | 'qqmusic' | 'hanserlyrics' | 'local' | 'embedded';
 export type LyricsConfidence = 'high' | 'medium' | 'low';
 
 export interface LyricsCandidate {

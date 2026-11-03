@@ -303,3 +303,17 @@ ADR 0034 的繪製器是 Windows.UI.Composition，以音訊時鐘每幀提交，
 - `player-core` 的 `auto_lyric_candidate`：在依分數排序的候選中，取第一個同步歌詞且通過 `passes_auto_match_gates` 的候選。門檻兩者都要過：標題正規化相似度 ≥ 0.88（`AUTO_MATCH_TITLE_MIN_SIMILARITY`），時長差 ≤ 2 秒（`AUTO_MATCH_MAX_DURATION_DIFF_MS`，任一方未知即不合格）。
 - 分數（`score_lyric_candidate`，夾在 0..1）只用於排序、不決定是否採用：標題 0.55、演出者 0.25、時長 0.15、專輯 0.05，缺欄位的項目不加分。D6 的逐字候選同分時排在行級候選之前，所以門檻不變。
 - 手動選擇永遠優先於自動套用。
+
+### D11 Hanser 歌詞庫：使用者自己的線上歌詞來源（2026-11-04，使用者核准）
+
+來源是使用者自己的 GitHub 倉庫 `XPRAMT/hanser-lyrics`（分支 `main`），內含人工校正的逐字 LRC，放在 `lyrics/`，檔名 `<演出者> - <曲名>.lrc`（UTF-8 含 BOM；每行 `[行起點]<行起點>文字<行結束>`，同一檔可含譯文行，同時間戳的額外行依 D9 分成譯文／羅馬音）。倉庫會成長，所以 App 靠根目錄的清單檔 `index.json` 找歌，不掃描檔名。實作：`src-tauri/src/hanser_lyrics.rs`（`LyricProvider::HanserLyrics`，序列化 `hanserlyrics`；介面標籤 `Hanser 歌詞庫`）。
+
+- 清單（版本 1）：`{ "version": 1, "songs": [ { "title", "artists": [..], "album", "durationMs", "file" } ] }`。`title`（非空字串）、`artists`（非空字串陣列）、`file` 必填；`album`、`durationMs` 可省略或 null。`file` 必須以 `lyrics/` 開頭、不含 `..`／`.`／空區段、`:`（協定）、反斜線、控制字元，且 ≤ 128 位元組；任一欄位違規的條目略過、其餘保留。清單不是 JSON、版本不是 1、沒有 `songs` 陣列、超過 1 MiB（`MAX_MANIFEST_BYTES`）、404 或網路失敗，一律視為「沒有候選」，不顯示錯誤（也不讓搜尋失敗），本機歌詞與播放不受影響。
+- 網址：清單 `https://raw.githubusercontent.com/XPRAMT/hanser-lyrics/main/index.json`，歌詞檔＝同一基底加上逐區段百分比編碼的 `file`（空白與中日文都編碼，`/` 保留）。請求與其他來源相同：`LyricsProviderClient::request_limited`（5 秒逾時、取消權杖、大小上限、`HttpTransport` 可注入），歌詞檔上限 512 KiB。沒有新的設定開關：搜尋固定同時查網易雲、QQ 音樂與本來源（`load_search_page`），預設就開。
+- 快取：解析後的清單存在 `LyricsProviderClient` 的行程內快取（`ManifestCache`）10 分鐘（`DEFAULT_MANIFEST_TTL`）；過期後帶 `If-None-Match`（上次的 ETag）重問，304 沿用舊清單；同時只會有一個清單請求，其餘搜尋等同一個答案。失敗後 60 秒內（`MANIFEST_FAILURE_RETRY`）不再重問；刷新失敗保留舊歌（404 才清空）。不在非同步執行緒外呼叫網路，也不在資料庫鎖內。
+- 比對：標題用既有的正規化（NFKC、小寫、簡繁折疊，`title_similarity`）相似度 ≥ `AUTO_MATCH_TITLE_MIN_SIMILARITY`（0.88，同其他來源）；且清單的任一演出者與曲目的任一演出者相同（曲目的演出者字串可用 `/`、`,`、`&`、`;`、`|` 分隔，`artists_share_a_name`，逐一正規化比較）。曲目沒有演出者時無法核對，只比標題（候選會顯示，但不會自動套用）。清單有 `durationMs` 就當候選時長，否則候選時長未知。候選 id `hanserlyrics:<file>`；歌詞檔經 `parse_any_lyrics`（增強型 LRC，逐字加譯文）。
+- 自動套用的例外（只限本來源，其他來源完全不變）：`passes_auto_match_gates` 對 `HanserLyrics` 改用 ①標題正規化後完全相同（`HANSER_AUTO_MATCH_TITLE_MIN_SIMILARITY` = 1.0）、②至少一位演出者相同、③時長：候選時長未知就通過，已知則與曲目時長差須 ≤ `AUTO_MATCH_MAX_DURATION_DIFF_MS`（曲目時長未知而候選已知，無法核對，不通過）；仍須是同步歌詞（逐字 LRC 本來就有時間戳）。理由：清單通常不記時長，而這是人工逐曲校正的檔案，標題加演出者完全相同已足夠確定。
+- 同時有其他來源合格時，人工校正者優先：`auto_lyric_candidate` 先取合格的 `HanserLyrics`，沒有才照原順序；`rank_lyric_candidates` 讓 `HanserLyrics` 候選排在所有標題相似度不高於它的候選之前（其他排序不變）。
+- 資料：沒有 schema 變更；自動套用的結果照既有規則寫入歌詞快取（provider 欄位是 JSON 內的 `hanserlyrics`），手動選擇照舊。授權：歌詞是使用者自己的倉庫，仍只在搜尋歌詞時連線，不內建、不在曲庫同步時抓取。
+- 測試：`hanser_lyrics.rs`（清單解析與壞條目、網址編碼、比對、快取／ETag／304／失敗退避、檔案抓取、兩個真實樣本 `tests/fixtures/hanser-lyrics-*.lrc`）、`lyrics.rs`（閘門、排序、其他來源不變的回歸）、`lyrics_service.rs`（整條搜尋與自動套用）。
+- 未驗證：真正的 `index.json` 與 GitHub raw 實連（清單由使用者另行產生與推送）。

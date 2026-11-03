@@ -35,6 +35,10 @@ pub use lyric_formats::{
     DetectedLyricFormat, LyricsContent, LYRIC_SIDECAR_EXTENSIONS,
 };
 pub use lyrics::{
+    artists_share_a_name, title_similarity, ARTIST_SEPARATORS,
+    HANSER_AUTO_MATCH_TITLE_MIN_SIMILARITY,
+};
+pub use lyrics::{
     auto_lyric_candidate, merge_lrc_auxiliary, merge_lrc_auxiliary_nearest,
     merge_same_timestamp_lines, parse_lrc, parse_yrc, preserve_qrc, rank_lyric_candidates,
     restore_words_from_raw_karaoke, traditional_word_texts, with_raw_karaoke, yrc_matches_lrc,

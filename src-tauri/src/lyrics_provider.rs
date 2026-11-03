@@ -129,6 +129,8 @@ pub enum HttpMethod {
 pub struct HttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
+    /// The `ETag` response header, when the server sent one (used by the hanser-lyrics manifest, ADR 0041 D11).
+    pub etag: Option<String>,
 }
 
 /// Injectable boundary used by fixture tests and the production Reqwest transport.
@@ -183,6 +185,11 @@ impl HttpTransport for ReqwestHttpTransport {
                 result = builder.send() => result.map_err(|error| ProviderError::Transport(error.to_string()))?,
             };
             let status = response.status().as_u16();
+            let etag = response
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
             let mut body = Vec::new();
             loop {
                 let chunk = tokio::select! {
@@ -195,13 +202,15 @@ impl HttpTransport for ReqwestHttpTransport {
                 }
                 body.extend_from_slice(&chunk);
             }
-            Ok(HttpResponse { status, body })
+            Ok(HttpResponse { status, body, etag })
         }
     }
 }
 
 pub struct LyricsProviderClient<T = ReqwestHttpTransport> {
     transport: T,
+    /// The cached hanser-lyrics manifest (ADR 0041 D11).
+    pub(crate) hanser: crate::hanser_lyrics::ManifestCache,
 }
 
 impl Default for LyricsProviderClient<ReqwestHttpTransport> {
@@ -212,7 +221,10 @@ impl Default for LyricsProviderClient<ReqwestHttpTransport> {
 
 impl<T: HttpTransport> LyricsProviderClient<T> {
     pub fn new(transport: T) -> Self {
-        Self { transport }
+        Self {
+            transport,
+            hanser: crate::hanser_lyrics::ManifestCache::default(),
+        }
     }
 
     /// Return raw search hits in provider order. This method deliberately does not dedupe or rank.
@@ -237,6 +249,10 @@ impl<T: HttpTransport> LyricsProviderClient<T> {
         match provider {
             LyricProvider::NetEase => self.search_netease(metadata, page, cancellation).await,
             LyricProvider::Qq => self.search_qq(metadata, page, cancellation).await,
+            LyricProvider::HanserLyrics => {
+                self.search_hanser_lyrics(metadata, page, cancellation)
+                    .await
+            }
             LyricProvider::Sidecar | LyricProvider::Embedded => {
                 Err(ProviderError::UnsupportedProvider)
             }
@@ -269,6 +285,9 @@ impl<T: HttpTransport> LyricsProviderClient<T> {
         candidate: &ProviderCandidate,
         cancellation: &CancellationToken,
     ) -> Result<RawLyricCandidate, ProviderError> {
+        if candidate.provider == LyricProvider::HanserLyrics {
+            return self.fetch_hanser_lyrics(candidate, cancellation).await;
+        }
         let request = match candidate.provider {
             LyricProvider::NetEase => HttpRequest {
                 method: HttpMethod::Get,
@@ -289,7 +308,7 @@ impl<T: HttpTransport> LyricsProviderClient<T> {
                 body: None,
                 headers: qq_headers(),
             },
-            LyricProvider::Sidecar | LyricProvider::Embedded => {
+            LyricProvider::HanserLyrics | LyricProvider::Sidecar | LyricProvider::Embedded => {
                 return Err(ProviderError::UnsupportedProvider)
             }
         };
@@ -298,7 +317,7 @@ impl<T: HttpTransport> LyricsProviderClient<T> {
         match candidate.provider {
             LyricProvider::NetEase => parse_netease_lyrics(candidate, &json),
             LyricProvider::Qq => parse_qq_lyrics(candidate, &json),
-            LyricProvider::Sidecar | LyricProvider::Embedded => {
+            LyricProvider::HanserLyrics | LyricProvider::Sidecar | LyricProvider::Embedded => {
                 Err(ProviderError::UnsupportedProvider)
             }
         }
@@ -431,7 +450,7 @@ impl<T: HttpTransport> LyricsProviderClient<T> {
         }
     }
 
-    async fn request_limited(
+    pub(crate) async fn request_limited(
         &self,
         request: HttpRequest,
         cancellation: &CancellationToken,
@@ -782,7 +801,7 @@ fn decode_base64_or_plain(raw: &str) -> Option<String> {
         .or_else(|| Some(raw.to_owned()))
 }
 
-fn contains_lrc_timestamp(text: &str) -> bool {
+pub(crate) fn contains_lrc_timestamp(text: &str) -> bool {
     text.lines().any(|line| {
         let Some(after_open) = line.strip_prefix('[') else {
             return false;
@@ -873,6 +892,7 @@ mod tests {
 
     fn response(body: &str) -> HttpResponse {
         HttpResponse {
+            etag: None,
             status: 200,
             body: body.as_bytes().to_vec(),
         }
@@ -967,6 +987,7 @@ mod tests {
         let failures = [
             Err(ProviderError::Transport("fixture transport failure".into())),
             Ok(HttpResponse {
+                etag: None,
                 status: 503,
                 body: b"upstream unavailable".to_vec(),
             }),
@@ -1215,6 +1236,7 @@ mod tests {
             Err(ProviderError::InvalidResponse(_))
         ));
         let oversized = HttpResponse {
+            etag: None,
             status: 200,
             body: vec![0; MAX_RESPONSE_BYTES + 1],
         };
@@ -1230,6 +1252,7 @@ mod tests {
             Err(ProviderError::ResponseTooLarge)
         );
         let client = LyricsProviderClient::new(MockTransport::with_responses([HttpResponse {
+            etag: None,
             status: 503,
             body: vec![],
         }]));
@@ -1259,6 +1282,7 @@ mod tests {
         let transport = MockTransport::with_responses([
             response(AMLL_SAMPLE),
             HttpResponse {
+                etag: None,
                 status: 404,
                 body: b"404: Not Found".to_vec(),
             },
@@ -1300,12 +1324,14 @@ mod tests {
 
         // Over the 2 MiB cap, server errors and transport failures are errors the caller drops.
         let oversized = HttpResponse {
+            etag: None,
             status: 200,
             body: vec![b'x'; AMLL_MAX_BYTES + 1],
         };
         let transport = MockTransport::with_results([
             Ok(oversized),
             Ok(HttpResponse {
+                etag: None,
                 status: 500,
                 body: vec![],
             }),
