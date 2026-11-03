@@ -71,6 +71,7 @@ mod taskbar_lyrics;
 mod track_details;
 mod track_freshness;
 pub mod updater;
+pub mod visualizer;
 mod volume_sync;
 use settings::{
     clamp_window_geometry_to_monitors, AlbumDetailSort, AlbumIndexSort, AppSettings,
@@ -102,6 +103,9 @@ mod android_root;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod android_usb_output;
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(test, allow(dead_code))]
+mod android_visualizer_tap;
 mod external_open;
 mod favorites;
 mod hanser_lyrics;
@@ -14056,6 +14060,9 @@ pub fn run() {
             settings_set_dsd,
             settings_get_cover_zoom,
             settings_set_cover_zoom,
+            visualizer::get_visualizer_settings,
+            visualizer::set_visualizer_settings,
+            visualizer::set_visualizer_active,
             settings_get_ui_preferences,
             settings_set_ui_preferences,
             settings_get_last_page,
@@ -14162,6 +14169,14 @@ pub fn run() {
             lyrics_service::lyrics_clear_track,
         ])
         .setup(move |app| {
+            // The now-playing visual effect's analyzer takes the played PCM from each platform's tap (ADR 0056).
+            #[cfg(target_os = "windows")]
+            player_audio_windows::set_pcm_tap(Some(visualizer::pcm_tap()));
+            #[cfg(target_os = "android")]
+            {
+                android_visualizer_tap::install(app.handle(), visualizer::pcm_tap());
+                visualizer::set_platform_active_hook(android_visualizer_tap::forward_active);
+            }
             // Windows reports playback devices coming, going or becoming the default: the settings panel re-reads
             // its list from this event instead of polling.
             #[cfg(target_os = "windows")]

@@ -67,6 +67,36 @@ fn deliver(len: usize, sample_rate: u32, fill: impl FnOnce(&mut [f32]) -> bool) 
     })
 }
 
+#[cfg(target_os = "android")]
+static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+static FORWARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Install `tap` and remember the app handle the activity forwarding needs.
+#[cfg(target_os = "android")]
+pub fn install(app: &tauri::AppHandle, tap: PcmTap) {
+    let _ = APP.set(app.clone());
+    set_android_pcm_tap(Some(tap));
+}
+
+/// The visualizer's platform hook: forward the page's activity to the Kotlin flag off the calling thread. The calls are
+/// serialized and each reads the state current when it runs, so a quick on/off cannot leave the flag on.
+#[cfg(target_os = "android")]
+pub fn forward_active(_active: bool) {
+    let Some(app) = APP.get().cloned() else {
+        return;
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _serial = FORWARD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(error) = set_android_visualizer_active(&app, crate::visualizer::is_active()) {
+            eprintln!("[visualizer] setVisualizerTapActive failed: {error}");
+        }
+    });
+}
+
 /// Turn the Kotlin tap on or off (`VisualizerTap.active`). Blocks until the plugin answers, so call it off the main
 /// thread (`spawn_blocking`), like the other plugin commands.
 #[cfg(target_os = "android")]
