@@ -1,15 +1,18 @@
 // Shuffle preference and randomness (ADR 0005). Stored in settings.json (`shuffleMode`, Rust `player_core::ShuffleMode`);
 // the defaults here must equal `ShuffleMode::default()` (tests/shuffle-mode.test.mjs checks both sides).
-/** @typedef {'less' | 'more' | 'newest' | 'oldest' | 'latest_added' | 'earliest_added'} ShufflePreference */
+/** @typedef {'less' | 'more' | 'newest' | 'oldest' | 'latest_added' | 'earliest_added' | 'random'} ShufflePreference */
 /** @typedef {{ preference: ShufflePreference, randomnessPercent: number }} ShuffleMode */
 
-export const SHUFFLE_PREFERENCES = Object.freeze(/** @type {const} */ (['less', 'more', 'newest', 'oldest', 'latest_added', 'earliest_added']));
+export const SHUFFLE_PREFERENCES = Object.freeze(/** @type {const} */ (['less', 'more', 'newest', 'oldest', 'latest_added', 'earliest_added', 'random']));
 export const SHUFFLE_RANDOMNESS_MIN_PERCENT = 1;
 export const SHUFFLE_RANDOMNESS_MAX_PERCENT = 100;
 export const SHUFFLE_RANDOMNESS_DEFAULT_PERCENT = 20;
 
 /** @type {Readonly<ShuffleMode>} */
 export const DEFAULT_SHUFFLE_MODE = Object.freeze({ preference: 'less', randomnessPercent: SHUFFLE_RANDOMNESS_DEFAULT_PERCENT });
+
+/** The card above all the labelled groups: no group of its own. */
+export const SHUFFLE_FIRST_PREFERENCE = /** @type {ShufflePreference} */ ('random');
 
 /**
  * The preferences in the order and grouping of the 隨機模式 tab (group label and one card per preference).

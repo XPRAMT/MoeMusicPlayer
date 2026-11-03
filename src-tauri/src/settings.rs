@@ -4082,6 +4082,7 @@ mod tests {
             ShufflePreference::Oldest,
             ShufflePreference::LatestAdded,
             ShufflePreference::EarliestAdded,
+            ShufflePreference::Random,
         ] {
             store
                 .update(|settings| {

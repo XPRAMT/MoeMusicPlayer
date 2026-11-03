@@ -495,7 +495,7 @@ export interface UiPreferences {
 
 /** Shuffle preference and randomness (settings.json `shuffleMode`, ADR 0005). */
 export interface ShuffleModeSettings {
-  preference: 'less' | 'more' | 'newest' | 'oldest' | 'latest_added' | 'earliest_added';
+  preference: 'less' | 'more' | 'newest' | 'oldest' | 'latest_added' | 'earliest_added' | 'random';
   /** 1 to 100. */
   randomnessPercent: number;
 }

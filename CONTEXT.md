@@ -59,7 +59,7 @@ _Avoid_: SACD (a disc format), 1-bit PCM
 
 **Playback queue**: A session-local ordered sequence of stable Track IDs drawn from the active library query or a user playlist. Library order follows the visible library sort; playlist order follows entry order and keeps repeated playable entries. Queue IDs stay in Rust and are not copied into the Renderer.
 
-**Shuffle**: A queue traversal order that keeps the current entry in place, visits each remaining entry once per cycle, and supports previous/next traversal through the same order. The user chooses what a new traversal favours (less-listened, more-listened, newest or oldest release, latest or earliest added) and how random it is (1-100 %, where 100 % is uniform); tracks without data for the chosen preference are placed at random. The choice applies when a traversal is generated, never to the one in progress. Turning shuffle off resumes source order at the current entry.
+**Shuffle**: A queue traversal order that keeps the current entry in place, visits each remaining entry once per cycle, and supports previous/next traversal through the same order. The user chooses what a new traversal favours (nothing, i.e. fully random; less-listened, more-listened, newest or oldest release, latest or earliest added) and how random it is (1-100 %, where 100 % is uniform); tracks without data for the chosen preference are placed at random. The choice applies when a traversal is generated, never to the one in progress. Turning shuffle off resumes source order at the current entry.
 
 **Repeat mode**: `off` stops after the final queue entry, `all` wraps the queue at its ends, and `one` repeats the current track only when it reaches its natural end. Manual next still advances in every mode.
 

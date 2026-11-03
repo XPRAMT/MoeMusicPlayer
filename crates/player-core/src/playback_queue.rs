@@ -622,6 +622,9 @@ pub enum ShufflePreference {
     LatestAdded,
     /// Earliest file creation time (modified time when missing) first.
     EarliestAdded,
+    /// Every slot is equally likely at any position: nothing is ranked and the randomness percent
+    /// has no effect.
+    Random,
 }
 
 impl ShufflePreference {
@@ -634,6 +637,7 @@ impl ShufflePreference {
             Self::Oldest => "oldest",
             Self::LatestAdded => "latest_added",
             Self::EarliestAdded => "earliest_added",
+            Self::Random => "random",
         }
     }
 
@@ -646,6 +650,7 @@ impl ShufflePreference {
             "oldest" => Self::Oldest,
             "latest_added" => Self::LatestAdded,
             "earliest_added" => Self::EarliestAdded,
+            "random" => Self::Random,
             _ => return None,
         })
     }
@@ -785,6 +790,8 @@ fn rank_window_order(
             info.and_then(QueueTrackOrderInfo::added_key)
                 .map(|key| key as f64)
         }),
+        // Nothing is ranked, so every slot scores `U` alone (uniform, whatever the percent).
+        ShufflePreference::Random => (false, |_, _| None),
     };
     let mut ranked = Vec::new();
     let mut unranked = Vec::new();
@@ -1588,13 +1595,14 @@ mod tests {
 mod shuffle_mode_tests {
     use super::*;
 
-    const ALL: [ShufflePreference; 6] = [
+    const ALL: [ShufflePreference; 7] = [
         ShufflePreference::Less,
         ShufflePreference::More,
         ShufflePreference::Newest,
         ShufflePreference::Oldest,
         ShufflePreference::LatestAdded,
         ShufflePreference::EarliestAdded,
+        ShufflePreference::Random,
     ];
 
     fn ids(count: usize) -> Vec<TrackId> {
@@ -1991,5 +1999,39 @@ mod shuffle_mode_tests {
             ShuffleMode::new(ShufflePreference::More, 100),
         );
         assert_eq!(queue.snapshot(), before);
+    }
+
+    #[test]
+    fn random_is_uniform_for_any_percent_and_ignores_every_statistic() {
+        let n = 200;
+        let tracks = ids(n);
+        let stats = ratio_by_index(&tracks);
+        let info = info_by_index(&tracks, |_| false);
+        for percent in [1, 20, 100] {
+            let mode = ShuffleMode::new(ShufflePreference::Random, percent);
+            for group in [low as fn(usize, usize) -> bool, high] {
+                let mean = mean_position(&tracks, &stats, &info, mode, |i| group(i, n), 300);
+                assert!((mean - 0.5).abs() < 0.05, "{percent}%: {mean:.3}");
+            }
+        }
+    }
+
+    #[test]
+    fn random_keeps_the_pinned_entry_first_and_visits_every_slot_once() {
+        let tracks = ids(30);
+        for seed in 1..=20 {
+            let order = order_of(
+                &tracks,
+                7,
+                &HashMap::new(),
+                &HashMap::new(),
+                ShuffleMode::new(ShufflePreference::Random, 1),
+                seed,
+            );
+            assert_eq!(order[0], 7);
+            let mut sorted = order.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..30).collect::<Vec<_>>());
+        }
     }
 }

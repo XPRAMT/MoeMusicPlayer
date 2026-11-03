@@ -256,6 +256,7 @@
   import { loadUiPreferences, saveUiPreferences } from './lib/ui-preferences-store';
   import {
     DEFAULT_SHUFFLE_MODE,
+    SHUFFLE_FIRST_PREFERENCE,
     SHUFFLE_PREFERENCE_GROUPS,
     SHUFFLE_RANDOMNESS_MAX_PERCENT,
     SHUFFLE_RANDOMNESS_MIN_PERCENT,
@@ -709,6 +710,7 @@
   let shuffleModeError = $state<string | null>(null);
   const SHUFFLE_GROUP_LABELS = { listening: tr('聆聽'), release: tr('發行時間'), added: tr('加入時間') } as const;
   const SHUFFLE_PREFERENCE_TEXT = {
+    random: [tr('純隨機'), tr('完全隨機，不看聆聽、發行或加入時間。')],
     less: [tr('少聽優先'), tr('聆聽時間佔曲長比例較低的歌排在前面')],
     more: [tr('常聽優先'), tr('聆聽時間佔曲長比例較高的歌排在前面')],
     newest: [tr('新歌優先'), tr('發行時間較新的歌排在前面；沒有發行時間的歌純隨機')],
@@ -5195,6 +5197,16 @@
                     />
                   </label>
                   <p class="source-muted-note">{tr("1% 幾乎完全依下面的選擇排序，100% 完全隨機。")}</p>
+                  <div class="layout-choice-row">
+                    <button
+                      type="button"
+                      aria-pressed={shuffleMode.preference === SHUFFLE_FIRST_PREFERENCE}
+                      class:is-active={shuffleMode.preference === SHUFFLE_FIRST_PREFERENCE}
+                      onclick={() => updateShuffleMode({ preference: SHUFFLE_FIRST_PREFERENCE }, true)}
+                    >
+                      <strong>{SHUFFLE_PREFERENCE_TEXT[SHUFFLE_FIRST_PREFERENCE][0]}</strong><span>{SHUFFLE_PREFERENCE_TEXT[SHUFFLE_FIRST_PREFERENCE][1]}</span>
+                    </button>
+                  </div>
                   {#each SHUFFLE_PREFERENCE_GROUPS as group (group.id)}
                     <div class="cover-corner-setting" role="group" aria-label={SHUFFLE_GROUP_LABELS[group.id]}>
                       <span class="cover-corner-setting-label"><strong>{SHUFFLE_GROUP_LABELS[group.id]}</strong></span>

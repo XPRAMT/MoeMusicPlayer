@@ -11735,6 +11735,7 @@ fn shuffle_preference_index(preference: ShufflePreference) -> u32 {
         ShufflePreference::Oldest => 3,
         ShufflePreference::LatestAdded => 4,
         ShufflePreference::EarliestAdded => 5,
+        ShufflePreference::Random => 6,
     }
 }
 
@@ -11745,6 +11746,7 @@ fn shuffle_preference_from_index(index: u32) -> ShufflePreference {
         3 => ShufflePreference::Oldest,
         4 => ShufflePreference::LatestAdded,
         5 => ShufflePreference::EarliestAdded,
+        6 => ShufflePreference::Random,
         _ => ShufflePreference::Less,
     }
 }
@@ -11795,6 +11797,10 @@ fn queue_shuffle_data(
     queue: &PlaybackQueue,
     mode: ShuffleMode,
 ) -> Result<QueueShuffleData, String> {
+    if mode.preference == ShufflePreference::Random {
+        // Nothing is ranked: no statistics and no release/added data are read.
+        return Ok((HashMap::new(), HashMap::new()));
+    }
     let track_ids = queue
         .snapshot()
         .entries

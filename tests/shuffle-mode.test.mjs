@@ -5,6 +5,7 @@ import './helpers/untr-fs.mjs';
 import {
   DEFAULT_SHUFFLE_MODE,
   NOW_PLAYING_SETTINGS_TABS,
+  SHUFFLE_FIRST_PREFERENCE,
   SHUFFLE_PREFERENCES,
   SHUFFLE_PREFERENCE_GROUPS,
   SHUFFLE_RANDOMNESS_DEFAULT_PERCENT,
@@ -38,8 +39,8 @@ test('the front-end defaults equal the Rust defaults (less, 20 %)', () => {
 test('the six preference keys are the same in Rust and the front-end', () => {
   const rustKeys = [...queueRs.matchAll(/"(\w+)" => Self::\w+,/g)].map((match) => match[1]);
   assert.deepEqual([...new Set(rustKeys)].sort(), [...SHUFFLE_PREFERENCES].sort());
-  assert.deepEqual([...SHUFFLE_PREFERENCES], ['less', 'more', 'newest', 'oldest', 'latest_added', 'earliest_added']);
-  assert.match(ipc, /preference: 'less' \| 'more' \| 'newest' \| 'oldest' \| 'latest_added' \| 'earliest_added';/);
+  assert.deepEqual([...SHUFFLE_PREFERENCES], ['less', 'more', 'newest', 'oldest', 'latest_added', 'earliest_added', 'random']);
+  assert.match(ipc, /preference: 'less' \| 'more' \| 'newest' \| 'oldest' \| 'latest_added' \| 'earliest_added' \| 'random';/);
 });
 
 test('unknown preferences fall back to less and the percent is clamped to 1..100', () => {
@@ -55,9 +56,11 @@ test('unknown preferences fall back to less and the percent is clamped to 1..100
   assert.deepEqual(normalizeShuffleMode({ preference: 'oldest', randomnessPercent: 500 }), { preference: 'oldest', randomnessPercent: 100 });
 });
 
-test('the cards are grouped listening, release date, date added and cover every preference once', () => {
+test('the 純隨機 card sits above the groups listening, release date, date added and cover every preference once', () => {
   assert.deepEqual(SHUFFLE_PREFERENCE_GROUPS.map((group) => group.id), ['listening', 'release', 'added']);
+  assert.equal(SHUFFLE_FIRST_PREFERENCE, 'random');
   assert.deepEqual(SHUFFLE_PREFERENCE_GROUPS.flatMap((group) => [...group.preferences]), ['less', 'more', 'newest', 'oldest', 'latest_added', 'earliest_added']);
+  assert.equal(normalizeShufflePreference('random'), 'random');
 });
 
 test('settings -> 播放 keeps its section id, is renamed and has the 外觀 and 隨機模式 sub-tabs', () => {
@@ -94,6 +97,11 @@ test('the 隨機模式 sub-tab uses the shared choice cards and slider card with
   assert.match(shuffle, /<output>\{shuffleMode\.randomnessPercent\}%<\/output>/);
   assert.match(shuffle, /min=\{SHUFFLE_RANDOMNESS_MIN_PERCENT\}\s+max=\{SHUFFLE_RANDOMNESS_MAX_PERCENT\}\s+step="1"/);
   assert.match(shuffle, /隨機程度/);
+  // The slider stays enabled for every preference (純隨機 just ignores it); the 純隨機 card is a plain choice row above the labelled groups.
+  assert.ok(!/disabled=\{shuffleMode/.test(shuffle));
+  assert.ok(shuffle.indexOf('SHUFFLE_FIRST_PREFERENCE') < shuffle.indexOf('SHUFFLE_PREFERENCE_GROUPS'));
+  assert.match(shuffle, /<div class="layout-choice-row">\s*<button/);
+  assert.ok(app.includes("random: [tr('純隨機'), tr('完全隨機，不看聆聽、發行或加入時間。')]") || app.includes("random: ['純隨機', '完全隨機，不看聆聽、發行或加入時間。']"));
   assert.match(shuffle, /1% 幾乎完全依下面的選擇排序，100% 完全隨機。/);
   assert.match(shuffle, /在下次產生隨機順序時生效/);
   // Only shared styles: no class of its own for this tab.
