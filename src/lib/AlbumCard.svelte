@@ -9,6 +9,7 @@
   import { formatDurationHours } from './format';
   import AlbumArtworkMosaic from './AlbumArtworkMosaic.svelte';
   import MiddleEllipsis from './MiddleEllipsis.svelte';
+  import { loopMarquee } from './loop-marquee.js';
   import defaultCoverUrl from '../../icon/DefaultCover.jpg?inline';
 
   interface Props { album: AlbumEntry; active: boolean; refreshKey: number; sortField: AlbumIndexSortField; onSelect: (album: AlbumEntry, coverSources: string[]) => void }
@@ -120,7 +121,7 @@
   <span class="album-card-art" aria-hidden="true">
     <AlbumArtworkMosaic sources={displayedImageUrls} />
   </span>
-  <span class="album-card-name"><MiddleEllipsis text={displayUnknown(album.displayName)} mode="end" /></span>
+  <span class="album-card-name loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{displayUnknown(album.displayName)}</span></span></span>
   <span class="album-card-summary"><MiddleEllipsis text={summary} mode="end" /></span>
 </button>
 
