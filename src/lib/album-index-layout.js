@@ -11,22 +11,26 @@ export function physicalPixelsToCssPixels(physicalPixels, devicePixelRatio) {
   return pixels / ratio;
 }
 
-/** Card text follows the shared body/caption tokens; include the two CSS flex gaps. */
-/** @param {number} bodyFontSize @param {number} captionFontSize */
-export function getAlbumCardTextHeight(bodyFontSize, captionFontSize) {
+/** Card text follows the shared body/caption tokens: two lines at `lineHeight` (a multiple of the font size), and the card's
+ * flex gap between the cover and the first line and between the lines. The fallbacks only cover a missing token. */
+/** @param {number} bodyFontSize @param {number} captionFontSize @param {number} [lineHeight] @param {number} [cardGap] */
+export function getAlbumCardTextHeight(bodyFontSize, captionFontSize, lineHeight = 1.4, cardGap = 4) {
   const body = Number.isFinite(bodyFontSize) && bodyFontSize > 0 ? bodyFontSize : 14;
   const caption = Number.isFinite(captionFontSize) && captionFontSize > 0 ? captionFontSize : 12;
-  return 8 + body * 1.4 + caption * 1.4;
+  const line = Number.isFinite(lineHeight) && lineHeight > 0 ? lineHeight : 1.4;
+  const gap = Number.isFinite(cardGap) && cardGap >= 0 ? cardGap : 4;
+  return 2 * gap + body * line + caption * line;
 }
 
 /**
- * Empty space under the last text line of a card: the half-leading of its 1.4 line height. The spacing between card rows is
+ * Empty space under the last text line of a card: the half-leading of its line height. The spacing between card rows is
  * measured from the text's own edge, so the row gap is the spacing minus this.
- * @param {number} captionFontSize
+ * @param {number} captionFontSize @param {number} [lineHeight]
  */
-export function getAlbumCardTextBottomInset(captionFontSize) {
+export function getAlbumCardTextBottomInset(captionFontSize, lineHeight = 1.4) {
   const caption = Number.isFinite(captionFontSize) && captionFontSize > 0 ? captionFontSize : 12;
-  return caption * (1.4 - 1) / 2;
+  const line = Number.isFinite(lineHeight) && lineHeight > 0 ? lineHeight : 1.4;
+  return caption * (line - 1) / 2;
 }
 
 /**

@@ -652,7 +652,7 @@
   /* One line, never wraps or grows: with a B source A and B take exactly half the row each (a 1px divider on B's left edge);
      a lone A takes the whole row. The 12px padding sits on the outer half, not on the clipping .loop-marquee. */
   .sg-info-row { display: flex; flex-wrap: nowrap; gap: 0; }
-  .sg-info-half { flex: 0 0 50%; max-width: 50%; min-width: 0; padding: 0 12px 0 8px; box-sizing: border-box; }
+  .sg-info-half { flex: 0 0 50%; max-width: 50%; min-width: 0; padding: 0 12px 0 var(--settings-item-gap); box-sizing: border-box; }
   .sg-info-half:only-child { flex-basis: 100%; max-width: 100%; }
   .sg-info-half + .sg-info-half { border-left: 1px solid rgba(255, 255, 255, 0.18); }
   .sg-info { display: flex; gap: 10px; align-items: baseline; flex-wrap: nowrap; white-space: nowrap; }
@@ -695,6 +695,6 @@
   .sg-wipe { position: absolute; top: 0; bottom: 0; width: 14px; translate: -50% 0; cursor: ew-resize; z-index: 2; display: flex; justify-content: center; }
   .sg-wipe::before { content: ''; width: 2px; height: 100%; background: #fff; box-shadow: 0 0 4px #000; }
   .sg-wipe span { position: absolute; top: 50%; translate: 0 -50%; background: #fff; color: #000; font-size: 11px; padding: 1px 4px; border-radius: 3px; white-space: nowrap; }
-  .sg-legend { display: flex; align-items: center; gap: 8px; margin-left: 26px; font-size: 11px; opacity: 0.85; flex-wrap: wrap; }
+  .sg-legend { display: flex; align-items: center; gap: var(--settings-item-gap); margin-left: 26px; font-size: 11px; opacity: 0.85; flex-wrap: wrap; }
   .sg-drop-hint { position: absolute; inset: 0; display: grid; place-items: center; font-size: 18px; background: rgb(20 16 40 / 0.55); pointer-events: none; }
 </style>

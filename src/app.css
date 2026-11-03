@@ -1,6 +1,9 @@
 :root {
-  /* Album grid: padding, card gap and row gap are all this one spacing (8px in the narrow layout, see the 820px media rule). */
-  --album-grid-spacing: 16px;
+  /* Album grid: padding, card gap and row gap are all this one spacing (--settings-item-gap in the narrow layout, see the 820px media rule). */
+  --album-grid-spacing: var(--settings-section-gap);
+  /* Album card: the gap between its cover and text lines (the 4px token), and the line height of its two text lines (also read by the layout code). */
+  --album-card-gap: var(--sidebar-item-gap);
+  --album-card-line-height: 1.4;
   /* The main interface font (ADR 0042): `--app-font-family` is set on <html> when one is chosen. */
   --app-default-font: 'Segoe UI', 'Microsoft JhengHei', sans-serif;
   --app-font-stack: var(--app-font-family, var(--app-default-font));
@@ -4674,7 +4677,7 @@ button.sg-button:disabled {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  padding-right: calc(var(--dock-duration-width, 0px) + 8px);
+  padding-right: calc(var(--dock-duration-width, 0px) + var(--settings-item-gap));
 }
 
 .dock-spacer .dock-volume {
@@ -4883,7 +4886,7 @@ button.sg-button:disabled {
 
 @media (max-width: 820px) {
   /* Narrow layout (navigation bar hidden): the album grid spacing shrinks from 16px to 8px. */
-  :root { --album-grid-spacing: 8px; }
+  :root { --album-grid-spacing: var(--settings-item-gap); }
   /* No sidebar column or top nav bar: the sidebar becomes an overlay panel opened by the MOE logo. */
   .app-shell { grid-template-columns: minmax(0, 1fr); }
   .workspace { grid-column: 1; }
@@ -5024,11 +5027,11 @@ button.sg-button:disabled {
 .app-shell:not(.has-now-playing-backdrop) .player-dock {
   --dock-track-reserve: 231px;
   grid-template-columns: minmax(var(--dock-track-reserve), 1fr) auto minmax(0, 1fr);
-  column-gap: 4px;
+  column-gap: var(--sidebar-item-gap);
 }
 
 .app-shell:not(.has-now-playing-backdrop) .dock-spacer {
-  padding-left: 4px;
+  padding-left: var(--sidebar-item-gap);
 }
 
 /* Main dock stage 1: hide the volume button. */
@@ -5119,10 +5122,10 @@ button.sg-button:disabled {
     grid-column: 2;
     grid-row: 1;
     height: auto;
-    gap: 4px;
+    gap: var(--sidebar-item-gap);
     align-self: center;
     justify-self: end;
-    margin-right: 8px;
+    margin-right: var(--settings-item-gap);
   }
   .app-shell:not(.has-now-playing-backdrop) .dock-spacer {
     display: none;

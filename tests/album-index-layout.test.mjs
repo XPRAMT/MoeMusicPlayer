@@ -122,13 +122,15 @@ test('album group and card rows share compact vertical spacing and global group 
   assert.match(albumIndexSource, /getAlbumCardTextHeight\([\s\S]*?--font-body[\s\S]*?--font-caption/);
   // One spacing token for the padding, the gap between cards and the row gap: 16px wide, 8px in the narrow layout (<= 820px).
   assert.match(albumIndexSource, /padding:var\(--album-grid-spacing\) var\(--album-grid-spacing\) 0;/);
-  assert.match(albumIndexSource, /gap = \$state\(16\)/);
+  assert.match(albumIndexSource, /gap = \$state\(Math\.max\(0, rootToken\('--album-grid-spacing'\) \|\| 0\)\)/);
   assert.match(albumIndexSource, /verticalGap = \$derived\(Math\.max\(0, gap - textBottomInset\)\)/);
   assert.match(albumIndexSource, /textBottomInset = getAlbumCardTextBottomInset\(/);
   assert.match(albumIndexSource, /getPropertyValue\('--album-grid-spacing'\)/);
   assert.doesNotMatch(albumIndexSource, /--album-vertical-gap|clamp\(18px,2vw,34px\)/);
-  assert.match(appCssSource, /--album-grid-spacing: 16px;/);
-  assert.match(appCssSource, /@media \(max-width: 820px\) \{[\s\S]*?:root \{ --album-grid-spacing: 8px; \}/);
+  // Every spacing comes from the shared scale tokens (16 = --settings-section-gap, 8 = --settings-item-gap, 4 = --sidebar-item-gap), never a literal.
+  assert.match(appCssSource, /--album-grid-spacing: var\(--settings-section-gap\);/);
+  assert.match(appCssSource, /--album-card-gap: var\(--sidebar-item-gap\);/);
+  assert.match(appCssSource, /@media \(max-width: 820px\) \{[\s\S]*?:root \{ --album-grid-spacing: var\(--settings-item-gap\); \}/);
   assert.match(albumIndexSource, /devicePixelRatio = window\.devicePixelRatio > 0 \? window\.devicePixelRatio : 1/);
   assert.match(albumIndexSource, /column-gap:\$\{gap\}px/);
 });

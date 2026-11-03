@@ -70,8 +70,9 @@
   );
   // One spacing for the grid padding, the gap between cards and the gap between rows: `--album-grid-spacing` (app.css:
   // 16px wide layout, 8px once the navigation bar is hidden). Read in measure() so the virtual row height follows it.
-  let gap = $state(16);
-  let textBottomInset = $state(2.4);
+  const rootToken = (name: string): number => Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
+  let gap = $state(Math.max(0, rootToken('--album-grid-spacing') || 0));
+  let textBottomInset = $state(0);
   // The spacing between rows is measured from the text's edge (the card's last line has empty space under it).
   const verticalGap = $derived(Math.max(0, gap - textBottomInset));
   const groupHeadingHeight = $derived(Math.max(30, rowHeightPx * 0.7));
@@ -312,11 +313,14 @@
     if (!viewport) return;
     devicePixelRatio = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
     const rootStyle = getComputedStyle(document.documentElement);
+    const lineHeight = Number.parseFloat(rootStyle.getPropertyValue('--album-card-line-height'));
     cardTextHeight = getAlbumCardTextHeight(
       Number.parseFloat(rootStyle.getPropertyValue('--font-body')),
       Number.parseFloat(rootStyle.getPropertyValue('--font-caption')),
+      lineHeight,
+      Number.parseFloat(rootStyle.getPropertyValue('--album-card-gap')),
     );
-    textBottomInset = getAlbumCardTextBottomInset(Number.parseFloat(rootStyle.getPropertyValue('--font-caption')));
+    textBottomInset = getAlbumCardTextBottomInset(Number.parseFloat(rootStyle.getPropertyValue('--font-caption')), lineHeight);
     const style = getComputedStyle(viewport);
     const spacing = Number.parseFloat(style.getPropertyValue('--album-grid-spacing'));
     if (Number.isFinite(spacing) && spacing >= 0) gap = spacing;
