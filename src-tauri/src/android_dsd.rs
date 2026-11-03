@@ -14,7 +14,7 @@
 //! 176.4 kHz, which `player_dsd` converts on demand (the same converter Windows plays through). ExoPlayer seeks by
 //! byte position, and the reader seeks exactly. The conversion runs at a fixed 0 dB: Media3 prebuffers many seconds of
 //! the converted PCM, so a gain multiplied in here would be heard that late. The DSD gain (`dsd.gainDb`) is applied at
-//! the output stage instead, by the Kotlin `DsdGainAudioProcessor`, which reads it through `nativeDsdGainDb` and eases
+//! the output stage instead, by the Kotlin `DsdOutputGain` (in `OutputEffectsAudioSink`), which reads it through `nativeDsdGainDb` and eases
 //! it with the curve Windows uses (`player_dsd::gain`; only where the gain is applied differs). 352.8 kHz is not
 //! offered on Android: `AudioTrack` tops out at 192 kHz.
 
@@ -239,7 +239,7 @@ pub(crate) fn set_gain_db(gain_db: f32) {
     gain().store(gain_db.to_bits(), Ordering::Relaxed);
 }
 
-/// The DSD gain (dB) now set; the Kotlin `DsdGainAudioProcessor` reads it for every buffer it plays.
+/// The DSD gain (dB) now set; the Kotlin `DsdOutputGain` reads it for every new buffer it plays.
 pub(crate) fn gain_db() -> f32 {
     f32::from_bits(gain().load(Ordering::Relaxed))
 }

@@ -171,9 +171,10 @@ class PlaybackService : MediaSessionService() {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
             ): androidx.media3.exoplayer.audio.AudioSink =
-                // The visual effect's PCM tap wraps the whole sink: every played buffer passes its input, whatever the
-                // encoding and the output (ADR 0056); Media3 skips the processor chain for 24/32-bit and float PCM.
-                VisualizerTapAudioSink(androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                // Every audio effect (the DSD gain, then the visual effect's tap) wraps the whole sink: every played
+                // buffer passes its input, whatever the encoding and the output; Media3 skips the processor chain for
+                // 24/32-bit and float PCM (ADR 0016, ADR 0056).
+                OutputEffectsAudioSink(androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     // Native DSD (ADR 0049): the raw slots of a DSD track must not meet the float converter.

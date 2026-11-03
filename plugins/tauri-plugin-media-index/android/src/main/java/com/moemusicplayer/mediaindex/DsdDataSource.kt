@@ -52,8 +52,8 @@ object DsdBridge {
     @JvmStatic external fun nativeRemoteCover(uri: String): ByteArray?
 
     /**
-     * The DSD gain setting in dB (`dsd.gainDb`). The converter runs at 0 dB; [DsdGainAudioProcessor] applies this at the
-     * output stage and reads it for every buffer.
+     * The DSD gain setting in dB (`dsd.gainDb`). The converter runs at 0 dB; [DsdOutputGain] applies this at the
+     * output stage ([OutputEffectsAudioSink]) and reads it for every new buffer.
      */
     @JvmStatic external fun nativeDsdGainDb(): Float
 }

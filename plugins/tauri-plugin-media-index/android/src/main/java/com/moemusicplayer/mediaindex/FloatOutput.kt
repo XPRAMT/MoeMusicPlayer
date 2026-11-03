@@ -7,7 +7,8 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ToFloatPcmAudioProcessor
 
 /**
- * The default Media3 chain with its official float converter after the speed and silence processors.
+ * The default Media3 chain with its official float converter after the speed and silence processors. It holds only
+ * format conversion: every audio effect is applied at the output stage ([OutputEffectsAudioSink], ADR 0016, ADR 0056).
  *
  * While [passthrough] is true (the track in the sink is a DSD file played natively, ADR 0049) the converter is left
  * out: the data is raw DSD slots in a 16-bit carrier and must reach the USB output untouched. The default processors
@@ -15,16 +16,12 @@ import androidx.media3.exoplayer.audio.ToFloatPcmAudioProcessor
  * configures for a track, so the flag set at load applies to that track. A genuine 16-bit track is converted as
  * before: the flag, not the format, decides.
  *
- * After the converter comes the DSD gain at the output stage ([DsdGainAudioProcessor], ADR 0016): it is active only for
- * a DSD track converted to PCM and is left out with the converter for native DSD.
- *
  * Media3 uses this chain only for 8/16-bit PCM: with float output on, 24/32-bit integer and float PCM (the Rust
  * converters' float WAV) get only its own float converter (`DefaultAudioSink.configure`, `shouldUseFloatOutput`), so
- * nothing here sees them. The visual effect's tap therefore wraps the sink instead ([VisualizerTapAudioSink], ADR 0056).
+ * nothing here sees them. That is why no effect may live here.
  */
 @UnstableApi
 class FloatAwareAudioProcessorChain(
-    private val dsdGain: DsdGainAudioProcessor = DsdGainAudioProcessor(),
     private val passthrough: () -> Boolean = { false },
 ) : DefaultAudioSink.AudioProcessorChain {
     private val defaults = DefaultAudioSink.DefaultAudioProcessorChain()
@@ -34,7 +31,7 @@ class FloatAwareAudioProcessorChain(
         if (passthrough()) {
             defaults.audioProcessors
         } else {
-            defaults.audioProcessors + converter + dsdGain
+            defaults.audioProcessors + converter
         }
 
     override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters =

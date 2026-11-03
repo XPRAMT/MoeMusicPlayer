@@ -5,8 +5,6 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -42,49 +40,9 @@ object VisualizerTap {
 }
 
 /**
- * The visual effect's tap at the input of the app's audio sink (ADR 0056): every buffer the renderer plays passes
- * [handleBuffer], whatever its PCM encoding (8/16/24/32-bit integer, float, double, either byte order) and whatever the
- * output behind the sink (the AudioTrack, Bluetooth, the USB exclusive output). Media3's own processor chain is not such
- * a point: with float output on, `DefaultAudioSink` skips the app's [FloatAwareAudioProcessorChain] for 24/32-bit and
- * float PCM.
- *
- * It never changes or delays the data: [handleBuffer] goes to the wrapped sink first, and only the bytes the sink
- * consumed (the buffer's position before and after; a full output takes part of a buffer and gets the rest again later)
- * are read, with absolute reads that leave the buffer alone. Not tapped: non-PCM (encoded passthrough, offload) and a
- * native DSD track (raw slots in a PCM carrier, `UsbExclusiveEngine.source.nativeDsd`, decided before the sink is
- * configured for the track, as for the chain).
- */
-@UnstableApi
-class VisualizerTapAudioSink(
-    sink: AudioSink,
-    private val tap: VisualizerPcmTap = VisualizerPcmTap(),
-    private val nativeDsd: () -> Boolean = { UsbExclusiveEngine.source.nativeDsd },
-) : ForwardingAudioSink(sink) {
-    override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
-        super.configure(audioSinkConfig)
-        tap.configure(audioSinkConfig.format, skip = nativeDsd())
-    }
-
-    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
-        val start = buffer.position()
-        val handled = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
-        tap.consumed(buffer, start, buffer.position())
-        return handled
-    }
-
-    override fun flush() {
-        super.flush()
-        tap.flush()
-    }
-
-    override fun reset() {
-        super.reset()
-        tap.flush()
-    }
-}
-
-/**
- * Turns the PCM bytes a sink consumed into the visual effect's hand-offs. While [tapping] is true it downmixes every
+ * The visual effect's tap, the last effect of the output stage ([OutputEffectsAudioSink], ADR 0056): it reads the bytes
+ * the wrapped sink consumed, after the DSD gain, so it shows what is heard. Turns the PCM bytes a sink consumed into the
+ * visual effect's hand-offs. While [tapping] is true it downmixes every
  * frame to mono (the mean of the channels, as float in -1..1) and, every `sampleRate / 60` frames of audio (counted in
  * samples, not by a timer), hands [handOff] exactly those new mono samples, oldest first, in one reused array (sized at
  * [configure], never per buffer). Concatenated, the hand-offs are the mono signal itself: no sample is sent twice.

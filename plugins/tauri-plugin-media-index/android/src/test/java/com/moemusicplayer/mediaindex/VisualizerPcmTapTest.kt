@@ -13,7 +13,7 @@ import java.lang.reflect.Proxy
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-class VisualizerTapAudioSinkTest {
+class VisualizerPcmTapTest {
     private class Recorder {
         val windows = mutableListOf<FloatArray>()
         val rates = mutableListOf<Int>()
@@ -259,7 +259,9 @@ class VisualizerTapAudioSinkTest {
     fun theSinkTapsOnlyWhatItsDelegateConsumedAndLeavesTheBytesAlone() {
         val recorder = Recorder()
         val fake = FakeSink(take = 1_000)
-        val sink = VisualizerTapAudioSink(fake.sink, VisualizerPcmTap({ true }, recorder.handOff), nativeDsd = { false })
+        val sink = OutputEffectsAudioSink(
+            fake.sink, DsdOutputGain({ false }, { 0f }), VisualizerPcmTap({ true }, recorder.handOff), nativeDsd = { false },
+        )
         sink.configure(AudioSink.AudioSinkConfig.Builder(pcm(C.ENCODING_PCM_16BIT, rate = 44_100)).build())
         val buffer = direct(1_470 * 4)
         for (frame in 0 until 1_470) buffer.putShort(frame.toShort()).putShort(frame.toShort())
@@ -284,7 +286,9 @@ class VisualizerTapAudioSinkTest {
     fun theSinkForwardsUnchangedWhileTheEffectIsOff() {
         val recorder = Recorder()
         val fake = FakeSink(take = Int.MAX_VALUE)
-        val sink = VisualizerTapAudioSink(fake.sink, VisualizerPcmTap({ false }, recorder.handOff), nativeDsd = { false })
+        val sink = OutputEffectsAudioSink(
+            fake.sink, DsdOutputGain({ false }, { 0f }), VisualizerPcmTap({ false }, recorder.handOff), nativeDsd = { false },
+        )
         sink.configure(AudioSink.AudioSinkConfig.Builder(pcm(C.ENCODING_PCM_FLOAT)).build())
         val buffer = direct(48_000 * 8).also { b -> repeat(96_000) { b.putFloat(it / 96_000f) }; b.flip() }
         val original = ByteArray(buffer.remaining()).also { buffer.duplicate().get(it) }

@@ -6,7 +6,7 @@ import kotlin.math.pow
 
 /**
  * Kotlin mirror of `crates/player-dsd/src/gain.rs`: the DSD gain curve both platforms share (ADR 0016). Windows applies
- * it while converting, Android at the output stage ([DsdGainAudioProcessor]); the curve, the constants and the `f32`
+ * it while converting, Android at the output stage ([DsdOutputGain] in [OutputEffectsAudioSink]); the curve, the constants and the `f32`
  * arithmetic are the same, so a change sounds the same. `tests/fixtures/dsd-gain-vectors.json` is checked by both
  * (`DsdGainVectorsTest`).
  */

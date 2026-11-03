@@ -1,7 +1,8 @@
 //! The Android end of the now-playing visual effect's PCM tap (ADR 0056).
 //!
 //! The FFT runs in Rust and is shared with Windows; Android only forwards what Media3 is about to play. The Kotlin
-//! `VisualizerTapAudioSink`, a `ForwardingAudioSink` around the app's `DefaultAudioSink`, reads the PCM bytes the sink
+//! `VisualizerPcmTap`, the last effect of `OutputEffectsAudioSink` (a `ForwardingAudioSink` around the app's
+//! `DefaultAudioSink`, after the DSD gain), reads the PCM bytes the sink
 //! consumed in `handleBuffer` (any encoding, any output route; Media3 skips the processor chain for 24/32-bit and float
 //! PCM, so the tap is not there), never changes them and, while `VisualizerTap.active` is on, downmixes to mono and, every
 //! `sampleRate / 60` frames of audio (counted in samples, not by a timer), hands exactly those new mono samples to

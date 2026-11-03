@@ -1,8 +1,8 @@
 //! The DSD gain curve, shared by both platforms (ADR 0016): the dB→linear mapping and the per-frame easing toward a
 //! changed gain. Only WHERE the gain is applied differs: Windows multiplies it in [`crate::reader::DsdPcmReader`]
 //! while converting (rodio plays that output almost at once), Android converts at a fixed 0 dB and the Kotlin
-//! `DsdGainAudioProcessor` applies this same curve at the output stage, after Media3's prebuffer, so a change is heard
-//! within the `AudioTrack` buffer. `DsdGainRules.kt` mirrors this file; `examples/generate_vectors.rs` writes the
+//! `DsdOutputGain` applies this same curve at the output stage (`OutputEffectsAudioSink`, around Media3's sink, after
+//! its prebuffer), so a change is heard within the output buffer. `DsdGainRules.kt` mirrors this file; `examples/generate_vectors.rs` writes the
 //! shared vectors `tests/fixtures/dsd-gain-vectors.json` both are checked against.
 
 /// Time constant of the gain smoothing: when the gain setting changes while a track plays, the gain eases to the new
