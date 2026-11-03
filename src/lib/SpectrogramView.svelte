@@ -652,10 +652,8 @@
   /* One line, never wraps or grows: with a B source A and B take exactly half the row each (a 1px divider on B's left edge);
      a lone A takes the whole row. The 12px padding sits on the outer half, not on the clipping .loop-marquee. */
   .sg-info-row { display: flex; flex-wrap: nowrap; gap: 0; }
-  .sg-info-half { flex: 0 0 50%; max-width: 50%; min-width: 0; padding: 0 12px; box-sizing: border-box; }
+  .sg-info-half { flex: 0 0 50%; max-width: 50%; min-width: 0; padding: 0 12px 0 8px; box-sizing: border-box; }
   .sg-info-half:only-child { flex-basis: 100%; max-width: 100%; }
-  /* The A tag lines up with the toolbar buttons above it: no left padding on the first half. */
-  .sg-info-half:first-child { padding-left: 0; }
   .sg-info-half + .sg-info-half { border-left: 1px solid rgba(255, 255, 255, 0.18); }
   .sg-info { display: flex; gap: 10px; align-items: baseline; flex-wrap: nowrap; white-space: nowrap; }
   .sg-info span { opacity: 0.75; }
