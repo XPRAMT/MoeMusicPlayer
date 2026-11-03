@@ -17,17 +17,26 @@ import androidx.media3.exoplayer.audio.ToFloatPcmAudioProcessor
  *
  * After the converter comes the DSD gain at the output stage ([DsdGainAudioProcessor], ADR 0016): it is active only for
  * a DSD track converted to PCM and is left out with the converter for native DSD.
+ *
+ * Last comes the visual effect's PCM tap ([VisualizerTapAudioProcessor], ADR 0056): it passes the bytes through
+ * unchanged and, while the effect is on, forwards a mono copy to Rust. It sees exactly what goes to the output (the
+ * AudioTrack or the USB exclusive output, which takes this chain's output too) and is left out for native DSD.
  */
 @UnstableApi
 class FloatAwareAudioProcessorChain(
     private val dsdGain: DsdGainAudioProcessor = DsdGainAudioProcessor(),
+    private val visualizerTap: VisualizerTapAudioProcessor = VisualizerTapAudioProcessor(),
     private val passthrough: () -> Boolean = { false },
 ) : DefaultAudioSink.AudioProcessorChain {
     private val defaults = DefaultAudioSink.DefaultAudioProcessorChain()
     private val converter = ToFloatPcmAudioProcessor()
 
     override fun getAudioProcessors(): Array<AudioProcessor> =
-        if (passthrough()) defaults.audioProcessors else defaults.audioProcessors + converter + dsdGain
+        if (passthrough()) {
+            defaults.audioProcessors
+        } else {
+            defaults.audioProcessors + converter + dsdGain + visualizerTap
+        }
 
     override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters =
         defaults.applyPlaybackParameters(playbackParameters)

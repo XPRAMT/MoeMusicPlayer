@@ -943,6 +943,16 @@ class MediaIndexPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /**
+     * The now-playing visual effect started or stopped (ADR 0056): the PCM tap at the end of the Media3 chain forwards
+     * mono samples to Rust only while this is on. A plain flag, so no main-thread hop.
+     */
+    @Command
+    fun setVisualizerTapActive(invoke: Invoke) {
+        VisualizerTap.active = JSONObject(invoke.getArgs().toString()).optBoolean("active", false)
+        invoke.resolve(JSObject())
+    }
+
     /** The Bluetooth sample-rate follow switch changed (ADR 0051); the playback service reads it at every load too. */
     @Command
     @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])

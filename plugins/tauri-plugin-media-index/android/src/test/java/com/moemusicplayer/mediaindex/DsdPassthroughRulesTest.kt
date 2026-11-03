@@ -272,16 +272,22 @@ class DsdPassthroughRulesTest {
         val chain = FloatAwareAudioProcessorChain { native }
         val defaults = DefaultAudioSink.DefaultAudioProcessorChain().audioProcessors.size
         // A normal track (a genuine 88.2 kHz 16-bit PCM looks like the carrier, so the flag decides, not the format).
-        // The converter, then the output-stage DSD gain (active only for converted DSD, ADR 0016).
-        assertEquals(defaults + 2, chain.audioProcessors.size)
+        // The converter, then the output-stage DSD gain (active only for converted DSD, ADR 0016), then the visual
+        // effect's PCM tap (ADR 0056).
+        assertEquals(defaults + 3, chain.audioProcessors.size)
         assertTrue(chain.audioProcessors[defaults] is ToFloatPcmAudioProcessor)
-        assertTrue(chain.audioProcessors.last() is DsdGainAudioProcessor)
+        assertTrue(chain.audioProcessors[defaults + 1] is DsdGainAudioProcessor)
+        assertTrue(chain.audioProcessors.last() is VisualizerTapAudioProcessor)
         native = true
-        // Raw slots get neither the converter nor the gain.
+        // Raw slots get neither the converter, the gain nor the tap.
         assertEquals(defaults, chain.audioProcessors.size)
-        assertFalse(chain.audioProcessors.any { it is ToFloatPcmAudioProcessor || it is DsdGainAudioProcessor })
+        assertFalse(
+            chain.audioProcessors.any {
+                it is ToFloatPcmAudioProcessor || it is DsdGainAudioProcessor || it is VisualizerTapAudioProcessor
+            },
+        )
         native = false
-        assertEquals(defaults + 2, chain.audioProcessors.size)
+        assertEquals(defaults + 3, chain.audioProcessors.size)
     }
 
     @Test
