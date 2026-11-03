@@ -34,7 +34,7 @@ pub use lyric_formats::{
     detect_lyric_format, lyric_sidecar_rank, parse_any_lyrics, parse_ass, parse_qrc, parse_srt,
     DetectedLyricFormat, LyricsContent, LYRIC_SIDECAR_EXTENSIONS,
 };
-pub use lyrics::{artists_share_a_name, title_similarity, ARTIST_SEPARATORS};
+pub use lyrics::title_similarity;
 pub use lyrics::{
     auto_lyric_candidate, merge_lrc_auxiliary, merge_lrc_auxiliary_nearest,
     merge_same_timestamp_lines, parse_lrc, parse_yrc, preserve_qrc, rank_lyric_candidates,

@@ -9,8 +9,6 @@ pub const AUTO_MATCH_TITLE_MIN_SIMILARITY: f32 = 0.88;
 /// Duration: the full-credit bucket of the duration score (|local - remote| <= 2 s).
 /// Both durations must be known; an unverifiable duration never auto-applies.
 pub const AUTO_MATCH_MAX_DURATION_DIFF_MS: u64 = 2_000;
-/// Separators between several artists in one artist string (`A / B`, `A, B`, `A & B`, `A; B`, `A | B`).
-pub const ARTIST_SEPARATORS: [char; 5] = ['/', ',', '&', ';', '|'];
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum LyricProvider {
@@ -429,20 +427,6 @@ fn candidate_title_similarity(local: &LyricsTrackMetadata, candidate: &LyricCand
 /// Normalized (NFKC, lower case, Traditional folded to Simplified) title similarity in 0..=1.
 pub fn title_similarity(left: &str, right: &str) -> f32 {
     text_similarity(left, right)
-}
-
-/// Whether two artist strings share at least one artist after normalization; each string may list several
-/// artists separated by `ARTIST_SEPARATORS`.
-pub fn artists_share_a_name(left: &str, right: &str) -> bool {
-    let names = |value: &str| {
-        value
-            .split(ARTIST_SEPARATORS)
-            .map(normalized_tokens)
-            .filter(|name| !name.is_empty())
-            .collect::<Vec<_>>()
-    };
-    let left = names(left);
-    names(right).iter().any(|name| left.contains(name))
 }
 
 /// Pass/fail for automatic use: title close AND duration close (see the gate constants). One rule for every provider,
@@ -1797,12 +1781,7 @@ mod tests {
     }
 
     #[test]
-    fn artist_names_are_compared_one_by_one() {
-        assert!(artists_share_a_name("A / B", "b"));
-        assert!(artists_share_a_name("a, b & c", "z | c"));
-        assert!(!artists_share_a_name("ab", "a"));
-        assert!(!artists_share_a_name("", ""));
-        assert!(artists_share_a_name("鄧紫棋", "邓紫棋"));
+    fn hanser_provider_serializes_as_hanserlyrics() {
         assert_eq!(
             serde_json::to_string(&LyricProvider::HanserLyrics).unwrap(),
             "\"hanserlyrics\""

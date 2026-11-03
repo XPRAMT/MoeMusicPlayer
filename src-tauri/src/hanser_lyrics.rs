@@ -11,8 +11,7 @@ use std::{
 };
 
 use player_core::lyrics::{
-    artists_share_a_name, title_similarity, LyricProvider, LyricsTrackMetadata,
-    AUTO_MATCH_TITLE_MIN_SIMILARITY,
+    title_similarity, LyricProvider, LyricsTrackMetadata, AUTO_MATCH_TITLE_MIN_SIMILARITY,
 };
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -150,9 +149,8 @@ pub fn file_url(file: &str) -> String {
 }
 
 /// Manifest songs that are candidates for `local`: the normalized title is at least
-/// `AUTO_MATCH_TITLE_MIN_SIMILARITY` similar and at least one
-/// manifest artist is one of the track's artists (the track's artist string may list several, see
-/// `ARTIST_SEPARATORS`). A track without an artist cannot be checked and is matched by title alone.
+/// `AUTO_MATCH_TITLE_MIN_SIMILARITY` similar (the shared threshold). The artist is not a filter; it is carried on the
+/// candidate and only affects the shared score. A track without a title has no candidates.
 pub fn matching_songs<'a>(
     songs: &'a [ManifestSong],
     local: &LyricsTrackMetadata,
@@ -164,21 +162,9 @@ pub fn matching_songs<'a>(
     else {
         return Vec::new();
     };
-    let artist = local
-        .artist
-        .as_deref()
-        .map(str::trim)
-        .filter(|artist| !artist.is_empty());
     songs
         .iter()
         .filter(|song| title_similarity(title, &song.title) >= AUTO_MATCH_TITLE_MIN_SIMILARITY)
-        .filter(|song| {
-            artist.is_none_or(|artist| {
-                song.artists
-                    .iter()
-                    .any(|name| artists_share_a_name(artist, name))
-            })
-        })
         .collect()
 }
 
@@ -557,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn matching_needs_the_title_and_one_artist() {
+    fn matching_needs_only_a_close_title() {
         let songs = parse_manifest(manifest_json().as_bytes()).unwrap();
         let hit = |title: &str, artist: Option<&str>| {
             matching_songs(&songs, &meta(title, artist, None))
@@ -577,24 +563,14 @@ mod tests {
             hit("元素协奏", Some("2233")),
             vec!["lyrics/2233 - 元素協奏.lrc"]
         );
-        // Several artists in the track's artist string, any separator.
-        for artist in [
-            "x / hanser",
-            "x, hanser",
-            "x & hanser",
-            "x; hanser",
-            "hanser | x",
-        ] {
+        // The artist is not a filter: any artist (or none) finds the song; it only affects the shared score.
+        for artist in ["x / hanser", "someone else", ""] {
             assert_eq!(hit("水星", Some(artist)), mercury, "{artist}");
         }
-        // Any one of the manifest's artists is enough.
-        assert_eq!(hit("Known", Some("B")), vec!["lyrics/A - Known.lrc"]);
-        // Artist mismatch, a similar title below the threshold, an unknown title.
-        assert!(hit("水星", Some("someone else")).is_empty());
+        // A similar title below the shared threshold and an unknown title are not candidates.
         assert!(hit("水星之歌", Some("hanser")).is_empty());
         assert!(hit("Knowing", Some("A")).is_empty());
         assert!(hit("nothing", Some("hanser")).is_empty());
-        // A track without an artist is matched by title alone.
         assert_eq!(hit("水星", None), mercury);
         assert!(matching_songs(
             &songs,
