@@ -18,7 +18,7 @@ test('row vertical padding equals the first shadow blur radius (tight shadows to
 test('clamped primary line draws its shadow as a filter so the clip does not cut the glow', () => {
   assert.match(view, /data-text-effect='shadow'\] \.lyric-primary \{\s*text-shadow: none;\s*filter:\s*drop-shadow/);
   assert.match(view, /line-height: var\(--lyric-primary-line-height, 1\.35\);/);
-  assert.match(view, /max-height: calc\(var\(--lyric-primary-font-size, 14px\) \* var\(--lyric-primary-line-height, 1\.35\) \* 2\);/);
+  assert.match(view, /max-height: calc\(var\(--lyric-primary-font-size, var\(--font-body\)\) \* var\(--lyric-primary-line-height, 1\.35\) \* 2\);/);
 });
 
 test('ink line-height fits ascenders and descenders around the centred content area', () => {

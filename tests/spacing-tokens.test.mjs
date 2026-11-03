@@ -127,3 +127,16 @@ test('report: remaining off-scale spacing literals (not a failure)', (t) => {
   t.diagnostic(`remaining off-scale literals: ${total}\n${lines.join('\n')}`);
   assert.ok(total >= 0);
 });
+
+test('font sizes come from the four --font-* tokens: no px literal in any font-size', () => {
+  const files = ['src/app.css', 'src/App.svelte', ...readdirSync(new URL('../src/lib/', import.meta.url)).filter((name) => name.endsWith('.svelte')).map((name) => `src/lib/${name}`)];
+  const found = [];
+  for (const file of files) {
+    const text = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const match of text.matchAll(/font-size\s*:\s*([^;}{"]+)/g)) {
+      const value = match[1].trim();
+      if (/\d(?:\.\d+)?px/.test(value) && !/var\(--font-/.test(value)) found.push(`${file}: font-size: ${value}`);
+    }
+  }
+  assert.deepEqual(found, [], `use var(--font-caption / --font-body / --font-title / --font-display) instead of ${found.join(' | ')}`);
+});

@@ -270,7 +270,7 @@
 
   .column-sort-indicator {
     flex: 0 0 auto;
-    font-size: 9px;
+    font-size: var(--font-caption);
     line-height: 1;
     opacity: 0.85;
   }

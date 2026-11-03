@@ -1291,7 +1291,7 @@
      line (the rows' own primary font size x line height, so it follows the 原文 size setting) and is centred on the
      whole row; the gutter is the button plus 1px on each side of it. */
   .timed-lyrics-viewport {
-    --lyric-browse-button: calc(var(--lyric-primary-font-size, 14px) * var(--lyric-primary-line-height, 1.35));
+    --lyric-browse-button: calc(var(--lyric-primary-font-size, var(--font-body)) * var(--lyric-primary-line-height, 1.35));
     --lyric-browse-inset: 1px;
     --lyric-browse-gutter: calc(var(--lyric-browse-button) + 2 * var(--lyric-browse-inset));
   }
@@ -1392,7 +1392,7 @@
   .lyrics-view[data-text-effect='stroke'] .lyric-primary {
     padding-block: 0.06em;
     margin-block: -0.06em;
-    max-height: calc(var(--lyric-primary-font-size, 14px) * var(--lyric-primary-line-height, 1.35) * 2 + 0.12em);
+    max-height: calc(var(--lyric-primary-font-size, var(--font-body)) * var(--lyric-primary-line-height, 1.35) * 2 + 0.12em);
   }
 
   .lyrics-view[data-text-effect='none'] .lyric-primary,
@@ -1406,12 +1406,12 @@
     display: -webkit-box;
     box-sizing: border-box;
     min-width: 0;
-    max-height: calc(var(--lyric-primary-font-size, 14px) * var(--lyric-primary-line-height, 1.35) * 2);
+    max-height: calc(var(--lyric-primary-font-size, var(--font-body)) * var(--lyric-primary-line-height, 1.35) * 2);
     flex: 0 1 auto;
     margin: 0;
     overflow: hidden;
     color: inherit;
-    font-size: var(--lyric-primary-font-size, 14px);
+    font-size: var(--lyric-primary-font-size, var(--font-body));
     font-weight: var(--lyric-primary-weight, 500);
     /* Measured ink fit (ascenders + descenders, no extra leading); vertical room comes from the shadow padding. */
     line-height: var(--lyric-primary-line-height, 1.35);
@@ -1484,7 +1484,7 @@
     margin: 0;
     overflow: visible;
     color: var(--muted);
-    font-size: var(--lyric-auxiliary-font-size, 10px);
+    font-size: var(--lyric-auxiliary-font-size, var(--font-caption));
     font-weight: var(--lyric-auxiliary-weight, 500);
     line-height: var(--lyric-auxiliary-line-height, 1.35);
     white-space: normal;

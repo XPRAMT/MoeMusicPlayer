@@ -2614,7 +2614,7 @@ input:focus-visible {
   -webkit-line-clamp: 2;
   margin: var(--space-8) 0 6px;
   color: var(--text);
-  font-size: clamp(21px, 1.2vw, 23px);
+  font-size: var(--font-display);
   font-weight: 600;
   line-height: 1.38;
 }
