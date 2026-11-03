@@ -1025,15 +1025,9 @@ export interface NowPlayingAppearancePreferences {
   timelineStyle: TimelineStyle;
 }
 
-export type VisualizerWidthMode = 'auto' | 'manual';
-
-/** Now-playing "flowing light ribbons" effect (settings.json; defaults in `now-playing-visualizer.js` equal the Rust ones). */
+/** Now-playing "flowing light ribbons" effect over the whole window (settings.json; defaults in `now-playing-visualizer.js` equal the Rust ones). */
 export interface VisualizerSettings {
   enabled: boolean;
-  /** `auto`: the widest symmetric zone beside the cover and lyrics; `manual`: `widthPercent` of the window width per side. */
-  widthMode: VisualizerWidthMode;
-  /** 1..50 */
-  widthPercent: number;
   /** 1..100 */
   intensityPercent: number;
   /** 1..100 */

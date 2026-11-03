@@ -300,8 +300,6 @@
     VISUALIZER_PERCENT_MAX,
     VISUALIZER_PERCENT_MIN,
     VISUALIZER_SMOOTHING_PERCENT_MIN,
-    VISUALIZER_WIDTH_PERCENT_MAX,
-    VISUALIZER_WIDTH_PERCENT_MIN,
     normalizeVisualizerSettings,
   } from './lib/now-playing-visualizer.js';
   import NowPlayingVisualizer from './lib/NowPlayingVisualizer.svelte';
@@ -722,7 +720,6 @@
   let visualizerSettings = $state<VisualizerSettings>(normalizeVisualizerSettings(DEFAULT_VISUALIZER_SETTINGS));
   let visualizerSettingsRevision = 0;
   let visualizerSettingsError = $state<string | null>(null);
-  let nowPlayingOverlayBody = $state<HTMLDivElement | null>(null);
   const visualizerSettingsWriter = createNowPlayingAppearanceWriter<VisualizerSettings>({
     write: setVisualizerSettings,
     normalize: normalizeVisualizerSettings,
@@ -5282,7 +5279,7 @@
                   <div class="settings-panel-header">
                     <div>
                       <h3>{tr("播放頁特效")}</h3>
-                      <p>{tr("在播放頁封面與歌詞兩側的空白處，跟著正在播放的聲音畫出左右對稱的流動光帶；顏色是文字顏色到主色的漸層。")}</p>
+                      <p>{tr("在播放頁跟著正在播放的聲音畫出流動光帶，鋪滿整個視窗並畫在封面、歌詞與所有按鈕後面；顏色是文字顏色到主色的漸層。")}</p>
                     </div>
                   </div>
                   <label class="settings-check">
@@ -5293,45 +5290,9 @@
                     />
                     <span class="settings-check-copy">
                       <strong>{tr("流動光帶")}</strong>
-                      <small>{tr("只在播放頁開著且正在播放時繪製；暫停、離開播放頁或兩側空間不足時停止。")}</small>
+                      <small>{tr("只在播放頁開著且正在播放時繪製；暫停或離開播放頁時停止。")}</small>
                     </span>
                   </label>
-                  <div class="cover-corner-setting" role="group" aria-label={tr("特效寬度")}>
-                    <span class="cover-corner-setting-label"><strong>{tr("寬度")}</strong></span>
-                    <div class="layout-choice-row">
-                      <button
-                        type="button"
-                        aria-pressed={visualizerSettings.widthMode === 'auto'}
-                        class:is-active={visualizerSettings.widthMode === 'auto'}
-                        onclick={() => updateVisualizerSettings({ widthMode: 'auto' }, true)}
-                      >
-                        <strong>{tr("自動")}</strong><span>{tr("填滿封面與歌詞兩側的空白，不會蓋到它們")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={visualizerSettings.widthMode === 'manual'}
-                        class:is-active={visualizerSettings.widthMode === 'manual'}
-                        onclick={() => updateVisualizerSettings({ widthMode: 'manual' }, true)}
-                      >
-                        <strong>{tr("手動")}</strong><span>{tr("每一側固定為視窗寬度的百分比")}</span>
-                      </button>
-                    </div>
-                  </div>
-                  {#if visualizerSettings.widthMode === 'manual'}
-                    <label class="lyrics-preference-range">
-                      <span><strong>{tr("每側寬度")}</strong><output>{visualizerSettings.widthPercent}%</output></span>
-                      <input
-                        type="range"
-                        min={VISUALIZER_WIDTH_PERCENT_MIN}
-                        max={VISUALIZER_WIDTH_PERCENT_MAX}
-                        step="1"
-                        value={visualizerSettings.widthPercent}
-                        aria-label={tr("特效每側寬度")}
-                        oninput={(event) => updateVisualizerSettings({ widthPercent: Number(event.currentTarget.value) })}
-                        onchange={() => updateVisualizerSettings({}, true)}
-                      />
-                    </label>
-                  {/if}
                   <label class="lyrics-preference-range">
                     <span><strong>{tr("強度")}</strong><output>{visualizerSettings.intensityPercent}%</output></span>
                     <input
@@ -6260,7 +6221,7 @@
           </button>
         </div>
       </header>
-      <div bind:this={nowPlayingOverlayBody} class="now-playing-overlay-body" data-testid="now-playing-overlay-body" inert={isQuickSettingsOpen}>
+      <div class="now-playing-overlay-body" data-testid="now-playing-overlay-body" inert={isQuickSettingsOpen}>
         <div class="now-playing-overlay-content">
           <section class="now-playing-view" aria-label={tr("正在播放")}
             bind:clientWidth={nowPlayingViewWidth}
@@ -6327,7 +6288,6 @@
         </div>
       </div>
       <NowPlayingVisualizer
-        body={nowPlayingOverlayBody}
         open={isNowPlayingOpen}
         playing={playback?.isPlaying === true && playback.state === 'playing'}
         settings={visualizerSettings}

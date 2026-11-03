@@ -4,7 +4,7 @@ Status: Accepted; analyzer, pipeline and settings implemented (unit tests only).
 
 ## Context
 
-The owner wants a live visual effect on the Now Playing page: flowing light ribbons, mirrored left and right, in the empty side areas, coloured with a gradient between the text colour and the accent colour. It must cost as little CPU as possible and behave the same on Windows and Android (one shared implementation; see the root `AGENTS.md`).
+The owner wants a live visual effect on the Now Playing page: flowing light ribbons coloured with a gradient between the text colour and the accent colour (first planned in the empty side areas; since 2026-11-04 over the whole window, see below). It must cost as little CPU as possible and behave the same on Windows and Android (one shared implementation; see the root `AGENTS.md`).
 
 The page has no access to the audio: Windows plays through the Rust output (WASAPI shared or exclusive), Android through Media3 / ExoPlayer (or the app's own USB driver). A Web Audio analyser would need the samples in the WebView, which neither platform has.
 
@@ -30,7 +30,7 @@ The page has no access to the audio: Windows plays through the Rust output (WASA
 
 ### Drawing in the page
 
-One WebGL fragment shader on a single canvas draws both mirrored sides from the 48 levels (uploaded as a small texture or uniform array each event). No per-frame DOM layout or rasterization; the canvas stops drawing when inactive. (Front-end detail: see `docs/status/now-playing-and-lyrics.md`.)
+One WebGL fragment shader on a single canvas draws the effect from the 48 levels (uploaded as a small texture each frame). No per-frame DOM layout or rasterization; the canvas stops drawing when inactive. (Front-end detail: see `docs/status/now-playing-and-lyrics.md`.)
 
 ### Taps
 
@@ -40,7 +40,16 @@ One WebGL fragment shader on a single canvas draws both mirrored sides from the 
 
 ### Settings
 
-`settings.json` key `visualizer` (`get_visualizer_settings` / `set_visualizer_settings`, same pattern as other settings, included in backups like the rest of `settings.json`): `enabled` (true), `widthMode` `auto` | `manual` (auto: the empty side areas), `widthPercent` 1-50 (12), `intensityPercent` 1-100 (100), `opacityPercent` 1-100 (85), `smoothingPercent` 0-100 (60). Loading and saving clamp each field; a malformed field takes its default. Both default copies are locked by `tests/fixtures/visualizer-settings-defaults.json`.
+`settings.json` key `visualizer` (`get_visualizer_settings` / `set_visualizer_settings`, same pattern as other settings, included in backups like the rest of `settings.json`): `enabled` (true), `intensityPercent` 1-100 (100), `opacityPercent` 1-100 (85), `smoothingPercent` 0-100 (60). (`widthMode` / `widthPercent` were removed on 2026-11-04; old files still load, the fields are ignored.) Loading and saving clamp each field; a malformed field takes its default. Both default copies are locked by `tests/fixtures/visualizer-settings-defaults.json`.
+
+### 2026-11-04: whole window, behind everything; side zones removed
+
+The owner compared side zones above the content with one effect behind it and chose the latter as the only mode:
+
+- The canvas is fixed over the whole window (custom title bar and dock included), a child of `.now-playing-overlay` with `z-index: -1`. The overlay is its own stacking context (z-index 20), so the canvas paints after the overlay's transparent background and before every child of the overlay (top bar, cover, lyrics, buttons); the dock (21) and the title bar (50) are above the overlay, the cover backdrop (15) below. A fixed box is not clipped by the overlay's `overflow: hidden`; the overlay must not get a transform / filter / contain, which would make it the fixed box's containing block (a test locks this).
+- One effect over the whole area: five horizontal ribbons, the band axis is x (low frequencies left), a 5-tap weighted blur of the bands (`band(x)`), ribbon width in device pixels of the height (the approved preview). No mirroring, no side zones, no width calculation, no minimum-width condition.
+- `widthMode` / `widthPercent` and their controls are removed.
+- Styles: each style is a fragment shader on a shared prelude (uniforms + `band()`), drawn on the full-window quad with its own WebGL program; band data, smoothing, colours and activation are shared, so another style is one more shader with the same inputs.
 
 ## Not done / future
 

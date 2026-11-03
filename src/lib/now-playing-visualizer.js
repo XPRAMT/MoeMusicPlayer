@@ -1,19 +1,17 @@
 ﻿/** @typedef {import('./ipc').VisualizerSettings} VisualizerSettings */
 
-// The now-playing "flowing light ribbons" effect: settings, side-zone width, band smoothing and activation.
-// Pure functions only; NowPlayingVisualizer.svelte owns the canvas, the WebGL program and the rAF loop.
+// The now-playing "flowing light ribbons" effect: settings, band smoothing, activation and the shaders.
+// Pure functions only; NowPlayingVisualizer.svelte owns the canvas, the WebGL programs and the rAF loop.
+//
+// The effect is drawn over the whole window, behind every now-playing control. Every style is one entry of
+// `VISUALIZER_EFFECTS`: a fragment shader built on `VISUALIZER_SHADER_PRELUDE`, so all styles take the same inputs
+// (the bands texture, time, colors, opacity, energy, pixel size) and share the band data, smoothing and activation.
 
 /** Bands per `visualizer-bands` event (Rust sends 48 values 0..255). */
 export const VISUALIZER_BAND_COUNT = 48;
 /** Bands older than this are treated as silence (Rust sends nothing while the output is silent). */
 export const VISUALIZER_STALE_MS = 150;
-/** The side zone must be at least this spacing step wide (`--space-16`), otherwise the effect is hidden. */
-export const VISUALIZER_MIN_ZONE_SPACE_STEP = 16;
-/** Auto width keeps this spacing step (`--space-8`) between the effect and the cover / lyrics. */
-export const VISUALIZER_CONTENT_GAP_SPACE_STEP = 8;
 
-export const VISUALIZER_WIDTH_PERCENT_MIN = 1;
-export const VISUALIZER_WIDTH_PERCENT_MAX = 50;
 export const VISUALIZER_PERCENT_MIN = 1;
 export const VISUALIZER_PERCENT_MAX = 100;
 export const VISUALIZER_SMOOTHING_PERCENT_MIN = 0;
@@ -21,8 +19,6 @@ export const VISUALIZER_SMOOTHING_PERCENT_MIN = 0;
 /** The front-end copy of the Rust defaults (`get_visualizer_settings` when settings.json has no value); they must agree. */
 export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
   enabled: true,
-  widthMode: /** @type {'auto' | 'manual'} */ ('auto'),
-  widthPercent: 12,
   intensityPercent: 100,
   opacityPercent: 85,
   smoothingPercent: 60,
@@ -36,6 +32,7 @@ function clampPercent(value, min, max, fallback) {
 }
 
 /**
+ * Unknown fields (e.g. `widthMode` / `widthPercent` of the removed side zones) are dropped.
  * @param {Partial<VisualizerSettings> | null | undefined} [value]
  * @returns {VisualizerSettings}
  */
@@ -43,47 +40,10 @@ export function normalizeVisualizerSettings(value = {}) {
   const d = DEFAULT_VISUALIZER_SETTINGS;
   return {
     enabled: typeof value?.enabled === 'boolean' ? value.enabled : d.enabled,
-    widthMode: value?.widthMode === 'manual' ? 'manual' : 'auto',
-    widthPercent: clampPercent(value?.widthPercent, VISUALIZER_WIDTH_PERCENT_MIN, VISUALIZER_WIDTH_PERCENT_MAX, d.widthPercent),
     intensityPercent: clampPercent(value?.intensityPercent, VISUALIZER_PERCENT_MIN, VISUALIZER_PERCENT_MAX, d.intensityPercent),
     opacityPercent: clampPercent(value?.opacityPercent, VISUALIZER_PERCENT_MIN, VISUALIZER_PERCENT_MAX, d.opacityPercent),
     smoothingPercent: clampPercent(value?.smoothingPercent, VISUALIZER_SMOOTHING_PERCENT_MIN, VISUALIZER_PERCENT_MAX, d.smoothingPercent),
   };
-}
-
-/**
- * Width in CSS px of each of the two mirrored side zones, or 0 when the effect is hidden.
- * `auto`: the largest symmetric width that does not reach the cover or the lyrics, i.e.
- * min(left gap, right gap) between the body edges and the union of the content rects, minus `gapPx`.
- * `manual`: `widthPercent` % of the window width on both sides.
- * Below `minPx` the result is 0 (hidden). With `auto` and no content rect there is nothing to avoid
- * and nothing to frame, so the effect is hidden too.
- * @param {{
- *   mode: 'auto' | 'manual',
- *   widthPercent: number,
- *   windowWidth: number,
- *   bodyLeft: number,
- *   bodyRight: number,
- *   contentRects: readonly { left: number, right: number, width: number }[],
- *   gapPx: number,
- *   minPx: number,
- * }} input
- */
-export function computeVisualizerZoneWidth({ mode, widthPercent, windowWidth, bodyLeft, bodyRight, contentRects, gapPx, minPx }) {
-  const bodyWidth = bodyRight - bodyLeft;
-  if (!(bodyWidth > 0)) return 0;
-  let width;
-  if (mode === 'manual') {
-    width = windowWidth * widthPercent / 100;
-  } else {
-    const parts = contentRects.filter((rect) => rect.width > 0);
-    if (parts.length === 0) return 0;
-    const left = Math.min(...parts.map((rect) => rect.left));
-    const right = Math.max(...parts.map((rect) => rect.right));
-    width = Math.min(left - bodyLeft, bodyRight - right) - gapPx;
-  }
-  width = Math.floor(Math.min(width, bodyWidth / 2));
-  return Number.isFinite(width) && width >= minPx ? width : 0;
 }
 
 /**
@@ -157,23 +117,15 @@ export function visualizerTargetsFromBands(bands, intensityPercent, out) {
 
 /**
  * The effect runs (and Rust is asked for bands) only while every condition holds.
- * @param {{ enabled: boolean, overlayOpen: boolean, playing: boolean, documentVisible: boolean, zoneWidthPx: number, drawable: boolean }} state
+ * @param {{ enabled: boolean, overlayOpen: boolean, playing: boolean, documentVisible: boolean, drawable: boolean }} state
  */
-export function isVisualizerActive({ enabled, overlayOpen, playing, documentVisible, zoneWidthPx, drawable }) {
-  return enabled && overlayOpen && playing && documentVisible && drawable && zoneWidthPx > 0;
+export function isVisualizerActive({ enabled, overlayOpen, playing, documentVisible, drawable }) {
+  return enabled && overlayOpen && playing && documentVisible && drawable;
 }
 
-/**
- * Two quads in clip space (x, y, u, v per vertex); u is 0 at the outer window edge and 1 at the inner edge on both
- * sides, so the right zone mirrors the left one.
- * @param {number} zoneWidthPx
- * @param {number} bodyWidthPx
- */
-export function visualizerQuadVertices(zoneWidthPx, bodyWidthPx) {
-  const zx = bodyWidthPx > 0 ? (zoneWidthPx / bodyWidthPx) * 2 : 0;
-  /** @param {number} x0 @param {number} x1 */
-  const quad = (x0, x1) => [x0, -1, 0, 0, x1, -1, 1, 0, x0, 1, 0, 1, x0, 1, 0, 1, x1, -1, 1, 0, x1, 1, 1, 1];
-  return new Float32Array([...quad(-1, -1 + zx), ...quad(1, 1 - zx)]);
+/** One quad over the whole canvas in clip space (x, y, u, v per vertex); u runs 0..1 left to right, v 0..1 bottom to top. */
+export function visualizerQuadVertices() {
+  return new Float32Array([-1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, -1, 1, 0, 1, 1, -1, 1, 0, 1, 1, 1, 1]);
 }
 
 /** `"245, 251, 255"` (an `--*-rgb` token) as 0..1 channels; unreadable input is white. @param {string} value */
@@ -183,29 +135,60 @@ export function parseRgbToken(value) {
   return parts.slice(0, 3).map((part) => Math.max(0, Math.min(255, part)) / 255);
 }
 
-/** The ribbons shader (approved preview, effect B): five glowing lines whose sway and width follow the band at that height. */
 export const VISUALIZER_VERTEX_SHADER = 'attribute vec2 p; attribute vec2 uv; varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(p, 0., 1.); }';
-export const VISUALIZER_FRAGMENT_SHADER = [
+
+/** Uniform names every style's fragment shader declares (through `VISUALIZER_SHADER_PRELUDE`). */
+export const VISUALIZER_UNIFORMS = Object.freeze(['t', 'cText', 'cAccent', 'opacity', 'energy', 'px']);
+
+/**
+ * Shared by every style's fragment shader: the uniforms (48-band LUMINANCE texture `spec`, time `t`, colors, opacity,
+ * energy, `px` = 1 / canvas size in device pixels) and `band(x)`, a 5-tap weighted blur of the bands at x (0..1).
+ */
+export const VISUALIZER_SHADER_PRELUDE = [
   'precision mediump float;',
   'varying vec2 vUv;',
   'uniform sampler2D spec; uniform float t; uniform vec3 cText; uniform vec3 cAccent; uniform float opacity; uniform float energy; uniform vec2 px;',
-  'float band(float v){ return texture2D(spec, vec2(clamp(v, 0., 1.) * 0.98 + 0.01, .5)).r; }',
+  'float tap(float x){ return texture2D(spec, vec2(clamp(x, 0., 1.) * 0.98 + 0.01, .5)).r; }',
+  'float band(float x){ return (tap(x - 0.04) + tap(x - 0.02) * 2. + tap(x) * 3. + tap(x + 0.02) * 2. + tap(x + 0.04)) / 9.; }',
+].join('\n');
+
+/** Ribbons (approved preview): five horizontal glowing lines across the window; the band axis is x (low left, high right). */
+export const VISUALIZER_RIBBONS_FRAGMENT_SHADER = [
+  VISUALIZER_SHADER_PRELUDE,
   'void main(){',
-  '  float u = vUv.x; float v = vUv.y;',
-  '  float a = band(v);',
+  '  float x = vUv.x; float y = vUv.y;',
+  '  float a = band(x);',
   '  float col = 0.;',
   '  for (int i = 0; i < 5; i++) {',
   '    float fi = float(i);',
-  '    float base = 0.18 + fi * 0.16;',
-  '    float wave = sin(v * (5. + fi * 1.7) + t * (0.6 + fi * 0.23) + fi * 1.9) * (0.04 + 0.22 * a)',
-  '               + sin(v * (11. + fi * 2.3) - t * (1.1 + fi * 0.17)) * 0.12 * a;',
-  '    float d = abs(u - (base + wave)) / px.x;',
-  '    float w = 1.2 + 5. * a;',
+  '    float base = 0.12 + fi * 0.19;',
+  '    float wave = sin(x * (4. + fi * 1.3) + t * (0.5 + fi * 0.19) + fi * 1.9) * (0.03 + 0.20 * a)',
+  '               + sin(x * (9. + fi * 2.1) - t * (0.9 + fi * 0.13)) * 0.10 * a;',
+  '    float c = base + wave;',
+  '    float d = abs(y - c) / px.y;',
+  '    float w = 1.5 + 7. * a;',
   '    col += exp(-d * d / (w * w)) * (0.35 + 1.4 * a) + (w / (d + w)) * 0.10 * (0.3 + a);',
   '  }',
-  '  float fade = smoothstep(0., .12, v) * smoothstep(1., .88, v) * smoothstep(0., .08, u) * smoothstep(1., .85, u);',
-  '  vec3 tint = mix(cText, cAccent, clamp(v * 0.9 + a * 0.4, 0., 1.));',
+  '  float fade = smoothstep(0., .06, x) * smoothstep(1., .94, x) * smoothstep(0., .1, y) * smoothstep(1., .9, y);',
+  '  vec3 tint = mix(cText, cAccent, clamp(x * 0.9 + a * 0.4, 0., 1.));',
   '  float alpha = clamp(col * fade * (0.55 + 0.6 * energy), 0., 1.) * opacity;',
   '  gl_FragColor = vec4(tint * alpha, alpha);',
   '}',
 ].join('\n');
+
+/**
+ * The drawing styles, each a fragment shader on the shared prelude drawn on the full-window quad. Another style
+ * (e.g. particles) is one more entry here; the component builds one WebGL program per style on first use.
+ */
+export const VISUALIZER_EFFECTS = Object.freeze({
+  ribbons: Object.freeze({ fragmentShader: VISUALIZER_RIBBONS_FRAGMENT_SHADER }),
+});
+/** The style drawn today (there is no style setting yet). */
+export const VISUALIZER_DEFAULT_EFFECT = 'ribbons';
+
+/** The style with that id; unknown ids fall back to the default style. @param {unknown} id */
+export function visualizerEffect(id) {
+  return Object.hasOwn(VISUALIZER_EFFECTS, String(id))
+    ? VISUALIZER_EFFECTS[/** @type {keyof typeof VISUALIZER_EFFECTS} */ (id)]
+    : VISUALIZER_EFFECTS[VISUALIZER_DEFAULT_EFFECT];
+}

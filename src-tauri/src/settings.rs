@@ -982,24 +982,13 @@ fn lenient_cover_zoom(value: Option<serde_json::Value>) -> CoverZoomSettings {
     CoverZoomSettings { scale }.normalized()
 }
 
-/// How the width of the Now Playing visual effect is chosen: the empty side areas (`auto`) or `widthPercent`.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum VisualizerWidthMode {
-    #[default]
-    Auto,
-    Manual,
-}
-
-/// The real-time visual effect of the Now Playing page (ADR 0056). The page keeps the same defaults
-/// (`tests/fixtures/visualizer-settings-defaults.json` holds both copies' values).
+/// The real-time visual effect of the Now Playing page (ADR 0056), drawn over the whole window behind every control.
+/// The page keeps the same defaults (`tests/fixtures/visualizer-settings-defaults.json` holds both copies' values).
+/// Fields that are no longer used (`widthMode`, `widthPercent` of the removed side zones) are ignored when loading.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisualizerSettings {
     pub enabled: bool,
-    pub width_mode: VisualizerWidthMode,
-    /// Width of each side in manual mode, percent of the page width (1-50).
-    pub width_percent: u8,
     /// Height scale of the bands (1-100).
     pub intensity_percent: u8,
     /// Opacity of the effect (1-100).
@@ -1009,7 +998,6 @@ pub struct VisualizerSettings {
 }
 
 impl VisualizerSettings {
-    pub const WIDTH_PERCENT_RANGE: (u8, u8) = (1, 50);
     pub const INTENSITY_PERCENT_RANGE: (u8, u8) = (1, 100);
     pub const OPACITY_PERCENT_RANGE: (u8, u8) = (1, 100);
     pub const SMOOTHING_PERCENT_RANGE: (u8, u8) = (0, 100);
@@ -1017,7 +1005,6 @@ impl VisualizerSettings {
     pub fn normalized(self) -> Self {
         let clamp = |value: u8, (low, high): (u8, u8)| value.clamp(low, high);
         Self {
-            width_percent: clamp(self.width_percent, Self::WIDTH_PERCENT_RANGE),
             intensity_percent: clamp(self.intensity_percent, Self::INTENSITY_PERCENT_RANGE),
             opacity_percent: clamp(self.opacity_percent, Self::OPACITY_PERCENT_RANGE),
             smoothing_percent: clamp(self.smoothing_percent, Self::SMOOTHING_PERCENT_RANGE),
@@ -1030,8 +1017,6 @@ impl Default for VisualizerSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            width_mode: VisualizerWidthMode::Auto,
-            width_percent: 12,
             intensity_percent: 100,
             opacity_percent: 85,
             smoothing_percent: 60,
@@ -1054,10 +1039,6 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
         enabled: field("enabled")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(defaults.enabled),
-        width_mode: field("widthMode")
-            .and_then(|value| serde_json::from_value(value.clone()).ok())
-            .unwrap_or(defaults.width_mode),
-        width_percent: percent("widthPercent", defaults.width_percent),
         intensity_percent: percent("intensityPercent", defaults.intensity_percent),
         opacity_percent: percent("opacityPercent", defaults.opacity_percent),
         smoothing_percent: percent("smoothingPercent", defaults.smoothing_percent),
@@ -4402,10 +4383,6 @@ mod tests {
             )
         };
         assert_eq!(
-            VisualizerSettings::WIDTH_PERCENT_RANGE,
-            range("widthPercent")
-        );
-        assert_eq!(
             VisualizerSettings::INTENSITY_PERCENT_RANGE,
             range("intensityPercent")
         );
@@ -4417,10 +4394,6 @@ mod tests {
             VisualizerSettings::SMOOTHING_PERCENT_RANGE,
             range("smoothingPercent")
         );
-        for mode in fixture["widthModes"].as_array().unwrap() {
-            let parsed: VisualizerWidthMode = serde_json::from_value(mode.clone()).unwrap();
-            assert_eq!(&serde_json::to_value(parsed).unwrap(), mode);
-        }
     }
 
     #[test]
@@ -4432,8 +4405,6 @@ mod tests {
         );
         let read = lenient_visualizer(Some(&serde_json::json!({
             "enabled": false,
-            "widthMode": "manual",
-            "widthPercent": 80,
             "intensityPercent": 0,
             "opacityPercent": 300,
             "smoothingPercent": -5,
@@ -4442,21 +4413,28 @@ mod tests {
             read,
             VisualizerSettings {
                 enabled: false,
-                width_mode: VisualizerWidthMode::Manual,
-                width_percent: 50,
                 intensity_percent: 1,
                 opacity_percent: 100,
                 smoothing_percent: 0,
             }
         );
         let partial = lenient_visualizer(Some(&serde_json::json!({
-            "widthMode": "wide",
             "opacityPercent": "half",
-            "widthPercent": 20.4,
+            "intensityPercent": 20.4,
         })));
-        assert_eq!(partial.width_mode, VisualizerWidthMode::Auto);
         assert_eq!(partial.opacity_percent, 85);
-        assert_eq!(partial.width_percent, 20);
+        assert_eq!(partial.intensity_percent, 20);
+        // A settings.json written before the side zones were removed still loads; the old fields are dropped.
+        let old = lenient_visualizer(Some(&serde_json::json!({
+            "enabled": false,
+            "widthMode": "manual",
+            "widthPercent": 30,
+            "opacityPercent": 40,
+        })));
+        assert!(!old.enabled);
+        assert_eq!(old.opacity_percent, 40);
+        let old_json = serde_json::to_value(old).unwrap();
+        assert!(old_json.get("widthMode").is_none() && old_json.get("widthPercent").is_none());
 
         let directory = test_directory("visualizer");
         let path = directory.join("settings.json");
@@ -4477,9 +4455,9 @@ mod tests {
         assert!(json.contains("\"visualizer\""), "{json}");
         // An `AppSettings` deserialized directly (e.g. a backup import) is clamped too.
         let mut value = serde_json::to_value(AppSettings::default()).unwrap();
-        value["visualizer"] = serde_json::json!({ "widthPercent": 99 });
+        value["visualizer"] = serde_json::json!({ "opacityPercent": 300, "widthPercent": 99 });
         let settings: AppSettings = serde_json::from_value(value).unwrap();
-        assert_eq!(settings.visualizer.width_percent, 50);
+        assert_eq!(settings.visualizer.opacity_percent, 100);
         assert!(settings.visualizer.enabled);
     }
 
