@@ -1825,23 +1825,24 @@ impl TrackPlayer {
         let channels = usize::from(source.channels().get());
         self.silence = Arc::new(AtomicU64::new(0));
         self.silence_rate = f64::from(source.sample_rate().get()) * channels as f64;
-        let tee = Tee::new(source, Arc::clone(&self.hub));
+        // The PCM tap sits on the one track source, in front of the tee: it does not depend on any device's delay or
+        // channel map, and it is before the volume (applied by the `Player`). The tee is pulled once, by the chain
+        // below, so each sample is tapped once however many devices play it.
+        let tee = Tee::new(TapSource::new(source), Arc::clone(&self.hub));
         let delayed = DelayLine::new(
             tee,
             Arc::clone(&self.delay_ms),
             Arc::clone(&self.hub),
             Arc::clone(&self.silence),
         );
-        // The PCM tap (`TapSource`, last in the chain) sees the primary device's samples only, since mirrors would be
-        // duplicates, and sees them before the `Player` applies the volume.
         match self.map.as_deref() {
             Some(map) => {
                 let mixer = ChannelMixer::new(Some(map), channels, self.device_channels);
                 // The silence the mixer's output counts is per output channel.
                 self.silence_rate = f64::from(delayed.sample_rate().get()) * channels as f64;
-                player.append(TapSource::new(MixSource::new(delayed, mixer)));
+                player.append(MixSource::new(delayed, mixer));
             }
-            None => player.append(TapSource::new(delayed)),
+            None => player.append(delayed),
         }
     }
 
@@ -3032,7 +3033,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pcm_tap_sees_the_primary_device_only_and_before_the_volume() {
+    fn the_pcm_tap_sees_the_track_source_once_before_the_mirrors_the_channel_map_and_the_volume() {
         let _guard = crate::pcm_tap::TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -3041,6 +3042,15 @@ mod tests {
         let seen = crate::pcm_tap::testing::record_at(tap_rate);
         let (mixer, mut output) = rodio::mixer::mixer(NonZeroU16::new(2).unwrap(), rate(tap_rate));
         let mut track = TrackPlayer::new(mixer, rate(tap_rate));
+        // The device maps the mono track onto 2 channels; the tap must still report the track's 1 channel.
+        track.map = Some(vec![
+            ChannelRoute {
+                source: Some(0),
+                gain_percent: 100,
+            };
+            2
+        ]);
+        track.device_channels = 2;
         // A second device: a mirror ring fed by the tee, read by its own MirrorSource at the same rate.
         let ring = track.hub.add_ring();
         let mut mirror = MirrorSource::new(
@@ -3062,13 +3072,15 @@ mod tests {
         track.stop();
         crate::pcm_tap::set_pcm_tap(None);
         let seen = seen.lock().unwrap();
-        // The fixture is mono; the tap reports the chain's own channel count (the mixer upmixes after it).
+        // The fixture is mono: the tap reports the source's channels, not the mapped device's.
         assert!(seen.iter().all(|b| b.channels == 1));
         let tapped_frames: usize = seen.iter().map(|b| b.samples.len()).sum();
         let pulled_frames = pulled / 2;
+        // The primary's delay line plays the jitter margin as silence first, so it takes that much less of the track.
+        let margin_frames = JITTER_MARGIN_MS as usize * tap_rate as usize / 1000;
         assert!(
-            tapped_frames <= pulled_frames && tapped_frames + 512 >= pulled_frames,
-            "the primary's frames are tapped once and the mirror's not at all: {tapped_frames} of {pulled_frames}"
+            tapped_frames <= pulled_frames && tapped_frames + 512 + margin_frames >= pulled_frames,
+            "each track frame is tapped once, the mirror adds none: {tapped_frames} of {pulled_frames}"
         );
         let tap_peak = seen
             .iter()

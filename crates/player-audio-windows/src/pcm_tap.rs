@@ -1,9 +1,10 @@
-//! A process-wide hook that sees the PCM being handed to the output device, for the now-playing visualizer (ADR 0056).
+//! A process-wide hook that sees the PCM being played, for the now-playing visualizer (ADR 0056).
 //!
-//! The samples are taken after decoding, resampling and the channel matrix, and before the volume, so what the hook
-//! sees does not depend on the volume. Shared mode taps only the primary device (mirrors would be duplicates);
-//! WASAPI exclusive taps its render loop; DoP / native DSD output is never tapped, because those samples are DSD bits,
-//! not PCM. Nothing is tapped while paused.
+//! The samples are always taken before the volume, so what the hook sees does not depend on it. Shared mode taps the
+//! one track source after decoding and resampling, in front of the tee that feeds every device, so no device's delay
+//! or channel map changes it and several devices never duplicate it; the channel count is the source's. WASAPI
+//! exclusive taps each buffer its render loop writes. DoP / native DSD output is never tapped, because those samples
+//! are DSD bits, not PCM. Nothing is tapped while paused.
 //!
 //! The render threads pay one relaxed atomic load per buffer while no tap is set. With a tap set they call it under a
 //! `try_read` of the slot (a writer replacing the tap makes them skip that buffer rather than wait); they never
@@ -51,8 +52,8 @@ pub(crate) fn emit(samples: &[f32], rate: u32, channels: u16) {
 #[cfg(windows)]
 const BLOCK_FRAMES: usize = 512;
 
-/// Passes a source through unchanged and hands its samples to the tap in blocks of [`BLOCK_FRAMES`] frames. Placed
-/// last in the primary device's chain, in front of the `Player` that applies the volume.
+/// Passes a source through unchanged and hands its samples to the tap in blocks of [`BLOCK_FRAMES`] frames. Wraps the
+/// track source in front of the `Tee` (which is pulled once, by the chain that ends in the `Player` applying the volume).
 #[cfg(windows)]
 pub(crate) struct TapSource<S: rodio::Source<Item = rodio::Sample>> {
     inner: S,
