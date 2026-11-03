@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 
-test('main dock keeps its cover full size and hides controls in two ordered stages', async () => {
+test('main dock keeps its cover full size and hides controls in ordered stages', async () => {
   const css = await readFile(new URL('../src/app.css', import.meta.url), 'utf8');
   const baseArt = css.match(/\.dock-art\s*\{([^}]*)\}/)?.[1] ?? '';
 
@@ -17,18 +17,20 @@ test('main dock keeps its cover full size and hides controls in two ordered stag
   assert.doesNotMatch(css, /\.app-shell\[data-active-view="(?:albums|album-detail)"\] \.dock-art/);
   assert.doesNotMatch(css, /\.app-shell:not\(\.has-now-playing-backdrop\) \.dock-art-image\s*\{[^}]*border-radius/s);
 
-  const stageOne = css.match(/\/\* Main dock stages:[\s\S]*?@media \(max-width: 920px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
-  const stageTwoQueue = css.match(/\/\* Main dock stage 2:[\s\S]*?@media \(max-width: 840px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
-  const stageThree = css.match(/\/\* Main dock stage 3:[\s\S]*?@media \(max-width: 780px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
-  const stageTwo = css.match(/\/\* Main dock stage 4:[\s\S]*?@media \(max-width: 680px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
+  const stageVolume = css.match(/\/\* Main dock stage 1:[\s\S]*?@media \(max-width: 660px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
+  const stageQueue = css.match(/\/\* Main dock stage 2:[\s\S]*?@media \(max-width: 586px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
+  const stageShuffle = css.match(/\/\* Main dock stage 3:[\s\S]*?@media \(max-width: 504px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
+  const stageTwo = css.match(/\/\* Main dock stage 4:[\s\S]*?@media \(max-width: 416px\)\s*\{([^]*?)\n\}/)?.[1] ?? '';
 
-  // Icons hide early enough that the track title keeps room: favorite, then queue, then shuffle + repeat, then the compact layout.
-  assert.match(stageOne, /\.dock-favorite/);
-  // The volume button hides itself when its column is too narrow (container query), not by a window-width stage.
-  assert.doesNotMatch(stageOne, /\.dock-volume/);
-  assert.doesNotMatch(stageOne, /\.secondary-control/);
-  assert.match(stageTwoQueue, /\.dock-queue/);
-  assert.match(stageThree, /\.dock-controls \.secondary-control/);
+  // The track column keeps its cover block + a 120px title; below that the controls stop being centered (the right column
+  // shrinks) instead of hiding icons. Icons hide only when there is no room left: volume, favorite + queue, shuffle + repeat.
+  const reserveRule = css.match(/\.app-shell:not\(\.has-now-playing-backdrop\) \.player-dock \{\s*--dock-track-reserve: 231px;([^}]*)\}/)?.[1] ?? '';
+  assert.match(reserveRule, /grid-template-columns:\s*minmax\(var\(--dock-track-reserve\), 1fr\) auto minmax\(0, 1fr\)/);
+  assert.match(stageVolume, /\.dock-spacer \.dock-volume/);
+  assert.match(stageQueue, /\.dock-favorite/);
+  assert.match(stageQueue, /\.dock-queue/);
+  assert.doesNotMatch(stageQueue, /\.secondary-control/);
+  assert.match(stageShuffle, /\.dock-controls \.secondary-control/);
   assert.match(stageTwo, /\.dock-controls \.secondary-control/);
   assert.match(stageTwo, /grid-template-columns:\s*minmax\(0, 1fr\) auto/);
   assert.match(stageTwo, /justify-self:\s*end/);

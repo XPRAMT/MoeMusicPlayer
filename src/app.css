@@ -5005,24 +5005,34 @@ button.sg-button:disabled {
   }
 }
 
-/* Main dock stages: as the window narrows, icons hide in this order so the track title keeps room (at least ~130px wide).
-   Stage 1: hide favorite. */
-@media (max-width: 920px) {
-  .app-shell:not(.has-now-playing-backdrop) .dock-favorite {
+/* Main dock, narrowing window. The track column (cover + title) keeps --dock-track-reserve (the cover block plus a 120px
+   title); once the equal side columns would squeeze it below that, the controls stop being centered and move right
+   (the right column shrinks instead). Icons only hide when there is no room left, in this order: volume, favorite and
+   queue, shuffle and repeat; then the compact layout (stage 4). The volume button also hides on its own whenever its
+   column is too narrow for it (see .dock-spacer). Breakpoints = 2 x side padding + 2 x gap + reserve + the controls'
+   width at that stage. */
+.app-shell:not(.has-now-playing-backdrop) .player-dock {
+  --dock-track-reserve: 231px;
+  grid-template-columns: minmax(var(--dock-track-reserve), 1fr) auto minmax(0, 1fr);
+}
+
+/* Main dock stage 1: hide the volume button. */
+@media (max-width: 660px) {
+  .app-shell:not(.has-now-playing-backdrop) .dock-spacer .dock-volume {
     display: none !important;
   }
 }
 
-/* Main dock stage 2: also hide the queue button. */
-@media (max-width: 840px) {
+/* Main dock stage 2: also hide favorite and the queue button. */
+@media (max-width: 586px) {
+  .app-shell:not(.has-now-playing-backdrop) .dock-favorite,
   .app-shell:not(.has-now-playing-backdrop) .dock-queue {
     display: none !important;
   }
 }
 
-/* Main dock stage 3: also hide shuffle + repeat; keep prev, play, next. The volume button hides on its own when the right
-   column is too narrow for it (see .dock-spacer). */
-@media (max-width: 780px) {
+/* Main dock stage 3: also hide shuffle + repeat; keep prev, play, next. */
+@media (max-width: 504px) {
   .app-shell:not(.has-now-playing-backdrop) .dock-controls .secondary-control {
     display: none !important;
   }
@@ -5030,7 +5040,7 @@ button.sg-button:disabled {
 
 /* Main dock stage 4: compact layout (times hidden); pin the cover left and transport right.
    Cover stays fixed at the dock content height (74px), square, with no radius. */
-@media (max-width: 680px) {
+@media (max-width: 416px) {
   .app-shell:not(.has-now-playing-backdrop) .player-dock {
     /* Keep label inset token even when side pad is 0 (times hidden in stage2). */
     --dock-pad-x: 0px;
