@@ -34,17 +34,21 @@ export function normalizeNowPlayingAppearancePreferences(value = {}) {
 }
 
 /**
- * Keep one settings write in flight and at most one replaceable latest value.
+ * Keep one settings write in flight and at most one replaceable latest value. Shared by every settings object that is
+ * changed by sliders and saved after a short pause (`normalize` defaults to the now-playing appearance normalizer).
+ * @template [T=NowPlayingAppearancePreferences]
  * @param {{
- *   write: (preferences: NowPlayingAppearancePreferences) => Promise<NowPlayingAppearancePreferences>,
+ *   write: (preferences: T) => Promise<T>,
  *   onState?: (state: SettingsState) => void,
- *   onSaved?: (preferences: NowPlayingAppearancePreferences) => void,
+ *   onSaved?: (preferences: T) => void,
  *   onError?: (error: unknown) => void,
  *   delayMs?: number,
+ *   normalize?: (value: T) => T,
  * }} options
  */
 export function createNowPlayingAppearanceWriter({
   write,
+  normalize = /** @type {(value: T) => T} */ (/** @type {unknown} */ (normalizeNowPlayingAppearancePreferences)),
   onState = () => {},
   onSaved = () => {},
   onError = () => {},
@@ -54,7 +58,7 @@ export function createNowPlayingAppearanceWriter({
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
   let saving = false;
-  /** @type {{ revision: number, preferences: NowPlayingAppearancePreferences } | null} */
+  /** @type {{ revision: number, preferences: T } | null} */
   let pending = null;
   let pendingReady = false;
 
@@ -67,7 +71,7 @@ export function createNowPlayingAppearanceWriter({
       pendingReady = false;
       try {
         const saved = await write(request.preferences);
-        if (request.revision === revision) onSaved(normalizeNowPlayingAppearancePreferences(saved));
+        if (request.revision === revision) onSaved(normalize(saved));
       } catch (error) {
         if (request.revision === revision && pending === null) onError(error);
       }
@@ -75,10 +79,10 @@ export function createNowPlayingAppearanceWriter({
     saving = false;
   }
 
-  /** @param {NowPlayingAppearancePreferences} preferences @param {boolean} [immediate] */
+  /** @param {T} preferences @param {boolean} [immediate] */
   function schedule(preferences, immediate = false) {
     revision += 1;
-    pending = { revision, preferences: normalizeNowPlayingAppearancePreferences(preferences) };
+    pending = { revision, preferences: normalize(preferences) };
     pendingReady = immediate;
     onState('saving');
     if (timer !== undefined) clearTimeout(timer);

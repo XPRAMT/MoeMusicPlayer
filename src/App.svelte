@@ -63,6 +63,9 @@
     invokeCommand,
     isReady,
     setNowPlayingAppearancePreferences,
+    getVisualizerSettings,
+    setVisualizerSettings,
+    type VisualizerSettings,
     type LibrarySyncFinishedEvent,
     type LibrarySyncProgressEvent,
     type LibrarySource,
@@ -292,6 +295,16 @@
     DEFAULT_LYRICS_PREFERENCES,
     normalizeLyricsPreferences,
   } from './lib/lyrics-preferences.js';
+  import {
+    DEFAULT_VISUALIZER_SETTINGS,
+    VISUALIZER_PERCENT_MAX,
+    VISUALIZER_PERCENT_MIN,
+    VISUALIZER_SMOOTHING_PERCENT_MIN,
+    VISUALIZER_WIDTH_PERCENT_MAX,
+    VISUALIZER_WIDTH_PERCENT_MIN,
+    normalizeVisualizerSettings,
+  } from './lib/now-playing-visualizer.js';
+  import NowPlayingVisualizer from './lib/NowPlayingVisualizer.svelte';
 
   const trackTextOverflowStore = writable<TrackTextOverflowMode>('marquee');
   setContext(TRACK_TEXT_OVERFLOW_CONTEXT, trackTextOverflowStore);
@@ -689,7 +702,7 @@
   let lyricsSettingsTab = $state<'general' | 'taskbar' | 'floating'>('general');
   let lyricsSettingsTabChosen = false;
   // The last sub-tab of Settings -> 播放 is kept in settings.json too (`uiPreferences.nowPlayingSettingsTab`).
-  let nowPlayingSettingsTab = $state<'appearance' | 'shuffle'>('appearance');
+  let nowPlayingSettingsTab = $state<'appearance' | 'shuffle' | 'effects'>('appearance');
   let nowPlayingSettingsTabChosen = false;
   if (isTauri()) {
     void loadUiPreferences()
@@ -699,12 +712,48 @@
       })
       .catch(() => {});
   }
-  function chooseNowPlayingSettingsTab(tab: 'appearance' | 'shuffle'): void {
+  function chooseNowPlayingSettingsTab(tab: 'appearance' | 'shuffle' | 'effects'): void {
     nowPlayingSettingsTabChosen = true;
     nowPlayingSettingsTab = tab;
     if (isTauri()) saveUiPreferences({ nowPlayingSettingsTab: tab });
   }
-  const NOW_PLAYING_SETTINGS_TAB_LABELS = [['appearance', tr('外觀')], ['shuffle', tr('隨機模式')]] as const;
+  const NOW_PLAYING_SETTINGS_TAB_LABELS = [['appearance', tr('外觀')], ['shuffle', tr('隨機模式')], ['effects', tr('特效')]] as const;
+  // Now-playing effect (flowing light ribbons, ADR 0056), shared by the settings page and the quick-settings drawer.
+  let visualizerSettings = $state<VisualizerSettings>(normalizeVisualizerSettings(DEFAULT_VISUALIZER_SETTINGS));
+  let visualizerSettingsRevision = 0;
+  let visualizerSettingsError = $state<string | null>(null);
+  let nowPlayingOverlayBody = $state<HTMLDivElement | null>(null);
+  const visualizerSettingsWriter = createNowPlayingAppearanceWriter<VisualizerSettings>({
+    write: setVisualizerSettings,
+    normalize: normalizeVisualizerSettings,
+    onSaved(saved) {
+      visualizerSettings = saved;
+      visualizerSettingsError = null;
+    },
+    onError(error) {
+      visualizerSettingsError = tr("無法保存播放頁特效：{0}", [getErrorText(error)]);
+    },
+  });
+  async function loadVisualizerSettings(): Promise<void> {
+    const revision = visualizerSettingsRevision;
+    try {
+      const stored = await getVisualizerSettings();
+      if (revision === visualizerSettingsRevision) visualizerSettings = normalizeVisualizerSettings(stored);
+    } catch (error) {
+      if (revision === visualizerSettingsRevision) visualizerSettingsError = tr("無法讀取播放頁特效：{0}", [getErrorText(error)]);
+    }
+  }
+  /** Applied at once; sliders save after a short pause, `immediate` (a choice, the end of a drag) saves now. */
+  function updateVisualizerSettings(patch: Partial<VisualizerSettings>, immediate = false): void {
+    visualizerSettings = normalizeVisualizerSettings({ ...visualizerSettings, ...patch });
+    visualizerSettingsRevision += 1;
+    visualizerSettingsError = null;
+    if (!isTauri()) {
+      visualizerSettingsError = tr('瀏覽器預覽不會保存播放頁特效設定。');
+      return;
+    }
+    visualizerSettingsWriter.schedule(visualizerSettings, immediate);
+  }
   // Shuffle preference and randomness (ADR 0005), shared by the settings page and the quick-settings drawer.
   let shuffleMode = $state<ShuffleModeSettings>({ ...DEFAULT_SHUFFLE_MODE });
   let shuffleModeRevision = 0;
@@ -1977,6 +2026,7 @@
         loadShortcutSettings(),
         loadNowPlayingAppearancePreferences(),
         loadShuffleMode(),
+        loadVisualizerSettings(),
         loadLyricsPreferences(),
       ]);
       if (!disposed && sourceSyncReady) void syncLibrary();
@@ -5228,6 +5278,102 @@
                   {/each}
                   {#if shuffleModeError}<p class="source-error-message" role="alert">{shuffleModeError}</p>{/if}
                 {/if}
+                {#if visibleNowPlayingSettingsTab === 'effects'}
+                  <div class="settings-panel-header">
+                    <div>
+                      <h3>{tr("播放頁特效")}</h3>
+                      <p>{tr("在播放頁封面與歌詞兩側的空白處，跟著正在播放的聲音畫出左右對稱的流動光帶；顏色是文字顏色到主色的漸層。")}</p>
+                    </div>
+                  </div>
+                  <label class="settings-check">
+                    <input
+                      type="checkbox"
+                      checked={visualizerSettings.enabled}
+                      onchange={(event) => updateVisualizerSettings({ enabled: event.currentTarget.checked }, true)}
+                    />
+                    <span class="settings-check-copy">
+                      <strong>{tr("流動光帶")}</strong>
+                      <small>{tr("只在播放頁開著且正在播放時繪製；暫停、離開播放頁或兩側空間不足時停止。")}</small>
+                    </span>
+                  </label>
+                  <div class="cover-corner-setting" role="group" aria-label={tr("特效寬度")}>
+                    <span class="cover-corner-setting-label"><strong>{tr("寬度")}</strong></span>
+                    <div class="layout-choice-row">
+                      <button
+                        type="button"
+                        aria-pressed={visualizerSettings.widthMode === 'auto'}
+                        class:is-active={visualizerSettings.widthMode === 'auto'}
+                        onclick={() => updateVisualizerSettings({ widthMode: 'auto' }, true)}
+                      >
+                        <strong>{tr("自動")}</strong><span>{tr("填滿封面與歌詞兩側的空白，不會蓋到它們")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={visualizerSettings.widthMode === 'manual'}
+                        class:is-active={visualizerSettings.widthMode === 'manual'}
+                        onclick={() => updateVisualizerSettings({ widthMode: 'manual' }, true)}
+                      >
+                        <strong>{tr("手動")}</strong><span>{tr("每一側固定為視窗寬度的百分比")}</span>
+                      </button>
+                    </div>
+                  </div>
+                  {#if visualizerSettings.widthMode === 'manual'}
+                    <label class="lyrics-preference-range">
+                      <span><strong>{tr("每側寬度")}</strong><output>{visualizerSettings.widthPercent}%</output></span>
+                      <input
+                        type="range"
+                        min={VISUALIZER_WIDTH_PERCENT_MIN}
+                        max={VISUALIZER_WIDTH_PERCENT_MAX}
+                        step="1"
+                        value={visualizerSettings.widthPercent}
+                        aria-label={tr("特效每側寬度")}
+                        oninput={(event) => updateVisualizerSettings({ widthPercent: Number(event.currentTarget.value) })}
+                        onchange={() => updateVisualizerSettings({}, true)}
+                      />
+                    </label>
+                  {/if}
+                  <label class="lyrics-preference-range">
+                    <span><strong>{tr("強度")}</strong><output>{visualizerSettings.intensityPercent}%</output></span>
+                    <input
+                      type="range"
+                      min={VISUALIZER_PERCENT_MIN}
+                      max={VISUALIZER_PERCENT_MAX}
+                      step="1"
+                      value={visualizerSettings.intensityPercent}
+                      aria-label={tr("特效強度")}
+                      oninput={(event) => updateVisualizerSettings({ intensityPercent: Number(event.currentTarget.value) })}
+                      onchange={() => updateVisualizerSettings({}, true)}
+                    />
+                  </label>
+                  <label class="lyrics-preference-range">
+                    <span><strong>{tr("透明度")}</strong><output>{visualizerSettings.opacityPercent}%</output></span>
+                    <input
+                      type="range"
+                      min={VISUALIZER_PERCENT_MIN}
+                      max={VISUALIZER_PERCENT_MAX}
+                      step="1"
+                      value={visualizerSettings.opacityPercent}
+                      aria-label={tr("特效透明度")}
+                      oninput={(event) => updateVisualizerSettings({ opacityPercent: Number(event.currentTarget.value) })}
+                      onchange={() => updateVisualizerSettings({}, true)}
+                    />
+                  </label>
+                  <label class="lyrics-preference-range">
+                    <span><strong>{tr("平滑")}</strong><output>{visualizerSettings.smoothingPercent}%</output></span>
+                    <input
+                      type="range"
+                      min={VISUALIZER_SMOOTHING_PERCENT_MIN}
+                      max={VISUALIZER_PERCENT_MAX}
+                      step="1"
+                      value={visualizerSettings.smoothingPercent}
+                      aria-label={tr("特效平滑")}
+                      oninput={(event) => updateVisualizerSettings({ smoothingPercent: Number(event.currentTarget.value) })}
+                      onchange={() => updateVisualizerSettings({}, true)}
+                    />
+                  </label>
+                  <p class="source-muted-note">{tr("0% 立即跟著聲音變化，數值越高光帶回落得越慢。")}</p>
+                  {#if visualizerSettingsError}<p class="source-error-message" role="alert">{visualizerSettingsError}</p>{/if}
+                {/if}
               </div>
             {:else if settingsSection === 'lyrics'}
               <div id="{scope}lyrics-panel" class="settings-panel" role="tabpanel" aria-labelledby="{scope}lyrics-tab" tabindex="0">
@@ -6114,7 +6260,7 @@
           </button>
         </div>
       </header>
-      <div class="now-playing-overlay-body" data-testid="now-playing-overlay-body" inert={isQuickSettingsOpen}>
+      <div bind:this={nowPlayingOverlayBody} class="now-playing-overlay-body" data-testid="now-playing-overlay-body" inert={isQuickSettingsOpen}>
         <div class="now-playing-overlay-content">
           <section class="now-playing-view" aria-label={tr("正在播放")}
             bind:clientWidth={nowPlayingViewWidth}
@@ -6180,6 +6326,12 @@
           </section>
         </div>
       </div>
+      <NowPlayingVisualizer
+        body={nowPlayingOverlayBody}
+        open={isNowPlayingOpen}
+        playing={playback?.isPlaying === true && playback.state === 'playing'}
+        settings={visualizerSettings}
+      />
       {#if trackDetailsTrackId}
         <TrackDetailsDialog trackId={trackDetailsTrackId} onClose={() => { trackDetailsTrackId = null; }} onSaved={() => void reloadAfterTrackDetailsSaved(trackDetailsTrackId)} onOpenSpectrogram={(id) => void openSpectrogram(id)} />
       {/if}

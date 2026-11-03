@@ -45,9 +45,9 @@ export function normalizeShuffleMode(value) {
 }
 
 /** The sub-tabs of Settings -> 播放 (remembered in settings.json `uiPreferences.nowPlayingSettingsTab`). */
-export const NOW_PLAYING_SETTINGS_TABS = Object.freeze(['appearance', 'shuffle']);
+export const NOW_PLAYING_SETTINGS_TABS = Object.freeze(['appearance', 'shuffle', 'effects']);
 
-/** @param {unknown} value @returns {'appearance' | 'shuffle'} */
+/** @param {unknown} value @returns {'appearance' | 'shuffle' | 'effects'} */
 export function normalizeNowPlayingSettingsTab(value) {
-  return value === 'shuffle' ? 'shuffle' : 'appearance';
+  return value === 'shuffle' || value === 'effects' ? value : 'appearance';
 }

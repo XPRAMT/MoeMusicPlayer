@@ -63,12 +63,13 @@ test('the 純隨機 card sits above the groups listening, release date, date add
   assert.equal(normalizeShufflePreference('random'), 'random');
 });
 
-test('settings -> 播放 keeps its section id, is renamed and has the 外觀 and 隨機模式 sub-tabs', () => {
+test('settings -> 播放 keeps its section id, is renamed and has the 外觀, 隨機模式 and 特效 sub-tabs', () => {
   assert.match(app, /id="\{scope\}now-playing-tab"[\s\S]{0,300}onclick=\{\(\) => selectSettingsSection\('now-playing'\)\}\n\s*>播放<\/button>/);
-  assert.match(app, /const NOW_PLAYING_SETTINGS_TAB_LABELS = \[\['appearance', '外觀'\], \['shuffle', '隨機模式'\]\] as const;/);
+  assert.match(app, /const NOW_PLAYING_SETTINGS_TAB_LABELS = \[\['appearance', '外觀'\], \['shuffle', '隨機模式'\], \['effects', '特效'\]\] as const;/);
   assert.ok(app.includes('播放設定分頁'));
-  assert.deepEqual([...NOW_PLAYING_SETTINGS_TABS], ['appearance', 'shuffle']);
+  assert.deepEqual([...NOW_PLAYING_SETTINGS_TABS], ['appearance', 'shuffle', 'effects']);
   assert.equal(normalizeNowPlayingSettingsTab('shuffle'), 'shuffle');
+  assert.equal(normalizeNowPlayingSettingsTab('effects'), 'effects');
   assert.equal(normalizeNowPlayingSettingsTab('x'), 'appearance');
   // The lyrics sub-tab "播放頁" is a different tab and stays.
   assert.match(app, /\['general', '播放頁'\]/);
@@ -77,7 +78,7 @@ test('settings -> 播放 keeps its section id, is renamed and has the 外觀 and
 test('the 外觀 sub-tab holds all of the old tab content and the 隨機模式 sub-tab does not', () => {
   const start = app.indexOf("{#if visibleNowPlayingSettingsTab === 'appearance'}");
   const middle = app.indexOf("{#if visibleNowPlayingSettingsTab === 'shuffle'}");
-  const end = app.indexOf("{:else if settingsSection === 'lyrics'}", middle);
+  const end = app.indexOf("{#if visibleNowPlayingSettingsTab === 'effects'}", middle);
   assert.ok(start > 0 && middle > start && end > middle);
   const appearance = app.slice(start, middle);
   const shuffle = app.slice(middle, end);
@@ -89,7 +90,7 @@ test('the 外觀 sub-tab holds all of the old tab content and the 隨機模式 s
 
 test('the 隨機模式 sub-tab uses the shared choice cards and slider card with a 1..100 range', () => {
   const middle = app.indexOf("{#if visibleNowPlayingSettingsTab === 'shuffle'}");
-  const end = app.indexOf("{:else if settingsSection === 'lyrics'}", middle);
+  const end = app.indexOf("{#if visibleNowPlayingSettingsTab === 'effects'}", middle);
   const shuffle = app.slice(middle, end);
   assert.match(shuffle, /<div class="cover-corner-setting" role="group"/);
   assert.match(shuffle, /<div class="layout-choice-row">/);
@@ -119,8 +120,9 @@ test('the selected sub-tab and the shuffle mode live in settings.json, not in br
   assert.match(app, /invokeCommand\('settings_set_shuffle_mode', \{ mode: shuffleMode \}\)/);
   assert.match(app, /invokeCommand\('settings_get_shuffle_mode', \{\}\)/);
   assert.ok(!/localStorage[^\n]*(shuffle|nowPlayingSettingsTab)/i.test(app));
-  assert.match(ipc, /nowPlayingSettingsTab: 'appearance' \| 'shuffle' \| null;/);
-  assert.match(settingsRs, /NOW_PLAYING_SETTINGS_TABS: \[&str; 2\] = \["appearance", "shuffle"\]/);
+  assert.match(ipc, /nowPlayingSettingsTab: 'appearance' \| 'shuffle' \| 'effects' \| null;/);
+  // Rust only remembers tabs it knows; every front-end sub-tab must be in its list.
+  assert.match(settingsRs, /NOW_PLAYING_SETTINGS_TABS: \[&str; 3\] = \["appearance", "shuffle", "effects"\]/);
   assert.match(settingsRs, /pub shuffle_mode: ShuffleMode,/);
 });
 

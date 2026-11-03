@@ -490,7 +490,7 @@ export interface UiPreferences {
   artistIndexTitleWidthPx: number | null;
   lyricsSettingsTab: 'general' | 'taskbar' | 'floating' | null;
   /** The last sub-tab of Settings -> 播放. */
-  nowPlayingSettingsTab: 'appearance' | 'shuffle' | null;
+  nowPlayingSettingsTab: 'appearance' | 'shuffle' | 'effects' | null;
 }
 
 /** Shuffle preference and randomness (settings.json `shuffleMode`, ADR 0005). */
@@ -1025,6 +1025,29 @@ export interface NowPlayingAppearancePreferences {
   timelineStyle: TimelineStyle;
 }
 
+export type VisualizerWidthMode = 'auto' | 'manual';
+
+/** Now-playing "flowing light ribbons" effect (settings.json; defaults in `now-playing-visualizer.js` equal the Rust ones). */
+export interface VisualizerSettings {
+  enabled: boolean;
+  /** `auto`: the widest symmetric zone beside the cover and lyrics; `manual`: `widthPercent` of the window width per side. */
+  widthMode: VisualizerWidthMode;
+  /** 1..50 */
+  widthPercent: number;
+  /** 1..100 */
+  intensityPercent: number;
+  /** 1..100 */
+  opacityPercent: number;
+  /** 0..100 */
+  smoothingPercent: number;
+}
+
+/** `visualizer-bands` event: 48 band levels 0..255, about 60 per second while active; nothing during silence. */
+export const VISUALIZER_BANDS_EVENT = 'visualizer-bands';
+export interface VisualizerBandsEvent {
+  bands: number[];
+}
+
 interface IpcContract {
   library_get_quick_index_for_tracks: {
     args: { query: string | null; fieldFilter: TrackFieldFilter | null; sort: LibraryListSort };
@@ -1520,6 +1543,19 @@ interface IpcContract {
     args: { preferences: LyricsPreferences };
     result: LyricsPreferences;
   };
+  get_visualizer_settings: {
+    args: Record<string, never>;
+    result: VisualizerSettings;
+  };
+  set_visualizer_settings: {
+    args: { settings: VisualizerSettings };
+    result: VisualizerSettings;
+  };
+  /** The now-playing effect is drawing (true) or not (false); Rust only analyses and emits `visualizer-bands` while true. */
+  set_visualizer_active: {
+    args: { active: boolean };
+    result: void;
+  };
   settings_get_now_playing_appearance_preferences: {
     args: Record<string, never>;
     result: NowPlayingAppearancePreferences;
@@ -1992,6 +2028,20 @@ export function setNowPlayingAppearancePreferences(
   preferences: NowPlayingAppearancePreferences,
 ): Promise<NowPlayingAppearancePreferences> {
   return invokeCommand('settings_set_now_playing_appearance_preferences', { preferences });
+}
+
+export function getVisualizerSettings(): Promise<VisualizerSettings> {
+  return invokeCommand('get_visualizer_settings', {});
+}
+
+export function setVisualizerSettings(settings: VisualizerSettings): Promise<VisualizerSettings> {
+  return invokeCommand('set_visualizer_settings', { settings });
+}
+
+/** Browser preview: nothing to start, resolves without a call. */
+export function setVisualizerActive(active: boolean): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invokeCommand('set_visualizer_active', { active });
 }
 
 export function isReady(capability: FeatureCapability | undefined): boolean {
