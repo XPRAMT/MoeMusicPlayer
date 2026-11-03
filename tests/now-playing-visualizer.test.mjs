@@ -203,7 +203,9 @@ test('particles: the approved preview (700 seeded points, additive, flow and bas
   const vs = VISUALIZER_PARTICLES_VERTEX_SHADER;
   assert.match(vs, /float life = fract\(seed\.z \+ flow \* speed\);/);
   assert.match(vs, /float travel = mix\(life, 1\. - life, inward\);/);
-  assert.match(vs, /vec2 p = center \+ dir \* r \* vec2\(1\., size\.x \/ size\.y\) \* 1\.4;/);
+  // Radial travel reaches the farthest window corner in pixels, so portrait phones are filled too.
+  assert.match(vs, /float farthest = length\(max\(centerPx, size - centerPx\)\);/);
+  assert.match(vs, /vec2 p = center \+ dir \* r \* farthest \/ \(size \* \.5\);/);
   assert.match(vs, /float D = length\(size\) \* 0\.5;/);
   assert.match(vs, /p = mix\(p, lin, linear\);/);
   assert.match(vs, /gl_PointSize = s \* dpr;/);

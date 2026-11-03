@@ -299,7 +299,11 @@ export const VISUALIZER_PARTICLES_VERTEX_SHADER = [
   '  float travel = mix(life, 1. - life, inward);',
   '  float r = travel * (0.75 + 0.35 * seed.z) * (1. + 0.25 * a);',
   '  vec2 dir = vec2(cos(ang), sin(ang));',
-  '  vec2 p = center + dir * r * vec2(1., size.x / size.y) * 1.4;',
+  // Radial modes travel in pixels up to the farthest window corner from the centre, so they fill the window in any
+  // aspect (a portrait phone as well as a landscape window).
+  '  vec2 centerPx = (center * .5 + .5) * size;',
+  '  float farthest = length(max(centerPx, size - centerPx));',
+  '  vec2 p = center + dir * r * farthest / (size * .5);',
   '  p += vec2(sin(t * (0.5 + seed.z) + seed.y * 40.), cos(t * (0.4 + seed.y) + seed.z * 40.)) * 0.015;',
   '  vec2 hd = vec2(cos(heading), sin(heading)); vec2 pp = vec2(-hd.y, hd.x);',
   '  float D = length(size) * 0.5;',
