@@ -5127,11 +5127,6 @@
               </div>
             {:else if settingsSection === 'now-playing'}
               <div id="{scope}now-playing-layout-panel" class="settings-panel" role="tabpanel" aria-labelledby="{scope}now-playing-tab" tabindex="0">
-                <div class="settings-panel-header">
-                  <div>
-                    <h3>{tr("播放")}</h3>
-                  </div>
-                </div>
                 <div class="settings-tabs content-tabs" role="tablist" aria-label={tr("播放設定分頁")}>
                   {#each NOW_PLAYING_SETTINGS_TAB_LABELS as [tab, label] (tab)}
                     <button
@@ -5186,6 +5181,20 @@
                       <p>{tr("決定開啟隨機播放時哪些歌曲排在前面。目前的播放順序不會改變，新的設定在下次產生隨機順序時生效（例如開啟隨機播放或開始新的佇列）。")}</p>
                     </div>
                   </div>
+                  <label class="lyrics-preference-range">
+                    <span><strong>{tr("隨機程度")}</strong><output>{shuffleMode.randomnessPercent}%</output></span>
+                    <input
+                      type="range"
+                      min={SHUFFLE_RANDOMNESS_MIN_PERCENT}
+                      max={SHUFFLE_RANDOMNESS_MAX_PERCENT}
+                      step="1"
+                      value={shuffleMode.randomnessPercent}
+                      aria-label={tr("隨機程度")}
+                      oninput={(event) => updateShuffleMode({ randomnessPercent: normalizeShuffleRandomnessPercent(event.currentTarget.value) })}
+                      onchange={() => void saveShuffleMode()}
+                    />
+                  </label>
+                  <p class="source-muted-note">{tr("1% 幾乎完全依下面的選擇排序，100% 完全隨機。")}</p>
                   {#each SHUFFLE_PREFERENCE_GROUPS as group (group.id)}
                     <div class="cover-corner-setting" role="group" aria-label={SHUFFLE_GROUP_LABELS[group.id]}>
                       <span class="cover-corner-setting-label"><strong>{SHUFFLE_GROUP_LABELS[group.id]}</strong></span>
@@ -5203,20 +5212,6 @@
                       </div>
                     </div>
                   {/each}
-                  <label class="lyrics-preference-range">
-                    <span><strong>{tr("隨機程度")}</strong><output>{shuffleMode.randomnessPercent}%</output></span>
-                    <input
-                      type="range"
-                      min={SHUFFLE_RANDOMNESS_MIN_PERCENT}
-                      max={SHUFFLE_RANDOMNESS_MAX_PERCENT}
-                      step="1"
-                      value={shuffleMode.randomnessPercent}
-                      aria-label={tr("隨機程度")}
-                      oninput={(event) => updateShuffleMode({ randomnessPercent: normalizeShuffleRandomnessPercent(event.currentTarget.value) })}
-                      onchange={() => void saveShuffleMode()}
-                    />
-                  </label>
-                  <p class="source-muted-note">{tr("1% 幾乎完全依上面的選擇排序，100% 完全隨機。")}</p>
                   {#if shuffleModeError}<p class="source-error-message" role="alert">{shuffleModeError}</p>{/if}
                 {/if}
               </div>

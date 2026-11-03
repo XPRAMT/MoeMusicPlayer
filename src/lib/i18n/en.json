@@ -24,7 +24,7 @@
   "{0}首曲目": "{0}tracks",
   "{0}首曲目．累積播放 {1}．播放時長 {2}": "{0} tracks · played {1} · duration {2}",
   "{0}張專輯": "{0}albums",
-  "1% 幾乎完全依上面的選擇排序，100% 完全隨機。": "At 1% the order follows your choice above almost exactly; at 100% it is completely random.",
+  "1% 幾乎完全依下面的選擇排序，100% 完全隨機。": "At 1% the order follows your choice below almost exactly; at 100% it is completely random.",
   "352.8 kHz 保留較多超音波成分，峰值通常比 176.4 kHz 高約 0 到 2 dB；增益較高時請留意削波。": "352.8 kHz keeps more ultrasonic content, so peaks are usually about 0 to 2 dB higher than at 176.4 kHz. Watch for clipping at higher gain.",
   "上一首": "Previous",
   "上下方向鍵可調整欄位順序": "Use the up and down arrow keys to reorder columns",

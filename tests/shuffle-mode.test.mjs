@@ -94,7 +94,7 @@ test('the 隨機模式 sub-tab uses the shared choice cards and slider card with
   assert.match(shuffle, /<output>\{shuffleMode\.randomnessPercent\}%<\/output>/);
   assert.match(shuffle, /min=\{SHUFFLE_RANDOMNESS_MIN_PERCENT\}\s+max=\{SHUFFLE_RANDOMNESS_MAX_PERCENT\}\s+step="1"/);
   assert.match(shuffle, /隨機程度/);
-  assert.match(shuffle, /1% 幾乎完全依上面的選擇排序，100% 完全隨機。/);
+  assert.match(shuffle, /1% 幾乎完全依下面的選擇排序，100% 完全隨機。/);
   assert.match(shuffle, /在下次產生隨機順序時生效/);
   // Only shared styles: no class of its own for this tab.
   assert.ok(!/class="[^"]*shuffle/.test(shuffle));
@@ -114,4 +114,13 @@ test('the selected sub-tab and the shuffle mode live in settings.json, not in br
   assert.match(ipc, /nowPlayingSettingsTab: 'appearance' \| 'shuffle' \| null;/);
   assert.match(settingsRs, /NOW_PLAYING_SETTINGS_TABS: \[&str; 2\] = \["appearance", "shuffle"\]/);
   assert.match(settingsRs, /pub shuffle_mode: ShuffleMode,/);
+});
+
+test('the 播放 settings have no heading above the sub-tabs, and the randomness card sits above the six preference cards', () => {
+  const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const panel = app.match(/id="\{scope\}now-playing-layout-panel"[^>]*>\n([\s\S]*?)\n\s*\{:else if settingsSection === 'lyrics'\}/)?.[1] ?? '';
+  assert.match(panel.trimStart(), /^<div class="settings-tabs content-tabs" role="tablist"/);
+  const range = panel.indexOf('<label class="lyrics-preference-range">');
+  const groups = panel.indexOf('{#each SHUFFLE_PREFERENCE_GROUPS');
+  assert.ok(range > 0 && groups > range, 'the randomness slider card comes before the preference groups');
 });
