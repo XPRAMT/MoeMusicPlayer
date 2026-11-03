@@ -268,7 +268,7 @@
 
   .font-picker-panel {
     display: grid;
-    gap: var(--settings-item-gap);
+    gap: var(--space-8);
     min-width: 0;
   }
 

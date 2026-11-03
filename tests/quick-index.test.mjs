@@ -248,26 +248,26 @@ test('compact group rows use configured height throughout virtual scroll geometr
 
 test('quick-find columns stay near-square when the panel fits the window', () => {
   // 99 labels -> 10 columns: 10*32 + 9*4 + 2*12 = 380px <= 800px.
-  assert.equal(getQuickIndexColumnCount(99, { availableWidthPx: 800, cellSizePx: 32 }), 10);
+  assert.equal(getQuickIndexColumnCount(99, { availableWidthPx: 800, gapPx: 4, cellSizePx: 32 }), 10);
   assert.equal(getQuickIndexColumnCount(99), 10);
 });
 
 test('quick-find columns shrink so the panel never exceeds the available width', () => {
   // 300px: floor((300 - 24 + 4) / 36) = 7 columns -> 7*32 + 6*4 + 24 = 272px.
-  assert.equal(getQuickIndexMaxFittingColumns({ availableWidthPx: 300, cellSizePx: 32 }), 7);
-  assert.equal(getQuickIndexColumnCount(129, { availableWidthPx: 300, cellSizePx: 32 }), 7);
+  assert.equal(getQuickIndexMaxFittingColumns({ availableWidthPx: 300, gapPx: 4, cellSizePx: 32 }), 7);
+  assert.equal(getQuickIndexColumnCount(129, { availableWidthPx: 300, gapPx: 4, cellSizePx: 32 }), 7);
   for (const width of [60, 120, 200, 300, 380, 379, 1000]) {
-    const columns = getQuickIndexColumnCount(400, { availableWidthPx: width, cellSizePx: 32 });
+    const columns = getQuickIndexColumnCount(400, { availableWidthPx: width, gapPx: 4, cellSizePx: 32 });
     const panel = columns * 32 + (columns - 1) * 4 + 24;
     assert.ok(columns === 1 || panel <= width, `${width}px -> ${columns} cols (${panel}px)`);
   }
   // Exact fit boundary: 380px holds 10 columns, 379px only 9.
-  assert.equal(getQuickIndexColumnCount(99, { availableWidthPx: 380, cellSizePx: 32 }), 10);
-  assert.equal(getQuickIndexColumnCount(99, { availableWidthPx: 379, cellSizePx: 32 }), 9);
+  assert.equal(getQuickIndexColumnCount(99, { availableWidthPx: 380, gapPx: 4, cellSizePx: 32 }), 10);
+  assert.equal(getQuickIndexColumnCount(99, { availableWidthPx: 379, gapPx: 4, cellSizePx: 32 }), 9);
   // Larger fonts mean larger cells and fewer columns.
-  assert.equal(getQuickIndexColumnCount(99, { availableWidthPx: 380, cellSizePx: 40 }), 8);
+  assert.equal(getQuickIndexColumnCount(99, { availableWidthPx: 380, gapPx: 4, cellSizePx: 40 }), 8);
   // Always at least one column, even in a tiny window.
-  assert.equal(getQuickIndexColumnCount(99, { availableWidthPx: 10, cellSizePx: 32 }), 1);
+  assert.equal(getQuickIndexColumnCount(99, { availableWidthPx: 10, gapPx: 4, cellSizePx: 32 }), 1);
 });
 
 test('quick-find available width is capped by the window and cell size follows the title font', () => {
@@ -296,9 +296,9 @@ test('a label cell is at least the 2 em square and grows with the label, so year
 
 test('wider cells mean fewer columns in the same width', () => {
   const font = 16;
-  const oneCharacter = getQuickIndexColumnCount(30, { availableWidthPx: 400, cellSizePx: font * getQuickIndexCellWidthEm(['A']) });
-  const years = getQuickIndexColumnCount(30, { availableWidthPx: 400, cellSizePx: font * getQuickIndexCellWidthEm(['2024']) });
+  const oneCharacter = getQuickIndexColumnCount(30, { availableWidthPx: 400, gapPx: 4, cellSizePx: font * getQuickIndexCellWidthEm(['A']) });
+  const years = getQuickIndexColumnCount(30, { availableWidthPx: 400, gapPx: 4, cellSizePx: font * getQuickIndexCellWidthEm(['2024']) });
   assert.ok(years <= oneCharacter);
   // 4 columns of "2024" cells (about 3.5 em = 56 px) plus gaps fit 400 px, but 8 would not.
-  assert.equal(getQuickIndexColumnCount(64, { availableWidthPx: 400, cellSizePx: 56 }), 6);
+  assert.equal(getQuickIndexColumnCount(64, { availableWidthPx: 400, gapPx: 4, cellSizePx: 56 }), 6);
 });

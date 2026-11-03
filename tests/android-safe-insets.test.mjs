@@ -72,10 +72,10 @@ test('the Now Playing tools never shrink below their buttons, so none overflow p
 });
 
 test('popovers and tooltips clamp to the safe area, not the raw window', () => {
-  assert.match(app, /sleepTimerPopover\.getBoundingClientRect\(\)\.width, window\.innerWidth, undefined, readSafeInsets\(\)\)/);
-  assert.match(app, /volumePopoverLeftShiftPx = getVolumePopoverLeftShiftPx\(\s*anchorRect\.left \+ anchorRect\.width \/ 2,\s*popover\.getBoundingClientRect\(\)\.width,\s*window\.innerWidth,\s*undefined,\s*readSafeInsets\(\),\s*\)/);
-  assert.match(favorite, /window\.innerWidth,\s*undefined,\s*readSafeInsets\(\),\s*\)/);
-  assert.match(tooltip, /window\.innerHeight, readSafeInsets\(\)\)/);
+  assert.match(app, /sleepTimerPopover\.getBoundingClientRect\(\)\.width, window\.innerWidth, readSpaceTokenPx\(8\), readSafeInsets\(\)\)/);
+  assert.match(app, /volumePopoverLeftShiftPx = getVolumePopoverLeftShiftPx\(\s*anchorRect\.left \+ anchorRect\.width \/ 2,\s*popover\.getBoundingClientRect\(\)\.width,\s*window\.innerWidth,\s*readSpaceTokenPx\(8\),\s*readSafeInsets\(\),\s*\)/);
+  assert.match(favorite, /window\.innerWidth,\s*readSpaceTokenPx\(8\),\s*readSafeInsets\(\),\s*\)/);
+  assert.match(tooltip, /window\.innerHeight, readSafeInsets\(\), readSpaceTokenPx\(8\)\)/);
 });
 
 test('popover shift keeps the edge gap from a side navigation bar', () => {
@@ -84,13 +84,13 @@ test('popover shift keeps the edge gap from a side navigation bar', () => {
   assert.equal(getPopoverHorizontalShiftPx(920, 192, 1000, 8, right), -72);
   assert.equal(getPopoverHorizontalShiftPx(80, 192, 1000, 8, { left: 30 }), 54);
   assert.equal(getVolumePopoverLeftShiftPx(940, 120, 1000, 8, right), 56);
-  assert.equal(getVolumePopoverLeftShiftPx(940, 120, 1000), 8);
+  assert.equal(getVolumePopoverLeftShiftPx(940, 120, 1000, 8), 8);
 });
 
 test('tooltips stay inside the safe area', () => {
   const safe = { left: 0, top: 24, right: 48, bottom: 0 };
-  assert.deepEqual(getAppTooltipPosition({ left: 960, right: 990, top: 300, bottom: 330 }, 120, 32, 1000, 600, safe), { left: 824, top: 260 });
-  assert.deepEqual(getAppTooltipPosition({ left: 100, right: 140, top: 30, bottom: 50 }, 120, 32, 1000, 600, safe), { left: 60, top: 58 });
+  assert.deepEqual(getAppTooltipPosition({ left: 960, right: 990, top: 300, bottom: 330 }, 120, 32, 1000, 600, safe, 8), { left: 824, top: 260 });
+  assert.deepEqual(getAppTooltipPosition({ left: 100, right: 140, top: 30, bottom: 50 }, 120, 32, 1000, 600, safe, 8), { left: 60, top: 58 });
 });
 
 test('safe inset values parse to CSS px, with 0 for unset or unresolved values', () => {

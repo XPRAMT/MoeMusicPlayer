@@ -27,7 +27,7 @@ test('main dock keeps its cover full size and hides controls in ordered stages',
   const reserveRule = css.match(/\.app-shell:not\(\.has-now-playing-backdrop\) \.player-dock \{\s*--dock-track-reserve: 231px;([^}]*)\}/)?.[1] ?? '';
   assert.match(reserveRule, /grid-template-columns:\s*minmax\(var\(--dock-track-reserve\), 1fr\) auto minmax\(0, 1fr\)/);
   // The title column ends 4px before the controls, with no right padding of its own.
-  assert.match(reserveRule, /column-gap:\s*var\(--sidebar-item-gap\)/);
+  assert.match(reserveRule, /column-gap:\s*var\(--space-4\)/);
   assert.match(stageVolume, /\.dock-spacer \.dock-volume/);
   assert.match(stageQueue, /\.favorite-control/);
   assert.match(stageQueue, /\.dock-queue/);
@@ -61,7 +61,7 @@ test('the volume button sits in the right column left of the duration label, and
   assert.match(css, /@container dock-spacer \(max-width: 37px\)\s*\{[^}]*\.dock-volume\s*\{[^}]*display:\s*none/);
   assert.doesNotMatch(css, /has-now-playing-backdrop \.dock-volume\s*\{\s*display:\s*flex !important/);
   // The label's text width is reserved in the column; the icon is as large as the other dock icons (23px).
-  assert.match(css, /padding-right: calc\(var\(--dock-duration-width, 0px\) \+ var\(--settings-item-gap\)\)/);
+  assert.match(css, /padding-right: calc\(var\(--dock-duration-width, 0px\) \+ var\(--space-8\)\)/);
   assert.match(css, /\.volume-toggle svg \{\s*width: 23px;/);
   assert.doesNotMatch(css, /\.volume-toggle svg,\s*\.dock-volume > svg/);
 });

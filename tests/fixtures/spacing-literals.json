@@ -1,0 +1,432 @@
+{
+  "_doc": "Baseline for tests/spacing-tokens.test.mjs: the off-scale px literals (not 2/4/8/16) that still exist in gap / margin / padding values. Per file and value the exact current count; every entry is pending-migration and carries a reason. Lowering a count is required when a literal is removed; raising a count or adding an entry for new code is not allowed (use var(--space-2/4/8/16)).",
+  "entries": [
+    {
+      "where": "src/app.css",
+      "value": "1px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "3px",
+      "count": 9,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "5px",
+      "count": 12,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "6px",
+      "count": 17,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "7px",
+      "count": 14,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "9px",
+      "count": 17,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "10px",
+      "count": 24,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "11px",
+      "count": 11,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "12px",
+      "count": 22,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "13px",
+      "count": 3,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "14px",
+      "count": 14,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "15px",
+      "count": 5,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "18px",
+      "count": 4,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "19px",
+      "count": 4,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "20px",
+      "count": 9,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "22px",
+      "count": 3,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "24px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "26px",
+      "count": 5,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "28px",
+      "count": 4,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "36px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "40px",
+      "count": 3,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "42px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "45px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/app.css",
+      "value": "59px",
+      "count": 2,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/AlbumDetail.svelte",
+      "value": "5px",
+      "count": 2,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/AlbumDetail.svelte",
+      "value": "14px",
+      "count": 2,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/AlbumDetail.svelte",
+      "value": "15px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/AlbumDetail.svelte",
+      "value": "18px",
+      "count": 3,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/AlbumDetail.svelte",
+      "value": "34px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/AlbumIndex.svelte",
+      "value": "12px",
+      "count": 3,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/FavoritePopover.svelte",
+      "value": "5px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/FavoritePopover.svelte",
+      "value": "9px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/FavoritePopover.svelte",
+      "value": "12px",
+      "count": 2,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/LyricsView.svelte",
+      "value": "6px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/LyricsView.svelte",
+      "value": "7px",
+      "count": 2,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/LyricsView.svelte",
+      "value": "9px",
+      "count": 2,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/LyricsView.svelte",
+      "value": "10px",
+      "count": 5,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/LyricsView.svelte",
+      "value": "11px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/LyricsView.svelte",
+      "value": "12px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/LyricsView.svelte",
+      "value": "18px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/OutputDevicesSettings.svelte",
+      "value": "18px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/PagedVirtualList.svelte",
+      "value": "12px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/PlaybackQueueList.svelte",
+      "value": "12px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/SpectrogramView.svelte",
+      "value": "1px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/SpectrogramView.svelte",
+      "value": "5px",
+      "count": 3,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/SpectrogramView.svelte",
+      "value": "6px",
+      "count": 4,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/SpectrogramView.svelte",
+      "value": "7px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/SpectrogramView.svelte",
+      "value": "9px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/SpectrogramView.svelte",
+      "value": "10px",
+      "count": 5,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/SpectrogramView.svelte",
+      "value": "12px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/SpectrogramView.svelte",
+      "value": "14px",
+      "count": 2,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/SpectrogramView.svelte",
+      "value": "18px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/SpectrogramView.svelte",
+      "value": "26px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/SpectrogramView.svelte",
+      "value": "36px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/TrackColumnCells.svelte",
+      "value": "6px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/TrackDetailsDialog.svelte",
+      "value": "3px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/TrackDetailsDialog.svelte",
+      "value": "5px",
+      "count": 1,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/TrackDetailsDialog.svelte",
+      "value": "6px",
+      "count": 4,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/TrackDetailsDialog.svelte",
+      "value": "12px",
+      "count": 4,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/TrackDetailsDialog.svelte",
+      "value": "14px",
+      "count": 4,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    },
+    {
+      "where": "src/lib/TrackDetailsDialog.svelte",
+      "value": "18px",
+      "count": 5,
+      "category": "pending-migration",
+      "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
+    }
+  ]
+}

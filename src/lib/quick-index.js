@@ -137,7 +137,6 @@ export function shouldAdjustGroupAnchor({ groupsChanged, hasPreviousSnapshot, sc
 }
 
 export const QUICK_INDEX_PANEL_PADDING_PX = 12;
-export const QUICK_INDEX_LABEL_GAP_PX = 4;
 export const QUICK_INDEX_LABEL_SIZE_EM = 2;
 
 /**
@@ -146,6 +145,7 @@ export const QUICK_INDEX_LABEL_SIZE_EM = 2;
  * width. Width wins over squareness: the grid grows taller instead of scrolling sideways.
  * Without an available width the near-square count is returned unchanged.
  * @param {number} labelCount
+ * `gapPx` is the label grid gap, the CSS token `--space-4` (read with `readSpaceTokenPx(4)`; a missing value counts as 0).
  * @param {{ availableWidthPx?: number, cellSizePx?: number, gapPx?: number, paddingPx?: number }} [layout]
  */
 export function getQuickIndexColumnCount(labelCount, layout = {}) {
@@ -159,10 +159,10 @@ export function getQuickIndexColumnCount(labelCount, layout = {}) {
  * Largest column count whose panel width fits the available width, or null when unknown.
  * @param {{ availableWidthPx?: number, cellSizePx?: number, gapPx?: number, paddingPx?: number }} layout
  */
-export function getQuickIndexMaxFittingColumns({ availableWidthPx, cellSizePx = 32, gapPx = QUICK_INDEX_LABEL_GAP_PX, paddingPx = QUICK_INDEX_PANEL_PADDING_PX } = {}) {
+export function getQuickIndexMaxFittingColumns({ availableWidthPx, cellSizePx = 32, gapPx = 0, paddingPx = QUICK_INDEX_PANEL_PADDING_PX } = {}) {
   if (!Number.isFinite(availableWidthPx) || availableWidthPx === undefined || availableWidthPx <= 0) return null;
   const cell = Number.isFinite(cellSizePx) && cellSizePx > 0 ? cellSizePx : 32;
-  const gap = Number.isFinite(gapPx) && gapPx >= 0 ? gapPx : QUICK_INDEX_LABEL_GAP_PX;
+  const gap = gapPx >= 0 && Number.isFinite(gapPx) ? gapPx : 0;
   const padding = Number.isFinite(paddingPx) && paddingPx >= 0 ? paddingPx : QUICK_INDEX_PANEL_PADDING_PX;
   const inner = availableWidthPx - padding * 2;
   return Math.max(1, Math.floor((inner + gap) / (cell + gap)));

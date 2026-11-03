@@ -44,6 +44,7 @@
     getNextActiveIndex,
     type VirtualRange,
   } from './track-list-data.js';
+  import { readSpaceTokenPx } from './space-tokens.js';
   import { buildPagedVirtualRows, dataIndexToVisualIndex, getGroupedVirtualRange, getQuickIndexAvailableWidth, getQuickIndexCellSizePx, getQuickIndexCellWidthEm, getQuickIndexColumnCount, getQuickIndexDisplayLabel, getRestoredListScrollTop, getVirtualRowTop, getVirtualRowsHeight, getVisualIndexAtOffset, reportPagedRange, shouldAdjustGroupAnchor, visualIndexToAnchorDataIndex, visualIndexToDataIndex, visualRangeToDataRange } from './quick-index.js';
   import { topLayerPopover } from './top-layer-popover.js';
   import {
@@ -888,7 +889,7 @@
          drawer included (it cannot capture, clip or become the backdrop root of a top-layer element). -->
     <div class="quick-index-layer" popover="manual" use:topLayerPopover={{ onShown: focusFirstQuickIndexLabel }}>
     <button type="button" class="quick-index-backdrop" aria-label={tr("關閉首字索引")} onclick={() => closeQuickIndex()}></button>
-    <div bind:this={quickIndexDialog} class="quick-index-popover floating-surface" style={`left:${quickIndexCenterX}px;top:${quickIndexCenterY}px;--quick-index-columns:${getQuickIndexColumnCount(quickIndexLabels.length, { availableWidthPx: quickIndexMaxWidth, cellSizePx: quickIndexCellSizePx })};--quick-index-max-width:${quickIndexMaxWidth}px;--quick-index-max-height:${quickIndexMaxHeight}px`} role="dialog" aria-modal="true" aria-label={tr("快速首字查找")} tabindex="-1" onkeydown={handleQuickIndexDialogKeydown}>
+    <div bind:this={quickIndexDialog} class="quick-index-popover floating-surface" style={`left:${quickIndexCenterX}px;top:${quickIndexCenterY}px;--quick-index-columns:${getQuickIndexColumnCount(quickIndexLabels.length, { availableWidthPx: quickIndexMaxWidth, cellSizePx: quickIndexCellSizePx, gapPx: readSpaceTokenPx(4) })};--quick-index-max-width:${quickIndexMaxWidth}px;--quick-index-max-height:${quickIndexMaxHeight}px`} role="dialog" aria-modal="true" aria-label={tr("快速首字查找")} tabindex="-1" onkeydown={handleQuickIndexDialogKeydown}>
       <div class="quick-index-label-grid">
         {#each quickIndexLabels as label (label)}
           {@const available = availableIndexLabels.has(label)}
@@ -1144,7 +1145,7 @@
     display: grid;
     /* Each column is as wide as its widest label (never under 2em), so a label is not limited to one character. */
     grid-template-columns: repeat(var(--quick-index-columns), auto);
-    gap: 4px;
+    gap: var(--space-4);
     font-size: var(--font-title);
   }
 

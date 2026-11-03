@@ -6,11 +6,11 @@
  * @param {number} anchorCenterX
  * @param {number} panelWidth
  * @param {number} viewportWidth
- * @param {number} [insetPx]
+ * @param {number} [insetPx] distance kept to the window edge: the CSS token `--space-8` (the caller reads it with `readSpaceTokenPx(8)`)
  * @param {HorizontalSafeInsets} [safeInsets]
  * @returns {number}
  */
-export function getPopoverHorizontalShiftPx(anchorCenterX, panelWidth, viewportWidth, insetPx = 8, safeInsets = {}) {
+export function getPopoverHorizontalShiftPx(anchorCenterX, panelWidth, viewportWidth, insetPx = 0, safeInsets = {}) {
   const minLeft = (safeInsets.left ?? 0) + insetPx;
   const maxRight = viewportWidth - (safeInsets.right ?? 0) - insetPx;
   const centeredLeft = anchorCenterX - panelWidth / 2;
@@ -25,10 +25,10 @@ export function getPopoverHorizontalShiftPx(anchorCenterX, panelWidth, viewportW
  * @param {number} anchorCenterX
  * @param {number} panelWidth
  * @param {number} viewportWidth
- * @param {number} [insetPx]
+ * @param {number} [insetPx] distance kept to the window edge: the CSS token `--space-8` (the caller reads it with `readSpaceTokenPx(8)`)
  * @param {HorizontalSafeInsets} [safeInsets]
  * @returns {number}
  */
-export function getVolumePopoverLeftShiftPx(anchorCenterX, panelWidth, viewportWidth, insetPx = 8, safeInsets = {}) {
+export function getVolumePopoverLeftShiftPx(anchorCenterX, panelWidth, viewportWidth, insetPx = 0, safeInsets = {}) {
   return Math.max(0, -getPopoverHorizontalShiftPx(anchorCenterX, panelWidth, viewportWidth, insetPx, safeInsets));
 }

@@ -12,6 +12,7 @@
   import { getAlbumPrefetchIndices } from './album-cover-prefetch.js';
   import { PagedListController } from './track-list-data.js';
   import { buildAlbumIndexRenderRows, buildAlbumIndexRows, DEFAULT_ALBUM_CARD_MAX_WIDTH_PX, findVisibleAlbumIndexRows, getAlbumCardGrid, getAlbumCardTextBottomInset, getAlbumCardTextHeight, shouldGroupAlbumIndex } from './album-index-layout.js';
+  import { readSpaceTokenPx } from './space-tokens.js';
   import { getQuickIndexAvailableWidth, getQuickIndexCellSizePx, getQuickIndexColumnCount, getQuickIndexDisplayLabel } from './quick-index.js';
   import { topLayerPopover } from './top-layer-popover.js';
 
@@ -38,7 +39,6 @@
   let viewportWidth = $state(0);
   let viewportHeight = $state(0);
   let devicePixelRatio = $state(1);
-  let cardTextHeight = $state(getAlbumCardTextHeight(14, 12));
   let scrollTop = $state(0);
   let scrollPositionRestored = $state(false);
   let restoreFrame: number | null = null;
@@ -72,6 +72,11 @@
   // 16px wide layout, 8px once the navigation bar is hidden). Read in measure() so the virtual row height follows it.
   const rootToken = (name: string): number => Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
   let gap = $state(Math.max(0, rootToken('--album-grid-spacing') || 0));
+  /** The card's two text lines plus its flex gaps, from the CSS tokens (`--font-*`, `--album-card-line-height`, `--album-card-gap`). */
+  function readCardTextHeight(): number {
+    return getAlbumCardTextHeight(rootToken('--font-body'), rootToken('--font-caption'), rootToken('--album-card-line-height'), rootToken('--album-card-gap'));
+  }
+  let cardTextHeight = $state(readCardTextHeight());
   let textBottomInset = $state(0);
   // The spacing between rows is measured from the text's edge (the card's last line has empty space under it).
   const verticalGap = $derived(Math.max(0, gap - textBottomInset));
@@ -313,14 +318,8 @@
     if (!viewport) return;
     devicePixelRatio = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
     const rootStyle = getComputedStyle(document.documentElement);
-    const lineHeight = Number.parseFloat(rootStyle.getPropertyValue('--album-card-line-height'));
-    cardTextHeight = getAlbumCardTextHeight(
-      Number.parseFloat(rootStyle.getPropertyValue('--font-body')),
-      Number.parseFloat(rootStyle.getPropertyValue('--font-caption')),
-      lineHeight,
-      Number.parseFloat(rootStyle.getPropertyValue('--album-card-gap')),
-    );
-    textBottomInset = getAlbumCardTextBottomInset(Number.parseFloat(rootStyle.getPropertyValue('--font-caption')), lineHeight);
+    cardTextHeight = readCardTextHeight();
+    textBottomInset = getAlbumCardTextBottomInset(Number.parseFloat(rootStyle.getPropertyValue('--font-caption')), Number.parseFloat(rootStyle.getPropertyValue('--album-card-line-height')));
     const style = getComputedStyle(viewport);
     const spacing = Number.parseFloat(style.getPropertyValue('--album-grid-spacing'));
     if (Number.isFinite(spacing) && spacing >= 0) gap = spacing;
@@ -451,7 +450,7 @@
   <!-- Top layer (popover), as PagedVirtualList's quick index: viewport coordinates, plain .floating-surface look. -->
   <div class="album-quick-index-layer" popover="manual" use:topLayerPopover={{ onShown: focusFirstQuickIndexLabel }}>
   <button type="button" class="album-quick-index-backdrop" aria-label={tr("關閉首字索引")} onclick={() => closeQuickIndex()}></button>
-  <div bind:this={quickIndexDialog} class="album-quick-index-popover floating-surface" style={`left:${quickIndexCenterX}px;top:${quickIndexCenterY}px;--quick-index-columns:${getQuickIndexColumnCount(quickIndex?.labels.length ?? 0, { availableWidthPx: quickIndexMaxWidth, cellSizePx: quickIndexCellSizePx })};--quick-index-max-width:${quickIndexMaxWidth}px;--quick-index-max-height:${quickIndexMaxHeight}px`} role="dialog" aria-modal="true" aria-label={tr("快速首字查找")} tabindex="-1" onkeydown={handleQuickIndexDialogKeydown}>
+  <div bind:this={quickIndexDialog} class="album-quick-index-popover floating-surface" style={`left:${quickIndexCenterX}px;top:${quickIndexCenterY}px;--quick-index-columns:${getQuickIndexColumnCount(quickIndex?.labels.length ?? 0, { availableWidthPx: quickIndexMaxWidth, cellSizePx: quickIndexCellSizePx, gapPx: readSpaceTokenPx(4) })};--quick-index-max-width:${quickIndexMaxWidth}px;--quick-index-max-height:${quickIndexMaxHeight}px`} role="dialog" aria-modal="true" aria-label={tr("快速首字查找")} tabindex="-1" onkeydown={handleQuickIndexDialogKeydown}>
     <div class="album-quick-index-label-grid">
       {#each quickIndex?.labels ?? [] as label (label)}
         {@const available = availableQuickIndexLabels.has(label)}
@@ -487,11 +486,11 @@
   .album-quick-index-layer { position:fixed; inset:0; width:auto; height:auto; max-width:none; max-height:none; margin:0; padding:0; border:0; overflow:visible; color:inherit; background:transparent; }
   .album-quick-index-backdrop { position:fixed; z-index:220; inset:0; padding:0; border:0; background:transparent; }
   .album-quick-index-popover { position:fixed; z-index:221; display:flex; width:max-content; max-width:min(calc(100vw - 24px),var(--quick-index-max-width)); max-height:var(--quick-index-max-height); flex-direction:column; padding:12px; overflow:auto; box-sizing:border-box; transform:translate(-50%,-50%); }
-  .album-quick-index-label-grid { display:grid; grid-template-columns:repeat(var(--quick-index-columns),2em); gap:4px; font-size:var(--font-title); }
+  .album-quick-index-label-grid { display:grid; grid-template-columns:repeat(var(--quick-index-columns),2em); gap:var(--space-4); font-size:var(--font-title); }
   .album-quick-index-label { display:grid; width:2em; height:2em; box-sizing:border-box; min-height:0; place-items:center; border:1px solid transparent; border-radius:7px; color:var(--text); background:transparent; cursor:pointer; font:inherit; }
   .album-quick-index-label:hover:not(:disabled) { border-color:var(--line); background:rgba(var(--text-rgb),0.09); }
   .album-quick-index-label:focus-visible { outline: var(--focus-ring); outline-offset:0; }
   .album-quick-index-label.unavailable { color:var(--muted); }
   .album-index-message { display:flex; min-height:160px; flex:1; align-items:center; justify-content:center; gap:12px; color:var(--muted); font-size:var(--font-body); }
-  .album-index-page-error { display:flex; flex:0 0 auto; align-items:center; justify-content:center; gap:12px; padding:8px 16px; color:var(--danger,var(--text)); font-size:var(--font-caption); }
+  .album-index-page-error { display:flex; flex:0 0 auto; align-items:center; justify-content:center; gap:12px; padding:var(--space-8) var(--space-16); color:var(--danger,var(--text)); font-size:var(--font-caption); }
 </style>

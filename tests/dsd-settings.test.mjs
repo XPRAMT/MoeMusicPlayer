@@ -71,10 +71,10 @@ test('the DSD settings blocks use the shared spacing, heading and font rules', a
   const { readFileSync } = await import('node:fs');
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
   assert.match(css, /--font-body:\s*14px;/);
-  assert.match(css, /--settings-section-gap:\s*16px;/);
+  assert.match(css, /--space-16:\s*16px;/);
   assert.match(css, /\.settings-check-copy strong,[^{]*\{\s*font-size:\s*var\(--font-body\);/);
   assert.match(css, /\.dsd-setting-label\s*\{\s*font-size:\s*var\(--font-body\);\s*font-weight:\s*600;/);
-  assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{[^}]*gap:\s*var\(--settings-item-gap\);[^}]*margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\)/);
+  assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{[^}]*gap:\s*var\(--space-8\);[^}]*margin-top:\s*calc\(var\(--space-16\) - var\(--space-8\)\)/);
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
   const block = app.slice(app.indexOf('aria-label={tr("DSD 轉 PCM")}'), app.indexOf("{:else if settingsSection === 'now-playing'}"));
   assert.match(block, /<h3>\{tr\("DSD 轉 PCM"\)\}<\/h3>/);
@@ -90,7 +90,7 @@ test('settings spacing uses the shared tokens, no hard-coded px', async () => {
   const { readFileSync } = await import('node:fs');
   const out = readFileSync(new URL('../src/lib/OutputDevicesSettings.svelte', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
-  assert.match(out, /\.output-presets\s*\{[^}]*margin:\s*0 0 var\(--settings-item-gap\);/);
+  assert.match(out, /\.output-presets\s*\{[^}]*margin:\s*0 0 var\(--space-8\);/);
   assert.match(out, /<section class="channel-matrix-panel settings-subsection"/);
   assert.match(out, /\.output-mode\s*\{[^}]*margin:\s*0;/, 'the block spacing comes from the panel header rule');
   assert.doesNotMatch(out, /\.channel-matrix-panel\s*\{/);
@@ -116,16 +116,16 @@ test('every checkbox uses the shared settings-check styles, sized by the body fo
   assert.doesNotMatch([...css.matchAll(copy)].map((m) => m[1]).join(''), /\d+px/);
   // The checkbox sits on the first line of its name by the shared line height, not by a pixel offset.
   assert.match(css, /\.settings-check:has\(small\) > input\[type='checkbox'\]\s*\{\s*margin-top:\s*calc\(\(1lh - var\(--font-body\)\) \/ 2\);/);
-  assert.match(css, /\.lyrics-preference-grid\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);
+  assert.match(css, /\.lyrics-preference-grid\s*\{[^}]*gap:\s*var\(--space-8\);/);
   // Lyrics-page blocks use the same block spacing as the output page.
   assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{/);
-  assert.match(css, /\.quick-settings-controls\s*\{\s*display:\s*grid;\s*gap:\s*var\(--settings-item-gap\);/);
+  assert.match(css, /\.quick-settings-controls\s*\{\s*display:\s*grid;\s*gap:\s*var\(--space-8\);/);
 });
 
 test('the taskbar and floating lyrics blocks start a section below their title like every other block', async () => {
   const { readFileSync } = await import('node:fs');
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
-  assert.match(css, /\.taskbar-lyrics-settings\s*\{[^}]*margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\);/);
+  assert.match(css, /\.taskbar-lyrics-settings\s*\{[^}]*margin-top:\s*calc\(var\(--space-16\) - var\(--space-8\)\);/);
   assert.match(css, /\.quick-settings-group:first-child,\s*\.taskbar-lyrics-settings:first-child\s*\{\s*margin-top:\s*0;/);
 });
 
@@ -133,12 +133,12 @@ test('slider cards, the DSD gain card and the sample-rate row share one title st
   const { readFileSync } = await import('node:fs');
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
-  assert.match(css, /--settings-title-gap:\s*2px;/);
+  assert.match(css, /--space-2:\s*2px;/);
   assert.match(css, /\.lyrics-preference-range > span\s*\{[^}]*gap:\s*var\(--settings-card-padding\);[^}]*font-size:\s*var\(--font-body\);/);
   assert.doesNotMatch(css, /\.lyrics-preference-range strong\s*\{[^}]*font-weight/, 'a card title takes the global strong weight (600)');
-  assert.match(css, /\.lyrics-preference-range\s*\{\s*flex-direction:\s*column;[^}]*gap:\s*var\(--settings-title-gap\);/);
-  assert.match(css, /\.dsd-setting-row\s*\{\s*display:\s*grid;\s*gap:\s*var\(--settings-title-gap\);/);
-  assert.match(css, /\.settings-check-copy\s*\{[^}]*gap:\s*var\(--settings-title-gap\);/);
+  assert.match(css, /\.lyrics-preference-range\s*\{\s*flex-direction:\s*column;[^}]*gap:\s*var\(--space-2\);/);
+  assert.match(css, /\.dsd-setting-row\s*\{\s*display:\s*grid;\s*gap:\s*var\(--space-2\);/);
+  assert.match(css, /\.settings-check-copy\s*\{[^}]*gap:\s*var\(--space-2\);/);
   assert.doesNotMatch(css, /dsd-gain-slider/);
   // The gain row is a slider card (the shared card base); the sample-rate row has no value next to its title.
   assert.match(app, /<label class="lyrics-preference-range">\s*<span><strong>\{tr\("增益"\)\}<\/strong><output>/);
@@ -155,7 +155,7 @@ test('the font picker card is the shared settings card with the slider-card titl
   assert.match(current, /font-size:\s*var\(--font-body\)/);
   assert.doesNotMatch(current, /padding|border|background|min-height|\d+px/);
   assert.doesNotMatch(/\.font-picker-current strong \{([^}]*)\}/.exec(style)?.[1] ?? '', /font-weight/);
-  assert.match(style, /\.font-picker-panel \{[^}]*gap:\s*var\(--settings-item-gap\)/);
+  assert.match(style, /\.font-picker-panel \{[^}]*gap:\s*var\(--space-8\)/);
 });
 
 test('single-choice buttons use the card base, tokens and the shared selected look', async () => {
@@ -174,8 +174,8 @@ test('single-choice buttons use the card base, tokens and the shared selected lo
   assert.match(css, /--settings-card-background:\s*rgba\(var\(--text-rgb\), 0\.02\);/);
   assert.match(css, /\.now-playing-layout-switch button\s*\{[^}]*background:\s*var\(--settings-card-background\)/);
   assert.match(/\.layout-choice-row button:not\(\.soft-button\),\s*\.layout-choice-button\s*\{([^}]*)\}/.exec(css)?.[1] ?? '', /^(?:(?!background|border)[\s\S])*$/, 'the choice button takes border and background from the card base');
-  assert.match(css, /\.layout-choice-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);
-  assert.match(css, /\.layout-choice-row button:not\(\.soft-button\),\s*\.layout-choice-button\s*\{\s*display:\s*grid;[^}]*gap:\s*var\(--settings-title-gap\);/);
+  assert.match(css, /\.layout-choice-row\s*\{[^}]*gap:\s*var\(--space-8\);/);
+  assert.match(css, /\.layout-choice-row button:not\(\.soft-button\),\s*\.layout-choice-button\s*\{\s*display:\s*grid;[^}]*gap:\s*var\(--space-2\);/);
   assert.doesNotMatch(css, /\.layout-choice-row button strong,\s*\.layout-choice-button strong\s*\{[^}]*font-weight/);
-  assert.match(css, /\.choice-button-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\);/);
+  assert.match(css, /\.choice-button-row\s*\{[^}]*gap:\s*var\(--space-8\);/);
 });

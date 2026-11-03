@@ -215,7 +215,7 @@
     box-sizing: border-box;
     min-width: 0;
     align-items: center;
-    gap: 4px;
+    gap: var(--space-4);
     margin: 0;
     padding: 0;
     border: 0;

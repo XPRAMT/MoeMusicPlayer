@@ -22,7 +22,7 @@ test('physical album spacing converts to CSS pixels at the active display scale'
 });
 
 test('album card content ends at its measured height so following card gap is exactly 40 physical pixels', () => {
-  const textHeight = getAlbumCardTextHeight(14, 12);
+  const textHeight = getAlbumCardTextHeight(14, 12, 1.4, 4); // the --album-card-line-height and --album-card-gap values
   assert.ok(Math.abs(textHeight - 44.4) < 1e-9, 'body 14 px: 8 + 14 * 1.4 + 12 * 1.4');
   const cardHeight = 168 + textHeight;
   const rowHeight = cardHeight + physicalPixelsToCssPixels(40, 2.5);
@@ -127,10 +127,10 @@ test('album group and card rows share compact vertical spacing and global group 
   assert.match(albumIndexSource, /textBottomInset = getAlbumCardTextBottomInset\(/);
   assert.match(albumIndexSource, /getPropertyValue\('--album-grid-spacing'\)/);
   assert.doesNotMatch(albumIndexSource, /--album-vertical-gap|clamp\(18px,2vw,34px\)/);
-  // Every spacing comes from the shared scale tokens (16 = --settings-section-gap, 8 = --settings-item-gap, 4 = --sidebar-item-gap), never a literal.
-  assert.match(appCssSource, /--album-grid-spacing: var\(--settings-section-gap\);/);
-  assert.match(appCssSource, /--album-card-gap: var\(--sidebar-item-gap\);/);
-  assert.match(appCssSource, /@media \(max-width: 820px\) \{[\s\S]*?:root \{ --album-grid-spacing: var\(--settings-item-gap\); \}/);
+  // Every spacing comes from the shared scale tokens (16 = --space-16, 8 = --space-8, 4 = --space-4), never a literal.
+  assert.match(appCssSource, /--album-grid-spacing: var\(--space-16\);/);
+  assert.match(appCssSource, /--album-card-gap: var\(--space-4\);/);
+  assert.match(appCssSource, /@media \(max-width: 820px\) \{[\s\S]*?:root \{ --album-grid-spacing: var\(--space-8\); \}/);
   assert.match(albumIndexSource, /devicePixelRatio = window\.devicePixelRatio > 0 \? window\.devicePixelRatio : 1/);
   assert.match(albumIndexSource, /column-gap:\$\{gap\}px/);
 });
@@ -180,7 +180,7 @@ test('album index sort header centers labels independently of the sort indicator
 
 test('the row spacing is measured from the card text edge: the caption half-leading is taken off the row gap', async () => {
   const { getAlbumCardTextBottomInset } = await import('../src/lib/album-index-layout.js');
-  assert.ok(Math.abs(getAlbumCardTextBottomInset(12) - 2.4) < 1e-9);
-  assert.ok(Math.abs(getAlbumCardTextBottomInset(0) - 2.4) < 1e-9);
-  assert.ok(Math.abs(getAlbumCardTextBottomInset(15) - 3) < 1e-9);
+  assert.ok(Math.abs(getAlbumCardTextBottomInset(12, 1.4) - 2.4) < 1e-9);
+  assert.ok(Math.abs(getAlbumCardTextBottomInset(0, 1.4) - 2.4) < 1e-9);
+  assert.ok(Math.abs(getAlbumCardTextBottomInset(15, 1.4) - 3) < 1e-9);
 });

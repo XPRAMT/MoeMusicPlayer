@@ -1,8 +1,8 @@
 import { NO_SAFE_INSETS, readSafeInsets } from './safe-viewport.js';
+import { readSpaceTokenPx } from './space-tokens.js';
 
 const APP_TOOLTIP_ID = 'moe-app-tooltip';
 const APP_TOOLTIP_DELAY_MS = 500;
-const APP_TOOLTIP_VIEWPORT_GAP = 8;
 
 /** @type {HTMLDivElement | null} */
 let tooltipElement = null;
@@ -17,9 +17,10 @@ let activeTarget = null;
  * @param {number} viewportWidth
  * @param {number} viewportHeight
  * @param {import('./safe-viewport.js').SafeInsets} [safeInsets] system-bar insets kept clear (Android)
+ * @param {number} [gapPx] distance kept to the anchor and the viewport edges: the CSS token `--space-8` (the caller reads it)
  */
-export function getAppTooltipPosition(anchor, tooltipWidth, tooltipHeight, viewportWidth, viewportHeight, safeInsets = NO_SAFE_INSETS) {
-  const gap = APP_TOOLTIP_VIEWPORT_GAP;
+export function getAppTooltipPosition(anchor, tooltipWidth, tooltipHeight, viewportWidth, viewportHeight, safeInsets = NO_SAFE_INSETS, gapPx = 0) {
+  const gap = Number.isFinite(gapPx) && gapPx > 0 ? gapPx : 0;
   const minLeft = safeInsets.left + gap;
   const maxRight = viewportWidth - safeInsets.right - gap;
   const minTop = safeInsets.top + gap;
@@ -73,7 +74,7 @@ function hideTooltip() {
 function repositionTooltip() {
   if (!activeTarget || !tooltipElement) return;
   const rect = activeTarget.getBoundingClientRect();
-  const position = getAppTooltipPosition(rect, tooltipElement.offsetWidth, tooltipElement.offsetHeight, window.innerWidth, window.innerHeight, readSafeInsets());
+  const position = getAppTooltipPosition(rect, tooltipElement.offsetWidth, tooltipElement.offsetHeight, window.innerWidth, window.innerHeight, readSafeInsets(), readSpaceTokenPx(8));
   tooltipElement.style.left = `${position.left}px`;
   tooltipElement.style.top = `${position.top}px`;
 }

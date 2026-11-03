@@ -62,12 +62,12 @@ test('the output device card has no indent and its descriptions share one rule',
   assert.match(css, /\.output-device-dot\s*\{[^}]*width:\s*var\(--output-device-dot-size\)/);
   const controls = /\.output-device-controls\s*\{([^}]*)\}/.exec(component)?.[1] ?? '';
   assert.doesNotMatch(controls + css.slice(css.indexOf('.output-device {'), css.indexOf('.output-device-note')), /(?:padding|margin)-left:\s*\d+px/, 'no fixed pixel indent inside the output device card');
-  assert.match(css, /\.output-device-name\s*\{[^}]*gap:\s*var\(--settings-title-gap\)/);
+  assert.match(css, /\.output-device-name\s*\{[^}]*gap:\s*var\(--space-2\)/);
   const shared = /\.settings-check-copy small,[^{]*\.output-device-path,[^{]*\{([^}]*)\}/.exec(css)?.[1] ?? '';
   assert.match(shared, /font-size:\s*var\(--font-caption\)/);
   assert.match(shared, /line-height:\s*var\(--line-height-caption\)/);
   assert.doesNotMatch(shared, /color/, 'the shared description rule sets size and line height only; each description keeps its own colour');
-  assert.match(css, /\.configured-source-copy,\s*\.configured-source-state\s*\{[^}]*gap:\s*var\(--settings-title-gap\)/);
+  assert.match(css, /\.configured-source-copy,\s*\.configured-source-state\s*\{[^}]*gap:\s*var\(--space-2\)/);
 });
 
 test('every line under a device name starts at the name: one indent variable, no other left offsets', () => {
@@ -92,9 +92,9 @@ test('every line under a device name starts at the name: one indent variable, no
 test('everything inside a device card is one title gap apart; cards are one item gap apart', () => {
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   assert.doesNotMatch(css, /\.output-device-path \+ \.output-device-path|\.output-device-head \+ \.output-device-path/, 'no per-line offsets: the card gap does it');
-  assert.match(css, /\.output-device-name\s*\{[^}]*gap:\s*var\(--settings-title-gap\)/);
-  assert.match(css, /\.output-device\s*\{[^}]*gap:\s*var\(--settings-title-gap\)/);
-  assert.match(css, /\.output-device-list\s*\{[^}]*gap:\s*8px|\.output-device-list\s*\{[^}]*gap:\s*var\(--settings-item-gap\)/);
+  assert.match(css, /\.output-device-name\s*\{[^}]*gap:\s*var\(--space-2\)/);
+  assert.match(css, /\.output-device\s*\{[^}]*gap:\s*var\(--space-2\)/);
+  assert.match(css, /\.output-device-list\s*\{[^}]*gap:\s*8px|\.output-device-list\s*\{[^}]*gap:\s*var\(--space-8\)/);
 });
 
 test('a button beside the device name does not make the name row taller', () => {

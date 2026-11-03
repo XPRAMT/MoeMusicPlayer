@@ -105,8 +105,8 @@
 <style>
   .sync-error-details {
     display: grid;
-    gap: var(--settings-title-gap);
-    margin-top: var(--settings-item-gap);
+    gap: var(--space-2);
+    margin-top: var(--space-8);
   }
 
   .sync-error-group,
@@ -125,7 +125,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: var(--settings-title-gap) var(--settings-item-gap);
+    gap: var(--space-2) var(--space-8);
     cursor: pointer;
     font-size: var(--font-body);
   }
@@ -153,16 +153,16 @@
 
   .sync-error-group ul {
     display: grid;
-    gap: var(--settings-item-gap);
+    gap: var(--space-8);
     max-height: 240px;
     overflow: auto;
-    margin: var(--settings-item-gap) 0 0;
-    padding: 0 0 0 var(--settings-section-gap);
+    margin: var(--space-8) 0 0;
+    padding: 0 0 0 var(--space-16);
   }
 
   .sync-error-group li {
     min-width: 0;
-    padding-left: var(--settings-title-gap);
+    padding-left: var(--space-2);
     overflow-wrap: anywhere;
   }
 
@@ -179,8 +179,8 @@
   }
 
   .sync-error-remove {
-    margin-top: var(--settings-title-gap);
-    padding: var(--settings-title-gap) var(--settings-card-padding);
+    margin-top: var(--space-2);
+    padding: var(--space-2) var(--settings-card-padding);
     border: 1px solid var(--line);
     border-radius: var(--settings-card-radius);
     color: var(--text);
@@ -192,12 +192,12 @@
 
   .sync-error-note,
   .sync-saved-error p {
-    margin: var(--settings-item-gap) 0 0;
+    margin: var(--space-8) 0 0;
     color: var(--text-soft);
   }
 
   .sync-saved-error code {
     display: block;
-    margin-top: var(--settings-title-gap);
+    margin-top: var(--space-2);
   }
 </style>

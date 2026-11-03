@@ -489,7 +489,7 @@
   .album-detail-artists .album-detail-value { display:block; min-width:0; word-break:break-all; overflow-wrap:anywhere; text-align:justify; text-justify:inter-character; }
   .album-detail-stats { flex:0 0 auto; }
   .album-detail-stats,
-  .album-detail-stats > span { display:flex; min-width:0; flex-wrap:wrap; align-items:baseline; gap:8px; }
+  .album-detail-stats > span { display:flex; min-width:0; flex-wrap:wrap; align-items:baseline; gap:var(--space-8); }
   .album-detail-stats { column-gap:15px; row-gap:5px; }
   .album-detail-summary .album-detail-label { color:var(--muted); font-size:var(--font-caption); }
   .album-detail-summary .album-detail-value { color:var(--text-soft); font-size:var(--font-body); }

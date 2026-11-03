@@ -398,7 +398,7 @@
   }
 
   .queue-cursor-error {
-    margin: 0 0 8px;
+    margin: 0 0 var(--space-8);
     color: var(--text-soft);
     font-size: var(--font-caption);
   }

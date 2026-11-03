@@ -56,7 +56,7 @@
     width: 100%;
     min-width: 0;
     flex-direction: column;
-    gap: var(--sidebar-item-gap);
+    gap: var(--space-4);
   }
 
   .playlist-tree-heading {
@@ -134,7 +134,7 @@
   .playlist-tree-items {
     display: grid;
     min-width: 0;
-    gap: var(--sidebar-item-gap);
+    gap: var(--space-4);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -152,7 +152,7 @@
     grid-template-columns: minmax(0, 1fr);
     align-items: center;
     /* The text starts where a navigation button's text starts: padding + icon + gap of a nav row. */
-    padding: var(--sidebar-item-gap) var(--sidebar-nav-padding-x) var(--sidebar-item-gap) calc(var(--sidebar-nav-padding-x) + var(--sidebar-nav-icon) + var(--sidebar-nav-gap));
+    padding: var(--space-4) var(--sidebar-nav-padding-x) var(--space-4) calc(var(--sidebar-nav-padding-x) + var(--sidebar-nav-icon) + var(--sidebar-nav-gap));
     border: 1px solid transparent;
     border-radius: var(--settings-card-radius);
     color: var(--text-soft);

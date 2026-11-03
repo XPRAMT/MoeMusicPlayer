@@ -53,13 +53,13 @@ test('narrow nav panel stops at the top of the timeline band', () => {
 
 test('the pinned 設定 button has 4 px above (to the scroll area) and 4 px below (to the timeline band)', () => {
   // Wide sidebar: 4 px bottom padding; the sidebar's bottom edge is the top of the timeline band row.
-  assert.match(rule('.sidebar'), /padding: var\(--sidebar-brand-inset\) var\(--sidebar-pad-x\) 4px;/);
+  assert.match(rule('.sidebar'), /padding: var\(--sidebar-brand-inset\) var\(--sidebar-pad-x\) var\(--space-4\);/);
   assert.doesNotMatch(css, /\.sidebar \{[^}]*padding-bottom:/s);
   // 4 px between the scroll area's bottom edge and the button's top edge.
-  assert.match(rule('.sidebar-settings'), /margin-top: auto;[^}]*padding-top: 4px;/s);
+  assert.match(rule('.sidebar-settings'), /margin-top: auto;[^}]*padding-top: var\(--space-4\);/s);
   // Narrow floating nav panel: the same 4 px above its bottom edge (which already clears the
   // Android nav bar through --android-safe-bottom in `bottom`).
   const panel = css.match(/\.app-shell \.sidebar\.floating-surface \{([^}]*)\}/)?.[1] ?? '';
-  assert.match(panel, /padding-bottom: 4px;/);
+  assert.match(panel, /padding-bottom: var\(--space-4\);/);
   assert.match(panel, /bottom: calc\(var\(--dock-height\) \+ var\(--android-safe-bottom, 0px\) \+ var\(--nav-panel-dock-overhang\)\);/);
 });

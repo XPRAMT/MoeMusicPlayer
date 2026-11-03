@@ -1269,7 +1269,7 @@
     flex: 0 0 auto;
     flex-direction: column;
     justify-content: center;
-    gap: 2px;
+    gap: var(--space-2);
     /* Visible so the glow is never hard-cut at the row edge (the viewport still clips/masks). */
     overflow: visible;
     padding: var(--lyric-shadow-blur) 9px;
@@ -1520,7 +1520,7 @@
     min-height: 0;
     flex: 1 1 auto;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-8);
     overflow: hidden;
     max-height: min(50vh, 480px);
     border: 0;
@@ -1583,7 +1583,7 @@
     flex: 1 1 auto;
     gap: 7px;
     margin: 0;
-    padding: 0 0 4px;
+    padding: 0 0 var(--space-4);
     overflow: auto;
     overscroll-behavior: contain;
     list-style: none;
@@ -1594,7 +1594,7 @@
   .lyrics-load-more {
     display: flex;
     justify-content: center;
-    padding: 8px 0 4px;
+    padding: var(--space-8) 0 var(--space-4);
     list-style: none;
   }
 
@@ -1622,7 +1622,7 @@
   .candidate-copy {
     display: grid;
     min-width: 0;
-    gap: 4px;
+    gap: var(--space-4);
   }
 
   .candidate-copy strong,
@@ -1662,15 +1662,15 @@
     right: 0;
     left: 0;
     display: grid;
-    gap: 8px;
-    padding: 10px 10px 8px;
+    gap: var(--space-8);
+    padding: 10px 10px var(--space-8);
   }
 
   .lyrics-timing-panel-header {
     display: flex;
     min-width: 0;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-8);
   }
 
   .lyrics-timing-panel-header strong {
@@ -1690,7 +1690,7 @@
     display: flex;
     min-width: 0;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-8);
   }
 
   .lyrics-timing-slider {

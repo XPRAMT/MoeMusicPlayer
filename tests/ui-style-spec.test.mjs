@@ -47,7 +47,7 @@ test('card selectors take padding, radius and background from the --settings-car
 
 test('the card base lists the card kinds once and the tokens exist', () => {
   const css = sources[0][1];
-  for (const token of ['--settings-card-padding', '--settings-card-radius', '--settings-card-background', '--settings-title-gap', '--settings-item-gap', '--settings-section-gap', '--selected-border']) {
+  for (const token of ['--settings-card-padding', '--settings-card-radius', '--settings-card-background', '--space-2', '--space-8', '--space-16', '--selected-border']) {
     assert.match(css, new RegExp(`${token}:`), token);
   }
   const base = /\.settings-card,[^{]*\{([^}]*)\}/.exec(css)?.[1] ?? '';
@@ -109,9 +109,9 @@ test('the sidebar spacing uses the sidebar tokens and the playlist heading is a 
   const tree = sources.find(([file]) => file === 'src/lib/PlaylistTree.svelte')[1];
   const style = tree.slice(tree.indexOf('<style>') + 7);
   const body = (text, selector) => rules(text).find((rule) => rule.selector === selector)?.body ?? '';
-  for (const token of ['--sidebar-item-gap', '--sidebar-nav-height', '--sidebar-nav-padding-x', '--sidebar-nav-icon', '--sidebar-nav-gap']) assert.match(css, new RegExp(`${token}:`), token);
-  assert.match(body(css, '.primary-nav'), /gap:\s*var\(--sidebar-item-gap\)/);
-  assert.match(body(css, '.sidebar-scroll'), /gap:\s*var\(--sidebar-item-gap\)/);
+  for (const token of ['--space-4', '--sidebar-nav-height', '--sidebar-nav-padding-x', '--sidebar-nav-icon', '--sidebar-nav-gap']) assert.match(css, new RegExp(`${token}:`), token);
+  assert.match(body(css, '.primary-nav'), /gap:\s*var\(--space-4\)/);
+  assert.match(body(css, '.sidebar-scroll'), /gap:\s*var\(--space-4\)/);
   assert.match(body(css, '.sidebar-search-field'), /margin:\s*0;/);
   assert.match(body(css, '.sidebar-playlist-tree-host'), /margin:\s*0;/);
   const link = body(css, '.nav-link');
@@ -136,13 +136,13 @@ test('a playlist item has no icon and its text starts where the navigation text 
   assert.doesNotMatch(style, /--sidebar-item-icon|playlist-tree-item > :global\(svg\)/);
 });
 
-test('the vertical gap inside a card is --settings-title-gap', () => {
+test('the vertical gap inside a card is --space-2', () => {
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
   const inner = ['.output-device', '.output-device-name', '.settings-check-copy', '.lyrics-preference-range', '.layout-choice-button', '.theme-color-copy', '.sync-progress-banner', '.sync-progress-sources', '.resampling-status', '.configured-source-copy'];
   for (const selector of inner) {
     const hit = rules(css).filter((rule) => rule.selector.split(',').some((part) => part.trim() === selector || part.trim() === `${selector}.sync-progress-finished`));
     const gaps = hit.flatMap((rule) => [...rule.body.matchAll(/(?:^|;|\s)gap\s*:\s*([^;]+)/g)].map((match) => match[1].trim()));
-    assert.ok(gaps.length > 0 && gaps.every((gap) => /--settings-title-gap/.test(gap) || /^var\(--settings-card-padding\)$/.test(gap)), `${selector}: gap ${gaps.join(' / ')}. The vertical gap inside a card is var(--settings-title-gap) (a horizontal gap may use var(--settings-card-padding)).`);
+    assert.ok(gaps.length > 0 && gaps.every((gap) => /--space-2/.test(gap) || /^var\(--settings-card-padding\)$/.test(gap)), `${selector}: gap ${gaps.join(' / ')}. The vertical gap inside a card is var(--space-2) (a horizontal gap may use var(--settings-card-padding)).`);
   }
 });
 
@@ -212,7 +212,7 @@ test('the Settings page radii, inputs and spacing use the shared tokens', () => 
   }
   assert.match(css, /\.outline-button,\s*\.filter-button,\s*\.primary-button\s*\{[^}]*border-radius:\s*var\(--settings-card-radius\)/);
   const field = body(css, '.text-field');
-  assert.match(field, /padding:\s*var\(--settings-item-gap\) var\(--settings-card-padding\)/);
+  assert.match(field, /padding:\s*var\(--space-8\) var\(--settings-card-padding\)/);
   assert.match(field, /border:\s*1px solid var\(--line\)/);
   assert.match(field, /background:\s*var\(--settings-card-background\)/);
   for (const file of ['src/lib/RemoteSourcesSettings.svelte', 'src/lib/AboutPage.svelte', 'src/lib/OutputDevicesSettings.svelte', 'src/lib/FontPicker.svelte', 'src/lib/SyncErrorDetails.svelte', 'src/lib/AndroidOutputDevicesSettings.svelte']) {
@@ -224,13 +224,13 @@ test('the Settings page radii, inputs and spacing use the shared tokens', () => 
   }
   assert.doesNotMatch(sources.find(([name]) => name === 'src/lib/OutputDevicesSettings.svelte')[1], /\.channel-cell\.is-on\s*\{[^}]*background/, 'a selected cell changes only its border');
   const remote = sources.find(([name]) => name === 'src/lib/RemoteSourcesSettings.svelte')[1];
-  assert.match(remote, /\.remote-sources \{[^}]*gap: var\(--settings-item-gap\); margin-top: var\(--settings-section-gap\)/);
-  assert.match(remote, /\.source-pane \{ margin-top: var\(--settings-item-gap\)/);
+  assert.match(remote, /\.remote-sources \{[^}]*gap: var\(--space-8\); margin-top: var\(--space-16\)/);
+  assert.match(remote, /\.source-pane \{ margin-top: var\(--space-8\)/);
   // h3 -> description, rows of buttons and the tab row: 8 px (the item gap).
-  assert.match(css, /\.settings-panel-header p\s*\{[^}]*margin:\s*var\(--settings-item-gap\) 0 0/);
-  assert.match(css, /\.settings-tabs\s*\{[^}]*margin:\s*0 0 var\(--settings-item-gap\)/);
-  assert.match(css, /\.floating-lyrics-centre-stack\s*\{[^}]*gap:\s*var\(--settings-item-gap\)/);
-  assert.match(css, /\.floating-lyrics-move-row\s*\{[^}]*gap:\s*var\(--settings-item-gap\)/);
+  assert.match(css, /\.settings-panel-header p\s*\{[^}]*margin:\s*var\(--space-8\) 0 0/);
+  assert.match(css, /\.settings-tabs\s*\{[^}]*margin:\s*0 0 var\(--space-8\)/);
+  assert.match(css, /\.floating-lyrics-centre-stack\s*\{[^}]*gap:\s*var\(--space-8\)/);
+  assert.match(css, /\.floating-lyrics-move-row\s*\{[^}]*gap:\s*var\(--space-8\)/);
   // The folder picker sits in a flex column that already has the item gap, so it adds no margin of its own.
   assert.match(css, /\.source-folder-picker\s*\{\s*margin-top:\s*0;/);
 });
@@ -273,7 +273,7 @@ test('standard buttons, single-choice option buttons and the d-pad follow the bu
   assert.doesNotMatch(css, /compact-button-height/, 'one button height: the 40 px token');
   assert.match(css, /--settings-button-icon:\s*calc\(var\(--font-body\) \* 19 \/ 14\);/);
   assert.match(css, /\.soft-button svg\s*\{[^}]*stroke-width:\s*1\.8;/);
-  assert.match(soft, /gap:\s*var\(--settings-title-gap\);/, 'icon and text are one title gap (4 px) apart (a text-only button has no second item)');
+  assert.match(soft, /gap:\s*var\(--space-2\);/, 'icon and text are one title gap (2 px) apart (a text-only button has no second item)');
   assert.doesNotMatch(rules(css).find((rule) => rule.selector === '.soft-button.topbar-refresh-button').body, /gap/, 'the refresh button uses the shared gap');
   assert.match(rules(css).find((rule) => rule.selector === '.settings-tab').body, /padding:\s*0 var\(--settings-button-padding\)/);
   assert.match(soft, /font-size:\s*var\(--font-body\)/);
@@ -292,14 +292,14 @@ test('standard buttons, single-choice option buttons and the d-pad follow the bu
 
 test('Settings rules carry no literal spacing, radius, opacity or overlay values equal to a token', () => {
   const allowed = new Map([
-    ['src/lib/OutputDevicesSettings.svelte', ['gap: var(--settings-title-gap) 18px', 'padding: 2px 4px']], // 18px: column gap of a wrapped controls row; 2px 4px: the matrix device head
+    ['src/lib/OutputDevicesSettings.svelte', ['gap: var(--space-2) 18px']], // 18px: column gap of a wrapped controls row
   ]);
   for (const file of ['src/lib/OutputDevicesSettings.svelte', 'src/lib/RemoteSourcesSettings.svelte', 'src/lib/AboutPage.svelte', 'src/lib/AndroidOutputDevicesSettings.svelte', 'src/lib/SyncErrorDetails.svelte', 'src/lib/FontPicker.svelte']) {
     const text = sources.find(([name]) => name === file)[1];
     const style = text.slice(text.indexOf('<style'));
     const found = [...style.matchAll(/(?:gap|margin(?:-[a-z]+)?|padding(?:-[a-z]+)?)\s*:\s*[^;}]*\d+px[^;}]*/g)].map((match) => match[0].replace(/\s+/g, ' ').trim());
     const rest = found.filter((entry) => !(allowed.get(file) ?? []).includes(entry));
-    assert.deepEqual(rest, [], `${file}: use --settings-item-gap (8), --settings-title-gap (4), --settings-card-padding (10) or --settings-section-gap (24) instead of ${rest.join(' | ')}.`);
+    assert.deepEqual(rest, [], `${file}: use var(--space-2), var(--space-4), var(--space-8), var(--space-16) or --settings-card-padding (10) instead of ${rest.join(' | ')}.`);
   }
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
   const named = ['.cover-corner-setting', '.settings-tabs', '.output-device-list', '.about-details', '.about-credits ul', '.about-association-actions', '.update-dialog-actions', '.track-column-settings', '.appearance-color-grid', '.configured-sources-title', '.dsd-choice-row', '.settings-source-heading', '.opacity-calculation-details', '.settings-panel-header', '.configured-source', '.update-dialog-content', '.output-device-head', '.shortcut-row', '.configured-source-actions', '.shortcut-bindings', '.shortcut-chip', '.track-column-order-actions', '.opacity-equation', '.settings-tab', '.folder-browser-empty', '.folder-browser-path', '.folder-browser-list', '.about-link', '.soft-button.topbar-refresh-button'];
@@ -335,7 +335,7 @@ test('the shortcut chip is a standard soft button with an X icon', () => {
 test('titled blocks start a section below the block above; the main-interface colour card; option buttons follow their text', () => {
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
   const body = (selector) => rules(css).filter((rule) => rule.selector.split(',').some((part) => part.trim() === selector)).map((rule) => rule.body).join('');
-  assert.match(body('.settings-panel > .settings-panel-header:not(:first-child)'), /margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\)/);
+  assert.match(body('.settings-panel > .settings-panel-header:not(:first-child)'), /margin-top:\s*calc\(var\(--space-16\) - var\(--space-8\)\)/);
   assert.match(body('.settings-panel > .settings-tabs'), /margin-bottom:\s*0/);
   assert.doesNotMatch(css, /taskbar-lyrics-heading/, 'no per-heading margin');
   for (const selector of ['.choice-button-row > .soft-button']) {
@@ -463,7 +463,7 @@ test('every row of single-line choices is one .choice-button-row', () => {
   const row = rules(css).find((rule) => rule.selector === '.choice-button-row').body;
   assert.match(row, /display:\s*flex/);
   assert.match(row, /flex-wrap:\s*wrap/);
-  assert.match(row, /gap:\s*var\(--settings-item-gap\)/);
+  assert.match(row, /gap:\s*var\(--space-8\)/);
 });
 
 test('the cache section is one slider card per cache: name, used size, limit and clear in the title row', () => {
@@ -511,19 +511,18 @@ test('the two text lines of a playlist item have no gap between them', () => {
 
 test('the spacing scale is exactly 2 / 4 / 8 / 16 px', () => {
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
-  assert.match(css, /--settings-title-gap:\s*2px;/);
-  assert.match(css, /--sidebar-item-gap:\s*4px;/, 'the sidebar keeps its own 4 px, decoupled from the title gap');
-  assert.match(css, /--settings-item-gap:\s*8px;/);
-  assert.match(css, /--settings-section-gap:\s*16px;/);
-  assert.doesNotMatch(css, /--sidebar-item-gap:\s*var\(/);
+  // One generic scale: no extra step and no purpose-named alias (the old --settings-*-gap / --sidebar-item-gap names are gone).
+  assert.match(css, /--space-2:\s*2px;/);
+  assert.match(css, /--space-4:\s*4px;/);
+  assert.match(css, /--space-8:\s*8px;/);
+  assert.match(css, /--space-16:\s*16px;/);
+  assert.deepEqual([...css.matchAll(/--space-(\d+):/g)].map((match) => match[1]).sort((a, b) => a - b), ['16', '2', '4', '8'].sort((a, b) => a - b), 'only the steps 2, 4, 8 and 16 exist');
+  assert.doesNotMatch(css, /--space-\d+:\s*var\(/, 'a step is a plain px value, not an alias of another token');
+  for (const [file, text] of sources) assert.doesNotMatch(text, /--(?:settings-title-gap|settings-item-gap|settings-section-gap|sidebar-item-gap)/, `${file}: use --space-2 / --space-4 / --space-8 / --space-16.`);
   // Block starts are still the section gap minus the 8 px panel gap.
-  assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{[^}]*margin-top:\s*calc\(var\(--settings-section-gap\) - var\(--settings-item-gap\)\)/);
-  for (const [file, text] of sources) {
-    const style = text.includes('<style') ? text.slice(text.indexOf('<style')) : text;
-    assert.doesNotMatch(style, /--sidebar-item-gap\s*:\s*var\(--settings-title-gap\)/, file);
-  }
-  const tree = sources.find(([name]) => name === 'src/lib/PlaylistTree.svelte')[1];
-  assert.doesNotMatch(tree, /settings-title-gap/, 'the sidebar playlist list uses the sidebar gap (4 px), not the 2 px title gap');
+  assert.match(css, /\.settings-subsection,\s*\.quick-settings-group\s*\{[^}]*margin-top:\s*calc\(var\(--space-16\) - var\(--space-8\)\)/);
+  const tree = sources.find(([file]) => file === 'src/lib/PlaylistTree.svelte')[1];
+  assert.doesNotMatch(tree, /--space-2/, 'the sidebar playlist list uses the 4 px step (--space-4), not the 2 px one');
 });
 
 test('every two-line block (title and description) shares one title rule and one description rule', () => {
@@ -560,7 +559,7 @@ test('the cache card title row is pulled up so the space above its button equals
   assert.match(css, /\.lyrics-preference-range input\s*\{[^}]*height:\s*var\(--slider-box-height\);/);
   const row = rules(css).find((rule) => rule.selector === '.lyrics-preference-range > span:has(.soft-button)');
   assert.ok(row, 'only a title row that holds a button gets the adjustment');
-  assert.match(row.body, /margin-top:\s*calc\(var\(--settings-title-gap\) \+ var\(--slider-track-inset\) - var\(--settings-card-padding\) - 1px\);/);
+  assert.match(row.body, /margin-top:\s*calc\(var\(--space-2\) \+ var\(--slider-track-inset\) - var\(--settings-card-padding\) - 1px\);/);
 });
 
 test('the music-source selector keeps content-width boxes at every width; only the category tabs are a 4-column grid', () => {
@@ -570,7 +569,7 @@ test('the music-source selector keeps content-width boxes at every width; only t
   const media = css.slice(css.lastIndexOf('@media', start), css.indexOf('@media', start));
   assert.doesNotMatch(media, /(?:^|[\s,{])\.settings-tabs\s*\{/, 'no media rule styles every .settings-tabs');
   assert.match(media, /\.category-tabs\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\);/);
-  assert.match(media, /\.category-tabs \.settings-tab\s*\{[^}]*padding:\s*0 4px;/);
+  assert.match(media, /\.category-tabs \.settings-tab\s*\{[^}]*padding:\s*0 var\(--space-4\);/);
   assert.doesNotMatch(media, /(?:^|\n)\s*\.settings-tab\s*\{\s*flex:\s*1 1 auto/, 'the source buttons do not stretch');
   const source = rules(css).find((rule) => rule.selector === '.content-tabs .settings-tab').body;
   assert.match(source, /min-width:\s*0;/);

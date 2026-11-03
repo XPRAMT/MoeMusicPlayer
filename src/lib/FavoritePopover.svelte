@@ -5,6 +5,7 @@
   import { invokeCommand, type FavoritePlaylist, type FavoritePlaylists } from './ipc';
   import { getPopoverHorizontalShiftPx } from './volume-popover-position.js';
   import { readSafeInsets } from './safe-viewport.js';
+  import { readSpaceTokenPx } from './space-tokens.js';
   import { appTooltip } from './app-tooltip.js';
   import { displayPlaylistName } from './unknown-label.js';
 
@@ -78,7 +79,7 @@
         anchor.left + anchor.width / 2,
         favoritePopoverElement.getBoundingClientRect().width,
         window.innerWidth,
-        undefined,
+        readSpaceTokenPx(8),
         readSafeInsets(),
       );
     };
@@ -310,7 +311,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    margin-bottom: 8px;
+    margin-bottom: var(--space-8);
   }
 
   .favorite-popover-heading strong,
@@ -330,7 +331,7 @@
 
   .favorite-playlist-list {
     display: grid;
-    gap: 2px;
+    gap: var(--space-2);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -342,7 +343,7 @@
     align-items: center;
     gap: 9px;
     min-height: 38px;
-    padding: 5px 4px;
+    padding: 5px var(--space-4);
     border-radius: 8px;
     cursor: pointer;
   }
@@ -366,7 +367,7 @@
   .favorite-message,
   .favorite-setup p,
   .favorite-error {
-    margin: 8px 0;
+    margin: var(--space-8) 0;
     color: var(--text-soft);
     font-size: var(--font-caption);
     line-height: 1.5;
@@ -374,7 +375,7 @@
 
   .favorite-setup .soft-button {
     width: 100%;
-    margin-top: 4px;
+    margin-top: var(--space-4);
   }
 
   .favorite-error {

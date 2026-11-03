@@ -795,7 +795,7 @@
   .output-mode {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: var(--settings-item-gap);
+    gap: var(--space-8);
     margin: 0;
   }
 
@@ -803,8 +803,8 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--settings-item-gap);
-    margin: 0 0 var(--settings-item-gap);
+    gap: var(--space-8);
+    margin: 0 0 var(--space-8);
   }
 
   .output-presets-label {
@@ -833,7 +833,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--settings-title-gap) 18px;
+    gap: var(--space-2) 18px;
     padding-left: var(--output-device-text-indent);
     font-size: var(--font-body);
   }
@@ -847,7 +847,7 @@
     display: flex;
     flex: 1 1 220px;
     align-items: center;
-    gap: var(--settings-item-gap);
+    gap: var(--space-8);
     min-width: 180px;
   }
 
@@ -866,7 +866,7 @@
   .output-delay {
     display: flex;
     align-items: center;
-    gap: var(--settings-item-gap);
+    gap: var(--space-8);
   }
 
   .output-delay input[type='number'] {
@@ -890,7 +890,7 @@
 
   .channel-matrix-grid {
     display: grid;
-    gap: var(--settings-title-gap);
+    gap: var(--space-2);
     align-items: center;
     justify-content: start;
   }
@@ -905,7 +905,7 @@
 
   .channel-matrix-device {
     overflow: hidden;
-    padding: 2px 4px;
+    padding: var(--space-2) var(--space-4);
     border: 0;
     border-bottom: var(--divider-width, 1px) solid var(--divider-color, var(--line));
     color: inherit;
@@ -924,7 +924,7 @@
   }
 
   .group-start {
-    margin-left: var(--settings-item-gap);
+    margin-left: var(--space-8);
   }
 
   .channel-cell {

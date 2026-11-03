@@ -639,20 +639,20 @@
   .sg-toolbar-items { position: relative; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .has-overflow .sg-toolbar-items { padding-right: 36px; }
   .sg-toolbar-items > :global(*) { flex-shrink: 0; white-space: nowrap; }
-  .sg-button.sg-toolbar-toggle { position: absolute; top: 0; right: 0; display: grid; place-items: center; width: 30px; padding: 4px 0; }
-  .sg-button { background: var(--sg-surface); color: inherit; border: 1px solid rgba(var(--text-rgb, 232, 232, 238), 0.22); border-radius: 6px; padding: 4px 10px; cursor: pointer; font: inherit; }
+  .sg-button.sg-toolbar-toggle { position: absolute; top: 0; right: 0; display: grid; place-items: center; width: 30px; padding: var(--space-4) 0; }
+  .sg-button { background: var(--sg-surface); color: inherit; border: 1px solid rgba(var(--text-rgb, 232, 232, 238), 0.22); border-radius: 6px; padding: var(--space-4) 10px; cursor: pointer; font: inherit; }
   .sg-button:hover { background: rgba(var(--accent-rgb, 138, 125, 255), 0.18); }
   .sg-button.is-active { border-color: var(--selected-border, rgba(138, 125, 255, 0.7)); }
   .sg-inline { display: flex; align-items: center; gap: 5px; }
   .sg-inline input[type='number'] { width: 70px; }
-  .sg-inline select, .sg-inline input[type='number'] { background: var(--sg-field); color: inherit; border: 1px solid rgba(var(--text-rgb, 232, 232, 238), 0.22); border-radius: 4px; padding: 2px 4px; font: inherit; }
+  .sg-inline select, .sg-inline input[type='number'] { background: var(--sg-field); color: inherit; border: 1px solid rgba(var(--text-rgb, 232, 232, 238), 0.22); border-radius: 4px; padding: var(--space-2) var(--space-4); font: inherit; }
   /* The opened list of a drop-down is drawn by the system with the page's light text; give it an opaque background of its own
      (the field colour is translucent, which leaves the list white) so the entries can be read. */
   .sg-inline select option { background-color: var(--page, #0b0b10); color: var(--text, #e8e8ee); }
   /* One line, never wraps or grows: with a B source A and B take exactly half the row each (a 1px divider on B's left edge);
      a lone A takes the whole row. The 12px padding sits on the outer half, not on the clipping .loop-marquee. */
   .sg-info-row { display: flex; flex-wrap: nowrap; gap: 0; }
-  .sg-info-half { flex: 0 0 50%; max-width: 50%; min-width: 0; padding: 0 12px 0 var(--settings-item-gap); box-sizing: border-box; }
+  .sg-info-half { flex: 0 0 50%; max-width: 50%; min-width: 0; padding: 0 12px 0 var(--space-8); box-sizing: border-box; }
   .sg-info-half:only-child { flex-basis: 100%; max-width: 100%; }
   .sg-info-half + .sg-info-half { border-left: 1px solid rgba(255, 255, 255, 0.18); }
   .sg-info { display: flex; gap: 10px; align-items: baseline; flex-wrap: nowrap; white-space: nowrap; }
@@ -689,12 +689,12 @@
   .sg-grid { position: absolute; left: 0; right: 0; height: 1px; background: rgb(255 255 255 / 0.1); pointer-events: none; }
   .sg-divider { position: absolute; left: 0; right: 0; height: 2px; background: var(--page, #0b0b10); pointer-events: none; }
   .sg-crosshair { position: absolute; top: 0; bottom: 0; width: 1px; background: rgb(255 255 255 / 0.35); pointer-events: none; }
-  .sg-hover { position: absolute; padding: 4px 7px; border-radius: 4px; background: rgb(0 0 0 / 0.8); pointer-events: none; white-space: nowrap; line-height: 1.4; z-index: 3; }
-  .sg-badge { position: absolute; top: 6px; right: 8px; padding: 2px 6px; border-radius: 4px; background: rgb(0 0 0 / 0.6); font-size: 12px; pointer-events: none; }
+  .sg-hover { position: absolute; padding: var(--space-4) 7px; border-radius: 4px; background: rgb(0 0 0 / 0.8); pointer-events: none; white-space: nowrap; line-height: 1.4; z-index: 3; }
+  .sg-badge { position: absolute; top: 6px; right: 8px; padding: var(--space-2) 6px; border-radius: 4px; background: rgb(0 0 0 / 0.6); font-size: 12px; pointer-events: none; }
   .sg-empty { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0.55; pointer-events: none; }
   .sg-wipe { position: absolute; top: 0; bottom: 0; width: 14px; translate: -50% 0; cursor: ew-resize; z-index: 2; display: flex; justify-content: center; }
   .sg-wipe::before { content: ''; width: 2px; height: 100%; background: #fff; box-shadow: 0 0 4px #000; }
-  .sg-wipe span { position: absolute; top: 50%; translate: 0 -50%; background: #fff; color: #000; font-size: 11px; padding: 1px 4px; border-radius: 3px; white-space: nowrap; }
-  .sg-legend { display: flex; align-items: center; gap: var(--settings-item-gap); margin-left: 26px; font-size: 11px; opacity: 0.85; flex-wrap: wrap; }
+  .sg-wipe span { position: absolute; top: 50%; translate: 0 -50%; background: #fff; color: #000; font-size: 11px; padding: 1px var(--space-4); border-radius: 3px; white-space: nowrap; }
+  .sg-legend { display: flex; align-items: center; gap: var(--space-8); margin-left: 26px; font-size: 11px; opacity: 0.85; flex-wrap: wrap; }
   .sg-drop-hint { position: absolute; inset: 0; display: grid; place-items: center; font-size: 18px; background: rgb(20 16 40 / 0.55); pointer-events: none; }
 </style>

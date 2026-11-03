@@ -701,12 +701,12 @@
   .output-mode {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: var(--settings-item-gap);
+    gap: var(--space-8);
     margin: 0;
   }
 
   .output-device-permission {
-    margin-left: var(--settings-item-gap);
+    margin-left: var(--space-8);
   }
 
   .bluetooth-codec-list {
@@ -714,7 +714,7 @@
   }
 
   .bluetooth-codec-tag {
-    margin-left: var(--settings-item-gap);
+    margin-left: var(--space-8);
     opacity: 0.7;
   }
 

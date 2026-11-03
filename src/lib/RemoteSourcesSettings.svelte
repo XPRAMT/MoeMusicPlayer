@@ -823,20 +823,20 @@
 </dialog>
 
 <style>
-  .remote-sources { display: flex; flex-direction: column; gap: var(--settings-item-gap); margin-top: var(--settings-section-gap); }
-  .source-tabs { margin-top: var(--settings-title-gap); flex-wrap: wrap; }
-  .source-pane { margin-top: var(--settings-item-gap); }
+  .remote-sources { display: flex; flex-direction: column; gap: var(--space-8); margin-top: var(--space-16); }
+  .source-tabs { margin-top: var(--space-2); flex-wrap: wrap; }
+  .source-pane { margin-top: var(--space-8); }
   .remote-server-head { border-bottom: 0; padding-top: 0; }
-  .remote-dialog .remote-field { display: grid; gap: var(--settings-title-gap); font-size: var(--font-caption); }
+  .remote-dialog .remote-field { display: grid; gap: var(--space-2); font-size: var(--font-caption); }
   .remote-dialog .remote-field > span { opacity: 0.75; }
   /* A plain text field drawn as dots: a real password field makes some Android keyboards and autofill services restart
      their session on every key, which closes the keyboard after each character. */
   .remote-dialog .secret-input { -webkit-text-security: disc; }
   .remote-dialog input:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
-  .remote-row { display: flex; gap: var(--settings-item-gap); align-items: flex-end; }
+  .remote-row { display: flex; gap: var(--space-8); align-items: flex-end; }
   .remote-grow { flex: 1 1 auto; min-width: 0; }
   .remote-port { flex: 0 0 96px; }
-  .remote-protocol { display: flex; gap: var(--settings-item-gap); }
+  .remote-protocol { display: flex; gap: var(--space-8); }
   .remote-fingerprint { font-family: ui-monospace, monospace; word-break: break-all; white-space: normal; }
   .remote-picked { flex: 1 1 auto; overflow-wrap: anywhere; }
   .remote-picked.is-empty { opacity: 0.55; }
