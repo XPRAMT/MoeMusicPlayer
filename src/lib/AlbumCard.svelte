@@ -1,7 +1,8 @@
 <script lang="ts">
   import { tr } from './i18n.js';
   import { displayUnknown } from './unknown-label.js';
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { getContext, onDestroy, onMount, untrack } from 'svelte';
+  import { readable } from 'svelte/store';
   import { acquireAlbumCardArtwork, albumCardArtworkMemoryKey, getAlbumArtworkSelectionRevision, rememberAlbumCardArtwork, resolveAlbumArtworkDisplaySources } from './album-artwork.js';
   import { loadAlbumCardCover } from './album-card-cover';
   import type { AlbumIndexEntry as AlbumEntry } from './ipc';
@@ -10,10 +11,13 @@
   import AlbumArtworkMosaic from './AlbumArtworkMosaic.svelte';
   import MiddleEllipsis from './MiddleEllipsis.svelte';
   import { loopMarquee } from './loop-marquee.js';
+  import { TRACK_TEXT_OVERFLOW_CONTEXT, type TrackTextOverflowMode, type TrackTextOverflowStore } from './track-text-overflow-context';
   import defaultCoverUrl from '../../icon/DefaultCover.jpg?inline';
 
   interface Props { album: AlbumEntry; active: boolean; refreshKey: number; sortField: AlbumIndexSortField; onSelect: (album: AlbumEntry, coverSources: string[]) => void }
   let { album, active, refreshKey, sortField, onSelect }: Props = $props();
+  // The title follows the same setting as the track list columns (Settings > Track columns: hide middle / hide end / marquee).
+  const textOverflowStore = getContext<TrackTextOverflowStore | undefined>(TRACK_TEXT_OVERFLOW_CONTEXT) ?? readable<TrackTextOverflowMode>('end');
   let card = $state<HTMLElement | undefined>(undefined);
   let inViewport = $state(false);
   let imageUrls = $state<string[]>([]);
@@ -121,7 +125,11 @@
   <span class="album-card-art" aria-hidden="true">
     <AlbumArtworkMosaic sources={displayedImageUrls} />
   </span>
-  <span class="album-card-name loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{displayUnknown(album.displayName)}</span></span></span>
+  {#if $textOverflowStore === 'marquee'}
+    <span class="album-card-name loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{displayUnknown(album.displayName)}</span></span></span>
+  {:else}
+    <span class="album-card-name"><MiddleEllipsis text={displayUnknown(album.displayName)} mode={$textOverflowStore === 'middle' ? 'middle' : 'end'} /></span>
+  {/if}
   <span class="album-card-summary"><MiddleEllipsis text={summary} mode="end" /></span>
 </button>
 
