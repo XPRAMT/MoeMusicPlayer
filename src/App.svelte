@@ -880,6 +880,21 @@
   let volumeIconLevel = $derived(getVolumeIconLevel(volumeDraft ?? playback?.volume ?? confirmedVolume ?? 0));
   let volumeExpanded = $state(false);
   let volumePanelElement = $state<HTMLElement | null>(null);
+  let playerDockElement = $state<HTMLElement | null>(null);
+  // The volume button sits left of the duration label: the dock gets that label's text width so the right column can reserve it.
+  $effect(() => {
+    const dock = playerDockElement;
+    const label = dock?.querySelector<HTMLElement>('.progress-time-duration');
+    if (!dock || !label) return;
+    const update = () => {
+      const padRight = parseFloat(getComputedStyle(label).paddingRight) || 0;
+      dock.style.setProperty('--dock-duration-width', `${Math.max(0, label.offsetWidth - padRight)}px`);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(label);
+    return () => observer.disconnect();
+  });
   let volumePopoverElement = $state<HTMLElement | null>(null);
   let volumePopoverLeftShiftPx = $state(0);
   let themeSaveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -4085,6 +4100,11 @@
     dockArtworkButton?.focus();
   }
 
+  async function openQueueFromDock(): Promise<void> {
+    if (isNowPlayingOpen) await closeNowPlaying();
+    activeView = 'queue';
+  }
+
   function trackFieldValue(track: TrackSummary | null | undefined, field: TrackFieldFilter['field']): string | null {
     const value = track?.[field];
     return typeof value === 'string' && value.trim().length > 0 ? value : null;
@@ -6044,7 +6064,7 @@
 
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <footer class="player-dock" data-timeline-style={nowPlayingAppearancePreferences.timelineStyle} aria-label={tr("播放控制")} onclick={toggleNowPlayingFromDock}>
+  <footer class="player-dock" bind:this={playerDockElement} data-timeline-style={nowPlayingAppearancePreferences.timelineStyle} aria-label={tr("播放控制")} onclick={toggleNowPlayingFromDock}>
     <div class="dock-track" class:dock-track-dismiss={isNowPlayingOpen}>
       {#if isNowPlayingOpen}
         <button
@@ -6112,6 +6132,25 @@
             <IconRepeatOff size={23} stroke={1.7} aria-hidden="true" />
           {/if}
         </button>
+        <button class="control-button secondary-control dock-queue" type="button" aria-label={tr("播放佇列")} use:appTooltip={tr("播放佇列")} onclick={() => void openQueueFromDock()}>
+          <IconList size={23} stroke={1.7} aria-hidden="true" />
+        </button>
+      </div>
+      <PlaybackProgress
+        positionMs={playback?.positionMs ?? 0}
+        durationMs={playbackDurationMs}
+        trackId={playback?.currentTrack?.id ?? null}
+        canControl={playbackReady}
+        isSending={isSendingPlaybackCommand}
+        timelineStyle={nowPlayingAppearancePreferences.timelineStyle}
+        clock={playbackClock}
+        playbackState={playback?.state ?? null}
+        onSeek={commitPlaybackSeek}
+      />
+      {#if playbackError || playback?.lastError}<span class="dock-error" role="status">{playbackError ?? playback?.lastError}</span>{/if}
+    </div>
+
+    <div class="dock-spacer">
         <div
           class="dock-volume"
           class:expanded={volumeExpanded}
@@ -6162,22 +6201,7 @@
             <span class="volume-value">{playback ? formatVolume(volumeDraft ?? playback.volume) : confirmedVolume === null ? '—' : formatVolume(volumeDraft ?? confirmedVolume)}</span>
           </div>
         </div>
-      </div>
-      <PlaybackProgress
-        positionMs={playback?.positionMs ?? 0}
-        durationMs={playbackDurationMs}
-        trackId={playback?.currentTrack?.id ?? null}
-        canControl={playbackReady}
-        isSending={isSendingPlaybackCommand}
-        timelineStyle={nowPlayingAppearancePreferences.timelineStyle}
-        clock={playbackClock}
-        playbackState={playback?.state ?? null}
-        onSeek={commitPlaybackSeek}
-      />
-      {#if playbackError || playback?.lastError}<span class="dock-error" role="status">{playbackError ?? playback?.lastError}</span>{/if}
     </div>
-
-    <div class="dock-spacer" aria-hidden="true"></div>
   </footer>
   {#if playbackNotice}
     <div class="playback-notice floating-surface" role="status">{playbackNotice}</div>

@@ -4659,8 +4659,24 @@ button.sg-button:disabled {
   align-self: center;
 }
 
-.dock-controls .dock-volume {
+/* The volume button lives in the dock's right column, left of the duration label: --dock-duration-width is that label's
+   text width (set in App.svelte). It hides when the column is too narrow to hold it (the button is 38px wide). */
+.dock-spacer {
+  container: dock-spacer / inline-size;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: calc(var(--dock-duration-width, 0px) + 8px);
+}
+
+.dock-spacer .dock-volume {
   margin-right: 0;
+}
+
+@container dock-spacer (max-width: 37px) {
+  .dock-spacer .dock-volume {
+    display: none;
+  }
 }
 
 .volume-toggle {
@@ -4688,7 +4704,6 @@ button.sg-button:disabled {
   outline-offset: 2px;
 }
 
-.volume-toggle svg,
 .dock-volume > svg {
   width: 20px;
   height: 20px;
@@ -4980,12 +4995,8 @@ button.sg-button:disabled {
 
   /* Now Playing: never apply non-NP hide stages. */
   .app-shell.has-now-playing-backdrop .dock-favorite,
-  .app-shell.has-now-playing-backdrop .dock-volume,
   .app-shell.has-now-playing-backdrop .dock-controls .secondary-control {
     display: grid !important;
-  }
-  .app-shell.has-now-playing-backdrop .dock-volume {
-    display: flex !important;
   }
   .app-shell.has-now-playing-backdrop .progress-time,
   .app-shell.has-now-playing-backdrop .progress-time-elapsed,
@@ -4994,17 +5005,32 @@ button.sg-button:disabled {
   }
 }
 
-/* Main dock stage 1: hide favorite + volume; retain shuffle, prev, play, next, repeat. */
-@media (max-width: 720px) {
-  .app-shell:not(.has-now-playing-backdrop) .dock-favorite,
-  .app-shell:not(.has-now-playing-backdrop) .dock-volume {
+/* Main dock stages: as the window narrows, icons hide in this order so the track title keeps room (at least ~130px wide).
+   Stage 1: hide favorite. */
+@media (max-width: 920px) {
+  .app-shell:not(.has-now-playing-backdrop) .dock-favorite {
     display: none !important;
   }
 }
 
-/* Main dock stage 2: also hide shuffle + repeat (+ times); pin the cover left and transport right.
+/* Main dock stage 2: also hide the queue button. */
+@media (max-width: 840px) {
+  .app-shell:not(.has-now-playing-backdrop) .dock-queue {
+    display: none !important;
+  }
+}
+
+/* Main dock stage 3: also hide shuffle + repeat; keep prev, play, next. The volume button hides on its own when the right
+   column is too narrow for it (see .dock-spacer). */
+@media (max-width: 780px) {
+  .app-shell:not(.has-now-playing-backdrop) .dock-controls .secondary-control {
+    display: none !important;
+  }
+}
+
+/* Main dock stage 4: compact layout (times hidden); pin the cover left and transport right.
    Cover stays fixed at the dock content height (74px), square, with no radius. */
-@media (max-width: 520px) {
+@media (max-width: 680px) {
   .app-shell:not(.has-now-playing-backdrop) .player-dock {
     /* Keep label inset token even when side pad is 0 (times hidden in stage2). */
     --dock-pad-x: 0px;
