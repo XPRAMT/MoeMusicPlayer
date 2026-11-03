@@ -4796,7 +4796,7 @@
                       class:is-active={themePreferences.accentMode === 'auto'}
                       onclick={() => { updateMainBackgroundLook({ accentMode: 'auto' }); saveThemePreferencesNow(); }}
                     >
-                      <strong>{tr("自動取色")}</strong><span>{tr("從播放頁封面或主介面背景圖片取色；沒有圖片或取不到顏色時使用下面選的主色。")}</span>
+                      <strong>{tr("自動取色")}</strong><span>{tr("從播放頁封面或主介面背景圖片取色")}</span>
                     </button>
                   </div>
                   <div class="appearance-color-grid">

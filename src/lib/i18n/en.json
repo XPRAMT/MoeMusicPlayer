@@ -1115,5 +1115,5 @@
   "主色來源": "Accent color source",
   "自動取色": "Automatic color",
   "固定主色": "Fixed accent color",
-  "從播放頁封面或主介面背景圖片取色；沒有圖片或取不到顏色時使用下面選的主色。": "Take the color from the Now Playing cover or the main background image; without an image or a usable color, the accent color chosen below is used."
+  "從播放頁封面或主介面背景圖片取色": "Take the color from the Now Playing cover or the main background image"
 }
