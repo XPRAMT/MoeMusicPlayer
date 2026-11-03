@@ -98,6 +98,10 @@ The owner compared side zones above the content with one effect behind it and ch
 - The ring drew nothing on the phone although the bands arrived and the program linked. Its fragment shader works in device pixels (`vPx`, the canvas is 1216 × 2688 there); `length(vPx - ringCenter)` squares values up to ~2700, which overflows a real 16-bit `mediump` float (max 65504) on mobile GPUs; desktop `mediump` is 32-bit, so Windows was fine. Measured on the phone with the shader on a full-size canvas: `mediump` 0 pixels, `highp` 57592 pixels.
 - Fix: the ring fragment shader declares `precision highp float` under `GL_FRAGMENT_PRECISION_HIGH` (mediump only where the GPU has no high precision). The ribbons and particles shaders keep their values small (normalised coordinates; an overflowing Gaussian term only goes to 0).
 
+### 2026-11-04: new effects use WebGL 2
+
+- The three styles (ribbons, particles, ring) use WebGL 1 (`getContext('webgl')`, GLSL ES 1.00) and need nothing from WebGL 2. The owner decided that every NEW effect is developed on WebGL 2 (`getContext('webgl2')`, GLSL ES 3.00; integer/variable loops and indexing, `R8`/float textures, instancing, transform feedback, multiple render targets), WebGL 1 looking too old; both WebView2 and the Android WebView support it, so a new effect has no WebGL 1 fallback branch. The existing three stay on WebGL 1 until the owner decides to migrate them (one program per style already, so a migration is per style). Root AGENTS.md hard rule.
+
 ## Not done / future
 
 - **Output latency compensation.** The taps see audio before the device plays it (the output buffer, Bluetooth codec delay), so the effect runs slightly ahead. Compensating needs the output latency per path; deliberately out of scope for now.
