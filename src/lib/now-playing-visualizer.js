@@ -293,7 +293,11 @@ export const VISUALIZER_PARTICLES_VERTEX_SHADER = [
   'void main(){',
   '  float b = seed.x;',
   '  float a = band(b);',
-  '  float speed = 0.04 + 0.10 * seed.y;',
+  // seed.y is the particle's direction (angle) in the radial modes, so size and speed come from their own hashes of
+  // the seed: tying them to seed.y made the particles of one direction bigger or faster than the opposite one.
+  '  float sizeRand = fract(sin(dot(seed, vec3(26.651, 14.109, 53.373))) * 24634.6345);',
+  '  float speedRand = fract(sin(dot(seed, vec3(63.727, 41.291, 18.527))) * 35871.1317);',
+  '  float speed = 0.04 + 0.10 * speedRand;',
   '  float life = fract(seed.z + flow * speed);',
   '  float ang = heading + (seed.y - 0.5) * spread + sin(t * 0.2 + seed.z * 7.) * 0.15 * min(1., spread / 6.2831);',
   '  float travel = mix(life, 1. - life, inward);',
@@ -313,7 +317,7 @@ export const VISUALIZER_PARTICLES_VERTEX_SHADER = [
   '  gl_Position = vec4(p, 0., 1.);',
   // One loudness for the whole field (not the particle's own band, which in the single-direction mode follows its
   // position and made one side of the screen bigger): sizes differ only by the particle's own seed.
-  '  float s = (3. + 14. * energy + 6. * bass) * (0.6 + 0.8 * seed.y);',
+  '  float s = (3. + 14. * energy + 6. * bass) * (0.6 + 0.8 * sizeRand);',
   '  gl_PointSize = s * dpr;',
   '  vLevel = a; vBand = b; vLife = life; vHue = fract(sin(dot(seed, vec3(12.9898, 78.233, 37.719))) * 43758.5453);',
   '}',
