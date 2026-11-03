@@ -379,7 +379,14 @@ export const VISUALIZER_RING_VERTEX_SHADER = 'attribute vec2 p; varying vec2 vPx
  * 45 % of their length, rotating by `rot` while the colour gradient turns the other way.
  */
 export const VISUALIZER_RING_FRAGMENT_SHADER = [
+  // Device-pixel distances on a phone (2688 px tall) overflow a real 16-bit mediump float (max 65504) when squared
+  // inside length(), so the whole ring vanished on Android GPUs; desktop mediump is 32-bit. Use highp where the GPU
+  // has it in fragment shaders.
+  '#ifdef GL_FRAGMENT_PRECISION_HIGH',
+  'precision highp float;',
+  '#else',
   'precision mediump float;',
+  '#endif',
   'varying vec2 vPx;',
   'uniform sampler2D spec; uniform vec3 cText; uniform vec3 cAccent; uniform float opacity; uniform float bass;',
   'uniform vec2 ringCenter; uniform float radius; uniform float reach; uniform float rot;',

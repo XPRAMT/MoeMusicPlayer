@@ -399,3 +399,8 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab ho
   assert.match(app, /loadVisualizerSettings\(\),/);
   assert.ok(!/localStorage[^\n]*visualizer/i.test(app));
 });
+
+test('the ring shader uses highp where the GPU has it, so device-pixel distances do not overflow a 16-bit mediump float', async () => {
+  const { VISUALIZER_RING_FRAGMENT_SHADER } = await import('../src/lib/now-playing-visualizer.js');
+  assert.ok(VISUALIZER_RING_FRAGMENT_SHADER.startsWith('#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;'));
+});
