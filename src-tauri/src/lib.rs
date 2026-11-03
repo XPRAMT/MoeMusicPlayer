@@ -1810,6 +1810,7 @@ fn playback_output_format(info: &ResamplingInfo) -> PlaybackOutputFormat {
             written_frames_per_second: exclusive.diagnostics.written_frames_per_second,
             events_buffer_free: exclusive.diagnostics.events_buffer_free,
             events_buffer_partial: exclusive.diagnostics.events_buffer_partial,
+            slowdown_restarts: exclusive.diagnostics.slowdown_restarts,
         }),
         exclusive_fallback: info.exclusive_fallback.clone(),
     }
@@ -2711,6 +2712,8 @@ struct ExclusiveOutput {
     written_frames_per_second: u64,
     events_buffer_free: u64,
     events_buffer_partial: u64,
+    /// Reopens of the stream at the current position because the device consumed frames far too slowly.
+    slowdown_restarts: u64,
 }
 
 /// Microseconds that serialize as milliseconds (a fractional number); integer inside so the types stay `Eq`.

@@ -14,6 +14,7 @@ use super::format::{
     dop_idle_sample, encode, encode_dop, negotiate, negotiate_dop, silence, Negotiated,
     StreamFormat,
 };
+use super::slowdown::SlowdownDetector;
 use super::stats::{RenderStats, StatsRecorder};
 
 /// How much audio the ring holds (the decode thread stays this far ahead of the device).
@@ -171,6 +172,10 @@ pub(crate) struct RenderControl {
     pub(crate) latency_frames: AtomicU64,
     /// Timing diagnostics of the stream (event interval, written frames per second); see `stats.rs`.
     pub(crate) stats: RenderStats,
+    /// Times the slowdown detector fired (the device consumes frames far below the nominal rate, see `slowdown.rs`), and
+    /// the consumption rate in frames per second when it last did. The owner compares the count with what it has seen.
+    pub(crate) slowdown_events: AtomicU64,
+    pub(crate) slowdown_rate: AtomicU64,
     /// Why the stream stopped, if it did.
     pub(crate) failure: Mutex<Option<String>>,
 }
@@ -183,6 +188,8 @@ impl RenderControl {
             underruns: AtomicU64::new(0),
             latency_frames: AtomicU64::new(0),
             stats: RenderStats::default(),
+            slowdown_events: AtomicU64::new(0),
+            slowdown_rate: AtomicU64::new(0),
             failure: Mutex::new(None),
         }
     }
@@ -472,7 +479,9 @@ fn render_loop(
         timing.default_period_hns,
         timing.min_period_hns,
     );
-    let mut recorder = StatsRecorder::new(Instant::now(), stream.buffer_frames());
+    let opened = Instant::now();
+    let mut recorder = StatsRecorder::new(opened, stream.buffer_frames());
+    let mut slowdown = SlowdownDetector::new(format.rate, stream.buffer_frames());
     stream.start()?;
     let mut gain_now = f32::from_bits(control.volume.load(Ordering::Relaxed));
     while !stop.load(Ordering::Acquire) {
@@ -483,6 +492,12 @@ fn render_loop(
         let now = Instant::now();
         recorder.on_event(now, free);
         recorder.maybe_publish(now, &control.stats);
+        if slowdown.on_event(now.saturating_duration_since(opened), free as u64) {
+            control
+                .slowdown_rate
+                .store(slowdown.last_rate(), Ordering::Release);
+            control.slowdown_events.fetch_add(1, Ordering::AcqRel);
+        }
         if free == 0 {
             continue;
         }

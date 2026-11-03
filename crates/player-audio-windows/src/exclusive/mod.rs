@@ -5,6 +5,7 @@ pub(crate) mod dop;
 pub(crate) mod endpoint;
 pub(crate) mod format;
 pub(crate) mod session;
+pub(crate) mod slowdown;
 pub(crate) mod stats;
 
 /// Ask Windows (MMCSS) to schedule the calling thread like a pro-audio thread; the guard undoes it. Best effort.

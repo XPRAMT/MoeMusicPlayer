@@ -26,10 +26,13 @@ pub enum Trigger {
     DevicesChanged,
     RouteChanged,
     DeviceFreed,
+    /// An open stream is running but the device consumes frames far below the nominal rate (Windows exclusive,
+    /// `player-audio-windows` `exclusive/slowdown.rs`): the stream is reopened where it is, like a pause and play.
+    StreamSlowed,
 }
 
 impl Trigger {
-    pub const ALL: [Trigger; 7] = [
+    pub const ALL: [Trigger; 8] = [
         Trigger::Resume,
         Trigger::NewTrack,
         Trigger::SettingChanged,
@@ -37,6 +40,7 @@ impl Trigger {
         Trigger::DevicesChanged,
         Trigger::RouteChanged,
         Trigger::DeviceFreed,
+        Trigger::StreamSlowed,
     ];
 
     /// The wire name (camelCase) used in the shared vectors.
@@ -49,6 +53,7 @@ impl Trigger {
             Trigger::DevicesChanged => "devicesChanged",
             Trigger::RouteChanged => "routeChanged",
             Trigger::DeviceFreed => "deviceFreed",
+            Trigger::StreamSlowed => "streamSlowed",
         }
     }
 
@@ -299,6 +304,37 @@ mod tests {
         assert_eq!(t.poll(500), Action::RetryNow);
         t.on_attempt(false, 500);
         assert_eq!(t.poll(501), Action::Stop);
+    }
+
+    #[test]
+    fn a_slowed_stream_is_one_settled_attempt_per_trigger_spaced_by_the_gap() {
+        let mut t = RetryTracker::new();
+        t.on_trigger(
+            Trigger::StreamSlowed,
+            10_000,
+            FailureClass::Transient,
+            None,
+            false,
+        );
+        assert_eq!(t.poll(10_000), Action::Defer { ms: SETTLE_MS });
+        assert_eq!(t.poll(10_500), Action::RetryNow);
+        t.on_attempt(true, 10_500);
+        assert_eq!(t.poll(10_501), Action::Stop);
+        // The next slowdown right after the reopen is a new trigger but waits for the minimum gap.
+        t.on_trigger(
+            Trigger::StreamSlowed,
+            10_600,
+            FailureClass::Transient,
+            None,
+            false,
+        );
+        assert_eq!(
+            t.poll(10_600),
+            Action::Defer {
+                ms: MIN_GAP_MS - 100
+            }
+        );
+        assert_eq!(t.poll(11_500), Action::RetryNow);
     }
 
     #[test]

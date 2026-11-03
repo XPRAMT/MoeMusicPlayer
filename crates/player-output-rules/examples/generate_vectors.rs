@@ -372,6 +372,61 @@ pub fn render() -> String {
             0,
             2,
         ),
+        case(
+            "streamSlowed transient waits the settle time",
+            StreamSlowed,
+            Transient,
+            None,
+            false,
+            0,
+            None,
+            0,
+            0,
+        ),
+        case(
+            "streamSlowed transient waits the gap after the last reopen",
+            StreamSlowed,
+            Transient,
+            None,
+            false,
+            500,
+            Some(300),
+            0,
+            0,
+        ),
+        case(
+            "streamSlowed transient settled and spaced retries now",
+            StreamSlowed,
+            Transient,
+            None,
+            false,
+            500,
+            Some(5000),
+            0,
+            0,
+        ),
+        case(
+            "streamSlowed already attempted stops",
+            StreamSlowed,
+            Transient,
+            None,
+            false,
+            2000,
+            Some(1500),
+            1,
+            0,
+        ),
+        case(
+            "streamSlowed after 3 automatic failures stops",
+            StreamSlowed,
+            Transient,
+            None,
+            false,
+            700,
+            None,
+            0,
+            3,
+        ),
     ];
 
     let burst = scenario(
@@ -433,6 +488,20 @@ pub fn render() -> String {
         ],
     );
 
+    let slowed = scenario(
+        "a slowed stream reopens once, a second slowdown right after waits the gap",
+        &[
+            Event::Trigger(StreamSlowed, 10_000, Transient, None, false),
+            Event::Poll(10_000),
+            Event::Poll(10_500),
+            Event::Attempt(true, 10_500),
+            Event::Poll(10_501),
+            Event::Trigger(StreamSlowed, 10_600, Transient, None, false),
+            Event::Poll(10_600),
+            Event::Poll(11_500),
+        ],
+    );
+
     let root = J::Obj(vec![
         (
             "note",
@@ -447,7 +516,7 @@ pub fn render() -> String {
             ]),
         ),
         ("decide", J::Arr(decide_cases)),
-        ("scenarios", J::Arr(vec![burst, resume, spacing, late])),
+        ("scenarios", J::Arr(vec![burst, resume, spacing, late, slowed])),
     ]);
     let mut out = String::new();
     write(&root, 0, &mut out);

@@ -146,6 +146,13 @@ pub(crate) struct ExclusiveBackend {
     rebuild_hold: Option<HeldRebuild>,
     /// A change of the DSD route that was not applied to the open stream for the same reason.
     change_held: bool,
+    /// Slowdown detector firings of the open session already seen (`RenderControl::slowdown_events`); reset whenever
+    /// the session closes.
+    slowdown_seen: u64,
+    /// A slowdown was seen and the shared retry rule has not yet had its one attempt for it.
+    slowdown_pending: bool,
+    /// Reopens done because of a slowdown (a diagnostics counter, `ExclusiveDiagnostics::slowdown_restarts`).
+    slowdown_restarts: u64,
 }
 
 impl ExclusiveBackend {
@@ -206,6 +213,9 @@ impl ExclusiveBackend {
             hold_probe: crate::remote_guard::default_probe(),
             rebuild_hold: None,
             change_held: false,
+            slowdown_seen: 0,
+            slowdown_pending: false,
+            slowdown_restarts: 0,
         }
     }
 
@@ -242,6 +252,8 @@ impl ExclusiveBackend {
         if let Some(session) = self.session.take() {
             session.close();
         }
+        self.slowdown_seen = 0;
+        self.slowdown_pending = false;
     }
 
     /// Try to open `path` as DoP at `position`, paused. `Ok(None)` means DoP cannot carry this track on this device
@@ -491,6 +503,105 @@ impl ExclusiveBackend {
             self.release();
         } else if let Some(session) = self.session.as_ref() {
             session.control.paused.store(false, Ordering::Release);
+        }
+        true
+    }
+
+    /// The device of an open stream consumes frames far below the nominal rate (`slowdown.rs`): reopen it where it is,
+    /// exactly as a pause and a play would. The slowdown is a trigger (`streamSlowed`) of the shared retry rule: one
+    /// attempt per trigger, settled and spaced by the rule, no timer or cool-down of its own. Called from the worker's
+    /// periodic status check; a `Defer` is asked again at the next one.
+    fn check_slowdown(&mut self) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let events = session.control.slowdown_events.load(Ordering::Acquire);
+        if events > self.slowdown_seen {
+            self.slowdown_seen = events;
+            self.slowdown_pending = true;
+            self.log_slowdown(session);
+            let now = (self.clock)();
+            self.retry.on_trigger(
+                Trigger::StreamSlowed,
+                now,
+                FailureClass::Transient,
+                None,
+                false,
+            );
+        }
+        // Only a stream that is playing (not paused, not finished, not letting go at the end of the queue) is
+        // reopened; the next trigger judges the others.
+        if !self.slowdown_pending
+            || self.paused
+            || self.release_requested
+            || self.track.is_none()
+            || session.ring.finished()
+            || self.retry.poll((self.clock)()) != Action::RetryNow
+        {
+            return;
+        }
+        self.slowdown_pending = false;
+        let ok = self.restart_stream();
+        self.retry.on_attempt(ok, (self.clock)());
+    }
+
+    /// One line in the log, in the style of the open-time timing line, saying what was measured.
+    fn log_slowdown(&self, session: &Session) {
+        let stats = session.control.stats.snapshot();
+        let nominal = session.negotiated.format.rate;
+        let expected_us = if nominal == 0 {
+            0
+        } else {
+            stats.buffer_frames * 1_000_000 / u64::from(nominal)
+        };
+        let device = self
+            .device
+            .as_deref()
+            .or(self.opened_default.as_deref())
+            .map_or_else(
+                || "default".to_owned(),
+                |id| {
+                    let chars: Vec<char> = id.chars().collect();
+                    chars[chars.len().saturating_sub(12)..].iter().collect()
+                },
+            );
+        eprintln!(
+            "[audio] exclusive slowdown: interval_avg_us={} expected_interval_us={} nominal_rate={} consumed_frames_per_second={} device=...{}",
+            stats.interval_avg_us,
+            expected_us,
+            nominal,
+            session.control.slowdown_rate.load(Ordering::Acquire),
+            device
+        );
+    }
+
+    /// Release the device and open the stream again at the current position, still playing: what a user's pause and
+    /// play do (`release`, then `open` where the track was, then unpause). The queue, the seek state and the position
+    /// are untouched. `false` when it could not be done (the stream is left as it was, or closed with the track kept
+    /// where it was when only the file failed).
+    fn restart_stream(&mut self) -> bool {
+        let Some(path) = self.track.as_ref().map(|track| track.path.clone()) else {
+            return false;
+        };
+        // Reopening reads the file again; a remote track whose server is unreachable would wait on the network here.
+        if (self.hold_probe)(&path) {
+            return false;
+        }
+        let position = self.position();
+        self.release();
+        self.released = None;
+        if let Err(error) = self.open(&path, position) {
+            eprintln!("[audio] exclusive slowdown restart could not reopen the track: {error}");
+            self.released = Some(Released {
+                position,
+                finished: false,
+            });
+            return false;
+        }
+        self.slowdown_restarts += 1;
+        if let Err(error) = self.play() {
+            eprintln!("[audio] exclusive slowdown restart could not resume playing: {error}");
+            return false;
         }
         true
     }
@@ -932,6 +1043,7 @@ impl AudioBackend for ExclusiveBackend {
                         written_frames_per_second: stats.written_frames_per_second,
                         events_buffer_free: stats.events_full,
                         events_buffer_partial: stats.events_partial,
+                        slowdown_restarts: self.slowdown_restarts,
                     }
                 },
             }),
@@ -978,6 +1090,7 @@ impl AudioBackend for ExclusiveBackend {
         {
             return OutputStatus::Lost(reason);
         }
+        self.check_slowdown();
         // Following the system default and Windows moved it: the worker rebuilds the backend on the new default (the
         // shared-mode backend does the same; an exclusive stream is bound to the endpoint it opened).
         if self.device.is_none() && self.session.is_some() {
@@ -2461,6 +2574,122 @@ mod tests {
         wait_until("playing to continue", || {
             rig.backend.position() > Duration::from_millis(5_300)
         });
+    }
+
+    /// The slowdown detector fires on the open stream (the render thread does this when the device consumes too slowly).
+    fn slowed(rig: &Rig) {
+        let control = &rig.backend.session.as_ref().unwrap().control;
+        control.slowdown_rate.store(32_000, Ordering::Release);
+        control.slowdown_events.fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[test]
+    fn a_slowed_stream_is_reopened_where_it_was_through_the_shared_retry_rule() {
+        let (path, _) = write_wav("slowed", 44_100, 441_000);
+        let mut rig = rig(vec![format(44_100, 2, Container::Int24In32)]);
+        rig.at(10_000);
+        rig.backend.load(&path).unwrap();
+        rig.backend.play().unwrap();
+        wait_until("playback to start", || {
+            rig.backend.position() > Duration::from_millis(300)
+        });
+        let before = rig.backend.position();
+        assert_eq!(rig.capture.opened.lock().unwrap().len(), 1);
+        slowed(&rig);
+        // The streamSlowed trigger is settled like any automatic one: nothing happens at once.
+        assert_eq!(rig.backend.output_status(), OutputStatus::Healthy);
+        assert_eq!(rig.capture.opened.lock().unwrap().len(), 1);
+        rig.at(10_499);
+        rig.backend.output_status();
+        assert_eq!(rig.capture.opened.lock().unwrap().len(), 1);
+        rig.at(10_500);
+        assert_eq!(rig.backend.output_status(), OutputStatus::Healthy);
+        assert_eq!(
+            rig.capture.opened.lock().unwrap().len(),
+            2,
+            "the device was reopened once"
+        );
+        // Same track, same place (no restart), still playing, nothing queued or seeked differently.
+        assert!(rig.backend.position() >= before);
+        assert!(rig.backend.position() < before + Duration::from_secs(2));
+        assert!(!rig.backend.paused);
+        assert!(!rig.backend.is_empty());
+        let info = rig.backend.resampling_info().unwrap();
+        assert_eq!(info.exclusive.unwrap().diagnostics.slowdown_restarts, 1);
+        wait_until("playing to continue", || {
+            rig.backend.position() > before + Duration::from_millis(300)
+        });
+        // One attempt per trigger: asking again changes nothing.
+        for at in [10_600, 12_000, 20_000] {
+            rig.at(at);
+            rig.backend.output_status();
+        }
+        assert_eq!(rig.capture.opened.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_second_slowdown_right_after_the_reopen_waits_for_the_minimum_gap() {
+        let (path, _) = write_wav("slowed-twice", 44_100, 441_000);
+        let mut rig = rig(vec![format(44_100, 2, Container::Int24In32)]);
+        rig.at(10_000);
+        rig.backend.load(&path).unwrap();
+        rig.backend.play().unwrap();
+        slowed(&rig);
+        rig.backend.output_status();
+        rig.at(10_500);
+        rig.backend.output_status();
+        assert_eq!(rig.capture.opened.lock().unwrap().len(), 2);
+        // The new stream is slow at once (a device that keeps slowing down): settled, and not within the gap.
+        rig.at(10_600);
+        slowed(&rig);
+        rig.backend.output_status();
+        rig.at(11_099);
+        rig.backend.output_status();
+        assert_eq!(rig.capture.opened.lock().unwrap().len(), 2);
+        rig.at(11_500);
+        rig.backend.output_status();
+        assert_eq!(rig.capture.opened.lock().unwrap().len(), 3);
+        assert_eq!(
+            rig.backend
+                .resampling_info()
+                .unwrap()
+                .exclusive
+                .unwrap()
+                .diagnostics
+                .slowdown_restarts,
+            2
+        );
+    }
+
+    #[test]
+    fn a_slowdown_seen_on_a_stream_that_is_paused_is_left_to_the_pause_and_play() {
+        let (path, _) = write_wav("slowed-paused", 44_100, 441_000);
+        let mut rig = rig(vec![format(44_100, 2, Container::Int24In32)]);
+        rig.at(10_000);
+        rig.backend.load(&path).unwrap();
+        rig.backend.play().unwrap();
+        slowed(&rig);
+        rig.backend.pause().unwrap();
+        assert!(rig.backend.session.is_none());
+        rig.at(20_000);
+        rig.backend.output_status();
+        assert_eq!(
+            rig.capture.opened.lock().unwrap().len(),
+            1,
+            "no reopen while paused"
+        );
+        rig.backend.play().unwrap();
+        assert_eq!(rig.capture.opened.lock().unwrap().len(), 2);
+        assert_eq!(
+            rig.backend
+                .resampling_info()
+                .unwrap()
+                .exclusive
+                .unwrap()
+                .diagnostics
+                .slowdown_restarts,
+            0
+        );
     }
 
     #[test]

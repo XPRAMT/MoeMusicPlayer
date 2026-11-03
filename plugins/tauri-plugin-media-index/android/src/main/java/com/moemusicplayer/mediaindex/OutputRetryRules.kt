@@ -17,7 +17,9 @@ object OutputRetryRules {
         PERMISSION_GRANTED("permissionGranted", true),
         DEVICES_CHANGED("devicesChanged", false),
         ROUTE_CHANGED("routeChanged", false),
-        DEVICE_FREED("deviceFreed", false);
+        DEVICE_FREED("deviceFreed", false),
+        // Windows exclusive only (a stream that consumes frames too slowly); here so the shared vectors parse.
+        STREAM_SLOWED("streamSlowed", false);
 
         companion object {
             fun parse(name: String): Trigger = values().first { it.wire == name }

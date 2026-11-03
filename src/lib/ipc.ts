@@ -913,6 +913,8 @@ export interface ExclusiveOutput {
   writtenFramesPerSecond?: number;
   eventsBufferFree?: number;
   eventsBufferPartial?: number;
+  /** Times the stream was reopened at the current position because the device consumed frames far too slowly. */
+  slowdownRestarts?: number;
 }
 
 export interface LyricLine {

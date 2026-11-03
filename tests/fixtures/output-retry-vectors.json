@@ -290,6 +290,81 @@
     "action": "retryNow",
     "delayMs": null
    }
+  },
+  {
+   "name": "streamSlowed transient waits the settle time",
+   "trigger": "streamSlowed",
+   "failure": "transient",
+   "targetPresent": null,
+   "targetChanged": false,
+   "msSinceTrigger": 0,
+   "msSinceLastAttempt": null,
+   "attemptsForTrigger": 0,
+   "autoFailuresInRow": 0,
+   "expected": {
+    "action": "defer",
+    "delayMs": 500
+   }
+  },
+  {
+   "name": "streamSlowed transient waits the gap after the last reopen",
+   "trigger": "streamSlowed",
+   "failure": "transient",
+   "targetPresent": null,
+   "targetChanged": false,
+   "msSinceTrigger": 500,
+   "msSinceLastAttempt": 300,
+   "attemptsForTrigger": 0,
+   "autoFailuresInRow": 0,
+   "expected": {
+    "action": "defer",
+    "delayMs": 700
+   }
+  },
+  {
+   "name": "streamSlowed transient settled and spaced retries now",
+   "trigger": "streamSlowed",
+   "failure": "transient",
+   "targetPresent": null,
+   "targetChanged": false,
+   "msSinceTrigger": 500,
+   "msSinceLastAttempt": 5000,
+   "attemptsForTrigger": 0,
+   "autoFailuresInRow": 0,
+   "expected": {
+    "action": "retryNow",
+    "delayMs": null
+   }
+  },
+  {
+   "name": "streamSlowed already attempted stops",
+   "trigger": "streamSlowed",
+   "failure": "transient",
+   "targetPresent": null,
+   "targetChanged": false,
+   "msSinceTrigger": 2000,
+   "msSinceLastAttempt": 1500,
+   "attemptsForTrigger": 1,
+   "autoFailuresInRow": 0,
+   "expected": {
+    "action": "stop",
+    "delayMs": null
+   }
+  },
+  {
+   "name": "streamSlowed after 3 automatic failures stops",
+   "trigger": "streamSlowed",
+   "failure": "transient",
+   "targetPresent": null,
+   "targetChanged": false,
+   "msSinceTrigger": 700,
+   "msSinceLastAttempt": null,
+   "attemptsForTrigger": 0,
+   "autoFailuresInRow": 3,
+   "expected": {
+    "action": "stop",
+    "delayMs": null
+   }
   }
  ],
  "scenarios": [
@@ -657,6 +732,83 @@
     {
      "action": "defer",
      "delayMs": 500
+    },
+    {
+     "action": "retryNow",
+     "delayMs": null
+    }
+   ]
+  },
+  {
+   "name": "a slowed stream reopens once, a second slowdown right after waits the gap",
+   "events": [
+    {
+     "op": "trigger",
+     "trigger": "streamSlowed",
+     "nowMs": 10000,
+     "failure": "transient",
+     "targetPresent": null,
+     "targetChanged": false
+    },
+    {
+     "op": "poll",
+     "nowMs": 10000
+    },
+    {
+     "op": "poll",
+     "nowMs": 10500
+    },
+    {
+     "op": "attempt",
+     "ok": true,
+     "nowMs": 10500
+    },
+    {
+     "op": "poll",
+     "nowMs": 10501
+    },
+    {
+     "op": "trigger",
+     "trigger": "streamSlowed",
+     "nowMs": 10600,
+     "failure": "transient",
+     "targetPresent": null,
+     "targetChanged": false
+    },
+    {
+     "op": "poll",
+     "nowMs": 10600
+    },
+    {
+     "op": "poll",
+     "nowMs": 11500
+    }
+   ],
+   "expected": [
+    {
+     "autoFailures": 0
+    },
+    {
+     "action": "defer",
+     "delayMs": 500
+    },
+    {
+     "action": "retryNow",
+     "delayMs": null
+    },
+    {
+     "autoFailures": 0
+    },
+    {
+     "action": "stop",
+     "delayMs": null
+    },
+    {
+     "autoFailures": 0
+    },
+    {
+     "action": "defer",
+     "delayMs": 900
     },
     {
      "action": "retryNow",

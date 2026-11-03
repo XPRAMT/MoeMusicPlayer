@@ -266,6 +266,9 @@ pub struct ExclusiveDiagnostics {
     /// Events that found the whole buffer free, and events that found less than that.
     pub events_buffer_free: u64,
     pub events_buffer_partial: u64,
+    /// Times the stream was reopened at the current position because the device consumed frames far below the nominal
+    /// rate (`exclusive/slowdown.rs`); counted over the life of the backend, 0 normally.
+    pub slowdown_restarts: u64,
 }
 
 /// DSD→PCM playback settings (settings → output, ADR 0016).
