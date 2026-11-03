@@ -668,8 +668,9 @@
   .sg-colorbar-strip { width: 14px; border-radius: 2px; }
   .sg-colorbar-ticks { position: relative; width: 50px; }
   .sg-colorbar-ticks span { position: absolute; left: 0; translate: 0 -50%; white-space: nowrap; }
-  /* A tall window: the bar lies under the plot, as wide as the plot, the quietest level at the left. */
-  .sg-colorbar.is-horizontal { flex-direction: column; padding-bottom: 0; margin-left: 46px; }
+  /* A tall window: the bar lies under the plot, the quietest level at the left. It reaches left over the frequency-label column
+     (nothing is drawn there below the plot), so the level labels have room and do not run into each other. */
+  .sg-colorbar.is-horizontal { flex-direction: column; padding-bottom: 0; margin-left: 0; }
   .sg-colorbar.is-horizontal .sg-colorbar-strip { width: auto; height: 14px; }
   .sg-colorbar.is-horizontal .sg-colorbar-ticks { width: auto; height: 16px; }
   .sg-colorbar.is-horizontal .sg-colorbar-ticks span { top: 0; translate: -50% 0; }
