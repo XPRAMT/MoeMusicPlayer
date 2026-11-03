@@ -287,7 +287,7 @@ export const VISUALIZER_RIBBONS_FRAGMENT_SHADER = [
  */
 export const VISUALIZER_PARTICLES_VERTEX_SHADER = [
   'attribute vec3 seed;',
-  'uniform sampler2D spec; uniform float t; uniform float flow; uniform float bass; uniform vec2 size; uniform float dpr; uniform vec2 center; uniform float inward; uniform float spread; uniform float heading; uniform float linear;',
+  'uniform sampler2D spec; uniform float t; uniform float flow; uniform float bass; uniform float energy; uniform vec2 size; uniform float dpr; uniform vec2 center; uniform float inward; uniform float spread; uniform float heading; uniform float linear;',
   'varying float vLevel; varying float vBand; varying float vLife; varying float vHue;',
   'float band(float x){ return texture2D(spec, vec2(clamp(x,0.,1.)*0.98+0.01, .5)).r; }',
   'void main(){',
@@ -311,7 +311,9 @@ export const VISUALIZER_PARTICLES_VERTEX_SHADER = [
   '  vec2 lin = lp / (size * 0.5);',
   '  p = mix(p, lin, linear);',
   '  gl_Position = vec4(p, 0., 1.);',
-  '  float s = (3. + 9. * a + 6. * bass * (1. - b)) * (0.6 + 0.8 * seed.y);',
+  // One loudness for the whole field (not the particle's own band, which in the single-direction mode follows its
+  // position and made one side of the screen bigger): sizes differ only by the particle's own seed.
+  '  float s = (3. + 14. * energy + 6. * bass) * (0.6 + 0.8 * seed.y);',
   '  gl_PointSize = s * dpr;',
   '  vLevel = a; vBand = b; vLife = life; vHue = fract(sin(dot(seed, vec3(12.9898, 78.233, 37.719))) * 43758.5453);',
   '}',

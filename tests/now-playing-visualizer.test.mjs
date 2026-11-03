@@ -208,6 +208,7 @@ test('particles: the approved preview (700 seeded points, additive, flow and bas
   assert.match(vs, /vec2 p = center \+ dir \* r \* farthest \/ \(size \* \.5\);/);
   assert.match(vs, /float D = length\(size\) \* 0\.5;/);
   assert.match(vs, /p = mix\(p, lin, linear\);/);
+  assert.match(vs, /float s = \(3\. \+ 14\. \* energy \+ 6\. \* bass\) \* \(0\.6 \+ 0\.8 \* seed\.y\);/);
   assert.match(vs, /gl_PointSize = s \* dpr;/);
   assert.match(vs, /vHue = fract\(sin\(dot\(seed, vec3\(12\.9898, 78\.233, 37\.719\)\)\) \* 43758\.5453\);/);
   assert.match(VISUALIZER_PARTICLES_FRAGMENT_SHADER, /vec3 tint = mix\(cText, cAccent, vHue\);/);
