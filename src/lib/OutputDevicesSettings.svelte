@@ -833,7 +833,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-2) 18px;
+    gap: var(--space-2) var(--space-16);
     padding-left: var(--output-device-text-indent);
     font-size: var(--font-body);
   }

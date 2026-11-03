@@ -456,7 +456,7 @@
    * drops fling frames with them, ADR 0012). Cover and summary follow one linear progress, so the cover's visual size is
    * base - scrollTop px and the summary stays beside it and vertically centred on it.
    */
-  .album-detail-heading { position:absolute; z-index:4; top:0; right:0; left:0; display:flex; height:var(--album-detail-heading-base-height); box-sizing:border-box; align-items:center; gap:18px; padding:18px clamp(18px,2vw,34px); pointer-events:none; contain:layout style size; }
+  .album-detail-heading { position:absolute; z-index:4; top:0; right:0; left:0; display:flex; height:var(--album-detail-heading-base-height); box-sizing:border-box; align-items:center; gap:var(--space-16); padding:var(--space-16) clamp(var(--space-16),2vw,34px); pointer-events:none; contain:layout style size; }
   .album-detail-heading > * { pointer-events:auto; }
   .album-detail-art {
     width:var(--album-detail-cover-base-size,200px); height:var(--album-detail-cover-base-size,200px); flex:0 0 var(--album-detail-cover-base-size,200px); aspect-ratio:1; overflow:hidden; background:#000;
@@ -475,7 +475,7 @@
    * and the list keep their transform-only collapse. Reflow is driven by the same progress variable.
    */
   .album-detail-summary {
-    display:flex; min-width:0; flex:1 1 0; flex-direction:column; gap:5px; overflow:hidden; contain:layout style;
+    display:flex; min-width:0; flex:1 1 0; flex-direction:column; gap:var(--space-4); overflow:hidden; contain:layout style;
     margin-left:calc(var(--album-detail-collapse-range, 0px) * var(--album-detail-collapse-progress, 0) * -1);
     --album-detail-summary-height:calc(var(--album-detail-heading-base-height) - var(--album-detail-collapse-range, 0px) * var(--album-detail-collapse-progress, 0));
     /* A constant box (height = max height) so a change of the artists' line count never re-centres the block. */
@@ -490,11 +490,11 @@
   .album-detail-stats { flex:0 0 auto; }
   .album-detail-stats,
   .album-detail-stats > span { display:flex; min-width:0; flex-wrap:wrap; align-items:baseline; gap:var(--space-8); }
-  .album-detail-stats { column-gap:15px; row-gap:5px; }
+  .album-detail-stats { column-gap:15px; row-gap:var(--space-4); }
   .album-detail-summary .album-detail-label { color:var(--muted); font-size:var(--font-caption); }
   .album-detail-summary .album-detail-value { color:var(--text-soft); font-size:var(--font-body); }
   .album-detail-summary .album-detail-error,
   .album-detail-summary .album-detail-status { color:var(--muted); font-size:var(--font-caption); }
   .album-detail-tracks { position:absolute; inset:0; min-height:0; }
-  @media (max-width:620px) { .album-detail-heading { gap:14px; padding:14px; } }
+  @media (max-width:620px) { .album-detail-heading { gap:var(--space-16); padding:var(--space-16); } }
 </style>

@@ -632,7 +632,7 @@
 </div>
 
 <style>
-  .spectrogram-page { color-scheme: var(--color-scheme, dark); --sg-surface: color-mix(in srgb, var(--text, #e8e8ee) 10%, transparent); --sg-field: color-mix(in srgb, var(--text, #e8e8ee) 6%, transparent); position: fixed; inset: 0; display: flex; flex-direction: column; gap: 6px; padding: calc(10px + var(--android-safe-top, 0px)) calc(14px + var(--android-safe-right, 0px)) calc(10px + var(--android-safe-bottom, 0px)) calc(14px + var(--android-safe-left, 0px)); background: var(--page, #0b0b10); color: var(--text, #e8e8ee); font-size: 13px; z-index: 1100; }
+  .spectrogram-page { color-scheme: var(--color-scheme, dark); --sg-surface: color-mix(in srgb, var(--text, #e8e8ee) 10%, transparent); --sg-field: color-mix(in srgb, var(--text, #e8e8ee) 6%, transparent); position: fixed; inset: 0; display: flex; flex-direction: column; gap: 6px; padding: calc(var(--space-8) + var(--android-safe-top, 0px)) calc(var(--space-16) + var(--android-safe-right, 0px)) calc(var(--space-8) + var(--android-safe-bottom, 0px)) calc(var(--space-16) + var(--android-safe-left, 0px)); background: var(--page, #0b0b10); color: var(--text, #e8e8ee); font-size: 13px; z-index: 1100; }
   .spectrogram-page.is-drag-over { outline: 3px dashed #8a7dff; outline-offset: -6px; }
   .spectrogram-toolbar { position: relative; flex-shrink: 0; }
   .sg-toolbar-clip { overflow: hidden; }
@@ -640,10 +640,10 @@
   .has-overflow .sg-toolbar-items { padding-right: 36px; }
   .sg-toolbar-items > :global(*) { flex-shrink: 0; white-space: nowrap; }
   .sg-button.sg-toolbar-toggle { position: absolute; top: 0; right: 0; display: grid; place-items: center; width: 30px; padding: var(--space-4) 0; }
-  .sg-button { background: var(--sg-surface); color: inherit; border: 1px solid rgba(var(--text-rgb, 232, 232, 238), 0.22); border-radius: 6px; padding: var(--space-4) 10px; cursor: pointer; font: inherit; }
+  .sg-button { background: var(--sg-surface); color: inherit; border: 1px solid rgba(var(--text-rgb, 232, 232, 238), 0.22); border-radius: 6px; padding: var(--space-4) var(--space-8); cursor: pointer; font: inherit; }
   .sg-button:hover { background: rgba(var(--accent-rgb, 138, 125, 255), 0.18); }
   .sg-button.is-active { border-color: var(--selected-border, rgba(138, 125, 255, 0.7)); }
-  .sg-inline { display: flex; align-items: center; gap: 5px; }
+  .sg-inline { display: flex; align-items: center; gap: var(--space-4); }
   .sg-inline input[type='number'] { width: 70px; }
   .sg-inline select, .sg-inline input[type='number'] { background: var(--sg-field); color: inherit; border: 1px solid rgba(var(--text-rgb, 232, 232, 238), 0.22); border-radius: 4px; padding: var(--space-2) var(--space-4); font: inherit; }
   /* The opened list of a drop-down is drawn by the system with the page's light text; give it an opaque background of its own
@@ -655,16 +655,16 @@
   .sg-info-half { flex: 0 0 50%; max-width: 50%; min-width: 0; padding: 0 12px 0 var(--space-8); box-sizing: border-box; }
   .sg-info-half:only-child { flex-basis: 100%; max-width: 100%; }
   .sg-info-half + .sg-info-half { border-left: 1px solid rgba(255, 255, 255, 0.18); }
-  .sg-info { display: flex; gap: 10px; align-items: baseline; flex-wrap: nowrap; white-space: nowrap; }
+  .sg-info { display: flex; gap: var(--space-8); align-items: baseline; flex-wrap: nowrap; white-space: nowrap; }
   .sg-info span { opacity: 0.75; }
-  .sg-tag { background: var(--accent, #8a7dff); color: var(--accent-foreground, #0b0b10); border-radius: 3px; padding: 0 5px; }
+  .sg-tag { background: var(--accent, #8a7dff); color: var(--accent-foreground, #0b0b10); border-radius: 3px; padding: 0 var(--space-4); }
   .sg-cutoff { color: #ffcf6b; opacity: 1 !important; }
   .sg-error { color: #ff7a7a; opacity: 1 !important; }
   /* A little room above the plot: the top frequency label (centred on the top edge) would sit on the file info row. */
-  .sg-main { flex: 1; min-height: 0; display: flex; gap: 6px; padding-top: 9px; }
+  .sg-main { flex: 1; min-height: 0; display: flex; gap: 6px; padding-top: var(--space-8); }
   .sg-main:has(.sg-colorbar.is-horizontal) { flex-direction: column; }
   /* The colour bar at the right, as tall as the plot (the bottom padding is the time axis row below it). */
-  .sg-colorbar { flex: 0 0 auto; display: flex; gap: 5px; padding-bottom: 18px; font-size: 11px; opacity: 0.9; }
+  .sg-colorbar { flex: 0 0 auto; display: flex; gap: var(--space-4); padding-bottom: var(--space-16); font-size: 11px; opacity: 0.9; }
   .sg-colorbar-strip { width: 14px; border-radius: 2px; }
   .sg-colorbar-ticks { position: relative; width: 50px; }
   .sg-colorbar-ticks span { position: absolute; left: 0; translate: 0 -50%; white-space: nowrap; }
@@ -674,7 +674,7 @@
   .sg-colorbar.is-horizontal .sg-colorbar-strip { width: auto; height: 14px; }
   .sg-colorbar.is-horizontal .sg-colorbar-ticks { width: auto; height: 16px; }
   .sg-colorbar.is-horizontal .sg-colorbar-ticks span { top: 0; translate: -50% 0; }
-  .sg-plots { flex: 1; min-width: 0; min-height: 0; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 10px; }
+  .sg-plots { flex: 1; min-width: 0; min-height: 0; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--space-8); }
   .sg-plots.is-vertical { grid-auto-flow: row; grid-auto-rows: 1fr; grid-auto-columns: auto; }
   .sg-plot-cell { min-width: 0; min-height: 0; display: flex; }
   .sg-plot-area { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-columns: 26px 1fr; grid-template-rows: 1fr 18px; }
@@ -689,7 +689,7 @@
   .sg-grid { position: absolute; left: 0; right: 0; height: 1px; background: rgb(255 255 255 / 0.1); pointer-events: none; }
   .sg-divider { position: absolute; left: 0; right: 0; height: 2px; background: var(--page, #0b0b10); pointer-events: none; }
   .sg-crosshair { position: absolute; top: 0; bottom: 0; width: 1px; background: rgb(255 255 255 / 0.35); pointer-events: none; }
-  .sg-hover { position: absolute; padding: var(--space-4) 7px; border-radius: 4px; background: rgb(0 0 0 / 0.8); pointer-events: none; white-space: nowrap; line-height: 1.4; z-index: 3; }
+  .sg-hover { position: absolute; padding: var(--space-4) var(--space-8); border-radius: 4px; background: rgb(0 0 0 / 0.8); pointer-events: none; white-space: nowrap; line-height: 1.4; z-index: 3; }
   .sg-badge { position: absolute; top: 6px; right: 8px; padding: var(--space-2) 6px; border-radius: 4px; background: rgb(0 0 0 / 0.6); font-size: 12px; pointer-events: none; }
   .sg-empty { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0.55; pointer-events: none; }
   .sg-wipe { position: absolute; top: 0; bottom: 0; width: 14px; translate: -50% 0; cursor: ew-resize; z-index: 2; display: flex; justify-content: center; }

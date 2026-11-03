@@ -1272,7 +1272,7 @@
     gap: var(--space-2);
     /* Visible so the glow is never hard-cut at the row edge (the viewport still clips/masks). */
     overflow: visible;
-    padding: var(--lyric-shadow-blur) 9px;
+    padding: var(--lyric-shadow-blur) var(--space-8);
     margin-bottom: var(--lyric-gap-after, 0px);
     border-bottom: 0;
     color: var(--muted);
@@ -1501,7 +1501,7 @@
     min-width: 0;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: var(--space-8);
     color: var(--muted);
     font-size: var(--font-caption);
   }
@@ -1533,7 +1533,7 @@
     flex: 0 0 auto;
     flex-wrap: wrap;
     align-items: center;
-    gap: 7px;
+    gap: var(--space-8);
   }
 
   .lyrics-candidates-actions {
@@ -1581,7 +1581,7 @@
     display: grid;
     min-height: 0;
     flex: 1 1 auto;
-    gap: 7px;
+    gap: var(--space-8);
     margin: 0;
     padding: 0 0 var(--space-4);
     overflow: auto;
@@ -1599,7 +1599,7 @@
   }
 
   .lyrics-candidate-empty {
-    padding: 18px 10px;
+    padding: var(--space-16) var(--space-8);
     color: var(--muted);
     font-size: var(--font-title);
     line-height: 1.6;
@@ -1612,8 +1612,8 @@
     min-width: 0;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    padding: 9px;
+    gap: var(--space-8);
+    padding: var(--space-8);
     border: 1px solid rgba(var(--text-rgb), 0.14);
     border-radius: 8px;
     background: transparent;
@@ -1663,7 +1663,7 @@
     left: 0;
     display: grid;
     gap: var(--space-8);
-    padding: 10px 10px var(--space-8);
+    padding: var(--space-8) var(--space-8) var(--space-8);
   }
 
   .lyrics-timing-panel-header {

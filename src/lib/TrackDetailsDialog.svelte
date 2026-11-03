@@ -578,7 +578,7 @@
   .track-details-confirm {
     position: fixed; z-index: 1003; left: 50%; top: 50%; translate: -50% -50%;
     width: min(360px, calc(100vw - 32px - var(--android-safe-left, 0px) - var(--android-safe-right, 0px)));
-    padding: 18px 18px 14px; display: grid; gap: 14px;
+    padding: var(--space-16) var(--space-16) var(--space-16); display: grid; gap: var(--space-16);
   }
   .track-details-confirm p { margin: 0; line-height: 1.5; }
   .track-details-confirm-actions { display: flex; justify-content: flex-end; gap: var(--space-8); }
@@ -590,24 +590,24 @@
     max-height: calc(100dvh - 64px - var(--android-safe-top, 0px) - var(--android-safe-bottom, 0px));
     display: flex; flex-direction: column; color: var(--text-primary, inherit);
   }
-  .track-details-header { display: flex; align-items: center; gap: var(--space-8); padding: 12px 18px var(--space-8); min-width: 0; }
+  .track-details-header { display: flex; align-items: center; gap: var(--space-8); padding: 12px var(--space-16) var(--space-8); min-width: 0; }
   .track-details-header h2 { margin: 0; font-size: var(--font-title); white-space: nowrap; flex: none; }
   .track-details-actions { display: flex; flex: none; gap: 6px; margin-left: auto; }
   .track-details-actions .soft-button { white-space: nowrap; }
   .track-details-path { display: flex; gap: var(--space-8); align-items: center; min-width: 0; }
   .track-details-path-label { opacity: 0.7; font-size: var(--font-caption); flex: none; }
   .track-details-path code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; font-size: var(--font-caption); opacity: 0.85; }
-  .track-details-body { overflow: auto; padding: var(--space-8) 18px; display: grid; gap: 14px; }
+  .track-details-body { overflow: auto; padding: var(--space-8) var(--space-16); display: grid; gap: var(--space-16); }
   .track-details-error { color: #ff6b6b; margin: 0; }
   .track-details-notice { margin: 0; opacity: 0.8; }
-  .track-details-cover { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+  .track-details-cover { display: flex; gap: var(--space-16); align-items: flex-start; flex-wrap: wrap; }
   .track-details-cover-preview { width: 160px; height: 160px; display: grid; place-items: center; border-radius: 8px; background: rgb(127 127 127 / 0.15); overflow: hidden; outline: 2px solid transparent; }
   .track-details-cover-preview.is-dirty { outline-color: var(--accent, #6aa7ff); }
   .track-details-cover-preview img { width: 100%; height: 100%; object-fit: contain; }
   .track-details-cover-meta { display: grid; gap: 6px; font-size: var(--font-caption); }
   .track-details-cover-meta p { margin: 0; opacity: 0.8; }
   .track-details-cover-meta input[type='number'] { width: 80px; }
-  .track-details-cover-option-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
+  .track-details-cover-option-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--space-16); }
   .track-details-row-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
   .track-details-layer { display: contents; }
   .track-details-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-8) 12px; }
@@ -617,7 +617,7 @@
   .track-details-field { position: relative; display: grid; gap: 3px; font-size: var(--font-caption); }
   .track-details-field.is-wide { grid-column: 1 / -1; }
   .track-details-field > span { opacity: 0.75; }
-  .track-details-field input, .track-details-field textarea { font: inherit; font-size: var(--font-body); padding: 5px var(--space-8); border-radius: 6px; border: 1px solid rgb(127 127 127 / 0.35); background: rgb(127 127 127 / 0.08); color: inherit; }
+  .track-details-field input, .track-details-field textarea { font: inherit; font-size: var(--font-body); padding: var(--space-4) var(--space-8); border-radius: 6px; border: 1px solid rgb(127 127 127 / 0.35); background: rgb(127 127 127 / 0.08); color: inherit; }
   .track-details-field textarea { resize: vertical; font-family: inherit; }
   /* app.css gives button/input the shared --focus-ring on :focus-visible; textarea was not
      covered, so the WebView's default focus ring was drawn against the field border (double

@@ -341,9 +341,9 @@
     display: grid;
     grid-template-columns: 18px minmax(0, 1fr);
     align-items: center;
-    gap: 9px;
+    gap: var(--space-8);
     min-height: 38px;
-    padding: 5px var(--space-4);
+    padding: var(--space-4) var(--space-4);
     border-radius: 8px;
     cursor: pointer;
   }

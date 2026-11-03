@@ -1,7 +1,7 @@
 // Guard: spacing (gap / row-gap / column-gap / margin* / padding*) uses the shared scale tokens, never a px literal
 // (the scale is --space-2 / --space-4 / --space-8 / --space-16 in src/app.css; see src/lib/AGENTS.md).
 // Scans src/app.css, the <style> blocks of every src/**/*.svelte and the inline style="..." attributes of those files.
-// Rules: (a) a literal 2px / 4px / 8px / 16px fails; (b) any other px literal fails unless tests/fixtures/spacing-literals.json
+// Rules: (a) a literal 2px / 4px / 8px / 16px fails, and so does a snapped value (5px -> --space-4, 7px / 9px / 10px -> --space-8, 14px / 18px -> --space-16); (b) any other px literal fails unless tests/fixtures/spacing-literals.json
 // lists it for that file with the exact current count (c) in both directions. 0px is zero and always allowed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const SCALE = new Set([2, 4, 8, 16]);
+// Off-scale values the user decided to snap to a scale step; they must never come back.
+const SNAPPED = new Map([[5, 4], [7, 8], [9, 8], [10, 8], [14, 16], [18, 16]]);
+const tokenFor = (value) => SCALE.has(value) ? value : SNAPPED.get(value);
 const PROPERTY = /(?<![\w-])((?:row-|column-)?gap|margin(?:-[a-z]+)*|padding(?:-[a-z]+)*)(\s*:\s*)([^;}"'`\n]*\d[^;}"'`\n]*)/g;
 const PX = /(?<![\w.])-?(\d+(?:\.\d+)?)px(?![\w])/g;
 
@@ -74,9 +77,9 @@ const HOW_TO_FIX =
   'step. tests/fixtures/spacing-literals.json only lists the already existing off-scale literals (category pending-migration) with their exact ' +
   'count per file; when you remove one, lower or delete its entry, and never raise a count or add an entry for new code.';
 
-test('no 2px / 4px / 8px / 16px literal in gap, margin or padding: use the --space-* tokens', () => {
-  const bad = found.filter((entry) => SCALE.has(entry.value));
-  assert.deepEqual(bad.map((entry) => `${entry.file}: ${entry.property} uses ${entry.value}px in ${entry.selector}; use var(--space-${entry.value})`), [], HOW_TO_FIX);
+test('no scale or snapped px literal in gap, margin or padding: use the --space-* tokens', () => {
+  const bad = found.filter((entry) => tokenFor(entry.value) !== undefined);
+  assert.deepEqual(bad.map((entry) => `${entry.file}: ${entry.property} uses ${entry.value}px in ${entry.selector}; use var(--space-${tokenFor(entry.value)})`), [], HOW_TO_FIX);
 });
 
 test('off-scale px literals in gap, margin and padding match the baseline fixture exactly', () => {
@@ -86,14 +89,14 @@ test('off-scale px literals in gap, margin and padding match the baseline fixtur
     assert.equal(entry.category, 'pending-migration', `${entry.where} ${entry.value}: category`);
     assert.ok(typeof entry.reason === 'string' && entry.reason.length > 0, `${entry.where} ${entry.value}: a reason is required`);
     assert.ok(Number.isInteger(entry.count) && entry.count > 0, `${entry.where} ${entry.value}: count must be a positive integer`);
-    assert.ok(!SCALE.has(Number.parseFloat(entry.value)), `${entry.where} ${entry.value}: a scale value never belongs in the fixture`);
+    assert.ok(tokenFor(Number.parseFloat(entry.value)) === undefined, `${entry.where} ${entry.value}: a scale or snapped value never belongs in the fixture`);
     const key = `${entry.where}|${entry.value}`;
     assert.ok(!expected.has(key), `duplicate fixture entry ${key}`);
     expected.set(key, entry.count);
   }
   const actual = new Map();
   for (const entry of found) {
-    if (SCALE.has(entry.value)) continue;
+    if (tokenFor(entry.value) !== undefined) continue;
     const key = `${entry.file}|${entry.value}px`;
     actual.set(key, (actual.get(key) ?? 0) + 1);
   }
@@ -112,7 +115,7 @@ test('off-scale px literals in gap, margin and padding match the baseline fixtur
 test('report: remaining off-scale spacing literals (not a failure)', (t) => {
   const byValue = new Map();
   for (const entry of found) {
-    if (SCALE.has(entry.value)) continue;
+    if (tokenFor(entry.value) !== undefined) continue;
     const group = byValue.get(entry.value) ?? { total: 0, files: new Map(), examples: [] };
     group.total += 1;
     group.files.set(entry.file, (group.files.get(entry.file) ?? 0) + 1);
