@@ -22,11 +22,12 @@ test('physical album spacing converts to CSS pixels at the active display scale'
 });
 
 test('album card content ends at its measured height so following card gap is exactly 40 physical pixels', () => {
-  const textHeight = getAlbumCardTextHeight(14, 12, 1.4, 4); // the --album-card-line-height and --album-card-gap values
-  assert.ok(Math.abs(textHeight - 44.4) < 1e-9, 'body 14 px: 8 + 14 * 1.4 + 12 * 1.4');
+  const textHeight = getAlbumCardTextHeight(14, 12, 1.4, 4, 2); // the --album-card-line-height, --album-card-title-gap and --album-card-info-gap values (wide layout)
+  assert.ok(Math.abs(textHeight - 42.4) < 1e-9, 'body 14 px: 4 + 2 + 14 * 1.4 + 12 * 1.4');
+  assert.ok(Math.abs(getAlbumCardTextHeight(14, 12, 1.4, 0, 0) - 36.4) < 1e-9, 'narrow layout: no gaps');
   const cardHeight = 168 + textHeight;
   const rowHeight = cardHeight + physicalPixelsToCssPixels(40, 2.5);
-  const textContentHeight = 8 + 14 * 1.4 + 12 * 1.4;
+  const textContentHeight = 4 + 2 + 14 * 1.4 + 12 * 1.4;
   assert.ok(Math.abs(cardHeight - (168 + textContentHeight)) < 1e-9);
   assert.ok(Math.abs((rowHeight - cardHeight) * 2.5 - 40) < 1e-9);
 });
@@ -123,14 +124,16 @@ test('album group and card rows share compact vertical spacing and global group 
   // One spacing token for the padding, the gap between cards and the row gap: 16px wide, 8px in the narrow layout (<= 820px).
   assert.match(albumIndexSource, /padding:var\(--album-grid-spacing\) var\(--album-grid-spacing\) 0;/);
   assert.match(albumIndexSource, /gap = \$state\(Math\.max\(0, rootToken\('--album-grid-spacing'\) \|\| 0\)\)/);
-  assert.match(albumIndexSource, /verticalGap = \$derived\(Math\.max\(0, gap - textBottomInset\)\)/);
-  assert.match(albumIndexSource, /textBottomInset = getAlbumCardTextBottomInset\(/);
+  assert.match(albumIndexSource, /verticalGap = \$derived\(gap\)/);
+  assert.doesNotMatch(albumIndexSource, /textBottomInset|getAlbumCardTextBottomInset/);
   assert.match(albumIndexSource, /getPropertyValue\('--album-grid-spacing'\)/);
   assert.doesNotMatch(albumIndexSource, /--album-vertical-gap|clamp\(18px,2vw,34px\)/);
   // Every spacing comes from the shared scale tokens (16 = --space-16, 8 = --space-8, 4 = --space-4), never a literal.
   assert.match(appCssSource, /--album-grid-spacing: var\(--space-16\);/);
-  assert.match(appCssSource, /--album-card-gap: var\(--space-4\);/);
-  assert.match(appCssSource, /@media \(max-width: 820px\) \{[\s\S]*?:root \{ --album-grid-spacing: var\(--space-8\); \}/);
+  assert.match(appCssSource, /--album-card-title-gap: var\(--space-4\);/);
+  assert.match(appCssSource, /--album-card-info-gap: var\(--space-2\);/);
+  assert.match(appCssSource, /:root \{ --album-grid-spacing: var\(--space-8\); --album-card-title-gap: 0; --album-card-info-gap: 0; \}/);
+  assert.match(appCssSource, /@media \(max-width: 820px\) \{[\s\S]*?:root \{ --album-grid-spacing: var\(--space-8\);/);
   assert.match(albumIndexSource, /devicePixelRatio = window\.devicePixelRatio > 0 \? window\.devicePixelRatio : 1/);
   assert.match(albumIndexSource, /column-gap:\$\{gap\}px/);
 });
@@ -178,9 +181,10 @@ test('album index sort header centers labels independently of the sort indicator
   assert.match(css, /top: var\(--track-header-text-optical-offset, 0px\);/);
 });
 
-test('the row spacing is measured from the card text edge: the caption half-leading is taken off the row gap', async () => {
-  const { getAlbumCardTextBottomInset } = await import('../src/lib/album-index-layout.js');
-  assert.ok(Math.abs(getAlbumCardTextBottomInset(12, 1.4) - 2.4) < 1e-9);
-  assert.ok(Math.abs(getAlbumCardTextBottomInset(0, 1.4) - 2.4) < 1e-9);
-  assert.ok(Math.abs(getAlbumCardTextBottomInset(15, 1.4) - 3) < 1e-9);
+test('the row spacing is measured from the edge of the card text box: no half-leading is taken off, and the card text has no gap in the narrow layout', () => {
+  assert.doesNotMatch(albumIndexSource, /getAlbumCardTextBottomInset/);
+  const card = readFileSync(new URL('../src/lib/AlbumCard.svelte', import.meta.url), 'utf8');
+  assert.match(card, /\.album-card-name \{ margin-top:var\(--album-card-title-gap\);/);
+  assert.match(card, /\.album-card-summary \{ margin-top:var\(--album-card-info-gap\);/);
+  assert.doesNotMatch(card, /album-card-gap/);
 });

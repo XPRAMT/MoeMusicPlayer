@@ -11,27 +11,18 @@ export function physicalPixelsToCssPixels(physicalPixels, devicePixelRatio) {
   return pixels / ratio;
 }
 
-/** Card text follows the shared body/caption tokens: two lines at `lineHeight` (a multiple of the font size), and the card's
- * flex gap between the cover and the first line and between the lines. Both come from the CSS tokens `--album-card-line-height`
- * and `--album-card-gap` (read by the caller; no second copy of their values here); a missing token counts as 1 and 0. */
-/** @param {number} bodyFontSize @param {number} captionFontSize @param {number} lineHeight @param {number} cardGap */
-export function getAlbumCardTextHeight(bodyFontSize, captionFontSize, lineHeight, cardGap) {
+/** Card text follows the shared body/caption tokens: two lines at `lineHeight` (a multiple of the font size), plus the gap
+ * between the cover and the title and the gap between the title and the info line. All of them come from the CSS tokens
+ * `--album-card-line-height`, `--album-card-title-gap` and `--album-card-info-gap` (read by the caller; no second copy of
+ * their values here); a missing token counts as 1 and 0. */
+/** @param {number} bodyFontSize @param {number} captionFontSize @param {number} lineHeight @param {number} titleGap @param {number} infoGap */
+export function getAlbumCardTextHeight(bodyFontSize, captionFontSize, lineHeight, titleGap, infoGap) {
   const body = Number.isFinite(bodyFontSize) && bodyFontSize > 0 ? bodyFontSize : 14;
   const caption = Number.isFinite(captionFontSize) && captionFontSize > 0 ? captionFontSize : 12;
   const line = Number.isFinite(lineHeight) && lineHeight > 0 ? lineHeight : 1;
-  const gap = Number.isFinite(cardGap) && cardGap >= 0 ? cardGap : 0;
-  return 2 * gap + body * line + caption * line;
-}
-
-/**
- * Empty space under the last text line of a card: the half-leading of its line height. The spacing between card rows is
- * measured from the text's own edge, so the row gap is the spacing minus this.
- * @param {number} captionFontSize @param {number} lineHeight the `--album-card-line-height` token
- */
-export function getAlbumCardTextBottomInset(captionFontSize, lineHeight) {
-  const caption = Number.isFinite(captionFontSize) && captionFontSize > 0 ? captionFontSize : 12;
-  const line = Number.isFinite(lineHeight) && lineHeight > 0 ? lineHeight : 1;
-  return caption * (line - 1) / 2;
+  const title = Number.isFinite(titleGap) && titleGap >= 0 ? titleGap : 0;
+  const info = Number.isFinite(infoGap) && infoGap >= 0 ? infoGap : 0;
+  return title + info + body * line + caption * line;
 }
 
 /**

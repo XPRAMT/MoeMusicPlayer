@@ -11,7 +11,7 @@
   import { createAlbumCoverPrefetcher } from './album-card-cover';
   import { getAlbumPrefetchIndices } from './album-cover-prefetch.js';
   import { PagedListController } from './track-list-data.js';
-  import { buildAlbumIndexRenderRows, buildAlbumIndexRows, DEFAULT_ALBUM_CARD_MAX_WIDTH_PX, findVisibleAlbumIndexRows, getAlbumCardGrid, getAlbumCardTextBottomInset, getAlbumCardTextHeight, shouldGroupAlbumIndex } from './album-index-layout.js';
+  import { buildAlbumIndexRenderRows, buildAlbumIndexRows, DEFAULT_ALBUM_CARD_MAX_WIDTH_PX, findVisibleAlbumIndexRows, getAlbumCardGrid, getAlbumCardTextHeight, shouldGroupAlbumIndex } from './album-index-layout.js';
   import { readSpaceTokenPx } from './space-tokens.js';
   import { getQuickIndexAvailableWidth, getQuickIndexCellSizePx, getQuickIndexColumnCount, getQuickIndexDisplayLabel } from './quick-index.js';
   import { topLayerPopover } from './top-layer-popover.js';
@@ -72,14 +72,13 @@
   // 16px wide layout, 8px once the navigation bar is hidden). Read in measure() so the virtual row height follows it.
   const rootToken = (name: string): number => Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
   let gap = $state(Math.max(0, rootToken('--album-grid-spacing') || 0));
-  /** The card's two text lines plus its flex gaps, from the CSS tokens (`--font-*`, `--album-card-line-height`, `--album-card-gap`). */
+  /** The card's two text lines plus the cover-to-title and title-to-info gaps, from the CSS tokens (`--font-*`, `--album-card-line-height`, `--album-card-title-gap`, `--album-card-info-gap`). */
   function readCardTextHeight(): number {
-    return getAlbumCardTextHeight(rootToken('--font-body'), rootToken('--font-caption'), rootToken('--album-card-line-height'), rootToken('--album-card-gap'));
+    return getAlbumCardTextHeight(rootToken('--font-body'), rootToken('--font-caption'), rootToken('--album-card-line-height'), rootToken('--album-card-title-gap'), rootToken('--album-card-info-gap'));
   }
   let cardTextHeight = $state(readCardTextHeight());
-  let textBottomInset = $state(0);
-  // The spacing between rows is measured from the text's edge (the card's last line has empty space under it).
-  const verticalGap = $derived(Math.max(0, gap - textBottomInset));
+  // The spacing between rows is measured from the edge of the card's text box (its last line box), so it is the grid spacing itself.
+  const verticalGap = $derived(gap);
   const groupHeadingHeight = $derived(Math.max(30, rowHeightPx * 0.7));
   const overscanRows = 2;
   const albumColumns = [
@@ -319,7 +318,6 @@
     devicePixelRatio = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
     const rootStyle = getComputedStyle(document.documentElement);
     cardTextHeight = readCardTextHeight();
-    textBottomInset = getAlbumCardTextBottomInset(Number.parseFloat(rootStyle.getPropertyValue('--font-caption')), Number.parseFloat(rootStyle.getPropertyValue('--album-card-line-height')));
     const style = getComputedStyle(viewport);
     const spacing = Number.parseFloat(style.getPropertyValue('--album-grid-spacing'));
     if (Number.isFinite(spacing) && spacing >= 0) gap = spacing;

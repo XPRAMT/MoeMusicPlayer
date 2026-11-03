@@ -1,8 +1,9 @@
 :root {
   /* Album grid: padding, card gap and row gap are all this one spacing (--space-8 in the narrow layout, see the 820px media rule). */
   --album-grid-spacing: var(--space-16);
-  /* Album card: the gap between its cover and text lines (the 4px token), and the line height of its two text lines (also read by the layout code). */
-  --album-card-gap: var(--space-4);
+  /* Album card (wide layout): the gap between its cover and title and between title and info line, and the line height of its two text lines; the narrow layout (820px media rule) has no gaps. All are read by the layout code. */
+  --album-card-title-gap: var(--space-4);
+  --album-card-info-gap: var(--space-2);
   --album-card-line-height: 1.4;
   /* The main interface font (ADR 0042): `--app-font-family` is set on <html> when one is chosen. */
   --app-default-font: 'Segoe UI', 'Microsoft JhengHei', sans-serif;
@@ -4886,7 +4887,7 @@ button.sg-button:disabled {
 
 @media (max-width: 820px) {
   /* Narrow layout (navigation bar hidden): the album grid spacing shrinks from 16px to 8px. */
-  :root { --album-grid-spacing: var(--space-8); }
+  :root { --album-grid-spacing: var(--space-8); --album-card-title-gap: 0; --album-card-info-gap: 0; }
   /* No sidebar column or top nav bar: the sidebar becomes an overlay panel opened by the MOE logo. */
   .app-shell { grid-template-columns: minmax(0, 1fr); }
   .workspace { grid-column: 1; }
