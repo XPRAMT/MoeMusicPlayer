@@ -42,7 +42,7 @@
         >
           <span class="playlist-tree-copy">
             <strong><MiddleEllipsis text={displayPlaylistName(playlist.name)} mode="end" /></strong>
-            <small>{playlist.entryCount.toLocaleString()} {tr("個項目")}</small>
+            <small>{tr("{0} 首曲目", [playlist.entryCount.toLocaleString()])}</small>
           </span>
         </button>
       </li>

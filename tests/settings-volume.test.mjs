@@ -24,3 +24,10 @@ test('the output settings start with a volume section whose slider is the dock v
 test('the settings volume card shares the 50% disabled look while nothing can be played', () => {
   assert.match(css, /\.lyrics-preference-range:has\(> input:disabled\),/);
 });
+
+test('the sidebar playlist rows count tracks, with the same "{0} 首曲目" wording as the page headers', () => {
+  // (read through untr-fs: tr("{0} 首曲目", [n]) shows up as the template literal)
+  const tree = readFileSync(new URL('../src/lib/PlaylistTree.svelte', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(tree, /<small>\{`\$\{playlist\.entryCount\.toLocaleString\(\)\} 首曲目`\}<\/small>/);
+  assert.doesNotMatch(tree, /個項目/);
+});
