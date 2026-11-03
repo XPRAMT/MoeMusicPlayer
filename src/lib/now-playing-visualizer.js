@@ -231,11 +231,25 @@ export function parseRgbToken(value) {
 export const VISUALIZER_QUAD_VERTEX_SHADER = 'attribute vec2 p; attribute vec2 uv; varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(p, 0., 1.); }';
 
 /**
+ * The precision line of every fragment shader. The shaders work with device-pixel sizes (a phone canvas is 2688 px
+ * tall); a real 16-bit mediump float (mobile GPUs; desktop mediump is 32-bit) overflows when such values are squared and
+ * steps coordinates by several pixels, so the ring vanished and the ribbons looked jagged on Android. highp is used
+ * wherever the GPU has it in fragment shaders.
+ */
+export const VISUALIZER_FRAGMENT_PRECISION = [
+  '#ifdef GL_FRAGMENT_PRECISION_HIGH',
+  'precision highp float;',
+  '#else',
+  'precision mediump float;',
+  '#endif',
+].join('\n');
+
+/**
  * Shared by the ribbons fragment shader: the uniforms (48-band LUMINANCE texture `spec`, time `t`, colors, opacity,
  * energy, `px` = 1 / canvas size in device pixels) and `band(x)`, a 5-tap weighted blur of the bands at x (0..1).
  */
 export const VISUALIZER_SHADER_PRELUDE = [
-  'precision mediump float;',
+  VISUALIZER_FRAGMENT_PRECISION,
   'varying vec2 vUv;',
   'uniform sampler2D spec; uniform float t; uniform vec3 cText; uniform vec3 cAccent; uniform float opacity; uniform float energy; uniform vec2 px;',
   'float tap(float x){ return texture2D(spec, vec2(clamp(x, 0., 1.) * 0.98 + 0.01, .5)).r; }',
@@ -299,7 +313,7 @@ export const VISUALIZER_PARTICLES_VERTEX_SHADER = [
   '}',
 ].join('\n');
 export const VISUALIZER_PARTICLES_FRAGMENT_SHADER = [
-  'precision mediump float;',
+  VISUALIZER_FRAGMENT_PRECISION,
   'varying float vLevel; varying float vBand; varying float vLife; varying float vHue;',
   'uniform vec3 cText; uniform vec3 cAccent; uniform float opacity;',
   'void main(){',
@@ -379,14 +393,7 @@ export const VISUALIZER_RING_VERTEX_SHADER = 'attribute vec2 p; varying vec2 vPx
  * 45 % of their length, rotating by `rot` while the colour gradient turns the other way.
  */
 export const VISUALIZER_RING_FRAGMENT_SHADER = [
-  // Device-pixel distances on a phone (2688 px tall) overflow a real 16-bit mediump float (max 65504) when squared
-  // inside length(), so the whole ring vanished on Android GPUs; desktop mediump is 32-bit. Use highp where the GPU
-  // has it in fragment shaders.
-  '#ifdef GL_FRAGMENT_PRECISION_HIGH',
-  'precision highp float;',
-  '#else',
-  'precision mediump float;',
-  '#endif',
+  VISUALIZER_FRAGMENT_PRECISION,
   'varying vec2 vPx;',
   'uniform sampler2D spec; uniform vec3 cText; uniform vec3 cAccent; uniform float opacity; uniform float bass;',
   'uniform vec2 ringCenter; uniform float radius; uniform float reach; uniform float rot;',
