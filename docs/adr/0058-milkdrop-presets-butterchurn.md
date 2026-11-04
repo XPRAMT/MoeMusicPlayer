@@ -22,6 +22,10 @@ Butterchurn does not take bands. Per frame it wants three 1024-byte time-domain 
 
 Rejected: feeding the 48 bands (Butterchurn cannot use them; faking a waveform from bands is wrong); a Web Audio node in the page (neither platform has the samples in the WebView, ADR 0056); a JSON event per frame with 3072 numbers (about 10 KB of text at 60 Hz).
 
+### Stereo bands for the other styles (same change)
+
+The `visualizer-bands` event now carries 96 levels: `BandAnalyzer::stereo_bands` returns the 48 bands of the left channel (indices 0..48), then the 48 of the right channel (48..96), from the same window at the playhead (two FFTs per frame instead of one; a mono source repeats its channel, so both halves are equal). The page averages the halves for ribbons and particles and shows the left/right halves on the two halves of the ring. The mixed `bands()` is kept for tests and other callers. The all-zero frame gate works on the 96 values.
+
 ### Preset library: `src-tauri/src/milkdrop_presets.rs`
 
 Presets are **not bundled**. The user browses the online list, previews a preset live with the music, and installs the ones they want; installed presets are files and work offline.

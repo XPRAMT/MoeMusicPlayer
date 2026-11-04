@@ -20,6 +20,10 @@
 //! - The magnitude is turned into dBFS (a full-scale sine reads 0 dB at its bin) and [`FLOOR_DB`]..0 dB is mapped to
 //!   0..255.
 //!
+//! The event the page receives carries [`STEREO_BANDS`] = 96 levels from [`BandAnalyzer::stereo_bands`]: the [`BANDS`]
+//! of the left channel, then the [`BANDS`] of the right channel (a mono source gives two equal halves). The mixed
+//! [`BandAnalyzer::bands`] remains for callers that want one spectrum.
+//!
 //! The same ring and playhead also feed the **waveform** that the MilkDrop style (Butterchurn, ADR 0058) draws from:
 //! [`BandAnalyzer::waveform`] returns the [`WAVEFORM_BYTES`] bytes of three [`WAVEFORM_SAMPLES`]-sample time-domain
 //! arrays (mixed, left, right) as the 44.1 kHz-equivalent window ending at the playhead.
@@ -35,6 +39,8 @@ use realfft::{RealFftPlanner, RealToComplex};
 
 /// Number of band levels per frame.
 pub const BANDS: usize = 48;
+/// Band levels of a stereo frame: the [`BANDS`] of the left channel, then the [`BANDS`] of the right channel.
+pub const STEREO_BANDS: usize = BANDS * 2;
 /// FFT length and the number of mono samples (ending at the playhead) a frame is computed from.
 pub const WINDOW: usize = 2048;
 /// Mono samples kept (a power of two): over 0.5 s at up to 384 kHz, so the playhead's window is always still in it.
@@ -233,6 +239,26 @@ impl BandAnalyzer {
     /// Band levels (0..=255) of the [`WINDOW`] mono samples ending at the playhead; `None` while the playhead is less
     /// than one window past the last reset. A playhead that fell more than the maximum lead behind jumps forward first.
     pub fn bands(&mut self) -> Option<[u8; BANDS]> {
+        let end = self.frame_end()?;
+        let mut out = [0u8; BANDS];
+        self.levels_into(Channel::Mixed, end, &mut out)
+            .then_some(out)
+    }
+
+    /// The same bands for the left and the right channel: indices `0..BANDS` are the left channel, `BANDS..` the
+    /// right one (a mono source repeats its channel, so both halves are equal). Available exactly when
+    /// [`BandAnalyzer::bands`] is; two FFTs of the same window.
+    pub fn stereo_bands(&mut self) -> Option<[u8; STEREO_BANDS]> {
+        let end = self.frame_end()?;
+        let mut out = [0u8; STEREO_BANDS];
+        let (left, right) = out.split_at_mut(BANDS);
+        (self.levels_into(Channel::Left, end, left) && self.levels_into(Channel::Right, end, right))
+            .then_some(out)
+    }
+
+    /// The end of the next frame's window (the playhead, after the maximum-lead rule), or `None` while less than one
+    /// window of audio is behind it. Also prepares the band table for the current sample rate.
+    fn frame_end(&mut self) -> Option<u64> {
         self.clamp_playhead(self.playhead as u64);
         let end = self.playhead as u64;
         if end < WINDOW as u64 {
@@ -242,10 +268,20 @@ impl BandAnalyzer {
             self.table = band_table(self.sample_rate);
             self.table_rate = self.sample_rate;
         }
+        Some(end)
+    }
+
+    /// Fill `out` (BANDS levels) from the [`WINDOW`] samples of `channel` ending at `end`.
+    fn levels_into(&mut self, channel: Channel, end: u64, out: &mut [u8]) -> bool {
+        let ring = match channel {
+            Channel::Mixed => &self.ring,
+            Channel::Left => &self.ring_left,
+            Channel::Right => &self.ring_right,
+        };
         // Oldest sample first; the window may wrap around the end of the ring.
         let start = ((end - WINDOW as u64) & RING_MASK) as usize;
-        let first = &self.ring[start..(start + WINDOW).min(RING)];
-        let second = &self.ring[..WINDOW - first.len()];
+        let first = &ring[start..(start + WINDOW).min(RING)];
+        let second = &ring[..WINDOW - first.len()];
         for ((slot, &sample), &weight) in self
             .input
             .iter_mut()
@@ -259,9 +295,8 @@ impl BandAnalyzer {
             .process_with_scratch(&mut self.input, &mut self.spectrum, &mut self.scratch)
             .is_err()
         {
-            return None;
+            return false;
         }
-        let mut out = [0u8; BANDS];
         for (level, &(start, end)) in out.iter_mut().zip(self.table.iter()) {
             let peak_sq = self.spectrum[usize::from(start)..usize::from(end)]
                 .iter()
@@ -269,7 +304,7 @@ impl BandAnalyzer {
                 .fold(0.0f32, f32::max);
             *level = level_from_magnitude(peak_sq.sqrt() / self.reference);
         }
-        Some(out)
+        true
     }
 
     /// The waveform of the audio ending at the playhead (see [`BandAnalyzer::waveform_into`]); `None` while it is not
@@ -338,6 +373,13 @@ impl BandAnalyzer {
             .map(|index| self.ring[(index & RING_MASK) as usize])
             .collect()
     }
+}
+
+#[derive(Clone, Copy)]
+enum Channel {
+    Mixed,
+    Left,
+    Right,
 }
 
 // Magnitude relative to full scale -> 0..=255 over [`FLOOR_DB`]..0 dB.
@@ -778,6 +820,45 @@ mod tests {
         let first = analyzer.waveform().unwrap();
         analyzer.advance(TICK);
         assert_eq!(analyzer.waveform().unwrap(), first);
+    }
+
+    #[test]
+    fn stereo_bands_are_left_then_right() {
+        let tone = sine(1_000.0, 48_000, WINDOW, 0.8);
+        let band = band_of(1_000.0, 48_000);
+        let stereo_of = |frames: Vec<f32>, channels: u16| {
+            let mut analyzer = BandAnalyzer::new();
+            analyzer.push_interleaved(&frames, 48_000, channels);
+            analyzer.advance(Duration::from_secs(10));
+            analyzer.stereo_bands().expect("enough samples")
+        };
+        // Left only: the left half carries the tone, the right half is silent.
+        let left_only: Vec<f32> = tone.iter().flat_map(|&sample| [sample, 0.0]).collect();
+        let levels = stereo_of(left_only, 2);
+        assert_eq!(peak_band(levels[..BANDS].try_into().unwrap()), band);
+        assert!(levels[band] >= 240, "{levels:?}");
+        assert!(
+            levels[BANDS..].iter().all(|&level| level == 0),
+            "{levels:?}"
+        );
+        // Right only: the other way round.
+        let right_only: Vec<f32> = tone.iter().flat_map(|&sample| [0.0, sample]).collect();
+        let levels = stereo_of(right_only, 2);
+        assert!(levels[..BANDS].iter().all(|&level| level == 0));
+        assert!(levels[BANDS + band] >= 240);
+        // Mono and identical channels give two equal halves, each the same as the mixed bands.
+        let mono = stereo_of(tone.clone(), 1);
+        assert_eq!(mono[..BANDS], mono[BANDS..]);
+        assert_eq!(mono[..BANDS], analyze(&tone, 48_000, 1));
+        let both = stereo_of(stereo(&tone), 2);
+        assert_eq!(both, mono);
+        // Availability is the rule of `bands()`.
+        let mut analyzer = BandAnalyzer::new();
+        assert_eq!(analyzer.stereo_bands(), None);
+        analyzer.push_interleaved(&vec![0.0; WINDOW], 48_000, 1);
+        assert_eq!(analyzer.stereo_bands(), None, "the playhead has not moved");
+        analyzer.advance(Duration::from_secs(1));
+        assert_eq!(analyzer.stereo_bands(), Some([0; STEREO_BANDS]));
     }
 
     #[test]

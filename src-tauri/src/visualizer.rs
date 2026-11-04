@@ -5,7 +5,7 @@
 //!   never waits and never allocates; a chunk that meets the emitter holding the lock is skipped).
 //! - One emitter thread, started at the first activation: while active it advances the analyzer's playhead by the wall
 //!   time since the last frame, computes the bands of the window ending there about 60 times per second and emits
-//!   [`BANDS_EVENT`] (`{ "bands": [u8; 48] }`); while inactive it is parked (no polling). Audio that arrives in bursts
+//!   [`BANDS_EVENT`] (`{ "bands": [u8; 96] }`: the 48 bands of the left channel, then the 48 of the right); while inactive it is parked (no polling). Audio that arrives in bursts
 //!   (Android's ~100 ms Media3 buffers) is thus still shown at 60 frames per second. It emits nothing before a full
 //!   analysis window arrived, when the playhead did not move since the last frame (no new audio to show), and for the
 //!   second and later all-zero frames in a row (one zero frame is sent so the page can settle).
@@ -20,7 +20,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, TryLockError};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
-use player_visualizer::{BandAnalyzer, BANDS, WAVEFORM_BYTES};
+use player_visualizer::{BandAnalyzer, STEREO_BANDS, WAVEFORM_BYTES};
 use serde::Serialize;
 use tauri::{ipc::Response, AppHandle, Emitter, Runtime, State};
 
@@ -120,7 +120,11 @@ struct FrameGate {
 
 impl FrameGate {
     /// `cursor` is [`BandAnalyzer::cursor`]: it changes exactly when the playhead moved.
-    fn admit(&mut self, cursor: u64, bands: Option<[u8; BANDS]>) -> Option<[u8; BANDS]> {
+    fn admit(
+        &mut self,
+        cursor: u64,
+        bands: Option<[u8; STEREO_BANDS]>,
+    ) -> Option<[u8; STEREO_BANDS]> {
         if self.last_cursor == Some(cursor) {
             return None;
         }
@@ -143,9 +147,9 @@ fn next_frame(
     analyzer: &mut BandAnalyzer,
     gate: &mut FrameGate,
     elapsed: Duration,
-) -> Option<[u8; BANDS]> {
+) -> Option<[u8; STEREO_BANDS]> {
     analyzer.advance(elapsed);
-    let bands = analyzer.bands();
+    let bands = analyzer.stereo_bands();
     gate.admit(analyzer.cursor(), bands)
 }
 
@@ -272,8 +276,8 @@ mod tests {
     #[test]
     fn the_gate_needs_a_moved_playhead_and_sends_one_zero_frame() {
         let mut gate = FrameGate::default();
-        let loud = [9u8; BANDS];
-        let silent = [0u8; BANDS];
+        let loud = [9u8; STEREO_BANDS];
+        let silent = [0u8; STEREO_BANDS];
         assert_eq!(gate.admit(0, None), None);
         assert_eq!(gate.admit(10, Some(loud)), Some(loud));
         assert_eq!(
