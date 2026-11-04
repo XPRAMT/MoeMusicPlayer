@@ -1,0 +1,6 @@
+# Line endings (the repository stores LF; no tool may rewrite the working tree as CRLF).
+* text=auto eol=lf
+
+# Windows batch files need CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
