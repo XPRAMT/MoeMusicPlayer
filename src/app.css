@@ -3264,6 +3264,10 @@ select optgroup {
   font: inherit;
 }
 
+.text-field::placeholder {
+  color: var(--text-soft);
+}
+
 .settings-check-inline {
   display: flex;
   min-width: 0;
