@@ -819,7 +819,7 @@ pub async fn track_details_save(
     let id = player_core::TrackId::parse(&track_id).map_err(|error| error.to_string())?;
     let album_before = album_index_key(&state, id);
     // Only this file is read again (no library sync): its tags go into the library the way a sync stores them.
-    reread_saved_track(&app_for_reread, &state, &track_id, id).await?;
+    reread_saved_track(&app_for_reread, &state, &track_id, id, &details).await?;
     if lyrics_changed {
         let database = super::lyrics_database_for_track(&state, id)?;
         crate::lyrics_service::link_embedded_lyrics(
@@ -888,13 +888,16 @@ async fn reread_saved_track(
     state: &State<'_, AppState>,
     track_id: &str,
     id: player_core::TrackId,
+    saved: &player_tags::TrackDetails,
 ) -> Result<(), String> {
     use player_core::{FileFingerprint, MediaLocator, MediaTrackRecord, SourceId, TrackIdentity};
     let locator = match track_source(state, track_id)? {
         TrackSource::File(path) => MediaLocator::FileSystem(path),
         #[cfg(target_os = "android")]
         TrackSource::Content(uri) => MediaLocator::ContentUri(uri),
-        TrackSource::Remote { .. } => return Ok(()),
+        TrackSource::Remote { source_id, path } => {
+            return reread_saved_remote_track(app, id, source_id, path, saved).await;
+        }
     };
     let record = MediaTrackRecord {
         identity: TrackIdentity {
@@ -917,6 +920,48 @@ async fn reread_saved_track(
         .as_database()
         .refresh_track_metadata(id, &metadata, &locator)
         .map_err(|error| error.to_string())
+}
+
+/// A remote song that was saved: its tags are read from the server again (the cache already names the new version) and
+/// stored with the size and modified time the server reported after the replacement, so the lists show the new data and
+/// the next play does not take the song for a changed file. Library tracks only (the temporary library of a file opened
+/// from outside holds no remote songs).
+async fn reread_saved_remote_track(
+    app: &AppHandle,
+    id: player_core::TrackId,
+    source_id: player_core::SourceId,
+    path: String,
+    saved: &player_tags::TrackDetails,
+) -> Result<(), String> {
+    use tauri::Manager;
+    let (size, modified) = (
+        saved.file_size,
+        saved
+            .modified_unix_ms
+            .and_then(|value| i64::try_from(value).ok()),
+    );
+    let app = app.clone();
+    blocking(move || {
+        let state = app.state::<crate::AppState>();
+        let Some(database) = state.database.as_ref() else {
+            return Ok(());
+        };
+        let Some((mapping_source, item_id, locator, _)) = database
+            .track_file_mapping(id)
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(());
+        };
+        player_core::forget_remote_tag_lyrics(source_id, &path);
+        let metadata = super::read_current_track_metadata(&app, &state, &locator)?;
+        database
+            .refresh_track_metadata(id, &metadata, &locator)
+            .and_then(|()| {
+                database.update_mapping_fingerprint(mapping_source, &item_id, size, modified)
+            })
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[cfg(target_os = "windows")]
