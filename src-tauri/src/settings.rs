@@ -1013,6 +1013,17 @@ pub enum VisualizerStyle {
     Ribbons,
     Particles,
     Ring,
+    /// Community MilkDrop presets drawn by Butterchurn (ADR 0058).
+    Milkdrop,
+}
+
+/// How the `milkdrop` style picks its preset: it cycles through the installed presets, or stays on one.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VisualizerPresetMode {
+    #[default]
+    Cycle,
+    Fixed,
 }
 
 /// How the particles spread: away from the cover centre, toward it, or all in one direction (`angleDeg`).
@@ -1058,13 +1069,29 @@ pub struct VisualizerRing {
     pub smoothing_percent: u8,
 }
 
+/// Settings of the milkdrop style (ADR 0058). It reads the waveform, not the bands, so it has no speed, sensitivity or
+/// smoothing. Which presets exist is data on disk (the `milkdrop-presets` folder), not a setting; `fixed_preset` names
+/// the one chosen in the `fixed` mode.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VisualizerMilkdrop {
+    pub opacity_percent: u8,
+    pub preset_mode: VisualizerPresetMode,
+    /// The preset used in the `fixed` mode (a name from the installed presets); `None` = none chosen.
+    pub fixed_preset: Option<String>,
+    /// Seconds a preset is shown in the `cycle` mode before the next one blends in.
+    pub cycle_seconds: u16,
+    /// Seconds a blend between two presets takes (0 = cut).
+    pub blend_seconds: u8,
+}
+
 /// The real-time visual effect of the Now Playing page (ADR 0056), drawn over the whole window behind every control.
 /// Every style keeps its own settings; `enabled` and `style` are global. The page keeps the same defaults
 /// (`tests/fixtures/visualizer-settings-defaults.json` holds both copies' values).
 /// A file written before the per-style split (the settings at the top level of `visualizer`) is read once: each
 /// style takes the values it uses, and the next save writes only the new shape. Fields that are no longer used
 /// (`widthMode`, `widthPercent` of the removed side zones) are ignored when loading.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VisualizerSettings {
     pub enabled: bool,
@@ -1072,6 +1099,7 @@ pub struct VisualizerSettings {
     pub ribbons: VisualizerRibbons,
     pub particles: VisualizerParticles,
     pub ring: VisualizerRing,
+    pub milkdrop: VisualizerMilkdrop,
 }
 
 impl VisualizerSettings {
@@ -1083,6 +1111,17 @@ impl VisualizerSettings {
     /// How slowly the drawn levels follow the bands (0 = no smoothing).
     pub const SMOOTHING_PERCENT_RANGE: (u8, u8) = (0, 100);
     pub const ANGLE_DEG_RANGE: (u16, u16) = (0, 360);
+    /// Seconds a milkdrop preset is shown in the `cycle` mode.
+    pub const CYCLE_SECONDS_RANGE: (u16, u16) = (5, 600);
+    /// Seconds a milkdrop blend takes.
+    pub const BLEND_SECONDS_RANGE: (u8, u8) = (0, 10);
+    /// Longest `fixedPreset` (characters); a longer or empty value means none.
+    pub const FIXED_PRESET_MAX_CHARS: usize = 200;
+
+    /// A `fixedPreset` as stored: empty or too long means none.
+    fn normalized_preset(name: Option<String>) -> Option<String> {
+        name.filter(|name| !name.is_empty() && name.chars().count() <= Self::FIXED_PRESET_MAX_CHARS)
+    }
 
     pub fn normalized(self) -> Self {
         let within = |value: u8, (low, high): (u8, u8)| value.clamp(low, high);
@@ -1112,6 +1151,16 @@ impl VisualizerSettings {
                 speed_percent: speed(self.ring.speed_percent),
                 opacity_percent: opacity(self.ring.opacity_percent),
                 smoothing_percent: smoothing(self.ring.smoothing_percent),
+            },
+            milkdrop: VisualizerMilkdrop {
+                opacity_percent: opacity(self.milkdrop.opacity_percent),
+                preset_mode: self.milkdrop.preset_mode,
+                fixed_preset: Self::normalized_preset(self.milkdrop.fixed_preset),
+                cycle_seconds: self
+                    .milkdrop
+                    .cycle_seconds
+                    .clamp(Self::CYCLE_SECONDS_RANGE.0, Self::CYCLE_SECONDS_RANGE.1),
+                blend_seconds: within(self.milkdrop.blend_seconds, Self::BLEND_SECONDS_RANGE),
             },
             ..self
         }
@@ -1152,6 +1201,18 @@ impl Default for VisualizerRing {
     }
 }
 
+impl Default for VisualizerMilkdrop {
+    fn default() -> Self {
+        Self {
+            opacity_percent: 100,
+            preset_mode: VisualizerPresetMode::Cycle,
+            fixed_preset: None,
+            cycle_seconds: 30,
+            blend_seconds: 3,
+        }
+    }
+}
+
 impl Default for VisualizerSettings {
     fn default() -> Self {
         Self {
@@ -1160,6 +1221,7 @@ impl Default for VisualizerSettings {
             ribbons: VisualizerRibbons::default(),
             particles: VisualizerParticles::default(),
             ring: VisualizerRing::default(),
+            milkdrop: VisualizerMilkdrop::default(),
         }
     }
 }
@@ -1203,6 +1265,16 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
         style_object("particles"),
         style_object("ring"),
     );
+    let milkdrop = style_object("milkdrop");
+    // The milkdrop style is newer than the per-style split: its values only come from its own object.
+    let milkdrop_value = |name: &str| milkdrop.and_then(|object| object.get(name));
+    let milkdrop_number = |name: &str, low: f64, high: f64| {
+        milkdrop_value(name)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite())
+            .map(|value| value.round().clamp(low, high))
+    };
+    let d_milkdrop = defaults.milkdrop.clone();
     let (d_ribbons, d_particles, d_ring) = (defaults.ribbons, defaults.particles, defaults.ring);
     VisualizerSettings {
         enabled: global("enabled")
@@ -1281,6 +1353,21 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
                 "smoothingPercent",
                 d_ring.smoothing_percent,
             ),
+        },
+        milkdrop: VisualizerMilkdrop {
+            opacity_percent: milkdrop_number("opacityPercent", 0.0, 255.0)
+                .map_or(d_milkdrop.opacity_percent, |value| value as u8),
+            preset_mode: choice(milkdrop_value("presetMode")).unwrap_or(d_milkdrop.preset_mode),
+            fixed_preset: match milkdrop_value("fixedPreset") {
+                Some(serde_json::Value::String(name)) => {
+                    VisualizerSettings::normalized_preset(Some(name.clone()))
+                }
+                _ => d_milkdrop.fixed_preset,
+            },
+            cycle_seconds: milkdrop_number("cycleSeconds", 0.0, f64::from(u16::MAX))
+                .map_or(d_milkdrop.cycle_seconds, |value| value as u16),
+            blend_seconds: milkdrop_number("blendSeconds", 0.0, 255.0)
+                .map_or(d_milkdrop.blend_seconds, |value| value as u8),
         },
     }
     .normalized()
@@ -4654,6 +4741,32 @@ mod tests {
             let parsed: VisualizerSpreadMode = serde_json::from_value(mode.clone()).unwrap();
             assert_eq!(&serde_json::to_value(parsed).unwrap(), mode);
         }
+        for mode in fixture["presetModes"].as_array().unwrap() {
+            let parsed: VisualizerPresetMode = serde_json::from_value(mode.clone()).unwrap();
+            assert_eq!(&serde_json::to_value(parsed).unwrap(), mode);
+        }
+        let pair = |name: &str| {
+            let pair = fixture["ranges"][name].as_array().unwrap();
+            (pair[0].as_u64().unwrap(), pair[1].as_u64().unwrap())
+        };
+        assert_eq!(
+            pair("cycleSeconds"),
+            (
+                u64::from(VisualizerSettings::CYCLE_SECONDS_RANGE.0),
+                u64::from(VisualizerSettings::CYCLE_SECONDS_RANGE.1)
+            )
+        );
+        assert_eq!(
+            pair("blendSeconds"),
+            (
+                u64::from(VisualizerSettings::BLEND_SECONDS_RANGE.0),
+                u64::from(VisualizerSettings::BLEND_SECONDS_RANGE.1)
+            )
+        );
+        assert_eq!(
+            fixture["ranges"]["fixedPresetMaxChars"],
+            VisualizerSettings::FIXED_PRESET_MAX_CHARS
+        );
         // The keys each style stores are the table of ADR 0056.
         let keys = |value: &serde_json::Value| {
             let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
@@ -4719,6 +4832,7 @@ mod tests {
                     opacity_percent: 1,
                     smoothing_percent: 100,
                 },
+                milkdrop: VisualizerMilkdrop::default(),
             }
         );
         let partial = lenient_visualizer(Some(&serde_json::json!({
@@ -4737,7 +4851,7 @@ mod tests {
         assert_eq!(partial.ribbons.opacity_percent, 85);
         assert_eq!(partial.ribbons.sensitivity_percent, 20);
         // Each style keeps its own values: changing one leaves the others as they were.
-        let mut changed = read;
+        let mut changed = read.clone();
         changed.ribbons.opacity_percent = 10;
         assert_eq!(changed.particles, read.particles);
         assert_eq!(changed.ring, read.ring);
@@ -4774,7 +4888,7 @@ mod tests {
         );
         store
             .update(|settings| {
-                settings.visualizer = read;
+                settings.visualizer = read.clone();
                 Ok(())
             })
             .expect("persist visualizer");
@@ -4789,6 +4903,102 @@ mod tests {
         let settings: AppSettings = serde_json::from_value(value).unwrap();
         assert_eq!(settings.visualizer.ribbons.opacity_percent, 100);
         assert!(settings.visualizer.enabled);
+    }
+
+    #[test]
+    fn the_milkdrop_style_is_clamped_lenient_and_independent() {
+        let defaults = VisualizerMilkdrop::default();
+        assert_eq!(lenient_visualizer(None).milkdrop, defaults);
+        // A file from before the style existed has no milkdrop object; legacy top-level keys never seed it.
+        let old = lenient_visualizer(Some(&serde_json::json!({
+            "style": "ring",
+            "opacityPercent": 40,
+            "speedPercent": 50,
+            "ribbons": { "opacityPercent": 20 },
+        })));
+        assert_eq!(old.milkdrop, defaults);
+        let read = lenient_visualizer(Some(&serde_json::json!({
+            "style": "milkdrop",
+            "milkdrop": {
+                "opacityPercent": 0,
+                "presetMode": "fixed",
+                "fixedPreset": "Flexi - reality tunnel",
+                "cycleSeconds": 2,
+                "blendSeconds": 99,
+                "speedPercent": 5,
+            },
+        })));
+        assert_eq!(read.style, VisualizerStyle::Milkdrop);
+        assert_eq!(
+            read.milkdrop,
+            VisualizerMilkdrop {
+                opacity_percent: 1,
+                preset_mode: VisualizerPresetMode::Fixed,
+                fixed_preset: Some("Flexi - reality tunnel".to_owned()),
+                cycle_seconds: 5,
+                blend_seconds: 10,
+            }
+        );
+        let high = lenient_visualizer(Some(&serde_json::json!({
+            "milkdrop": { "opacityPercent": 500, "cycleSeconds": 100000, "blendSeconds": -3 },
+        })));
+        assert_eq!(
+            (
+                high.milkdrop.opacity_percent,
+                high.milkdrop.cycle_seconds,
+                high.milkdrop.blend_seconds
+            ),
+            (100, 600, 0)
+        );
+        // Bad values take their defaults field by field.
+        let bad = lenient_visualizer(Some(&serde_json::json!({
+            "milkdrop": {
+                "opacityPercent": "full",
+                "presetMode": "random",
+                "fixedPreset": 7,
+                "cycleSeconds": null,
+                "blendSeconds": [],
+            },
+        })));
+        assert_eq!(bad.milkdrop, defaults);
+        // `fixedPreset`: null and empty mean none, 200 characters are kept, 201 are dropped.
+        let preset = |value: serde_json::Value| {
+            lenient_visualizer(Some(
+                &serde_json::json!({ "milkdrop": { "fixedPreset": value } }),
+            ))
+            .milkdrop
+            .fixed_preset
+        };
+        assert_eq!(preset(serde_json::Value::Null), None);
+        assert_eq!(preset(serde_json::json!("")), None);
+        assert_eq!(
+            preset(serde_json::json!("測".repeat(200))),
+            Some("測".repeat(200))
+        );
+        assert_eq!(preset(serde_json::json!("測".repeat(201))), None);
+        // The struct deserialized directly (the command argument), then normalised.
+        let direct: VisualizerSettings = serde_json::from_value(serde_json::json!({
+            "milkdrop": { "cycleSeconds": 1, "fixedPreset": "x".repeat(300) },
+        }))
+        .unwrap();
+        let direct = direct.normalized();
+        assert_eq!(direct.milkdrop.cycle_seconds, 5);
+        assert_eq!(direct.milkdrop.fixed_preset, None);
+        // Independence: changing milkdrop leaves the other styles alone, and the saved JSON has only its keys.
+        let mut changed = read.clone();
+        changed.milkdrop.cycle_seconds = 120;
+        assert_eq!(changed.ribbons, read.ribbons);
+        assert_eq!(changed.particles, read.particles);
+        assert_eq!(changed.ring, read.ring);
+        let saved = serde_json::to_value(&changed).unwrap();
+        assert_eq!(saved["style"], "milkdrop");
+        assert_eq!(saved["milkdrop"]["presetMode"], "fixed");
+        assert_eq!(saved["milkdrop"]["cycleSeconds"], 120);
+        assert!(saved["milkdrop"].get("speedPercent").is_none());
+        assert_eq!(
+            serde_json::to_value(VisualizerSettings::default()).unwrap()["milkdrop"]["fixedPreset"],
+            serde_json::Value::Null
+        );
     }
 
     #[test]

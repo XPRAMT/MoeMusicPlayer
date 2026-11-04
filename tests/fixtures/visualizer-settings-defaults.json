@@ -1,5 +1,5 @@
 {
-  "description": "Defaults and ranges of the Now Playing visual effect settings (settings.json key visualizer, ADR 0056). Rust (src-tauri/src/settings.rs VisualizerSettings) and the page must both match this file. Each style stores only the settings it uses (styleKeys).",
+  "description": "Defaults and ranges of the Now Playing visual effect settings (settings.json key visualizer, ADR 0056). Rust (src-tauri/src/settings.rs VisualizerSettings) and the page must both match this file. Each style stores only the settings it uses (styleKeys). The milkdrop style (ADR 0058) reads the waveform, so it has no speed, sensitivity or smoothing; fixedPreset is a name from the installed presets or null.",
   "defaults": {
     "enabled": true,
     "style": "ribbons",
@@ -21,20 +21,32 @@
       "speedPercent": 100,
       "opacityPercent": 85,
       "smoothingPercent": 60
+    },
+    "milkdrop": {
+      "opacityPercent": 100,
+      "presetMode": "cycle",
+      "fixedPreset": null,
+      "cycleSeconds": 30,
+      "blendSeconds": 3
     }
   },
-  "styles": ["ribbons", "particles", "ring"],
+  "styles": ["ribbons", "particles", "ring", "milkdrop"],
   "spreadModes": ["outward", "inward", "linear"],
+  "presetModes": ["cycle", "fixed"],
   "styleKeys": {
     "ribbons": ["speedPercent", "sensitivityPercent", "opacityPercent", "smoothingPercent"],
     "particles": ["speedPercent", "sensitivityPercent", "opacityPercent", "smoothingPercent", "spreadMode", "angleDeg"],
-    "ring": ["speedPercent", "opacityPercent", "smoothingPercent"]
+    "ring": ["speedPercent", "opacityPercent", "smoothingPercent"],
+    "milkdrop": ["opacityPercent", "presetMode", "fixedPreset", "cycleSeconds", "blendSeconds"]
   },
   "ranges": {
     "angleDeg": [0, 360],
     "speedPercent": [10, 200],
     "sensitivityPercent": [1, 100],
     "opacityPercent": [1, 100],
-    "smoothingPercent": [0, 100]
+    "smoothingPercent": [0, 100],
+    "cycleSeconds": [5, 600],
+    "blendSeconds": [0, 10],
+    "fixedPresetMaxChars": 200
   }
 }

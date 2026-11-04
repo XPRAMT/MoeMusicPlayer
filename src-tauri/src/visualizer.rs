@@ -9,6 +9,9 @@
 //!   (Android's ~100 ms Media3 buffers) is thus still shown at 60 frames per second. It emits nothing before a full
 //!   analysis window arrived, when the playhead did not move since the last frame (no new audio to show), and for the
 //!   second and later all-zero frames in a row (one zero frame is sent so the page can settle).
+//! - The MilkDrop style (ADR 0058) pulls instead of listening: [`visualizer_waveform`] returns the 3072 bytes of the
+//!   44.1 kHz-equivalent mixed, left and right waveforms ending at the playhead as one binary response, once per page
+//!   frame. It only reads the analyzer under the same lock the emitter uses (briefly); the audio tap still never waits.
 //! - [`set_visualizer_active`] is called by the page while the effect is shown and playing. Deactivating also clears
 //!   the analyzer, so a later activation never shows stale audio.
 
@@ -17,9 +20,9 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, TryLockError};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
-use player_visualizer::{BandAnalyzer, BANDS};
+use player_visualizer::{BandAnalyzer, BANDS, WAVEFORM_BYTES};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri::{ipc::Response, AppHandle, Emitter, Runtime, State};
 
 use crate::settings::{lenient_visualizer, VisualizerSettings};
 use crate::AppState;
@@ -178,6 +181,58 @@ pub fn set_visualizer_active<R: Runtime>(app: AppHandle<R>, active: bool) {
     set_active(&app, active);
 }
 
+/// The waveform bytes for the page: [`WAVEFORM_BYTES`] bytes = mixed, left, right (1024 each, 128 = zero). When no
+/// audio is available (the effect is inactive, or a full window has not arrived yet) all bytes are 128.
+///
+/// While paused (or between tracks) no audio arrives, the playhead stops and the analyzer would keep returning the
+/// last window; a playhead that has not moved for [`WAVEFORM_STALE_AFTER`] reads as silence instead, like the bands
+/// falling to zero, so the page can keep rendering a paused effect as if the music were silent.
+fn waveform_response_bytes() -> [u8; WAVEFORM_BYTES] {
+    static STALENESS: Mutex<Staleness> = Mutex::new(Staleness {
+        cursor: None,
+        since: None,
+    });
+    let mut analyzer = lock_analyzer();
+    let cursor = analyzer.cursor();
+    let stale = STALENESS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .is_stale(cursor, Instant::now());
+    if stale {
+        return [128; WAVEFORM_BYTES];
+    }
+    analyzer.waveform().unwrap_or([128; WAVEFORM_BYTES])
+}
+
+/// How long the playhead may stand still before the waveform reads as silence.
+const WAVEFORM_STALE_AFTER: Duration = Duration::from_millis(150);
+
+/// Tracks when [`BandAnalyzer::cursor`] last changed.
+struct Staleness {
+    cursor: Option<u64>,
+    since: Option<Instant>,
+}
+
+impl Staleness {
+    /// `true` when `cursor` has been the same for [`WAVEFORM_STALE_AFTER`] (or more) as of `now`.
+    fn is_stale(&mut self, cursor: u64, now: Instant) -> bool {
+        if self.cursor != Some(cursor) || self.since.is_none() {
+            self.cursor = Some(cursor);
+            self.since = Some(now);
+            return false;
+        }
+        self.since
+            .is_some_and(|since| now.saturating_duration_since(since) >= WAVEFORM_STALE_AFTER)
+    }
+}
+
+/// Called by the page once per frame while the MilkDrop style is shown: one binary `ArrayBuffer` of 3072 bytes
+/// (mixed 0..1024, left 1024..2048, right 2048..3072, 128-centred, 44.1 kHz-equivalent).
+#[tauri::command]
+pub async fn visualizer_waveform() -> Response {
+    Response::new(waveform_response_bytes().to_vec())
+}
+
 #[tauri::command]
 pub(crate) fn get_visualizer_settings(
     state: State<'_, AppState>,
@@ -210,6 +265,9 @@ pub(crate) fn set_visualizer_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tests that use the process-wide analyzer must not run at the same time.
+    static TAP_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn the_gate_needs_a_moved_playhead_and_sends_one_zero_frame() {
@@ -270,7 +328,47 @@ mod tests {
     }
 
     #[test]
+    fn a_standing_playhead_reads_as_silence_after_150_ms() {
+        let mut staleness = Staleness {
+            cursor: None,
+            since: None,
+        };
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        assert!(!staleness.is_stale(10, at(0)));
+        assert!(!staleness.is_stale(10, at(100)));
+        assert!(staleness.is_stale(10, at(150)));
+        assert!(staleness.is_stale(10, at(5_000)));
+        // Playback resumes: the cursor moves, the audio is live again.
+        assert!(!staleness.is_stale(11, at(5_010)));
+        assert!(!staleness.is_stale(12, at(5_030)));
+    }
+
+    #[test]
+    fn the_waveform_response_is_three_centred_arrays() {
+        let _guard = TAP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        lock_analyzer().reset();
+        assert_eq!(waveform_response_bytes(), [128; WAVEFORM_BYTES]);
+        let mut pushed = 0;
+        let mut analyzer = lock_analyzer();
+        push_tone(&mut analyzer, &mut pushed, 4_800);
+        analyzer.advance(Duration::from_secs(1));
+        drop(analyzer);
+        let bytes = waveform_response_bytes();
+        assert_eq!(bytes.len(), 3072);
+        assert!(bytes[..1024].iter().any(|&byte| byte != 128));
+        assert_eq!(bytes[..1024], bytes[1024..2048], "mono: left = mixed");
+        assert_eq!(bytes[1024..2048], bytes[2048..]);
+        lock_analyzer().reset();
+    }
+
+    #[test]
     fn the_tap_ignores_audio_while_inactive() {
+        let _guard = TAP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         ACTIVE.store(false, Ordering::SeqCst);
         lock_analyzer().reset();
         let before = lock_analyzer().generation();

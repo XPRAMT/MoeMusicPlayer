@@ -20,6 +20,10 @@
 //! - The magnitude is turned into dBFS (a full-scale sine reads 0 dB at its bin) and [`FLOOR_DB`]..0 dB is mapped to
 //!   0..255.
 //!
+//! The same ring and playhead also feed the **waveform** that the MilkDrop style (Butterchurn, ADR 0058) draws from:
+//! [`BandAnalyzer::waveform`] returns the [`WAVEFORM_BYTES`] bytes of three [`WAVEFORM_SAMPLES`]-sample time-domain
+//! arrays (mixed, left, right) as the 44.1 kHz-equivalent window ending at the playhead.
+//!
 //! Everything is allocated in [`BandAnalyzer::new`]; pushing, advancing and computing allocate nothing, so the push may
 //! run on an audio thread (a reset only rewinds counters, it does not clear the ring).
 
@@ -45,12 +49,25 @@ pub const HIGH_HZ: f32 = 16_000.0;
 /// The level that maps to 0; 0 dBFS maps to 255.
 pub const FLOOR_DB: f32 = -70.0;
 
+/// Samples of one waveform array (Butterchurn reads 1024 time-domain bytes per array).
+pub const WAVEFORM_SAMPLES: usize = 1024;
+/// Arrays in a waveform: mixed, left, right (in this order).
+pub const WAVEFORM_ARRAYS: usize = 3;
+/// Size of a waveform: [`WAVEFORM_ARRAYS`] arrays of [`WAVEFORM_SAMPLES`] bytes, 128 = zero.
+pub const WAVEFORM_BYTES: usize = WAVEFORM_SAMPLES * WAVEFORM_ARRAYS;
+/// Butterchurn's band edges assume this sample rate; a waveform shows the span of time its 1024 samples cover at it.
+pub const WAVEFORM_REFERENCE_RATE: u32 = 44_100;
+
 const RING_MASK: u64 = RING as u64 - 1;
 
 /// Mono downmix ring, the paced playhead, and the FFT that turns the [`WINDOW`] samples ending at the playhead into
 /// [`BANDS`] levels.
 pub struct BandAnalyzer {
     ring: Box<[f32]>,
+    /// The first channel (left) and the second channel (right; a mono source repeats the first) per ring index; only
+    /// the waveform reads them.
+    ring_left: Box<[f32]>,
+    ring_right: Box<[f32]>,
     /// Mono samples pushed since the last reset; the next one goes to `ring[received % RING]`.
     received: u64,
     /// End of the next frame's window in mono samples since the last reset (fractional: it moves by wall time).
@@ -63,6 +80,8 @@ pub struct BandAnalyzer {
     channels: u16,
     /// Sum and count of the samples of a frame that a chunk ended in the middle of.
     partial_sum: f32,
+    partial_left: f32,
+    partial_right: f32,
     partial_count: u16,
     window: Box<[f32]>,
     /// Bin magnitude of a full-scale sine at the centre of its bin (sum of the window / 2).
@@ -94,6 +113,8 @@ impl BandAnalyzer {
         let reference = window.iter().sum::<f32>() / 2.0;
         Self {
             ring: vec![0.0; RING].into_boxed_slice(),
+            ring_left: vec![0.0; RING].into_boxed_slice(),
+            ring_right: vec![0.0; RING].into_boxed_slice(),
             received: 0,
             playhead: 0.0,
             cursor: 0,
@@ -101,6 +122,8 @@ impl BandAnalyzer {
             sample_rate: 0,
             channels: 0,
             partial_sum: 0.0,
+            partial_left: 0.0,
+            partial_right: 0.0,
             partial_count: 0,
             window,
             reference,
@@ -119,6 +142,8 @@ impl BandAnalyzer {
         self.received = 0;
         self.playhead = 0.0;
         self.partial_sum = 0.0;
+        self.partial_left = 0.0;
+        self.partial_right = 0.0;
         self.partial_count = 0;
     }
 
@@ -157,10 +182,24 @@ impl BandAnalyzer {
         }
         let scale = 1.0 / f32::from(channels);
         for &sample in samples {
-            self.partial_sum += if sample.is_finite() { sample } else { 0.0 };
+            let sample = if sample.is_finite() { sample } else { 0.0 };
+            // Channel 0 is left and channel 1 right; further channels only count in the mono mix.
+            match self.partial_count {
+                0 => self.partial_left = sample,
+                1 => self.partial_right = sample,
+                _ => {}
+            }
+            self.partial_sum += sample;
             self.partial_count += 1;
             if self.partial_count == channels {
-                self.ring[(self.received & RING_MASK) as usize] = self.partial_sum * scale;
+                let index = (self.received & RING_MASK) as usize;
+                self.ring[index] = self.partial_sum * scale;
+                self.ring_left[index] = self.partial_left;
+                self.ring_right[index] = if channels >= 2 {
+                    self.partial_right
+                } else {
+                    self.partial_left
+                };
                 self.received += 1;
                 self.generation += 1;
                 self.partial_sum = 0.0;
@@ -231,6 +270,64 @@ impl BandAnalyzer {
             *level = level_from_magnitude(peak_sq.sqrt() / self.reference);
         }
         Some(out)
+    }
+
+    /// The waveform of the audio ending at the playhead (see [`BandAnalyzer::waveform_into`]); `None` while it is not
+    /// available yet. Allocation-free callers use `waveform_into`.
+    pub fn waveform(&mut self) -> Option<[u8; WAVEFORM_BYTES]> {
+        let mut out = [128u8; WAVEFORM_BYTES];
+        self.waveform_into(&mut out).then_some(out)
+    }
+
+    /// Fill `out` with the waveform Butterchurn draws from: three arrays of [`WAVEFORM_SAMPLES`] bytes, in this order:
+    /// mixed (the mean of all channels), left, right (a mono source repeats its channel). A byte is
+    /// `clamp(round(128 + 128 * sample), 0, 255)`, like `AnalyserNode.getByteTimeDomainData` (128 = zero).
+    ///
+    /// Butterchurn computes its own FFT and bass/mid/treble from these bytes with band edges that assume 44.1 kHz
+    /// (bin width 44100 / 1024 Hz). So the arrays hold the last `1024 * sample_rate / 44100` frames ending at the
+    /// playhead, resampled to exactly 1024 samples: the mean of each output sample's source span when the rate is
+    /// higher (48k, 96k, 176.4k, 352.8k, ...), linear interpolation when it is lower. Every array goes through the
+    /// same path (`out` is split in equal parts), so a further array is one more ring and one more part.
+    ///
+    /// Returns `false` and leaves `out` untouched while the playhead is less than [`WINDOW`] (and one waveform span)
+    /// past the last reset, the same availability rule as [`BandAnalyzer::bands`]. Allocates nothing.
+    pub fn waveform_into(&mut self, out: &mut [u8; WAVEFORM_BYTES]) -> bool {
+        self.clamp_playhead(self.playhead as u64);
+        if self.sample_rate == 0 {
+            return false;
+        }
+        let rate = u64::from(self.sample_rate);
+        let reference = u64::from(WAVEFORM_REFERENCE_RATE);
+        let span = WAVEFORM_SAMPLES as u64 * rate / reference;
+        let end = self.playhead as u64;
+        if span == 0 || end < (WINDOW as u64).max(span) {
+            return false;
+        }
+        let start = end - span;
+        let rings: [&[f32]; WAVEFORM_ARRAYS] = [&self.ring, &self.ring_left, &self.ring_right];
+        for (ring, part) in rings
+            .into_iter()
+            .zip(out.chunks_exact_mut(WAVEFORM_SAMPLES))
+        {
+            let at = |offset: u64| ring[((start + offset) & RING_MASK) as usize];
+            for (i, byte) in part.iter_mut().enumerate() {
+                let i = i as u64;
+                let value = if rate >= reference {
+                    // The source frames [i * rate / 44100, (i + 1) * rate / 44100): at least one.
+                    let high = ((i + 1) * rate / reference).min(span);
+                    let low = (i * rate / reference).min(high - 1);
+                    (low..high).map(at).sum::<f32>() / (high - low) as f32
+                } else {
+                    let position = i as f64 * rate as f64 / reference as f64;
+                    let first = (position.floor() as u64).min(span - 1);
+                    let fraction = (position - first as f64) as f32;
+                    let next = (first + 1).min(span - 1);
+                    at(first) * (1.0 - fraction) + at(next) * fraction
+                };
+                *byte = (128.0 + 128.0 * value).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        true
     }
 
     /// The samples the next frame is computed from (oldest first), for tests.
@@ -572,6 +669,115 @@ mod tests {
                 previous = start;
             }
         }
+    }
+
+    /// Zero crossings of a waveform part through the 128 line.
+    fn crossings(part: &[u8]) -> usize {
+        part.windows(2)
+            .filter(|pair| (pair[0] >= 128) != (pair[1] >= 128))
+            .count()
+    }
+
+    fn waveform_of(samples: &[f32], rate: u32, channels: u16) -> [u8; WAVEFORM_BYTES] {
+        let mut analyzer = BandAnalyzer::new();
+        analyzer.push_interleaved(samples, rate, channels);
+        analyzer.advance(Duration::from_secs(10));
+        analyzer.waveform().expect("enough samples")
+    }
+
+    #[test]
+    fn a_1khz_sine_has_the_same_shape_at_every_sample_rate() {
+        for rate in [44_100u32, 48_000, 96_000, 176_400, 352_800, 22_050] {
+            let wave = waveform_of(&sine(1_000.0, rate, 20_000, 0.5), rate, 1);
+            // 1000 Hz over 1024 / 44100 s: 23.2 periods, 46.4 zero crossings.
+            for (name, part) in wave.chunks(WAVEFORM_SAMPLES).enumerate() {
+                assert!((45..=47).contains(&crossings(part)), "{rate} part {name}");
+                let (low, high) = (*part.iter().min().unwrap(), *part.iter().max().unwrap());
+                assert!((189..=194).contains(&high), "{rate}: max {high}");
+                assert!((62..=67).contains(&low), "{rate}: min {low}");
+            }
+        }
+    }
+
+    #[test]
+    fn waveform_channels_are_mixed_left_right() {
+        let left = sine(1_000.0, 48_000, 4_000, 0.5);
+        // Left sine, right silent: mixed is half the left amplitude.
+        let interleaved: Vec<f32> = left.iter().flat_map(|&sample| [sample, 0.0]).collect();
+        let wave = waveform_of(&interleaved, 48_000, 2);
+        let (mixed, rest) = wave.split_at(WAVEFORM_SAMPLES);
+        let (left_part, right_part) = rest.split_at(WAVEFORM_SAMPLES);
+        assert!(*left_part.iter().max().unwrap() >= 189);
+        assert!(right_part.iter().all(|&byte| byte == 128));
+        let mixed_peak = *mixed.iter().max().unwrap();
+        assert!((158..=162).contains(&mixed_peak), "{mixed_peak}");
+        // A mono source repeats its channel in left and right.
+        let mono = waveform_of(&left, 48_000, 1);
+        assert_eq!(mono[..1024], mono[1024..2048]);
+        assert_eq!(mono[1024..2048], mono[2048..]);
+        // Channels beyond the second only count in the mix.
+        let surround: Vec<f32> = left
+            .iter()
+            .flat_map(|&sample| [sample, 0.0, 0.5, 0.0])
+            .collect();
+        let wave = waveform_of(&surround, 48_000, 4);
+        assert_eq!(
+            wave[1024..2048],
+            waveform_of(&interleaved, 48_000, 2)[1024..2048]
+        );
+        assert!(wave[2048..].iter().all(|&byte| byte == 128));
+    }
+
+    #[test]
+    fn waveform_of_silence_is_128_and_full_scale_clips() {
+        assert!(waveform_of(&vec![0.0; WINDOW * 2], 48_000, 2)
+            .iter()
+            .all(|&byte| byte == 128));
+        let wave = waveform_of(&vec![1.0; WINDOW * 2], 44_100, 1);
+        assert!(wave.iter().all(|&byte| byte == 255));
+        let wave = waveform_of(&vec![-3.0; WINDOW * 2], 44_100, 1);
+        assert!(wave.iter().all(|&byte| byte == 0));
+        // 44.1 kHz is the identity (up to the byte conversion).
+        let ramp: Vec<f32> = (0..WINDOW).map(|n| (n % 100) as f32 / 200.0).collect();
+        let wave = waveform_of(&ramp, 44_100, 1);
+        for (i, &byte) in wave[..WAVEFORM_SAMPLES].iter().enumerate() {
+            let sample = ramp[WINDOW - WAVEFORM_SAMPLES + i];
+            assert_eq!(byte, (128.0 + 128.0 * sample).round() as u8);
+        }
+    }
+
+    #[test]
+    fn the_waveform_follows_the_playhead_and_the_availability_rule() {
+        let mut analyzer = BandAnalyzer::new();
+        let mut out = [7u8; WAVEFORM_BYTES];
+        assert!(!analyzer.waveform_into(&mut out));
+        assert_eq!(out, [7; WAVEFORM_BYTES], "untouched");
+        // 352.8 kHz needs 8192 frames, more than one analysis window.
+        analyzer.push_interleaved(&vec![0.0; 8_000], 352_800, 1);
+        analyzer.advance(Duration::from_secs(1));
+        assert_eq!(analyzer.waveform(), None);
+        analyzer.push_interleaved(&vec![0.0; 192], 352_800, 1);
+        analyzer.advance(Duration::from_secs(1));
+        assert!(analyzer.waveform().is_some());
+        // Bursty input (Android): the window ends where the playhead is, not at the newest sample.
+        let mut analyzer = BandAnalyzer::new();
+        let slow: Vec<f32> = ramp(0, 4_800).iter().map(|n| n / 20_000.0).collect();
+        analyzer.push_interleaved(&slow, 48_000, 1);
+        analyzer.advance(Duration::from_millis(50)); // 2400 samples
+        let early = analyzer.waveform().unwrap();
+        analyzer.advance(Duration::from_millis(50));
+        let late = analyzer.waveform().unwrap();
+        assert_ne!(early[..1024], late[..1024]);
+        // A rate change rewinds: not available until enough new audio arrived.
+        analyzer.push_interleaved(&[0.2; 10], 44_100, 1);
+        assert_eq!(analyzer.waveform(), None);
+        // Without new audio the playhead stops and the waveform stays the same.
+        let mut analyzer = BandAnalyzer::new();
+        analyzer.push_interleaved(&sine(500.0, 48_000, 4_800, 0.4), 48_000, 1);
+        analyzer.advance(Duration::from_secs(1));
+        let first = analyzer.waveform().unwrap();
+        analyzer.advance(TICK);
+        assert_eq!(analyzer.waveform().unwrap(), first);
     }
 
     #[test]

@@ -113,6 +113,7 @@ mod lyrics_provider;
 mod lyrics_service;
 mod lyrics_timing_offset;
 mod main_background;
+mod milkdrop_presets;
 #[cfg(any(target_os = "windows", target_os = "android", test))]
 mod playlist_scan_index;
 mod playlist_source_sync;
@@ -14117,6 +14118,13 @@ pub fn run() {
             visualizer::get_visualizer_settings,
             visualizer::set_visualizer_settings,
             visualizer::set_visualizer_active,
+            visualizer::visualizer_waveform,
+            milkdrop_presets::milkdrop_online_list,
+            milkdrop_presets::milkdrop_online_fetch,
+            milkdrop_presets::milkdrop_installed,
+            milkdrop_presets::milkdrop_install,
+            milkdrop_presets::milkdrop_remove,
+            milkdrop_presets::milkdrop_read,
             settings_get_ui_preferences,
             settings_set_ui_preferences,
             settings_get_last_page,
