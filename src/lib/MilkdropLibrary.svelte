@@ -156,13 +156,13 @@
     {#if $textOverflowStore === 'marquee'}
       <strong class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{parsed.title}</span></span></strong>
     {:else}
-      <strong><MiddleEllipsis text={parsed.title} mode={$textOverflowStore === 'middle' ? 'middle' : 'end'} contentSized={true} /></strong>
+      <strong><MiddleEllipsis text={parsed.title} mode={$textOverflowStore === 'middle' ? 'middle' : 'end'} /></strong>
     {/if}
     {#if parsed.author}
       {#if $textOverflowStore === 'marquee'}
         <small class="configured-source-location loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{parsed.author}</span></span></small>
       {:else}
-        <small class="configured-source-location"><MiddleEllipsis text={parsed.author} mode={$textOverflowStore === 'middle' ? 'middle' : 'end'} contentSized={true} /></small>
+        <small class="configured-source-location"><MiddleEllipsis text={parsed.author} mode={$textOverflowStore === 'middle' ? 'middle' : 'end'} /></small>
       {/if}
     {/if}
   </div>
