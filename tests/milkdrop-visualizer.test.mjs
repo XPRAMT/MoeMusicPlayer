@@ -218,7 +218,7 @@ test('the tab shows exactly the MilkDrop controls: opacity, mode, fixed picker (
   // 樣式 choice has the 4th option, with the owner's wording.
   assert.match(app, /\['milkdrop', 'MilkDrop 預設', '社群的 MilkDrop 特效預設，需先在預設庫安裝'\]/);
   assert.match(tab, /\{#if visualizerSettings\.style === 'milkdrop'\}\s*<div class="cover-corner-setting" role="group" aria-label="播放方式">/);
-  assert.match(tab, /\{#if visualizerSettings\.milkdrop\.presetMode === 'fixed'\}\s*<p class="source-muted-note">[^<]*目前固定：/);
+  assert.match(tab, /\{#if visualizerSettings\.milkdrop\.presetMode === 'fixed'\}\s*\{#if visualizerSettings\.milkdrop\.fixedPreset\}\s*\{@render milkdropNameNote\([^\n]*目前固定：/);
   assert.match(app, /\['cycle', '輪播'[^\]]*\],\s*\['fixed', '固定'/);
   assert.match(app, /key: 'cycleSeconds', label: '切換間隔'/);
   assert.match(app, /key: 'blendSeconds', label: '轉場時間'/);
@@ -333,7 +333,7 @@ test('the library: infinite virtual list, attribution note, install only after a
   for (const text of ['已安裝', '線上瀏覽', '預覽中', '安裝', '移除', '預覽']) assert.ok(library.includes(text), text);
   assert.ok(!/<style>/.test(library), 'no component CSS');
   const allowed = new Set(['settings-tabs', 'content-tabs', 'soft-button', 'settings-tab', 'configured-sources', 'configured-sources-heading', 'configured-sources-title',
-    'configured-source', 'configured-source-copy', 'configured-source-location', 'configured-source-actions', 'text-field', 'source-muted-note', 'source-error-message', 'is-active', 'milkdrop-list-box']);
+    'configured-source', 'configured-source-copy', 'configured-source-location', 'configured-source-actions', 'text-field', 'source-muted-note', 'source-error-message', 'is-active', 'milkdrop-list-box', 'loop-marquee', 'loop-marquee-track', 'loop-marquee-content']);
   for (const match of library.matchAll(/class="([^"]+)"/g)) for (const name of match[1].split(/\s+/)) assert.ok(allowed.has(name), name);
   assert.ok(!/style="|style:|\d+px/.test(library));
 });
@@ -470,7 +470,7 @@ test('the shown preset is reported by the effect component and listed in the tab
   assert.match(app, /oncurrent=\{\(name, options\) => \{ milkdropCurrent = /);
   assert.match(app, /current=\{milkdropCurrent\}/);
   const tab = app.slice(app.indexOf("{#if visibleNowPlayingSettingsTab === 'effects'}"), app.indexOf("{:else if settingsSection === 'lyrics'}"));
-  assert.match(tab, /milkdropCurrentLine\(milkdropCurrent\)[\s\S]*?class="source-muted-note">[^<]*目前沒有顯示預設[^<]*預覽中：\$\{currentLine\.name\}[^<]*目前顯示：\$\{currentLine\.name\}[\s\S]*?presetMode === 'fixed'/);
+  assert.match(tab, /milkdropCurrentLine\(milkdropCurrent\)[\s\S]*?class="source-muted-note">[^<]*目前沒有顯示預設[\s\S]*?milkdropNameNote\(currentLine\.kind === 'preview' \? [^\n]*預覽中：[^\n]*目前顯示：[^\n]*currentLine\.name[\s\S]*?presetMode === 'fixed'/);
   // 使用: fixed mode writes the fixed preset; cycle mode only sends a one-shot jump (no setting change).
   assert.match(app, /onpickfixed=\{useMilkdropPreset\}/);
   assert.match(app, /function useMilkdropPreset\(name: string\): void \{\s*if \(visualizerSettings\.milkdrop\.presetMode === 'fixed'\) updateVisualizerStyleValues\(\{ fixedPreset: name \}, true\);\s*else milkdropJump = \{ name, id: /);

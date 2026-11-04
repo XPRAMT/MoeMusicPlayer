@@ -3,7 +3,8 @@
   // fixed one) and the online list of community presets (search, preview live on the now-playing background, install).
   // The online list is the shared virtual list over in-memory rows (infinite scroll,
   // only the rows near the viewport in the DOM). Nothing here is a setting except the fixed preset, which App writes through `onpickfixed`.
-  import { onDestroy, untrack } from 'svelte';
+  import { getContext, onDestroy, untrack } from 'svelte';
+  import { readable } from 'svelte/store';
   import {
     fetchMilkdropOnlinePreset,
     getErrorText,
@@ -15,6 +16,9 @@
   import { tr } from './i18n.js';
 
   import PagedVirtualList from './PagedVirtualList.svelte';
+  import MiddleEllipsis from './MiddleEllipsis.svelte';
+  import { loopMarquee } from './loop-marquee.js';
+  import { TRACK_TEXT_OVERFLOW_CONTEXT, type TrackTextOverflowMode, type TrackTextOverflowStore } from './track-text-overflow-context';
   import {
     MILKDROP_ROW_PX,
     createMilkdropPreviewState,
@@ -39,6 +43,9 @@
     /** "Use" this preset: App sets the fixed preset (fixed mode) or jumps to it once (cycle mode, no setting changes). */
     onpickfixed: (name: string) => void;
   } = $props();
+
+  // The names follow the same setting as the track list columns and the album cards (marquee / hide middle / hide end).
+  const textOverflowStore = getContext<TrackTextOverflowStore | undefined>(TRACK_TEXT_OVERFLOW_CONTEXT) ?? readable<TrackTextOverflowMode>('marquee');
 
   let tab = $state<'installed' | 'online'>('installed');
   let online = $state<{ name: string }[]>([]);
@@ -146,8 +153,18 @@
 {#snippet nameCopy(name: string)}
   {@const parsed = parseMilkdropName(name)}
   <div class="configured-source-copy">
-    <strong>{parsed.title}</strong>
-    {#if parsed.author}<small class="configured-source-location">{parsed.author}</small>{/if}
+    {#if $textOverflowStore === 'marquee'}
+      <strong class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{parsed.title}</span></span></strong>
+    {:else}
+      <strong><MiddleEllipsis text={parsed.title} mode={$textOverflowStore === 'middle' ? 'middle' : 'end'} /></strong>
+    {/if}
+    {#if parsed.author}
+      {#if $textOverflowStore === 'marquee'}
+        <small class="configured-source-location loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{parsed.author}</span></span></small>
+      {:else}
+        <small class="configured-source-location"><MiddleEllipsis text={parsed.author} mode={$textOverflowStore === 'middle' ? 'middle' : 'end'} /></small>
+      {/if}
+    {/if}
   </div>
 {/snippet}
 

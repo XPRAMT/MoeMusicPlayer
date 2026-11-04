@@ -156,6 +156,7 @@
   import { getPlaybackControlTooltips } from './lib/playback-control-tooltips.js';
   import { appTooltip } from './lib/app-tooltip.js';
   import { loopMarquee } from './lib/loop-marquee.js';
+  import MiddleEllipsis from './lib/MiddleEllipsis.svelte';
   import {
     START_NOTICE_VISIBLE_MS,
     classifyStartError,
@@ -4810,6 +4811,14 @@
             </div>
 {/snippet}
 
+{#snippet milkdropNameNote(text: string)}
+  {#if $trackTextOverflowStore === 'marquee'}
+    <p class="source-muted-note loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{text}</span></span></p>
+  {:else}
+    <p class="source-muted-note"><MiddleEllipsis text={text} mode={$trackTextOverflowStore === 'middle' ? 'middle' : 'end'} /></p>
+  {/if}
+{/snippet}
+
 {#snippet settingsPanels(scope: string, options?: { includeTabs?: boolean })}
             {#if options?.includeTabs !== false}
               {@render settingsTabs(scope)}
@@ -5474,9 +5483,17 @@
                       </div>
                     </div>
                     {@const currentLine = milkdropCurrentLine(milkdropCurrent)}
-                    <p class="source-muted-note">{currentLine.kind === 'none' ? tr("目前沒有顯示預設") : currentLine.kind === 'preview' ? tr("預覽中：{0}", [currentLine.name]) : tr("目前顯示：{0}", [currentLine.name])}</p>
+                    {#if currentLine.kind === 'none'}
+                      <p class="source-muted-note">{tr("目前沒有顯示預設")}</p>
+                    {:else}
+                      {@render milkdropNameNote(currentLine.kind === 'preview' ? tr("預覽中：{0}", [currentLine.name]) : tr("目前顯示：{0}", [currentLine.name]))}
+                    {/if}
                     {#if visualizerSettings.milkdrop.presetMode === 'fixed'}
-                      <p class="source-muted-note">{visualizerSettings.milkdrop.fixedPreset ? tr("目前固定：{0}", [visualizerSettings.milkdrop.fixedPreset]) : tr("尚未選擇固定預設，請到下方「已安裝」按「使用」。")}</p>
+                      {#if visualizerSettings.milkdrop.fixedPreset}
+                        {@render milkdropNameNote(tr("目前固定：{0}", [visualizerSettings.milkdrop.fixedPreset]))}
+                      {:else}
+                        <p class="source-muted-note">{tr("尚未選擇固定預設，請到下方「已安裝」按「使用」。")}</p>
+                      {/if}
                     {/if}
                   {/if}
                   {#each VISUALIZER_SLIDERS.filter((slider) => visualizerShownSliderKeys(visualizerSettings, VISUALIZER_SLIDERS.map((entry) => entry.key)).includes(slider.key)) as slider (slider.key)}
