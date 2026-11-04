@@ -7,10 +7,13 @@ import {
   MILKDROP_WAVEFORM_FRAME_BYTES,
   MILKDROP_WAVEFORM_LENGTH,
   createMilkdropCycleState,
+  createMilkdropPaceState,
   createMilkdropPreviewState,
   filterMilkdropRows,
   isMilkdropActive,
+  isMilkdropWaveformSilent,
   milkdropFrameSeconds,
+  milkdropPace,
   milkdropPreviewReducer,
   milkdropRenderSize,
   milkdropRowState,
@@ -273,6 +276,12 @@ test('the effect component: own canvas, lazy engine, one waveform call at a time
   assert.match(effect, /if \(waveformPending\) return;\s*waveformPending = true;/);
   assert.match(effect, /\.finally\(\(\) => \{ waveformPending = false; \}\)/);
   assert.match(effect, /current\.render\(\{ audioLevels: splitMilkdropWaveform\(latest\), elapsedTime: dt \}\)/);
+  // Pace: elapsedTime is the real seconds times the ramped scale; render only every Nth display frame; blend on real time.
+  assert.match(effect, /const dt = pendingSeconds \* step\.timeScale;/);
+  assert.match(effect, /if \(frameCounter % renderEvery !== 0\) return;/);
+  assert.match(effect, /milkdropPace\(pace, isMilkdropWaveformSilent\(latest\), pendingSeconds\)/);
+  assert.match(effect, /engine\.loadPreset\(parsed, blendSeconds \* pace\.timeScale\)/);
+  assert.match(effect, /choosePreset\(now\);\n\s+pendingSeconds/, 'the cycle timer runs on every display frame, before the skip');
   // The rAF loop only while active; Rust is told on a change only; context loss stops quietly.
   assert.match(effect, /requestAnimationFrame\(frame\)/);
   assert.match(effect, /cancelAnimationFrame\(frameId\)/);
@@ -323,4 +332,87 @@ test('the library: infinite virtual list, attribution note, install only after a
     'configured-source', 'configured-source-copy', 'configured-source-location', 'configured-source-actions', 'text-field', 'source-muted-note', 'source-error-message', 'is-active', 'milkdrop-list-box']);
   for (const match of library.matchAll(/class="([^"]+)"/g)) for (const name of match[1].split(/\s+/)) assert.ok(allowed.has(name), name);
   assert.ok(!/style="|style:|\d+px/.test(library));
+});
+
+// ---- Pace (playing vs paused / silent) ----
+
+const frameOf = (fill) => new Uint8Array(MILKDROP_WAVEFORM_FRAME_BYTES).fill(fill);
+
+test('milkdrop silence: 128 fill and +-1 noise are silent, one loud byte or a missing frame are not', () => {
+  assert.equal(isMilkdropWaveformSilent(frameOf(128)), true);
+  assert.equal(isMilkdropWaveformSilent(frameOf(128).buffer), true);
+  const noisy = frameOf(128);
+  for (let i = 0; i < MILKDROP_WAVEFORM_LENGTH; i += 1) noisy[i] = 127 + (i % 3);
+  assert.equal(isMilkdropWaveformSilent(noisy), true);
+  const loud = frameOf(128);
+  loud[1023] = 131;
+  assert.equal(isMilkdropWaveformSilent(loud), false);
+  const low = frameOf(128);
+  low[0] = 126;
+  assert.equal(isMilkdropWaveformSilent(low), false);
+  assert.equal(isMilkdropWaveformSilent(null), false);
+  assert.equal(isMilkdropWaveformSilent(new Uint8Array(10)), false);
+  // Only the mixed window counts.
+  const sideOnly = frameOf(128);
+  sideOnly[MILKDROP_WAVEFORM_LENGTH + 5] = 200;
+  assert.equal(isMilkdropWaveformSilent(sideOnly), true);
+});
+
+/** Runs the pace over a timeline of [seconds, isSilent] segments at 1/60 s steps; returns every step. */
+function simulatePace(state, segments) {
+  const steps = [];
+  for (const [seconds, silent] of segments) {
+    for (let t = 0; t < Math.round(seconds * 60); t += 1) {
+      const result = milkdropPace(state, silent, 1 / 60);
+      state = result.state;
+      steps.push(result);
+    }
+  }
+  return { steps, state };
+}
+
+test('milkdrop pace: sound keeps full speed; short silences change nothing', () => {
+  const { steps } = simulatePace(createMilkdropPaceState(), [[2, false], [0.25, true], [2, false]]);
+  for (const step of steps) {
+    assert.equal(step.timeScale, 1);
+    assert.equal(step.renderEvery, 1);
+  }
+});
+
+test('milkdrop pace: 0.3 s of silence ramps the scale down to 0.2 and renders every 2nd frame; sound ramps back', () => {
+  let run = simulatePace(createMilkdropPaceState(), [[1, false], [0.29, true]]);
+  assert.equal(run.steps.at(-1).timeScale, 1, 'not yet 0.3 s');
+  run = simulatePace(run.state, [[0.05, true]]);
+  assert.ok(run.steps.at(-1).timeScale < 1, 'the ramp has started');
+  run = simulatePace(run.state, [[1.5, true]]);
+  const settled = run.steps.at(-1);
+  assert.equal(settled.timeScale, 0.2);
+  assert.equal(settled.renderEvery, 2);
+  // No step moves the scale by more than the ramp allows (a single 1/60 s step is at most 10 % of the distance).
+  const downward = simulatePace(createMilkdropPaceState(), [[0.3, true], [2, true]]).steps;
+  let previous = 1;
+  for (const step of downward) {
+    assert.ok(previous - step.timeScale <= 0.8 * 0.1 + 1e-9, 'no jump');
+    assert.ok(step.timeScale >= 0.2 - 1e-9 && step.timeScale <= 1);
+    previous = step.timeScale;
+  }
+  // Sound returns: back to 1 and every frame within about 0.5 s, without a jump.
+  const back = simulatePace(run.state, [[1.5, false]]).steps;
+  previous = 0.2;
+  for (const step of back) {
+    assert.ok(step.timeScale - previous <= 0.8 * 0.1 + 1e-9, 'no jump');
+    previous = step.timeScale;
+  }
+  const last = back.at(-1);
+  assert.equal(last.timeScale, 1);
+  assert.equal(last.renderEvery, 1);
+  assert.equal(back[Math.round(0.5 * 60) - 1].renderEvery, 1, 'every frame again by 0.5 s');
+  assert.ok(back[Math.round(0.5 * 60) - 1].timeScale > 0.95, 'about 95 % by 0.5 s');
+});
+
+test('milkdrop pace: a sound blip during the silence restarts the 0.3 s wait; bad dt is ignored', () => {
+  const run = simulatePace(createMilkdropPaceState(), [[0.25, true], [1 / 60, false], [0.25, true]]);
+  assert.equal(run.steps.at(-1).timeScale, 1);
+  const bad = milkdropPace(createMilkdropPaceState(), true, Number.NaN);
+  assert.deepEqual(bad.state, { silentSeconds: 0, timeScale: 1 });
 });

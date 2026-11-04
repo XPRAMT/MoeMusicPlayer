@@ -128,6 +128,61 @@ export function splitMilkdropWaveform(buffer) {
   return { timeByteArray: part(0), timeByteArrayL: part(1), timeByteArrayR: part(2) };
 }
 
+// ---- Pace: playing vs paused / silent (ADR 0058, 2026-11-04) ----
+
+/** Silence lasting at least this long (seconds) slows the picture down. */
+export const SILENT_AFTER_SECONDS = 0.3;
+/** The engine time scale while silent (1 = normal speed). */
+export const SILENT_TIME_SCALE = 0.2;
+/** While silent, `render` is called on every Nth display frame. */
+export const SILENT_RENDER_EVERY = 2;
+/** The time scale reaches (about 95 % of) its target in this many seconds, in either direction. */
+export const RAMP_SECONDS = 0.5;
+/** `renderEvery` is SILENT_RENDER_EVERY while the ramped scale is at or below this, otherwise 1 (switches at once on crossing). */
+export const SKIP_FRAMES_BELOW_SCALE = 0.5;
+
+/**
+ * True when the mixed window (the first MILKDROP_WAVEFORM_LENGTH bytes) is silence: every byte within +-1 of 128 (the
+ * back end returns the 128 fill when paused or stale; genuinely silent audio is the same). A missing or incomplete frame
+ * is "unknown", not silent, so the first frames after a start are never slowed.
+ * @param {ArrayBuffer | Uint8Array | null | undefined} buffer
+ */
+export function isMilkdropWaveformSilent(buffer) {
+  const bytes = buffer instanceof Uint8Array ? buffer : buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : null;
+  if (!bytes || bytes.length !== MILKDROP_WAVEFORM_FRAME_BYTES) return false;
+  for (let index = 0; index < MILKDROP_WAVEFORM_LENGTH; index += 1) {
+    const value = bytes[index];
+    if (value < 127 || value > 129) return false;
+  }
+  return true;
+}
+
+/** @typedef {{ silentSeconds: number, timeScale: number }} MilkdropPaceState */
+
+/** @returns {MilkdropPaceState} */
+export function createMilkdropPaceState() {
+  return { silentSeconds: 0, timeScale: 1 };
+}
+
+/**
+ * One step of the pace rule, called once per RENDERED frame with the real seconds since the previous call (the skipped
+ * frames included). Silence for SILENT_AFTER_SECONDS sets the target scale to SILENT_TIME_SCALE, sound sets it back to 1
+ * at once; the scale follows the target exponentially (time constant RAMP_SECONDS / 3), so it never jumps, and snaps
+ * when within 0.005. `renderEvery` follows the ramped scale. The caller passes `elapsedTime: dt * timeScale` to the
+ * engine; cycle and blend timers stay on the real clock.
+ * @param {MilkdropPaceState} state @param {boolean} isSilent @param {number} dtSeconds
+ * @returns {{ state: MilkdropPaceState, timeScale: number, renderEvery: number }}
+ */
+export function milkdropPace(state, isSilent, dtSeconds) {
+  const dt = Number.isFinite(dtSeconds) && dtSeconds > 0 ? dtSeconds : 0;
+  const silentSeconds = isSilent ? state.silentSeconds + dt : 0;
+  const target = silentSeconds >= SILENT_AFTER_SECONDS ? SILENT_TIME_SCALE : 1;
+  let timeScale = state.timeScale + (target - state.timeScale) * (1 - Math.exp(-dt / (RAMP_SECONDS / 3)));
+  if (Math.abs(target - timeScale) < 0.005) timeScale = target;
+  const renderEvery = timeScale <= SKIP_FRAMES_BELOW_SCALE ? SILENT_RENDER_EVERY : 1;
+  return { state: { silentSeconds, timeScale }, timeScale, renderEvery };
+}
+
 // ---- Activation and size ----
 
 /**

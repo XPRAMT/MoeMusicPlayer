@@ -16,8 +16,11 @@
   } from './ipc';
   import {
     createMilkdropCycleState,
+    createMilkdropPaceState,
     isMilkdropActive,
+    isMilkdropWaveformSilent,
     milkdropFrameSeconds,
+    milkdropPace,
     milkdropRenderSize,
     parseMilkdropPreset,
     resolveButterchurn,
@@ -160,7 +163,8 @@
     const parsed = parseMilkdropPreset(json);
     if (!parsed || !engine) return false;
     try {
-      engine.loadPreset(parsed, blendSeconds);
+      // The blend runs on the engine's clock, which the pace slows: scale it so it still takes `blendSeconds` of real time.
+      engine.loadPreset(parsed, blendSeconds * pace.timeScale);
       return true;
     } catch (error) {
       console.warn('[milkdrop] preset failed', error);
@@ -211,6 +215,12 @@
   let lastFrameAt = 0;
   let latest: ArrayBuffer | null = null;
   let waveformPending = false;
+  /** Paused / silent playback runs slowly and renders every Nth display frame (`milkdropPace`, ADR 0058). */
+  let pace = createMilkdropPaceState();
+  let renderEvery = 1;
+  let frameCounter = 0;
+  /** Real seconds since the last rendered frame (the skipped frames included). */
+  let pendingSeconds = 0;
 
   function requestWaveform(): void {
     if (waveformPending) return;
@@ -228,8 +238,15 @@
     // A window being dragged to a new size resizes the engine once it has been still for a moment.
     if (sizeDirty && now - lastResizeAt > 120) applySize();
     choosePreset(now);
-    const dt = milkdropFrameSeconds(lastFrameAt, now);
+    pendingSeconds += milkdropFrameSeconds(lastFrameAt, now);
     lastFrameAt = now;
+    frameCounter += 1;
+    if (frameCounter % renderEvery !== 0) return;
+    const step = milkdropPace(pace, isMilkdropWaveformSilent(latest), pendingSeconds);
+    pace = step.state;
+    renderEvery = step.renderEvery;
+    const dt = pendingSeconds * step.timeScale;
+    pendingSeconds = 0;
     try {
       current.render({ audioLevels: splitMilkdropWaveform(latest), elapsedTime: dt });
     } catch (error) {
@@ -247,6 +264,10 @@
     if (!engine) { void createEngine(); return; }
     lastFrameAt = 0;
     latest = null;
+    pace = createMilkdropPaceState();
+    renderEvery = 1;
+    frameCounter = 0;
+    pendingSeconds = 0;
     // The scheduler restarts so the first picture shows at once, without a blend from an old frame.
     cycle = createMilkdropCycleState();
     appliedPreview = null;
