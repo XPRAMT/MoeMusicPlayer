@@ -8,8 +8,10 @@
 // bands texture, the speed-scaled time, colors, opacity, energy and the canvas size. The band data, smoothing, speed,
 // colors and activation are shared.
 
-/** Bands per `visualizer-bands` event (Rust sends 48 values 0..255). */
+/** Bands per channel. The `visualizer-bands` event carries 96 values 0..255: the left channel's 48, then the right channel's 48. */
 export const VISUALIZER_BAND_COUNT = 48;
+/** The whole event: left 48 then right 48. */
+export const VISUALIZER_STEREO_BAND_COUNT = VISUALIZER_BAND_COUNT * 2;
 /** Bands older than this are treated as silence (Rust sends nothing while the output is silent). */
 export const VISUALIZER_STALE_MS = 150;
 
@@ -20,7 +22,14 @@ export const VISUALIZER_SPEED_PERCENT_MIN = 10;
 export const VISUALIZER_SPEED_PERCENT_MAX = 200;
 export const VISUALIZER_ANGLE_MIN = 0;
 export const VISUALIZER_ANGLE_MAX = 360;
-export const VISUALIZER_STYLES = Object.freeze(/** @type {const} */ (['ribbons', 'particles', 'ring']));
+export const MILKDROP_CYCLE_SECONDS_MIN = 5;
+export const MILKDROP_CYCLE_SECONDS_MAX = 600;
+export const MILKDROP_BLEND_SECONDS_MIN = 0;
+export const MILKDROP_BLEND_SECONDS_MAX = 10;
+/** A longer preset name is dropped (the Rust side does the same). */
+export const MILKDROP_FIXED_PRESET_MAX_CHARS = 200;
+export const MILKDROP_PRESET_MODES = Object.freeze(/** @type {const} */ (['cycle', 'fixed']));
+export const VISUALIZER_STYLES = Object.freeze(/** @type {const} */ (['ribbons', 'particles', 'ring', 'milkdrop']));
 export const VISUALIZER_SPREAD_MODES = Object.freeze(/** @type {const} */ (['outward', 'inward', 'linear']));
 
 /**
@@ -31,12 +40,13 @@ export const VISUALIZER_STYLE_KEYS = Object.freeze({
   ribbons: Object.freeze(['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent']),
   particles: Object.freeze(['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'spreadMode', 'angleDeg']),
   ring: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent']),
+  milkdrop: Object.freeze(['opacityPercent', 'presetMode', 'fixedPreset', 'cycleSeconds', 'blendSeconds']),
 });
 
 /** The front-end copy of the Rust defaults (`get_visualizer_settings` when settings.json has no value); they must agree. */
 export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
   enabled: true,
-  style: /** @type {'ribbons' | 'particles' | 'ring'} */ ('ribbons'),
+  style: /** @type {'ribbons' | 'particles' | 'ring' | 'milkdrop'} */ ('ribbons'),
   ribbons: Object.freeze({ speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60 }),
   particles: Object.freeze({
     speedPercent: 100,
@@ -47,6 +57,13 @@ export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
     angleDeg: 90,
   }),
   ring: Object.freeze({ speedPercent: 100, opacityPercent: 85, smoothingPercent: 60 }),
+  milkdrop: Object.freeze({
+    opacityPercent: 100,
+    presetMode: /** @type {'cycle' | 'fixed'} */ ('cycle'),
+    fixedPreset: /** @type {string | null} */ (null),
+    cycleSeconds: 30,
+    blendSeconds: 3,
+  }),
 });
 
 /** @param {unknown} value @param {number} min @param {number} max @param {number} fallback */
@@ -82,10 +99,11 @@ export function normalizeVisualizerSettings(value = {}) {
   const ribbons = value?.ribbons;
   const particles = value?.particles;
   const ring = value?.ring;
+  const milkdrop = value?.milkdrop && typeof value.milkdrop === 'object' ? value.milkdrop : null;
   const spreadMode = read(particles, 'spreadMode', 'particleDirection');
   return {
     enabled: typeof value?.enabled === 'boolean' ? value.enabled : d.enabled,
-    style: value?.style === 'particles' || value?.style === 'ring' ? value.style : 'ribbons',
+    style: value?.style === 'particles' || value?.style === 'ring' || value?.style === 'milkdrop' ? value.style : 'ribbons',
     ribbons: {
       speedPercent: percent(ribbons, 'speedPercent', d.ribbons.speedPercent),
       sensitivityPercent: percent(ribbons, 'sensitivityPercent', d.ribbons.sensitivityPercent),
@@ -105,6 +123,13 @@ export function normalizeVisualizerSettings(value = {}) {
       opacityPercent: percent(ring, 'opacityPercent', d.ring.opacityPercent),
       smoothingPercent: percent(ring, 'smoothingPercent', d.ring.smoothingPercent),
     },
+    milkdrop: {
+      opacityPercent: clampPercent(milkdrop?.opacityPercent, VISUALIZER_PERCENT_MIN, VISUALIZER_PERCENT_MAX, d.milkdrop.opacityPercent),
+      presetMode: milkdrop?.presetMode === 'fixed' ? 'fixed' : 'cycle',
+      fixedPreset: typeof milkdrop?.fixedPreset === 'string' && milkdrop.fixedPreset !== '' && [...milkdrop.fixedPreset].length <= MILKDROP_FIXED_PRESET_MAX_CHARS ? milkdrop.fixedPreset : null,
+      cycleSeconds: clampPercent(milkdrop?.cycleSeconds, MILKDROP_CYCLE_SECONDS_MIN, MILKDROP_CYCLE_SECONDS_MAX, d.milkdrop.cycleSeconds),
+      blendSeconds: clampPercent(milkdrop?.blendSeconds, MILKDROP_BLEND_SECONDS_MIN, MILKDROP_BLEND_SECONDS_MAX, d.milkdrop.blendSeconds),
+    },
   };
 }
 
@@ -115,22 +140,34 @@ export function normalizeVisualizerSettings(value = {}) {
  */
 export function visualizerStyleSettings(settings) {
   const d = DEFAULT_VISUALIZER_SETTINGS;
-  const style = settings?.style === 'particles' || settings?.style === 'ring' ? settings.style : 'ribbons';
+  const style = settings?.style === 'particles' || settings?.style === 'ring' || settings?.style === 'milkdrop' ? settings.style : 'ribbons';
   const own = /** @type {Record<string, any>} */ (settings?.[style] ?? d[style]);
   return {
-    speedPercent: own.speedPercent,
-    sensitivityPercent: style === 'ring' ? 100 : own.sensitivityPercent,
+    speedPercent: own.speedPercent ?? 100,
+    sensitivityPercent: style === 'ring' || style === 'milkdrop' ? 100 : own.sensitivityPercent,
     opacityPercent: own.opacityPercent,
-    smoothingPercent: own.smoothingPercent,
+    smoothingPercent: own.smoothingPercent ?? 0,
     spreadMode: style === 'particles' ? own.spreadMode : d.particles.spreadMode,
     angleDeg: style === 'particles' ? own.angleDeg : d.particles.angleDeg,
   };
 }
 
 /**
+ * The slider keys the 特效 tab shows for the shown style, in the table's order: the style's own keys, and for MilkDrop
+ * the 切換間隔 only while the play mode cycles.
+ * @param {VisualizerSettings} settings
+ * @param {readonly string[]} sliderKeys the keys of the slider table, in display order
+ */
+export function visualizerShownSliderKeys(settings, sliderKeys) {
+  const style = settings?.style === 'particles' || settings?.style === 'ring' || settings?.style === 'milkdrop' ? settings.style : 'ribbons';
+  const own = /** @type {readonly string[]} */ (VISUALIZER_STYLE_KEYS[style]);
+  return sliderKeys.filter((key) => own.includes(key) && !(style === 'milkdrop' && key === 'cycleSeconds' && settings.milkdrop?.presetMode === 'fixed'));
+}
+
+/**
  * `settings` with `patch` applied to the object of one style only (the other styles keep their values).
  * @param {VisualizerSettings} settings
- * @param {'ribbons' | 'particles' | 'ring'} style
+ * @param {'ribbons' | 'particles' | 'ring' | 'milkdrop'} style
  * @param {Record<string, unknown>} patch
  * @returns {VisualizerSettings}
  */
@@ -194,9 +231,11 @@ export function stepVisualizerEnergy(energy, mean, dt) {
 export const VISUALIZER_BASS_BANDS = 6;
 
 /** @param {Float32Array | number[]} shown */
-export function visualizerLowMean(shown) {
+export function visualizerLowMean(shown, stereo = false) {
   let sum = 0;
-  for (let i = 0; i < VISUALIZER_BASS_BANDS; i += 1) sum += shown[i] ?? 0;
+  for (let i = 0; i < VISUALIZER_BASS_BANDS; i += 1) {
+    sum += stereo ? ((shown[i] ?? 0) + (shown[i + VISUALIZER_BAND_COUNT] ?? 0)) / 2 : shown[i] ?? 0;
+  }
   return sum / VISUALIZER_BASS_BANDS;
 }
 
@@ -264,19 +303,38 @@ export function visualizerCoverCenter(rect, windowWidth, windowHeight) {
 export function visualizerTargetsFromBands(bands, sensitivityPercent, out) {
   const list = Array.isArray(bands) ? bands : [];
   const gain = Math.max(0, Number(sensitivityPercent) || 0) / 100;
+  // 96 values are left 48 then right 48; a shorter (mono) list feeds both channels.
+  const stereo = list.length > VISUALIZER_BAND_COUNT;
   for (let i = 0; i < out.length; i += 1) {
-    const raw = Number(list[i]);
+    const raw = Number(list[i < VISUALIZER_BAND_COUNT || stereo ? i : i - VISUALIZER_BAND_COUNT]);
     out[i] = Number.isFinite(raw) ? Math.max(0, Math.min(1, (raw / 255) * gain)) : 0;
   }
   return out;
 }
 
 /**
- * The effect runs (and Rust is asked for bands) only while every condition holds.
- * @param {{ enabled: boolean, overlayOpen: boolean, playing: boolean, documentVisible: boolean, drawable: boolean }} state
+ * The targets a style smooths: the 48 left/right averages for a style that draws one spectrum, or all 96 (left then
+ * right) for a stereo style. Writes the first `count` entries of `out`.
+ * @param {Float32Array} raw 96 targets, left then right
+ * @param {Float32Array} out
+ * @param {boolean} stereo
  */
-export function isVisualizerActive({ enabled, overlayOpen, playing, documentVisible, drawable }) {
-  return enabled && overlayOpen && playing && documentVisible && drawable;
+export function visualizerMixTargets(raw, out, stereo) {
+  if (stereo) {
+    for (let i = 0; i < VISUALIZER_STEREO_BAND_COUNT; i += 1) out[i] = raw[i];
+  } else {
+    for (let i = 0; i < VISUALIZER_BAND_COUNT; i += 1) out[i] = (raw[i] + raw[i + VISUALIZER_BAND_COUNT]) / 2;
+  }
+  return out;
+}
+
+/**
+ * The effect runs (and Rust is asked for bands) only while every condition holds. Playback is no condition: while paused
+ * Rust sends silence and the effect keeps moving (the owner's rule).
+ * @param {{ enabled: boolean, overlayOpen: boolean, documentVisible: boolean, drawable: boolean }} state
+ */
+export function isVisualizerActive({ enabled, overlayOpen, documentVisible, drawable }) {
+  return enabled && overlayOpen && documentVisible && drawable;
 }
 
 /** One quad over the whole canvas in clip space (x, y, u, v per vertex); u runs 0..1 left to right, v 0..1 bottom to top. */
@@ -491,7 +549,7 @@ export const VISUALIZER_RING_FRAGMENT_SHADER = [
   'varying vec2 vPx;',
   'uniform sampler2D spec; uniform vec3 cText; uniform vec3 cAccent; uniform float opacity; uniform float bass;',
   'uniform vec2 ringCenter; uniform float radius; uniform float reach; uniform float rot;',
-  'float tap(float x){ return texture2D(spec, vec2(clamp(x,0.,1.)*0.98+0.01, .5)).r; }',
+  'float tap(float x){ return texture2D(spec, vec2(x, .5)).r; }',
   'void main(){',
   '  vec2 d = vPx - ringCenter;',
   '  float r = length(d);',
@@ -500,7 +558,8 @@ export const VISUALIZER_RING_FRAGMENT_SHADER = [
   '  float segs = 48.;',
   '  float idx = floor(u * segs);',
   '  float f = fract(u * segs);',
-  '  float a0 = tap((idx + .5) / segs); float a = a0 * a0;',
+  '  float ch = ang > 0. ? segs : 0.;',
+  '  float a0 = tap((ch + idx + .5) / (2. * segs)); float a = a0 * a0;',
   '  float r0 = radius * (1. + 0.12 * bass);',
   '  float len = reach * (0.04 + 0.96 * a);',
   '  float arc = r * 3.14159265 / segs;',
@@ -569,7 +628,9 @@ export const VISUALIZER_EFFECTS = Object.freeze({
     primitive: /** @type {const} */ ('triangles'),
     blend: /** @type {const} */ ('over'),
     bandFilter: /** @type {const} */ ('nearest'),
-    bandState: () => new Float32Array(VISUALIZER_BAND_COUNT).fill(VISUALIZER_RING_MEAN_START),
+    // Left 48 bands for the left half of the ring, right 48 for the right half; the other styles take the average.
+    stereo: true,
+    bandState: () => new Float32Array(VISUALIZER_STEREO_BAND_COUNT).fill(VISUALIZER_RING_MEAN_START),
     prepareBands: visualizerRingLevels,
   }),
 });

@@ -114,6 +114,10 @@ npm run android:build:arm64:release
 
 This builds the smallest release APK (about 30 MB) and an AAB for Google Play, and copies them to `release/moemusicplayer-android-arm64-release.apk` and `.aab`. Both are signed with the release key taken from the `MOE_ANDROID_KEYSTORE`, `MOE_ANDROID_KEY_ALIAS` and `MOE_ANDROID_KEYSTORE_PASSWORD` environment variables (without a keystore the debug key is used); the version code is the build date as a number. `npm run android:build:arm64` builds a larger debug APK that can be inspected with WebView debugging. Turn on **All files access** in **Settings → Music Sources**, then add a folder or playlist. `npm run release:android` writes `release/update-assets/moemusicplayer-android-arm64.apk` and publishes only with `-Upload -ReleaseTag <tag>`.
 
+## Credits
+
+- The **MilkDrop presets** effect style renders community MilkDrop presets with [Butterchurn](https://github.com/jberg/butterchurn) (MIT, Copyright (c) 2013-2018 Jordan Berg); MilkDrop was created by Ryan Geiss. The presets are made by their original authors (the author is part of each preset's name), are **not bundled**, and are downloaded one by one by you from [jberg/butterchurn-presets](https://github.com/jberg/butterchurn-presets) when you install them. The authors state no license for the presets; authors who object can ask for removal through an issue.
+
 ## License
 
 MoeMusicPlayer is **source-available software, not open source**, licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE).

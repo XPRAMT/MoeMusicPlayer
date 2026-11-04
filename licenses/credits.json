@@ -292,5 +292,12 @@
     "license": "Apache-2.0",
     "repositoryUrl": "https://github.com/JetBrains/kotlin",
     "purpose": "Android 原生程式碼執行環境"
+  },
+  {
+    "name": "Butterchurn",
+    "version": "2.6.7",
+    "license": "MIT",
+    "repositoryUrl": "https://github.com/jberg/butterchurn",
+    "purpose": "播放頁特效「MilkDrop 預設」的繪製引擎（預設本身不隨程式發行，由使用者從網路下載）"
   }
 ]

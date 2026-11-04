@@ -114,6 +114,10 @@ npm run android:build:arm64:release
 
 這會建置最小的 release APK（約 30 MB）與給 Google Play 的 AAB，並複製到 `release/moemusicplayer-android-arm64-release.apk` 與 `.aab`。兩者都以環境變數 `MOE_ANDROID_KEYSTORE`、`MOE_ANDROID_KEY_ALIAS`、`MOE_ANDROID_KEYSTORE_PASSWORD` 指定的 release 金鑰簽章（沒有金鑰時使用 debug 金鑰）；版本碼為建置日期的數字。`npm run android:build:arm64` 會建置較大的 debug APK，可用 WebView 偵錯檢視。安裝後到「設定 → 音樂來源」開啟「所有檔案存取權」，再加入資料夾或播放清單。`npm run release:android` 會輸出 `release/update-assets/moemusicplayer-android-arm64.apk`，只有加上 `-Upload -ReleaseTag <tag>` 才會發布。
 
+## 致謝
+
+- 播放頁特效的「MilkDrop 預設」樣式用 [Butterchurn](https://github.com/jberg/butterchurn)（MIT，Copyright (c) 2013-2018 Jordan Berg）繪製社群的 MilkDrop 預設；MilkDrop 由 Ryan Geiss 創作。預設由原作者創作（作者名稱就在每個預設的名稱裡），**不隨程式發行**，由你在預設庫安裝時才從 [jberg/butterchurn-presets](https://github.com/jberg/butterchurn-presets) 逐一下載。作者並未聲明授權條款；作者若要求移除，可開 issue 聯絡。
+
 ## 授權
 
 MoeMusicPlayer 是**原始碼公開（source-available）軟體，不是開源專案**，採用 [PolyForm Noncommercial License 1.0.0](LICENSE) 授權。

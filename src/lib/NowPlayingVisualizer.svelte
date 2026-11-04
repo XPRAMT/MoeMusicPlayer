@@ -3,14 +3,15 @@
   // painted behind every now-playing control. The style (`settings.style`) is one entry of `VISUALIZER_EFFECTS`: its
   // own WebGL program and static vertex data, built on first use, so switching the style swaps the program on the
   // same canvas. The band data, smoothing, speed-scaled time, colors and activation below are shared by every style.
-  // Runs (and asks Rust for bands) only while the effect is enabled, the overlay is open, playback is playing and the
-  // window is visible; otherwise the rAF loop is stopped.
+  // Runs (and asks Rust for bands) only while the effect is enabled, the overlay is open, and the
+  // window is visible (paused playback keeps it running on silence); otherwise the rAF loop is stopped.
   import { onDestroy, onMount, untrack } from 'svelte';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { isTauri } from '@tauri-apps/api/core';
   import { VISUALIZER_BANDS_EVENT, setVisualizerActive, type VisualizerBandsEvent, type VisualizerSettings } from './ipc';
   import {
     VISUALIZER_BAND_COUNT,
+    VISUALIZER_STEREO_BAND_COUNT,
     VISUALIZER_STALE_MS,
     VISUALIZER_UNIFORMS,
     isVisualizerActive,
@@ -22,6 +23,7 @@
     visualizerEffect,
     visualizerFlowStep,
     visualizerLowMean,
+    visualizerMixTargets,
     visualizerParticleSpinStep,
     visualizerParticleUniforms,
     visualizerRingGeometry,
@@ -33,12 +35,11 @@
     type VisualizerEffect,
   } from './now-playing-visualizer.js';
 
-  let { cover, open, playing, settings }: {
+  let { cover, open, settings }: {
     /** `.cover-stage`; its centre is where the radial particles start (the window centre without a cover). The ring
      *  is centred on `.now-playing-lyrics`, found inside the same overlay. */
     cover: HTMLElement | null;
     open: boolean;
-    playing: boolean;
     settings: VisualizerSettings;
   } = $props();
 
@@ -61,7 +62,6 @@
   const active = $derived(isVisualizerActive({
     enabled: settings.enabled,
     overlayOpen: open,
-    playing,
     documentVisible,
     drawable,
   }));
@@ -143,6 +143,7 @@
     context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_T, context.CLAMP_TO_EDGE);
     context.pixelStorei(context.UNPACK_ALIGNMENT, 1);
     context.texImage2D(context.TEXTURE_2D, 0, context.LUMINANCE, VISUALIZER_BAND_COUNT, 1, 0, context.LUMINANCE, context.UNSIGNED_BYTE, bytes);
+    bandCount = VISUALIZER_BAND_COUNT;
     context.enable(context.BLEND);
     gl = context;
     forgetPrograms();
@@ -209,6 +210,17 @@
     context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MIN_FILTER, filter);
     context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MAG_FILTER, filter);
     bandState = entry.effect.bandState?.() ?? null;
+    // A stereo style (the ring) sees left 48 then right 48 bands in a 96-wide texture; the others the 48 averages.
+    const count = 'stereo' in entry.effect && entry.effect.stereo ? VISUALIZER_STEREO_BAND_COUNT : VISUALIZER_BAND_COUNT;
+    if (count !== bandCount || !current) {
+      bandCount = count;
+      target = targetAll.subarray(0, count);
+      shown = shownAll.subarray(0, count);
+      bytes = bytesAll.subarray(0, count);
+      shown.fill(0);
+      bytes.fill(0);
+      context.texImage2D(context.TEXTURE_2D, 0, context.LUMINANCE, count, 1, 0, context.LUMINANCE, context.UNSIGNED_BYTE, bytes);
+    }
     current = entry;
     currentId = id;
     geometryDirty = true;
@@ -237,9 +249,15 @@
   }
 
   // ---- Bands and the frame loop ----
-  const target = new Float32Array(VISUALIZER_BAND_COUNT);
-  const shown = new Float32Array(VISUALIZER_BAND_COUNT);
-  const bytes = new Uint8Array(VISUALIZER_BAND_COUNT);
+  // The event's 96 targets (left then right); the style's views (48 averages, or all 96 for a stereo style) are smoothed.
+  const rawTarget = new Float32Array(VISUALIZER_STEREO_BAND_COUNT);
+  const targetAll = new Float32Array(VISUALIZER_STEREO_BAND_COUNT);
+  const shownAll = new Float32Array(VISUALIZER_STEREO_BAND_COUNT);
+  const bytesAll = new Uint8Array(VISUALIZER_STEREO_BAND_COUNT);
+  let target = targetAll.subarray(0, VISUALIZER_BAND_COUNT);
+  let shown = shownAll.subarray(0, VISUALIZER_BAND_COUNT);
+  let bytes = bytesAll.subarray(0, VISUALIZER_BAND_COUNT);
+  let bandCount = VISUALIZER_BAND_COUNT;
   let lastBandsAt = -Infinity;
   /** The current style's own band state (`bandState` / `prepareBands`, e.g. the ring's running means). */
   let bandState: Float32Array | null = null;
@@ -259,7 +277,7 @@
 
   function onBands(payload: VisualizerBandsEvent): void {
     if (!active) return;
-    visualizerTargetsFromBands(payload?.bands, values.sensitivityPercent, target);
+    visualizerTargetsFromBands(payload?.bands, values.sensitivityPercent, rawTarget);
     lastBandsAt = performance.now();
   }
 
@@ -301,11 +319,12 @@
     const { uniforms } = entry;
     const dt = lastFrameAt > 0 ? Math.min(0.1, (now - lastFrameAt) / 1000) : 0;
     lastFrameAt = now;
-    if (now - lastBandsAt > VISUALIZER_STALE_MS) target.fill(0);
+    if (now - lastBandsAt > VISUALIZER_STALE_MS) rawTarget.fill(0);
+    visualizerMixTargets(rawTarget, target, bandCount === VISUALIZER_STEREO_BAND_COUNT);
     const mean = stepVisualizerBands(shown, target, dt, values.smoothingPercent, bytes);
     if (entry.effect.prepareBands && bandState) entry.effect.prepareBands(shown, bandState, dt, bytes);
     energy = stepVisualizerEnergy(energy, mean, dt);
-    bass = stepVisualizerBass(bass, visualizerLowMean(shown), dt);
+    bass = stepVisualizerBass(bass, visualizerLowMean(shown, bandCount === VISUALIZER_STEREO_BAND_COUNT), dt);
     const speed = visualizerSpeedFactor(values);
     time += dt * speed;
     flow += visualizerFlowStep(dt, speed, energy, bass);
@@ -319,7 +338,7 @@
     }
     context.clearColor(0, 0, 0, 0);
     context.clear(context.COLOR_BUFFER_BIT);
-    context.texSubImage2D(context.TEXTURE_2D, 0, 0, 0, VISUALIZER_BAND_COUNT, 1, context.LUMINANCE, context.UNSIGNED_BYTE, bytes);
+    context.texSubImage2D(context.TEXTURE_2D, 0, 0, 0, bandCount, 1, context.LUMINANCE, context.UNSIGNED_BYTE, bytes);
     setFloat(uniforms, 't', time);
     setFloat(uniforms, 'opacity', values.opacityPercent / 100);
     setFloat(uniforms, 'energy', energy);
@@ -349,9 +368,10 @@
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
-    target.fill(0);
-    shown.fill(0);
-    bytes.fill(0);
+    rawTarget.fill(0);
+    targetAll.fill(0);
+    shownAll.fill(0);
+    bytesAll.fill(0);
     energy = 0;
     bass = 0;
     lastBandsAt = -Infinity;

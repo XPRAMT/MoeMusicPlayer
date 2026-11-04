@@ -65,7 +65,9 @@
     isReady,
     setNowPlayingAppearancePreferences,
     getVisualizerSettings,
+    getMilkdropInstalled,
     setVisualizerSettings,
+    type MilkdropInstalledPreset,
     type VisualizerSettings,
     type LibrarySyncFinishedEvent,
     type LibrarySyncProgressEvent,
@@ -299,6 +301,10 @@
   } from './lib/lyrics-preferences.js';
   import {
     DEFAULT_VISUALIZER_SETTINGS,
+    MILKDROP_BLEND_SECONDS_MAX,
+    MILKDROP_BLEND_SECONDS_MIN,
+    MILKDROP_CYCLE_SECONDS_MAX,
+    MILKDROP_CYCLE_SECONDS_MIN,
     VISUALIZER_ANGLE_MAX,
     VISUALIZER_ANGLE_MIN,
     VISUALIZER_PERCENT_MAX,
@@ -306,11 +312,13 @@
     VISUALIZER_SMOOTHING_PERCENT_MIN,
     VISUALIZER_SPEED_PERCENT_MAX,
     VISUALIZER_SPEED_PERCENT_MIN,
-    VISUALIZER_STYLE_KEYS,
     normalizeVisualizerSettings,
+    visualizerShownSliderKeys,
     withVisualizerStyleValues,
   } from './lib/now-playing-visualizer.js';
   import NowPlayingVisualizer from './lib/NowPlayingVisualizer.svelte';
+  import MilkdropVisualizer from './lib/MilkdropVisualizer.svelte';
+  import MilkdropLibrary from './lib/MilkdropLibrary.svelte';
 
   const trackTextOverflowStore = writable<TrackTextOverflowMode>('marquee');
   setContext(TRACK_TEXT_OVERFLOW_CONTEXT, trackTextOverflowStore);
@@ -727,6 +735,11 @@
     ['ribbons', tr('流動光帶'), tr('五道跟著頻譜起伏的光帶橫越整個視窗')],
     ['particles', tr('粒子'), tr('跟著聲音流動的光點，低音越重流得越快')],
     ['ring', tr('環形頻譜'), tr('以歌詞區為中心的環形頻譜，跟著聲音旋轉')],
+    ['milkdrop', tr('MilkDrop 預設'), tr('社群的 MilkDrop 特效預設，需先在預設庫安裝')],
+  ] as const;
+  const MILKDROP_MODE_CHOICES = [
+    ['cycle', tr('輪播'), tr('依序輪流顯示已安裝的預設')],
+    ['fixed', tr('固定'), tr('只顯示你選的那一個預設')],
   ] as const;
   const VISUALIZER_SPREAD_CHOICES = [
     ['outward', tr('由內向外'), tr('從封面中央向四周散開')],
@@ -739,6 +752,8 @@
     { key: 'sensitivityPercent', label: tr('聲音靈敏度'), hint: tr('越高，小聲也有明顯的變化'), min: VISUALIZER_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
     { key: 'opacityPercent', label: tr('不透明度'), hint: tr('越高越清楚，越低越淡'), min: VISUALIZER_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
     { key: 'smoothingPercent', label: tr('回落柔和度'), hint: tr('0% 立刻跟著聲音，越高回落越慢、越柔和'), min: VISUALIZER_SMOOTHING_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
+    { key: 'cycleSeconds', label: tr('切換間隔'), hint: tr('每個預設顯示幾秒後換下一個'), min: MILKDROP_CYCLE_SECONDS_MIN, max: MILKDROP_CYCLE_SECONDS_MAX, unit: tr('秒') },
+    { key: 'blendSeconds', label: tr('轉場時間'), hint: tr('兩個預設之間漸變的秒數，0 秒為直接切換'), min: MILKDROP_BLEND_SECONDS_MIN, max: MILKDROP_BLEND_SECONDS_MAX, unit: tr('秒') },
   ] as const;
   const NOW_PLAYING_SETTINGS_TAB_LABELS = [['appearance', tr('外觀')], ['shuffle', tr('隨機模式')], ['effects', tr('特效')]] as const;
   // Now-playing effect (flowing light ribbons, ADR 0056), shared by the settings page and the quick-settings drawer.
@@ -777,6 +792,22 @@
     visualizerSettingsWriter.schedule(visualizerSettings, immediate);
   }
   /** Changes only the values of the style being shown (every style keeps its own). */
+  // MilkDrop presets (ADR 0058): the installed list is kept here for the effect canvas, the library and the fixed-preset
+  // picker; the preview is the one preset the library is trying out on the background (never saved).
+  let milkdropInstalled = $state<MilkdropInstalledPreset[]>([]);
+  let milkdropPreview = $state<{ name: string; json: string } | null>(null);
+  let milkdropUnavailable = $state<string | null>(null);
+  async function loadMilkdropInstalled(): Promise<void> {
+    try {
+      milkdropInstalled = await getMilkdropInstalled();
+    } catch {
+      milkdropInstalled = [];
+    }
+  }
+  $effect(() => {
+    if (visualizerSettings.style !== 'milkdrop' || !isTauri()) return;
+    untrack(() => void loadMilkdropInstalled());
+  });
   function updateVisualizerStyleValues(patch: Record<string, unknown>, immediate = false): void {
     updateVisualizerSettings(withVisualizerStyleValues(visualizerSettings, visualizerSettings.style, patch), immediate);
   }
@@ -5417,10 +5448,42 @@
                       </div>
                     {/if}
                   {/if}
-                  {#each VISUALIZER_SLIDERS.filter((slider) => (VISUALIZER_STYLE_KEYS[visualizerSettings.style] as readonly string[]).includes(slider.key)) as slider (slider.key)}
+                  {#if visualizerSettings.style === 'milkdrop'}
+                    <div class="cover-corner-setting" role="group" aria-label={tr("播放方式")}>
+                      <span class="cover-corner-setting-label"><strong>{tr("播放方式")}</strong></span>
+                      <div class="layout-choice-row">
+                        {#each MILKDROP_MODE_CHOICES as [presetMode, label, hint] (presetMode)}
+                          <button
+                            type="button"
+                            aria-pressed={visualizerSettings.milkdrop.presetMode === presetMode}
+                            class:is-active={visualizerSettings.milkdrop.presetMode === presetMode}
+                            onclick={() => updateVisualizerStyleValues({ presetMode }, true)}
+                          >
+                            <strong>{label}</strong><span>{hint}</span>
+                          </button>
+                        {/each}
+                      </div>
+                    </div>
+                    {#if visualizerSettings.milkdrop.presetMode === 'fixed'}
+                      <label class="cover-corner-setting">
+                        <span class="cover-corner-setting-label"><strong>{tr("固定預設")}</strong></span>
+                        <select
+                          class="text-field"
+                          value={visualizerSettings.milkdrop.fixedPreset ?? ''}
+                          onchange={(event) => updateVisualizerStyleValues({ fixedPreset: event.currentTarget.value || null }, true)}
+                        >
+                          <option value="">{tr("尚未選擇")}</option>
+                          {#each milkdropInstalled as preset (preset.name)}
+                            <option value={preset.name}>{preset.name}</option>
+                          {/each}
+                        </select>
+                      </label>
+                    {/if}
+                  {/if}
+                  {#each VISUALIZER_SLIDERS.filter((slider) => visualizerShownSliderKeys(visualizerSettings, VISUALIZER_SLIDERS.map((entry) => entry.key)).includes(slider.key)) as slider (slider.key)}
                     {@const shownValues = visualizerSettings[visualizerSettings.style] as unknown as Record<string, number>}
                     <div class="lyrics-preference-range">
-                      <span><strong>{slider.label}</strong><output>{shownValues[slider.key]}%</output></span>
+                      <span><strong>{slider.label}</strong><output>{shownValues[slider.key]}{'unit' in slider ? slider.unit : '%'}</output></span>
                       <input
                         type="range"
                         min={slider.min}
@@ -5434,6 +5497,17 @@
                       <p class="source-muted-note">{slider.hint}</p>
                     </div>
                   {/each}
+                  {#if visualizerSettings.style === 'milkdrop'}
+                    {#if milkdropUnavailable}<p class="source-error-message" role="alert">{milkdropUnavailable === 'context-lost' ? tr("顯示卡的繪圖環境中斷了，MilkDrop 特效已停止。") : tr("這台裝置無法執行 MilkDrop 特效（需要 WebGL 2）。")}</p>{/if}
+                    <MilkdropLibrary
+                      installed={milkdropInstalled}
+                      presetMode={visualizerSettings.milkdrop.presetMode}
+                      fixedPreset={visualizerSettings.milkdrop.fixedPreset}
+                      onchanged={loadMilkdropInstalled}
+                      onpreview={(preview) => { milkdropPreview = preview; }}
+                      onpickfixed={(name) => updateVisualizerStyleValues({ fixedPreset: name }, true)}
+                    />
+                  {/if}
                   {#if visualizerSettingsError}<p class="source-error-message" role="alert">{visualizerSettingsError}</p>{/if}
                 {/if}
               </div>
@@ -6178,12 +6252,21 @@
       aria-hidden={!isNowPlayingOpen}
       inert={!isNowPlayingOpen}
     >
-      <NowPlayingVisualizer
-        cover={coverStageElement}
-        open={isNowPlayingOpen}
-        playing={playback?.isPlaying === true && playback.state === 'playing'}
-        settings={visualizerSettings}
-      />
+      {#if visualizerSettings.style === 'milkdrop'}
+        <MilkdropVisualizer
+          open={isNowPlayingOpen}
+          settings={visualizerSettings}
+          installed={milkdropInstalled.map((preset) => preset.name)}
+          preview={milkdropPreview}
+          onunavailable={(reason) => { milkdropUnavailable = reason; }}
+        />
+      {:else}
+        <NowPlayingVisualizer
+          cover={coverStageElement}
+          open={isNowPlayingOpen}
+          settings={visualizerSettings}
+        />
+      {/if}
       <header class="topbar now-playing-overlay-topbar" inert={isQuickSettingsOpen}>
         <button
           bind:this={nowPlayingBackButton}

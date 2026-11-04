@@ -36,6 +36,8 @@ import {
   visualizerSpeedFactor,
   visualizerStyleSettings,
   visualizerTargetsFromBands,
+  visualizerMixTargets,
+  VISUALIZER_STEREO_BAND_COUNT,
   visualizerTimeConstants,
   visualizerVertexCount,
   withVisualizerStyleValues,
@@ -57,15 +59,17 @@ test('front-end defaults equal the shared fixture and the Rust Default', () => {
     ribbons: { speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60 },
     particles: { speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60, spreadMode: 'outward', angleDeg: 90 },
     ring: { speedPercent: 100, opacityPercent: 85, smoothingPercent: 60 },
+    milkdrop: { opacityPercent: 100, presetMode: 'cycle', fixedPreset: null, cycleSeconds: 30, blendSeconds: 3 },
   });
   const fixture = JSON.parse(readFileSync(fixtureUrl, 'utf8'));
   assert.deepEqual(snapshot, fixture.defaults);
-  assert.deepEqual(fixture.ranges, {
+  for (const [key, range] of Object.entries({
     angleDeg: [0, 360], speedPercent: [10, 200], sensitivityPercent: [1, 100], opacityPercent: [1, 100], smoothingPercent: [0, 100],
-  });
-  assert.deepEqual(fixture.styles, ['ribbons', 'particles', 'ring']);
+  })) assert.deepEqual(fixture.ranges[key], range, key);
+  assert.deepEqual(fixture.styles, ['ribbons', 'particles', 'ring', 'milkdrop']);
   assert.deepEqual(fixture.spreadModes, ['outward', 'inward', 'linear']);
-  assert.deepEqual(Object.keys(VISUALIZER_EFFECTS), fixture.styles);
+  // The WebGL styles are the entries of VISUALIZER_EFFECTS; MilkDrop is drawn by Butterchurn on its own canvas.
+  assert.deepEqual(Object.keys(VISUALIZER_EFFECTS), fixture.styles.filter((style) => style !== 'milkdrop'));
   // A style stores (and the tab shows) only the settings it uses.
   assert.deepEqual(JSON.parse(JSON.stringify(VISUALIZER_STYLE_KEYS)), fixture.styleKeys);
   for (const style of fixture.styles) assert.deepEqual(Object.keys(snapshot[style]), fixture.styleKeys[style], style);
@@ -102,6 +106,7 @@ test('settings normalize: per style, defaults for missing or malformed values, c
     ribbons: { speedPercent: 10, sensitivityPercent: 1, opacityPercent: 100, smoothingPercent: 0 },
     particles: { speedPercent: 150, sensitivityPercent: 40, opacityPercent: 30, smoothingPercent: 10, spreadMode: 'linear', angleDeg: 360 },
     ring: { speedPercent: 200, opacityPercent: 1, smoothingPercent: 100 },
+    milkdrop: { opacityPercent: 100, presetMode: 'cycle', fixedPreset: null, cycleSeconds: 30, blendSeconds: 3 },
   });
   const partial = normalizeVisualizerSettings(/** @type {any} */ ({
     enabled: 'yes', style: 'stars',
@@ -132,6 +137,7 @@ test('an old flat settings shape seeds every style once, with the renamed keys',
     ribbons: { speedPercent: 130, sensitivityPercent: 70, opacityPercent: 55, smoothingPercent: 20 },
     particles: { speedPercent: 130, sensitivityPercent: 70, opacityPercent: 55, smoothingPercent: 20, spreadMode: 'linear', angleDeg: 45 },
     ring: { speedPercent: 130, opacityPercent: 55, smoothingPercent: 20 },
+    milkdrop: { opacityPercent: 100, presetMode: 'cycle', fixedPreset: null, cycleSeconds: 30, blendSeconds: 3 }, // an old flat key never seeds it
   });
   // The new shape wins over a leftover old key; the old keys never come back out.
   const mixed = normalizeVisualizerSettings(/** @type {any} */ ({ opacityPercent: 55, ring: { opacityPercent: 20 } }));
@@ -215,12 +221,13 @@ test('band bytes, sensitivity scaling and mean level', () => {
   assert.ok(out.every((value) => value === 0));
 });
 
-test('activation needs every condition (no width condition)', () => {
-  const on = { enabled: true, overlayOpen: true, playing: true, documentVisible: true, drawable: true };
+test('activation needs every condition; playback is none (paused playback keeps the effect on silence)', () => {
+  const on = { enabled: true, overlayOpen: true, documentVisible: true, drawable: true };
   assert.equal(isVisualizerActive(on), true);
-  for (const key of ['enabled', 'overlayOpen', 'playing', 'documentVisible', 'drawable']) {
+  for (const key of ['enabled', 'overlayOpen', 'documentVisible', 'drawable']) {
     assert.equal(isVisualizerActive({ ...on, [key]: false }), false, key);
   }
+  assert.equal(isVisualizerActive({ ...on, playing: false }), true, 'paused still runs');
 });
 
 test('one full-window quad and theme colors', () => {
@@ -368,7 +375,7 @@ test('ring: geometry from the lyrics centre, rotation and the counter-rotating c
   const fs = VISUALIZER_RING_FRAGMENT_SHADER;
   assert.match(fs, /float ang = mod\(atan\(d\.x, -d\.y\) - rot \+ 3\.14159265, 6\.2831853\) - 3\.14159265;/);
   assert.match(fs, /float u = abs\(ang\) \/ 3\.14159265;/);
-  assert.match(fs, /float a0 = tap\(\(idx \+ \.5\) \/ segs\); float a = a0 \* a0;/);
+  assert.match(fs, /float ch = ang > 0\. \? segs : 0\.;[\s\S]*?float a0 = tap\(\(ch \+ idx \+ \.5\) \/ \(2\. \* segs\)\); float a = a0 \* a0;/);
   assert.match(fs, /float r0 = radius \* \(1\. \+ 0\.12 \* bass\);/);
   assert.match(fs, /float len = reach \* \(0\.04 \+ 0\.96 \* a\);/);
   assert.match(fs, /float halfW = 0\.26;/);
@@ -395,7 +402,8 @@ test('stacking: the canvas is fixed over the whole window, behind every now-play
   assert.match(rule, /inset: 0;/);
   assert.match(rule, /pointer-events: none;/);
   // The canvas is mounted inside the overlay section, so the negative z-index puts it under the overlay's children.
-  assert.match(app, /class="now-playing-overlay"[^>]*?inert=\{!isNowPlayingOpen\}\s*>\s*<NowPlayingVisualizer\s+cover=\{coverStageElement\}\s+open=\{isNowPlayingOpen\}/,
+  // Exactly one effect component is mounted, chosen by the style, and it is the first child of the overlay.
+  assert.match(app, /class="now-playing-overlay"[^>]*?inert=\{!isNowPlayingOpen\}\s*>\s*\{#if visualizerSettings\.style === 'milkdrop'\}\s*<MilkdropVisualizer\s+open=\{isNowPlayingOpen\}[\s\S]*?\{:else\}\s*<NowPlayingVisualizer\s+cover=\{coverStageElement\}\s+open=\{isNowPlayingOpen\}/,
     'the canvas is the first child of the overlay');
   // The overlay is the stacking context above the cover backdrop and below the dock and the title bar.
   const zIndex = (selector) => Number(css.match(new RegExp(`\\n${selector.replace(/[.-]/g, (c) => `\\${c}`)} \\{[^}]*?z-index: (\\d+);`))?.[1]);
@@ -465,8 +473,8 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab sh
   for (const [key, label, hint] of table) {
     assert.match(sliders, new RegExp(`key: '${key}', label: '${label}', hint: '${hint}'`), key);
   }
-  assert.match(tab, /\{#each VISUALIZER_SLIDERS\.filter\(\(slider\) => \(VISUALIZER_STYLE_KEYS\[visualizerSettings\.style\] as readonly string\[\]\)\.includes\(slider\.key\)\) as slider \(slider\.key\)\}/);
-  assert.match(tab, /<output>\{shownValues\[slider\.key\]\}%<\/output>/);
+  assert.match(tab, /\{#each VISUALIZER_SLIDERS\.filter\(\(slider\) => visualizerShownSliderKeys\(visualizerSettings, VISUALIZER_SLIDERS\.map\(\(entry\) => entry\.key\)\)\.includes\(slider\.key\)\) as slider \(slider\.key\)\}/);
+  assert.match(tab, /<output>\{shownValues\[slider\.key\]\}\{'unit' in slider \? slider\.unit : '%'\}<\/output>/);
   assert.match(tab, /<p class="source-muted-note">\{slider\.hint\}<\/p>/);
   assert.match(tab, /updateVisualizerStyleValues\(\{ \[slider\.key\]: Number\(event\.currentTarget\.value\) \}\)/);
   assert.match(app, /function updateVisualizerStyleValues\([^)]*\): void \{\s*updateVisualizerSettings\(withVisualizerStyleValues\(visualizerSettings, visualizerSettings\.style, patch\), immediate\);/);
@@ -487,7 +495,7 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab sh
   for (const match of tab.matchAll(/class="([^"]+)"/g)) {
     for (const name of match[1].split(/\s+/)) {
       assert.ok(['settings-panel-header', 'settings-check', 'settings-check-copy', 'cover-corner-setting', 'cover-corner-setting-label',
-        'layout-choice-row', 'lyrics-preference-range', 'source-muted-note', 'source-error-message'].includes(name), name);
+        'layout-choice-row', 'lyrics-preference-range', 'source-muted-note', 'source-error-message', 'text-field'].includes(name), name);
     }
   }
   // Saved through the shared debounced writer.
@@ -519,4 +527,29 @@ test('the radial particle modes turn slowly: about 100 s per revolution, scaled 
   assert.equal(visualizerParticleSpinStep(1, 1), VISUALIZER_PARTICLE_SPIN_RATE);
   assert.equal(visualizerParticleSpinStep(1, 2), VISUALIZER_PARTICLE_SPIN_RATE * 2);
   assert.equal(visualizerParticleSpinStep(0.5, 1) * 2, visualizerParticleSpinStep(1, 1));
+});
+
+test('96 bands: left 48 then right 48; the single-spectrum styles average them, the ring keeps the channels apart', () => {
+  assert.equal(VISUALIZER_STEREO_BAND_COUNT, 2 * VISUALIZER_BAND_COUNT);
+  const left = Array.from({ length: 48 }, (_, i) => (i === 3 ? 200 : 0));
+  const right = Array.from({ length: 48 }, (_, i) => (i === 5 ? 100 : 0));
+  const raw = new Float32Array(VISUALIZER_STEREO_BAND_COUNT);
+  visualizerTargetsFromBands([...left, ...right], 100, raw);
+  assert.ok(Math.abs(raw[3] - 200 / 255) < 1e-6 && raw[48 + 5] > 0 && raw[5] === 0 && raw[48 + 3] === 0);
+  // Averaged for ribbons / particles / MilkDrop-less styles.
+  const mixed = visualizerMixTargets(raw, new Float32Array(VISUALIZER_BAND_COUNT), false);
+  assert.ok(Math.abs(mixed[3] - 100 / 255) < 1e-6 && Math.abs(mixed[5] - 50 / 255) < 1e-6);
+  // The ring gets all 96 untouched.
+  const stereo = visualizerMixTargets(raw, new Float32Array(VISUALIZER_STEREO_BAND_COUNT), true);
+  assert.deepEqual([...stereo], [...raw]);
+  assert.ok(VISUALIZER_EFFECTS.ring.stereo === true);
+  assert.ok(!('stereo' in VISUALIZER_EFFECTS.ribbons) && !('stereo' in VISUALIZER_EFFECTS.particles));
+  assert.equal(VISUALIZER_EFFECTS.ring.bandState().length, VISUALIZER_STEREO_BAND_COUNT);
+  // A 48-value (mono) list feeds both channels.
+  const mono = new Float32Array(VISUALIZER_STEREO_BAND_COUNT);
+  visualizerTargetsFromBands(left, 100, mono);
+  assert.equal(mono[3], mono[48 + 3]);
+  // The ring's left half reads the left channel, its right half the right one.
+  assert.match(VISUALIZER_RING_FRAGMENT_SHADER, /ch = ang > 0\. \? segs : 0\./);
+  assert.equal(visualizerLowMean(Float32Array.from({ length: 96 }, (_, i) => (i < 6 ? 1 : i >= 48 && i < 54 ? 0.5 : 0)), true), 0.75);
 });

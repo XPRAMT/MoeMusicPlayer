@@ -1031,11 +1031,32 @@ export interface NowPlayingAppearancePreferences {
 /** Now-playing "flowing light ribbons" effect over the whole window (settings.json; defaults in `now-playing-visualizer.js` equal the Rust ones). */
 export interface VisualizerSettings {
   enabled: boolean;
-  style: 'ribbons' | 'particles' | 'ring';
+  style: 'ribbons' | 'particles' | 'ring' | 'milkdrop';
   /** Every style keeps its own values (ADR 0056); a style stores only the settings it uses. */
   ribbons: VisualizerRibbonsSettings;
   particles: VisualizerParticlesSettings;
   ring: VisualizerRingSettings;
+  milkdrop: VisualizerMilkdropSettings;
+}
+/** Community MilkDrop presets drawn by Butterchurn (ADR 0058); it uses only these settings. */
+export interface VisualizerMilkdropSettings {
+  /** 1..100, 100 = fully opaque. */
+  opacityPercent: number;
+  /** `cycle` through the installed presets, or hold `fixedPreset`. */
+  presetMode: 'cycle' | 'fixed';
+  /** The preset held in `fixed` mode (null = none chosen). */
+  fixedPreset: string | null;
+  /** 5..600, seconds each preset stays in `cycle` mode. */
+  cycleSeconds: number;
+  /** 0..10, seconds of the blend between two presets. */
+  blendSeconds: number;
+}
+export interface MilkdropOnlinePreset {
+  name: string;
+}
+export interface MilkdropInstalledPreset {
+  name: string;
+  sizeBytes: number;
 }
 export interface VisualizerRibbonsSettings {
   /** 10..200 (100 = the approved previews). */
@@ -1570,6 +1591,35 @@ interface IpcContract {
     args: { settings: VisualizerSettings };
     result: VisualizerSettings;
   };
+  /** One waveform frame, 3072 bytes: 0..1024 mixed, 1024..2048 left, 2048..3072 right (128 = zero, at 44.1 kHz-equivalent); 128s when nothing is available. */
+  visualizer_waveform: {
+    args: Record<string, never>;
+    result: ArrayBuffer;
+  };
+  milkdrop_online_list: {
+    args: Record<string, never>;
+    result: MilkdropOnlinePreset[];
+  };
+  milkdrop_online_fetch: {
+    args: { name: string };
+    result: string;
+  };
+  milkdrop_installed: {
+    args: Record<string, never>;
+    result: MilkdropInstalledPreset[];
+  };
+  milkdrop_install: {
+    args: { name: string; json: string };
+    result: void;
+  };
+  milkdrop_remove: {
+    args: { name: string };
+    result: void;
+  };
+  milkdrop_read: {
+    args: { name: string };
+    result: string;
+  };
   /** The now-playing effect is drawing (true) or not (false); Rust only analyses and emits `visualizer-bands` while true. */
   set_visualizer_active: {
     args: { active: boolean };
@@ -2062,6 +2112,35 @@ export function getVisualizerSettings(): Promise<VisualizerSettings> {
 
 export function setVisualizerSettings(settings: VisualizerSettings): Promise<VisualizerSettings> {
   return invokeCommand('set_visualizer_settings', { settings });
+}
+
+/** The newest waveform frame (3072 bytes, see the contract above); call once per frame while the MilkDrop effect is active. */
+export function getVisualizerWaveform(): Promise<ArrayBuffer> {
+  return invokeCommand('visualizer_waveform', {});
+}
+
+export function getMilkdropOnlineList(): Promise<MilkdropOnlinePreset[]> {
+  return invokeCommand('milkdrop_online_list', {});
+}
+
+export function fetchMilkdropOnlinePreset(name: string): Promise<string> {
+  return invokeCommand('milkdrop_online_fetch', { name });
+}
+
+export function getMilkdropInstalled(): Promise<MilkdropInstalledPreset[]> {
+  return invokeCommand('milkdrop_installed', {});
+}
+
+export function installMilkdropPreset(name: string, json: string): Promise<void> {
+  return invokeCommand('milkdrop_install', { name, json });
+}
+
+export function removeMilkdropPreset(name: string): Promise<void> {
+  return invokeCommand('milkdrop_remove', { name });
+}
+
+export function readMilkdropPreset(name: string): Promise<string> {
+  return invokeCommand('milkdrop_read', { name });
 }
 
 /** Browser preview: nothing to start, resolves without a call. */

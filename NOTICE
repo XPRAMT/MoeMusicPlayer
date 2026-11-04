@@ -46,3 +46,15 @@ Bundled native code (BSD-3-Clause notices)
 - Other Rust and Android dependencies (Tauri, rustls, ring, smb-rs, Media3 ...) keep their own MIT, Apache-2.0, BSD,
   ISC or Zlib licenses; Apache-2.0 components (e.g. AndroidX Media3) carry no additional NOTICE requirement beyond
   this attribution.
+
+Butterchurn and MilkDrop presets
+--------------------------------
+- Butterchurn 2.6.7 (npm package `butterchurn`, the WebGL 2 MilkDrop renderer behind the Now Playing effect style
+  "MilkDrop presets"; its dependencies @babel/runtime and ecma-proposal-math-extensions are MIT as well):
+  Copyright (c) 2013-2018 Jordan Berg, MIT License (https://github.com/jberg/butterchurn/blob/master/LICENSE).
+  Thanks also go to Ryan Geiss, the author of MilkDrop, and to Nullsoft.
+- The MilkDrop presets are NOT part of this project and are not bundled. They are made by many community authors
+  (the author is part of each preset's name) and are downloaded one by one by the user, on request, from
+  https://github.com/jberg/butterchurn-presets . The authors state no license for them; this project grants no rights
+  to them. An author who objects to the presets being listed here can ask for the removal by opening an issue at
+  https://github.com/XPRAMT/MoeMusicPlayer/issues .
