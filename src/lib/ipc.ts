@@ -1031,12 +1031,32 @@ export interface NowPlayingAppearancePreferences {
 /** Now-playing "flowing light ribbons" effect over the whole window (settings.json; defaults in `now-playing-visualizer.js` equal the Rust ones). */
 export interface VisualizerSettings {
   enabled: boolean;
-  style: 'ribbons' | 'particles' | 'ring' | 'milkdrop';
+  style: 'ribbons' | 'particles' | 'ring' | 'milkdrop' | 'waveform';
   /** Every style keeps its own values (ADR 0056); a style stores only the settings it uses. */
   ribbons: VisualizerRibbonsSettings;
   particles: VisualizerParticlesSettings;
   ring: VisualizerRingSettings;
   milkdrop: VisualizerMilkdropSettings;
+  waveform: VisualizerWaveformSettings;
+}
+/** One lane of the waveform style (ADR 0059). */
+export interface VisualizerWaveLaneSettings {
+  enabled: boolean;
+  /** 0..100, the rest line of the lane as a share of the window height (0 = top edge, 100 = bottom edge). */
+  positionPercent: number;
+  /** true = a filled area to the window edge, false = a thin line. */
+  fill: boolean;
+  /** Filled lanes: densest at the waveform line (`center`), or at the window edge it fills toward (`edge`). */
+  fillStyle: 'center' | 'edge';
+  /** Filled lanes: which side of the waveform line is filled. */
+  fillDirection: 'up' | 'down';
+}
+/** Horizontal waveform lanes (ADR 0059): two enabled lanes draw the left and right channel, one draws the mix. */
+export interface VisualizerWaveformSettings extends VisualizerRibbonsSettings {
+  /** 1..30, the curve amplitude (half height) as a share of the window height. */
+  heightPercent: number;
+  /** Always two lanes. */
+  lanes: [VisualizerWaveLaneSettings, VisualizerWaveLaneSettings];
 }
 /** Community MilkDrop presets drawn by Butterchurn (ADR 0058); it uses only these settings. */
 export interface VisualizerMilkdropSettings {

@@ -29,7 +29,15 @@ export const MILKDROP_BLEND_SECONDS_MAX = 10;
 /** A longer preset name is dropped (the Rust side does the same). */
 export const MILKDROP_FIXED_PRESET_MAX_CHARS = 200;
 export const MILKDROP_PRESET_MODES = Object.freeze(/** @type {const} */ (['cycle', 'fixed']));
-export const VISUALIZER_STYLES = Object.freeze(/** @type {const} */ (['ribbons', 'particles', 'ring', 'milkdrop']));
+export const VISUALIZER_HEIGHT_PERCENT_MIN = 1;
+export const VISUALIZER_HEIGHT_PERCENT_MAX = 30;
+export const VISUALIZER_POSITION_PERCENT_MIN = 0;
+export const VISUALIZER_POSITION_PERCENT_MAX = 100;
+export const VISUALIZER_STYLES = Object.freeze(/** @type {const} */ (['ribbons', 'particles', 'ring', 'milkdrop', 'waveform']));
+export const VISUALIZER_FILL_STYLES = Object.freeze(/** @type {const} */ (['center', 'edge']));
+export const VISUALIZER_FILL_DIRECTIONS = Object.freeze(/** @type {const} */ (['up', 'down']));
+/** The waveform style always has two lanes (ADR 0059). */
+export const VISUALIZER_WAVE_LANE_COUNT = 2;
 export const VISUALIZER_SPREAD_MODES = Object.freeze(/** @type {const} */ (['outward', 'inward', 'linear']));
 
 /**
@@ -41,12 +49,21 @@ export const VISUALIZER_STYLE_KEYS = Object.freeze({
   particles: Object.freeze(['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'spreadMode', 'angleDeg']),
   ring: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent']),
   milkdrop: Object.freeze(['opacityPercent', 'presetMode', 'fixedPreset', 'cycleSeconds', 'blendSeconds']),
+  waveform: Object.freeze(['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'lanes']),
 });
+
+/** The defaults of waveform lane `index` (the Rust `VisualizerWaveLane::default_for`): the first is on near the bottom, the second off near the top. */
+/** @param {number} index */
+function defaultWaveLane(index) {
+  return index === 0
+    ? Object.freeze({ enabled: true, positionPercent: 75, fill: true, fillStyle: /** @type {'center' | 'edge'} */ ('center'), fillDirection: /** @type {'up' | 'down'} */ ('down') })
+    : Object.freeze({ enabled: false, positionPercent: 25, fill: true, fillStyle: /** @type {'center' | 'edge'} */ ('center'), fillDirection: /** @type {'up' | 'down'} */ ('up') });
+}
 
 /** The front-end copy of the Rust defaults (`get_visualizer_settings` when settings.json has no value); they must agree. */
 export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
   enabled: true,
-  style: /** @type {'ribbons' | 'particles' | 'ring' | 'milkdrop'} */ ('ribbons'),
+  style: /** @type {'ribbons' | 'particles' | 'ring' | 'milkdrop' | 'waveform'} */ ('ribbons'),
   ribbons: Object.freeze({ speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60 }),
   particles: Object.freeze({
     speedPercent: 100,
@@ -64,7 +81,42 @@ export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
     cycleSeconds: 30,
     blendSeconds: 3,
   }),
+  waveform: Object.freeze({
+    heightPercent: 6,
+    speedPercent: 100,
+    sensitivityPercent: 100,
+    opacityPercent: 85,
+    smoothingPercent: 60,
+    lanes: Object.freeze([defaultWaveLane(0), defaultWaveLane(1)]),
+  }),
 });
+
+/** The style id for any input: an unknown or missing style is the ribbons. @param {unknown} style */
+function styleOf(style) {
+  return style === 'particles' || style === 'ring' || style === 'milkdrop' || style === 'waveform' ? style : 'ribbons';
+}
+
+/**
+ * The two waveform lanes from a stored value: a lane that is missing or malformed takes that lane's defaults field by
+ * field, extra entries are ignored (the Rust `lenient_visualizer` does the same).
+ * @param {unknown} value
+ */
+function normalizeWaveLanes(value) {
+  const list = Array.isArray(value) ? value : [];
+  /** @param {number} index */
+  const lane = (index) => {
+    const d = defaultWaveLane(index);
+    const input = list[index] && typeof list[index] === 'object' ? /** @type {Record<string, unknown>} */ (list[index]) : {};
+    return {
+      enabled: typeof input.enabled === 'boolean' ? input.enabled : d.enabled,
+      positionPercent: clampPercent(input.positionPercent, VISUALIZER_POSITION_PERCENT_MIN, VISUALIZER_POSITION_PERCENT_MAX, d.positionPercent),
+      fill: typeof input.fill === 'boolean' ? input.fill : d.fill,
+      fillStyle: input.fillStyle === 'edge' || input.fillStyle === 'center' ? input.fillStyle : d.fillStyle,
+      fillDirection: input.fillDirection === 'up' || input.fillDirection === 'down' ? input.fillDirection : d.fillDirection,
+    };
+  };
+  return /** @type {[ReturnType<typeof lane>, ReturnType<typeof lane>]} */ ([lane(0), lane(1)]);
+}
 
 /** @param {unknown} value @param {number} min @param {number} max @param {number} fallback */
 function clampPercent(value, min, max, fallback) {
@@ -100,10 +152,19 @@ export function normalizeVisualizerSettings(value = {}) {
   const particles = value?.particles;
   const ring = value?.ring;
   const milkdrop = value?.milkdrop && typeof value.milkdrop === 'object' ? value.milkdrop : null;
+  // The waveform style is newer than the per-style split: its values only come from its own object.
+  const waveform = value?.waveform && typeof value.waveform === 'object' ? value.waveform : null;
+  /** @param {'speedPercent' | 'sensitivityPercent' | 'opacityPercent' | 'smoothingPercent'} key */
+  const wavePercent = (key) => {
+    const [min, max] = key === 'speedPercent'
+      ? [VISUALIZER_SPEED_PERCENT_MIN, VISUALIZER_SPEED_PERCENT_MAX]
+      : key === 'smoothingPercent' ? [VISUALIZER_SMOOTHING_PERCENT_MIN, VISUALIZER_PERCENT_MAX] : [VISUALIZER_PERCENT_MIN, VISUALIZER_PERCENT_MAX];
+    return clampPercent(waveform?.[key], min, max, d.waveform[key]);
+  };
   const spreadMode = read(particles, 'spreadMode', 'particleDirection');
   return {
     enabled: typeof value?.enabled === 'boolean' ? value.enabled : d.enabled,
-    style: value?.style === 'particles' || value?.style === 'ring' || value?.style === 'milkdrop' ? value.style : 'ribbons',
+    style: styleOf(value?.style),
     ribbons: {
       speedPercent: percent(ribbons, 'speedPercent', d.ribbons.speedPercent),
       sensitivityPercent: percent(ribbons, 'sensitivityPercent', d.ribbons.sensitivityPercent),
@@ -130,6 +191,14 @@ export function normalizeVisualizerSettings(value = {}) {
       cycleSeconds: clampPercent(milkdrop?.cycleSeconds, MILKDROP_CYCLE_SECONDS_MIN, MILKDROP_CYCLE_SECONDS_MAX, d.milkdrop.cycleSeconds),
       blendSeconds: clampPercent(milkdrop?.blendSeconds, MILKDROP_BLEND_SECONDS_MIN, MILKDROP_BLEND_SECONDS_MAX, d.milkdrop.blendSeconds),
     },
+    waveform: {
+      heightPercent: clampPercent(waveform?.heightPercent, VISUALIZER_HEIGHT_PERCENT_MIN, VISUALIZER_HEIGHT_PERCENT_MAX, d.waveform.heightPercent),
+      speedPercent: wavePercent('speedPercent'),
+      sensitivityPercent: wavePercent('sensitivityPercent'),
+      opacityPercent: wavePercent('opacityPercent'),
+      smoothingPercent: wavePercent('smoothingPercent'),
+      lanes: normalizeWaveLanes(waveform?.lanes),
+    },
   };
 }
 
@@ -140,7 +209,7 @@ export function normalizeVisualizerSettings(value = {}) {
  */
 export function visualizerStyleSettings(settings) {
   const d = DEFAULT_VISUALIZER_SETTINGS;
-  const style = settings?.style === 'particles' || settings?.style === 'ring' || settings?.style === 'milkdrop' ? settings.style : 'ribbons';
+  const style = styleOf(settings?.style);
   const own = /** @type {Record<string, any>} */ (settings?.[style] ?? d[style]);
   return {
     speedPercent: own.speedPercent ?? 100,
@@ -159,7 +228,7 @@ export function visualizerStyleSettings(settings) {
  * @param {readonly string[]} sliderKeys the keys of the slider table, in display order
  */
 export function visualizerShownSliderKeys(settings, sliderKeys) {
-  const style = settings?.style === 'particles' || settings?.style === 'ring' || settings?.style === 'milkdrop' ? settings.style : 'ribbons';
+  const style = styleOf(settings?.style);
   const own = /** @type {readonly string[]} */ (VISUALIZER_STYLE_KEYS[style]);
   return sliderKeys.filter((key) => own.includes(key) && !(style === 'milkdrop' && key === 'cycleSeconds' && settings.milkdrop?.presetMode === 'fixed'));
 }
@@ -167,7 +236,7 @@ export function visualizerShownSliderKeys(settings, sliderKeys) {
 /**
  * `settings` with `patch` applied to the object of one style only (the other styles keep their values).
  * @param {VisualizerSettings} settings
- * @param {'ribbons' | 'particles' | 'ring' | 'milkdrop'} style
+ * @param {'ribbons' | 'particles' | 'ring' | 'milkdrop' | 'waveform'} style
  * @param {Record<string, unknown>} patch
  * @returns {VisualizerSettings}
  */
