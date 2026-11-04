@@ -11254,12 +11254,11 @@ mod tests {
         assert_eq!(format_group_label(Some("")), "未知");
     }
 
+    type GroupingTrack<'a> = (Option<&'a str>, Option<u16>, Option<&'a str>, Option<i64>);
+
     /// Tracks with the given (release date, year, codec, added-at) in a fresh library; returns the database and the
     /// track ids in the order given.
-    fn grouping_library(
-        name: &str,
-        tracks: &[(Option<&str>, Option<u16>, Option<&str>, Option<i64>)],
-    ) -> (Database, Vec<TrackId>) {
+    fn grouping_library(name: &str, tracks: &[GroupingTrack<'_>]) -> (Database, Vec<TrackId>) {
         let mut db = Database::open_in_memory().expect("database");
         let root = add_root(&db, MediaSourceKind::WindowsFilesystem, name);
         let records: Vec<_> = tracks
@@ -11427,14 +11426,7 @@ mod tests {
             let snapshot = db
                 .quick_index_for_ordered_keys(QuickIndexKind::Year, &keys)
                 .expect("ordered keys");
-            assert_eq!(
-                snapshot.groups.len(),
-                if direction == TrackSortDirection::Asc {
-                    4
-                } else {
-                    4
-                }
-            );
+            assert_eq!(snapshot.groups.len(), 4);
         }
 
         // A playlist of the same tracks groups the same way.

@@ -328,7 +328,7 @@ fn handle(
                 })
                 .unwrap_or_default();
             let destination = root.join(destination.trim_matches('/'));
-            let overwrite = headers.get("overwrite").map_or(true, |value| value != "F");
+            let overwrite = headers.get("overwrite").is_none_or(|value| value != "F");
             if !path.exists() {
                 respond(&mut stream, "404 Not Found", &[], b"", false);
             } else if destination.exists() && !overwrite {

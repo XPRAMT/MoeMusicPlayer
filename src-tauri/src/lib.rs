@@ -90,6 +90,8 @@ mod android_dsd;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod android_floating;
+// The folder dialog is Android-only; its helpers are unused on the Windows build.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod android_folder_browser;
 #[cfg(any(target_os = "android", test))]
 mod android_legacy_backup_cleanup;
@@ -9502,6 +9504,8 @@ fn cancel_library_sync(state: &AppState) {
     }
 }
 
+// One call site hands over the whole sync context; a params struct would only rename the arguments.
+#[allow(clippy::too_many_arguments)]
 fn sync_configured_sources<F>(
     app: &AppHandle,
     database: &mut Database,

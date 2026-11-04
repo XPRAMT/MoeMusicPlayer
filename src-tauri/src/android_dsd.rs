@@ -57,13 +57,15 @@ const ANDROID_MAX_SAMPLE_RATE: u32 = 192_000;
 /// The only PCM rate DSD is converted to on Android.
 pub(crate) const ANDROID_DSD_OUTPUT_RATE: u32 = 176_400;
 
+type RemoteDsfStream = DsdWavStream<DsfReader<BufReader<Box<dyn player_wavpack::ReadSeek>>>>;
+
 /// A file served to Media3 as a float WAV, or, for a remote file Media3 can decode itself, as the file's own bytes.
 enum Served {
     Dsd(Box<DsdWavStream<DsfReader<BufReader<File>>>>),
     /// A DSF or WavPack-DSD file, local or remote, as raw DSD slots (native passthrough, ADR 0049).
     DsdRaw(Box<RawDsdWavStream<Box<dyn DsdStream>>>),
     /// A remote DSF file, converted like a local one.
-    DsdRemote(Box<DsdWavStream<DsfReader<BufReader<Box<dyn player_wavpack::ReadSeek>>>>>),
+    DsdRemote(Box<RemoteDsfStream>),
     /// A remote file passed through unchanged (FLAC, MP3, AAC, Opus…): Media3 reads and seeks it like a local file.
     Raw(RawRemote),
     /// DSD inside WavPack, converted like a DSF file.

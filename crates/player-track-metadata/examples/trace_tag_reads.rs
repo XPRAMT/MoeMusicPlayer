@@ -81,7 +81,7 @@ impl<S: ByteSource> ByteSource for Traced<S> {
 }
 
 /// Distinct regions after merging ranges that touch or lie within `gap` bytes: each region is one disk seek when cold.
-fn regions(ranges: &mut Vec<(u64, u64)>, gap: u64) -> (usize, u64, u64) {
+fn regions(ranges: &mut [(u64, u64)], gap: u64) -> (usize, u64, u64) {
     ranges.sort_unstable();
     let mut merged: Vec<(u64, u64)> = Vec::new();
     for &(start, end) in ranges.iter() {

@@ -14,10 +14,16 @@ fn walk(fs: &SmbFs, dir: &str, depth: usize, found: &mut Vec<String>) {
         if entry.name.starts_with('.') {
             continue;
         }
-        let path = if dir.is_empty() { entry.name.clone() } else { format!("{dir}/{}", entry.name) };
+        let path = if dir.is_empty() {
+            entry.name.clone()
+        } else {
+            format!("{dir}/{}", entry.name)
+        };
         if entry.is_dir {
             walk(fs, &path, depth + 1, found);
-        } else if entry.name.to_lowercase().ends_with(".m3u") || entry.name.to_lowercase().ends_with(".m3u8") {
+        } else if entry.name.to_lowercase().ends_with(".m3u")
+            || entry.name.to_lowercase().ends_with(".m3u8")
+        {
             found.push(path);
         }
     }
@@ -37,7 +43,9 @@ fn finds_playlists() {
     let mut lines = text.lines();
     let fs = SmbFs::connect(SmbSettings {
         host,
-        port: std::env::var("MOE_SMB_PORT").ok().and_then(|p| p.parse().ok()),
+        port: std::env::var("MOE_SMB_PORT")
+            .ok()
+            .and_then(|p| p.parse().ok()),
         share,
         base_path: String::new(),
         user: lines.next().unwrap().trim().to_owned(),
@@ -53,6 +61,10 @@ fn finds_playlists() {
         let mut file = fs.open(path).unwrap();
         let mut buffer = vec![0_u8; file.len().min(600) as usize];
         let n = file.read_at(0, &mut buffer).unwrap();
-        println!("---- {path} ({} bytes)\n{}", file.len(), String::from_utf8_lossy(&buffer[..n]));
+        println!(
+            "---- {path} ({} bytes)\n{}",
+            file.len(),
+            String::from_utf8_lossy(&buffer[..n])
+        );
     }
 }

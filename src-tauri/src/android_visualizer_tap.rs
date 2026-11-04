@@ -161,7 +161,8 @@ mod tests {
         let _guard = LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let seen: Arc<Mutex<Vec<(Vec<f32>, u32, u16)>>> = Arc::default();
+        type Seen = Arc<Mutex<Vec<(Vec<f32>, u32, u16)>>>;
+        let seen: Seen = Arc::default();
         set_android_pcm_tap(None);
         let mut filled = false;
         assert!(!deliver(4, 48_000, |_| {

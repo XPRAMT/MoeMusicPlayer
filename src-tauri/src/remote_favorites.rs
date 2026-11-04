@@ -175,11 +175,13 @@ mod tests {
     fn only_a_track_of_the_same_account_can_join_and_its_path_is_from_the_root() {
         let folder = SourceId::new();
         let other = SourceId::new();
-        let mut settings = AppSettings::default();
-        settings.sources = vec![
-            remote_source(folder, "acc", "Music/Loss", false),
-            remote_source(other, "acc2", "Songs", false),
-        ];
+        let settings = AppSettings {
+            sources: vec![
+                remote_source(folder, "acc", "Music/Loss", false),
+                remote_source(other, "acc2", "Songs", false),
+            ],
+            ..AppSettings::default()
+        };
         let on_acc = [MediaLocator::Remote {
             source_id: folder,
             path: "Artist/a.flac".to_owned(),
@@ -205,8 +207,10 @@ mod tests {
     #[test]
     fn a_track_listed_by_a_playlist_source_is_named_from_the_account_root() {
         let list = SourceId::new();
-        let mut settings = AppSettings::default();
-        settings.sources = vec![remote_source(list, "acc", "Lists/p.m3u8", true)];
+        let settings = AppSettings {
+            sources: vec![remote_source(list, "acc", "Lists/p.m3u8", true)],
+            ..AppSettings::default()
+        };
         let locators = [MediaLocator::Remote {
             source_id: list,
             path: "Music/x.flac".to_owned(),
@@ -260,8 +264,10 @@ mod tests {
 
         let list = SourceId::new();
         let source = remote_source(list, "acc", "Music/Playlists/mix.m3u8", true);
-        let mut settings = AppSettings::default();
-        settings.sources = vec![source.clone()];
+        let settings = AppSettings {
+            sources: vec![source.clone()],
+            ..AppSettings::default()
+        };
         let resolver: Arc<dyn RemoteResolver> = Arc::new(Resolver {
             fs: Arc::new(DirFs::new(&root)),
             bases: HashMap::from([(list, String::new())]),

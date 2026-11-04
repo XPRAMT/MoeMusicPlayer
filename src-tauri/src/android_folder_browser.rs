@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};
+#[cfg(any(target_os = "android", test))]
 use std::time::Duration;
 
 use serde::Serialize;

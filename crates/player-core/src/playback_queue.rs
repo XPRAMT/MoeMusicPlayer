@@ -1305,7 +1305,7 @@ mod tests {
     #[test]
     fn rank_window_shuffle_separates_ten_and_eleven_plays() {
         let tracks = ids(201);
-        let plays = |index: usize| if index % 2 == 0 { 10 } else { 11 };
+        let plays = |index: usize| if index.is_multiple_of(2) { 10 } else { 11 };
         let stats = ratio_stats(&tracks, plays);
         let ten = mean_position(
             &tracks,
