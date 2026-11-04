@@ -945,7 +945,7 @@ class MediaIndexPlugin(private val activity: Activity) : Plugin(activity) {
 
     /**
      * The now-playing visual effect started or stopped (ADR 0056): the PCM tap at the end of the Media3 chain forwards
-     * mono samples to Rust only while this is on. A plain flag, so no main-thread hop.
+     * stereo samples to Rust only while this is on. A plain flag, so no main-thread hop.
      */
     @Command
     fun setVisualizerTapActive(invoke: Invoke) {

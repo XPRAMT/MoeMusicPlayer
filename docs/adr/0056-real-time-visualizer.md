@@ -37,7 +37,7 @@ One WebGL fragment shader on a single canvas draws the effect from the 48 levels
 ### Taps
 
 - Windows: the PCM handed to the output (shared and exclusive PCM paths) in `player-audio-windows`.
-- Android: the last effect of the shared output stage `OutputEffectsAudioSink` (a `ForwardingAudioSink` around the app's `DefaultAudioSink`; `VisualizerPcmTap.kt`) forwarding to Rust (`android_visualizer_tap.rs`): after the DSD gain, it reads the PCM bytes the sink consumed in `handleBuffer`, whatever the encoding, and every `sampleRate / 60` frames of audio hands off exactly those new mono samples (continuous, never overlapping; one reused array sized at configure). See "tap moved to the sink" and "shared output stage" below.
+- Android: the last effect of the shared output stage `OutputEffectsAudioSink` (a `ForwardingAudioSink` around the app's `DefaultAudioSink`; `VisualizerPcmTap.kt`) forwarding to Rust (`android_visualizer_tap.rs`): after the DSD gain, it reads the PCM bytes the sink consumed in `handleBuffer`, whatever the encoding, and every `sampleRate / 60` frames of audio hands off exactly those new stereo frames, interleaved L,R (continuous; the mono wording below is the history, see "the Android tap is stereo", never overlapping; one reused array sized at configure). See "tap moved to the sink" and "shared output stage" below.
 - DSD native / DoP carry no PCM in these places, so there is no effect for them. This is accepted, not special-cased.
 
 ### Settings
@@ -92,6 +92,13 @@ The owner compared side zones above the content with one effect behind it and ch
 - Owner decision (hard rule): on Android every audio effect is applied at the Media3 output side, in the sink wrapper around `DefaultAudioSink`, never in the app's processor chain or on the decoder side (ADR 0016 has the DSD gain part).
 - `VisualizerTapAudioSink` became `OutputEffectsAudioSink`, one `ForwardingAudioSink` hosting the output-stage effects in a fixed order: `DsdOutputGain` first (it changes the samples), then `VisualizerPcmTap` (it reads what the wrapped sink consumed of the buffer actually handed to it, so the effect shows what is heard, gain included). The tap's behaviour and hand-off contract are unchanged; for every track the gain does not touch, the tap reads the caller's buffer exactly as before.
 - Tested: `OutputEffectsAudioSinkTest.theTapSeesTheScaledSamples`; the tap's own tests are `VisualizerPcmTapTest`.
+
+### 2026-11-04: the Android tap is stereo
+
+- Owner decision: the MilkDrop effect needs true left and right waveforms from the start, so the Android tap no longer downmixes to mono. `VisualizerPcmTap` produces a stereo pair per frame: 1 channel gives (s, s); 2 channels give (L, R); more than 2 give L = the mean of the even-indexed channels and R = the mean of the odd-indexed ones (the same rule as `BandAnalyzer::push_interleaved`, documented in ADR 0058).
+- Hand-off contract otherwise unchanged: only new samples, `sampleRate / 60` frames per hand-off, continuous, no overlap, one preallocated array (now 2 x frames floats, interleaved L, R, L, R, ...). The JNI signature `nativeOnVisualizerPcm(FloatArray, Int)` is unchanged (the array length is 2 x the frames); `android_visualizer_tap.rs` passes `tap(samples, rate, 2)`, so the shared analyzer treats it as ordinary 2-channel interleaved audio. Flush, reset, active and partial-consumption rules are unchanged.
+- Cost: twice the floats across the JNI copy per hand-off (1600 instead of 800 floats at 48 kHz, 60 times a second). No platform-specific rule: Windows pushes its interleaved PCM through the same `push_interleaved`.
+- Tested: `VisualizerPcmTapTest` (stereo pairs for 1/2/6 and 3 channels, every PCM encoding, continuity across splits, 48 kHz and 44.1 kHz cadence, flush), `OutputEffectsAudioSinkTest`, and the Rust `android_visualizer_tap` tests. Not yet verified on a device.
 
 ### 2026-11-04: ring shader precision on mobile GPUs
 

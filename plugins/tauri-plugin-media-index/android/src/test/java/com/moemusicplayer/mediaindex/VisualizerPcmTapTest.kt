@@ -41,29 +41,58 @@ class VisualizerPcmTapTest {
     /** Feeds the whole buffer as consumed in one go. */
     private fun feedAll(tap: VisualizerPcmTap, buffer: ByteBuffer) = tap.consumed(buffer, buffer.position(), buffer.limit())
 
-    /** 800 stereo frames whose left sample is `frame / 1000` and right `-frame / 2000`: mono = frame / 4000. */
-    private fun expectedMono(frame: Int) = frame / 4_000f
-
+    /** Stereo frames whose left sample is `frame / 1000` and right `-frame / 2000`. */
     private fun stereoValue(index: Int): Double {
         val frame = index / 2
         return if (index % 2 == 0) frame / 1_000.0 else -frame / 2_000.0
     }
 
+    /** One 800-frame hand-off is 1600 floats, interleaved L, R. */
+    private fun assertStereoRamp(samples: FloatArray, delta: Float) {
+        assertEquals(1_600, samples.size)
+        for (i in samples.indices) assertEquals("float $i", stereoValue(i).toFloat(), samples[i], delta)
+    }
+
     @Test
-    fun sixteenBitIntegerIsReadAsFloatMono() {
+    fun sixteenBitIntegerIsReadAsInterleavedStereo() {
         val recorder = Recorder()
         val tap = tap(recorder, pcm(C.ENCODING_PCM_16BIT))
         val buffer = direct(1_600 * 2)
         for (i in 0 until 1_600) buffer.putShort(Math.round(stereoValue(i) * 32_768).toInt().toShort())
         buffer.flip()
         feedAll(tap, buffer)
-        val mono = recorder.windows.single()
-        for (n in 0 until 800) assertEquals(expectedMono(n), mono[n], 1e-4f)
+        assertStereoRamp(recorder.windows.single(), 1e-4f)
         assertEquals(listOf(48_000), recorder.rates)
     }
 
     @Test
-    fun twentyFourBitPackedIntegerIsReadAsFloatMono() {
+    fun eightBitUnsignedIsReadAsInterleavedStereo() {
+        val recorder = Recorder()
+        val tap = tap(recorder, pcm(C.ENCODING_PCM_8BIT))
+        val buffer = direct(1_600)
+        repeat(800) { buffer.put(192.toByte()).put(64.toByte()) }
+        buffer.flip()
+        feedAll(tap, buffer)
+        val out = recorder.windows.single()
+        for (n in 0 until 800) {
+            assertEquals(0.5f, out[2 * n], 0f)
+            assertEquals(-0.5f, out[2 * n + 1], 0f)
+        }
+    }
+
+    @Test
+    fun sixteenBitBigEndianIsReadAsInterleavedStereo() {
+        val recorder = Recorder()
+        val tap = tap(recorder, pcm(C.ENCODING_PCM_16BIT_BIG_ENDIAN))
+        val buffer = direct(1_600 * 2, ByteOrder.BIG_ENDIAN)
+        for (i in 0 until 1_600) buffer.putShort(Math.round(stereoValue(i) * 32_768).toInt().toShort())
+        buffer.flip()
+        feedAll(tap, buffer)
+        assertStereoRamp(recorder.windows.single(), 1e-4f)
+    }
+
+    @Test
+    fun twentyFourBitPackedIntegerIsReadAsInterleavedStereo() {
         val recorder = Recorder()
         val tap = tap(recorder, pcm(C.ENCODING_PCM_24BIT))
         val buffer = direct(1_600 * 3)
@@ -73,53 +102,128 @@ class VisualizerPcmTapTest {
         }
         buffer.flip()
         feedAll(tap, buffer)
-        val mono = recorder.windows.single()
-        for (n in 0 until 800) assertEquals(expectedMono(n), mono[n], 1e-6f)
-        // Full scale both ways.
+        assertStereoRamp(recorder.windows.single(), 1e-6f)
+        // Full scale both ways: left is the minimum, right the maximum, never mixed.
         val extremes = direct(6 * 800)
         repeat(800) { extremes.put(0).put(0).put(0x80.toByte()).put(-1).put(-1).put(0x7f) }
         extremes.flip()
         feedAll(tap, extremes)
-        recorder.windows.last().forEach { assertEquals((-1f + 8_388_607f / 8_388_608f) / 2, it, 1e-6f) }
+        val out = recorder.windows.last()
+        for (n in 0 until 800) {
+            assertEquals(-1f, out[2 * n], 1e-6f)
+            assertEquals(8_388_607f / 8_388_608f, out[2 * n + 1], 1e-6f)
+        }
     }
 
     @Test
-    fun thirtyTwoBitIntegerIsReadAsFloatMono() {
+    fun twentyFourBitBigEndianIsReadAsInterleavedStereo() {
         val recorder = Recorder()
-        val tap = tap(recorder, pcm(C.ENCODING_PCM_32BIT))
-        val buffer = direct(1_600 * 4)
-        for (i in 0 until 1_600) buffer.putInt(Math.round(stereoValue(i) * 2_147_483_648.0).toInt())
+        val tap = tap(recorder, pcm(C.ENCODING_PCM_24BIT_BIG_ENDIAN))
+        val buffer = direct(1_600 * 3)
+        for (i in 0 until 1_600) {
+            val v = Math.round(stereoValue(i) * 8_388_608).toInt()
+            buffer.put((v shr 16).toByte()).put((v shr 8).toByte()).put(v.toByte())
+        }
         buffer.flip()
         feedAll(tap, buffer)
-        val mono = recorder.windows.single()
-        for (n in 0 until 800) assertEquals(expectedMono(n), mono[n], 1e-6f)
+        assertStereoRamp(recorder.windows.single(), 1e-6f)
     }
 
     @Test
-    fun floatIsReadAsFloatMonoWhateverTheBuffersOrder() {
+    fun thirtyTwoBitIntegerIsReadAsInterleavedStereoInEitherByteOrder() {
+        for (big in listOf(false, true)) {
+            val recorder = Recorder()
+            val tap = tap(recorder, pcm(if (big) C.ENCODING_PCM_32BIT_BIG_ENDIAN else C.ENCODING_PCM_32BIT))
+            val buffer = direct(1_600 * 4, if (big) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until 1_600) buffer.putInt(Math.round(stereoValue(i) * 2_147_483_648.0).toInt())
+            buffer.flip()
+            feedAll(tap, buffer)
+            assertStereoRamp(recorder.windows.single(), 1e-6f)
+        }
+    }
+
+    @Test
+    fun floatIsReadAsInterleavedStereoWhateverTheBuffersOrder() {
         for (order in listOf(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
             val recorder = Recorder()
             val tap = tap(recorder, pcm(C.ENCODING_PCM_FLOAT))
-            // Media3's PCM_FLOAT is little-endian data; the ByteBuffer's own order flag must not matter.
+            // The PCM_FLOAT data is little-endian; the ByteBuffer's own order flag must not matter.
             val buffer = direct(1_600 * 4, ByteOrder.LITTLE_ENDIAN)
             for (i in 0 until 1_600) buffer.putFloat(stereoValue(i).toFloat())
             buffer.flip()
             buffer.order(order)
             feedAll(tap, buffer)
-            val mono = recorder.windows.single()
-            for (n in 0 until 800) assertEquals(expectedMono(n), mono[n], 1e-6f)
+            assertStereoRamp(recorder.windows.single(), 1e-6f)
         }
     }
 
     @Test
-    fun aMultichannelFrameIsTheMeanOfItsChannels() {
+    fun bigEndianFloatAndBothDoubleOrdersAreReadAsInterleavedStereo() {
+        val cases = listOf(
+            C.ENCODING_PCM_FLOAT_BIG_ENDIAN to 4,
+            C.ENCODING_PCM_DOUBLE to 8,
+            C.ENCODING_PCM_DOUBLE_BIG_ENDIAN to 8,
+        )
+        for ((encoding, bytes) in cases) {
+            val big = encoding != C.ENCODING_PCM_DOUBLE
+            val recorder = Recorder()
+            val tap = tap(recorder, pcm(encoding))
+            val buffer = direct(1_600 * bytes, if (big) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until 1_600) {
+                if (bytes == 4) buffer.putFloat(stereoValue(i).toFloat()) else buffer.putDouble(stereoValue(i))
+            }
+            buffer.flip()
+            feedAll(tap, buffer)
+            assertStereoRamp(recorder.windows.single(), 1e-6f)
+        }
+    }
+
+    @Test
+    fun aMonoStreamGivesTheSameSampleOnBothSides() {
+        val recorder = Recorder()
+        val tap = tap(recorder, pcm(C.ENCODING_PCM_FLOAT, channels = 1))
+        val buffer = direct(800 * 4)
+        for (n in 0 until 800) buffer.putFloat(n / 1_000f)
+        buffer.flip()
+        feedAll(tap, buffer)
+        val out = recorder.windows.single()
+        assertEquals(1_600, out.size)
+        for (n in 0 until 800) {
+            assertEquals(n / 1_000f, out[2 * n], 0f)
+            assertEquals(n / 1_000f, out[2 * n + 1], 0f)
+        }
+    }
+
+    @Test
+    fun sixChannelsMeanTheEvenIndexedIntoLeftAndTheOddIndexedIntoRight() {
         val recorder = Recorder()
         val tap = tap(recorder, pcm(C.ENCODING_PCM_FLOAT, channels = 6))
         val buffer = direct(800 * 6 * 4)
+        // Channels 0..5 hold 0, .1, .2, .3, .4, .5: even mean (0 + .2 + .4) / 3 = .2, odd mean (.1 + .3 + .5) / 3 = .3.
         for (i in 0 until 800 * 6) buffer.putFloat((i % 6) / 10f)
         buffer.flip()
         feedAll(tap, buffer)
-        recorder.windows.single().forEach { assertEquals(0.25f, it, 1e-6f) }
+        val out = recorder.windows.single()
+        assertEquals(1_600, out.size)
+        for (n in 0 until 800) {
+            assertEquals(0.2f, out[2 * n], 1e-6f)
+            assertEquals(0.3f, out[2 * n + 1], 1e-6f)
+        }
+    }
+
+    @Test
+    fun threeChannelsMeanChannelsZeroAndTwoIntoLeftAndKeepOneAsRight() {
+        val recorder = Recorder()
+        val tap = tap(recorder, pcm(C.ENCODING_PCM_FLOAT, channels = 3))
+        val buffer = direct(800 * 3 * 4)
+        repeat(800) { buffer.putFloat(0.2f).putFloat(0.6f).putFloat(0.4f) }
+        buffer.flip()
+        feedAll(tap, buffer)
+        val out = recorder.windows.single()
+        for (n in 0 until 800) {
+            assertEquals(0.3f, out[2 * n], 1e-6f)
+            assertEquals(0.6f, out[2 * n + 1], 1e-6f)
+        }
     }
 
     @Test
@@ -140,9 +244,13 @@ class VisualizerPcmTapTest {
                 position = end
             }
             assertEquals("split $split", 60, recorder.windows.size)
-            recorder.windows.forEach { assertEquals(735, it.size) }
+            recorder.windows.forEach { assertEquals(2 * 735, it.size) }
             val all = recorder.all()
-            for (k in 0 until 44_100) assertEquals("split $split frame $k", (2f * k + 1) / 8_388_608f, all[k], 0f)
+            assertEquals(2 * 44_100, all.size)
+            for (k in 0 until 44_100) {
+                assertEquals("split $split frame $k left", (2f * k) / 8_388_608f, all[2 * k], 0f)
+                assertEquals("split $split frame $k right", (2f * k + 2) / 8_388_608f, all[2 * k + 1], 0f)
+            }
         }
     }
 
@@ -155,6 +263,7 @@ class VisualizerPcmTapTest {
         second.flip()
         feedAll(tap, second)
         assertEquals(60, recorder.windows.size)
+        recorder.windows.forEach { assertEquals(2 * 800, it.size) }
         val frame = direct(8)
         frame.putFloat(0.1f).putFloat(0.1f).flip()
         repeat(799) { feedAll(tap, frame) }
@@ -208,7 +317,7 @@ class VisualizerPcmTapTest {
         feedAll(tap, direct(800 * 8))
         tap.configure(pcm(C.ENCODING_PCM_16BIT, rate = 96_000), skip = false)
         feedAll(tap, direct(1_600 * 4))
-        assertEquals(listOf(800, 1_600), sizes)
+        assertEquals(listOf(1_600, 3_200), sizes)
     }
 
     @Test
@@ -277,7 +386,12 @@ class VisualizerPcmTapTest {
         assertArrayEquals("the delegate gets the bytes unchanged", original, fake.written.toByteArray())
         assertEquals(2, recorder.windows.size)
         val all = recorder.all()
-        for (k in 0 until 1_470) assertEquals(k / 32_768f, all[k], 0f)
+        assertEquals(2 * 1_470, all.size)
+        recorder.windows.forEach { assertEquals(2 * 735, it.size) }
+        for (k in 0 until 1_470) {
+            assertEquals(k / 32_768f, all[2 * k], 0f)
+            assertEquals(k / 32_768f, all[2 * k + 1], 0f)
+        }
         sink.flush()
         assertEquals(1, fake.flushes)
     }

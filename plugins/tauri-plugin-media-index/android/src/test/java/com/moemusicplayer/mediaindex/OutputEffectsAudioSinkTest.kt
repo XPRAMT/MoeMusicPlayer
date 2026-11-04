@@ -283,7 +283,7 @@ class OutputEffectsAudioSinkTest {
         setup.tapOn = true
         play(setup.sink, floats(FloatArray(800 * 2) { 0.5f }), setup.fake)
         val at6 = DsdGainRules.dbToLinear(6f)
-        assertEquals(800, setup.recorder.size)
+        assertEquals(2 * 800, setup.recorder.size) // interleaved L, R
         setup.recorder.forEach { assertEquals(0.5f * at6, it, 0f) }
     }
 

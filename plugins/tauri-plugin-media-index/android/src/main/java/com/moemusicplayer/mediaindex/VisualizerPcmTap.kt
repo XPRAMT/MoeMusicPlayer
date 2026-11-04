@@ -13,8 +13,9 @@ import java.nio.ByteOrder
  * only forwards the PCM Media3 is about to play.
  *
  * [active] is flipped by Rust through the plugin command `setVisualizerTapActive` (`android_visualizer_tap.rs`); while
- * it is false the tap does nothing. [nativeOnVisualizerPcm] hands the mono samples played since the previous hand-off
- * (the whole array, oldest first; consecutive hand-offs are continuous and never overlap) to Rust, which passes them to
+ * it is false the tap does nothing. [nativeOnVisualizerPcm] hands the interleaved stereo samples (L, R, L, R, ...) played
+ * since the previous hand-off (the whole array, oldest first; consecutive hand-offs are continuous and never overlap) to
+ * Rust, which passes them to
  * the tap it was given (or drops them when none is set).
  */
 object VisualizerTap {
@@ -42,10 +43,14 @@ object VisualizerTap {
 /**
  * The visual effect's tap, the last effect of the output stage ([OutputEffectsAudioSink], ADR 0056): it reads the bytes
  * the wrapped sink consumed, after the DSD gain, so it shows what is heard. Turns the PCM bytes a sink consumed into the
- * visual effect's hand-offs. While [tapping] is true it downmixes every
- * frame to mono (the mean of the channels, as float in -1..1) and, every `sampleRate / 60` frames of audio (counted in
- * samples, not by a timer), hands [handOff] exactly those new mono samples, oldest first, in one reused array (sized at
- * [configure], never per buffer). Concatenated, the hand-offs are the mono signal itself: no sample is sent twice.
+ * visual effect's hand-offs. While [tapping] is true it turns every
+ * frame into a stereo pair (as float in -1..1) and, every `sampleRate / 60` frames of audio (counted in samples, not by a
+ * timer), hands [handOff] exactly those new frames, oldest first, interleaved L, R, L, R, ... (2 floats per frame) in one
+ * reused array (sized at [configure], never per buffer). Concatenated, the hand-offs are the stereo signal itself: no
+ * sample is sent twice.
+ *
+ * The pair: 1 channel gives (s, s); 2 channels give (L, R); more than 2 give L = the mean of the even-indexed channels and
+ * R = the mean of the odd-indexed ones (the rule of the Rust analyzer's `push_interleaved`).
  *
  * A frame split between two calls (a partial consumption ending mid-frame) is carried over in a preallocated frame.
  * [flush] (a new track, a seek), [configure] or the tap switching on drop the samples not handed off yet.
@@ -62,7 +67,7 @@ class VisualizerPcmTap(
     private var frameBytes = 0
     private var enabled = false
 
-    /** The samples of the next hand-off; its size is the hand-off interval of the current stream format. */
+    /** The floats of the next hand-off (interleaved L, R); its size is 2 x the frames per hand-off of the format. */
     private var pending = FloatArray(0)
     private var filled = 0
 
@@ -82,7 +87,7 @@ class VisualizerPcmTap(
             sampleBytes = bytes
             frameBytes = bytes * channels
             val interval = maxOf(1, sampleRate / VisualizerTap.HANDOFFS_PER_SECOND)
-            if (pending.size != interval) pending = FloatArray(interval)
+            if (pending.size != interval * 2) pending = FloatArray(interval * 2)
             // Heap and little-endian only for its own absolute reads; the decoding below never uses a buffer's order.
             if (carry.capacity() != frameBytes) carry = ByteBuffer.allocate(frameBytes).order(ByteOrder.LITTLE_ENDIAN)
         }
@@ -121,15 +126,25 @@ class VisualizerPcmTap(
     }
 
     private fun frame(source: ByteBuffer, at: Int) {
-        var sum = 0f
+        var left = 0f
+        var right = 0f
         var position = at
         for (channel in 0 until channels) {
-            sum += sample(source, position)
+            val value = sample(source, position)
+            if (channel and 1 == 0) left += value else right += value
             position += sampleBytes
         }
         val samples = pending
-        samples[filled] = sum / channels
-        if (++filled == samples.size) {
+        if (channels == 1) {
+            samples[filled] = left
+            samples[filled + 1] = left
+        } else {
+            // Even-indexed channels are the left mean, odd-indexed the right (2 channels: just L and R).
+            samples[filled] = left / ((channels + 1) / 2)
+            samples[filled + 1] = right / (channels / 2)
+        }
+        filled += 2
+        if (filled == samples.size) {
             filled = 0
             handOff(samples, sampleRate)
         }

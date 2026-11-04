@@ -4,10 +4,12 @@
 //! `VisualizerPcmTap`, the last effect of `OutputEffectsAudioSink` (a `ForwardingAudioSink` around the app's
 //! `DefaultAudioSink`, after the DSD gain), reads the PCM bytes the sink
 //! consumed in `handleBuffer` (any encoding, any output route; Media3 skips the processor chain for 24/32-bit and float
-//! PCM, so the tap is not there), never changes them and, while `VisualizerTap.active` is on, downmixes to mono and, every
-//! `sampleRate / 60` frames of audio (counted in samples, not by a timer), hands exactly those new mono samples to
-//! `nativeOnVisualizerPcm` (consecutive hand-offs are continuous and never overlap, so the analyzer's ring holds the
-//! signal itself). Media3 hands the sink whole decoder buffers (a converted WAV track in 100 ms pieces), so the
+//! PCM, so the tap is not there), never changes them and, while `VisualizerTap.active` is on, turns every frame into a stereo
+//! pair and, every `sampleRate / 60` frames of audio (counted in samples, not by a timer), hands exactly those new
+//! frames, interleaved L, R, L, R, ... (2 floats per frame), to `nativeOnVisualizerPcm` (consecutive hand-offs are
+//! continuous and never overlap, so the analyzer's rings hold the signal itself). The pair: 1 channel gives (s, s), 2
+//! give (L, R), more than 2 give L = the mean of the even-indexed channels and R = the mean of the odd-indexed ones (the
+//! rule of `BandAnalyzer::push_interleaved`, which the consumer is told about by the channel count 2). Media3 hands the sink whole decoder buffers (a converted WAV track in 100 ms pieces), so the
 //! hand-offs of one buffer arrive together, ahead of the output by the sink's buffer; the shared analyzer's playhead
 //! spreads them over its ~60 frames per second (`player_visualizer::BandAnalyzer::advance`). Latency is not
 //! compensated here.
@@ -21,7 +23,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, RwLock, TryLockError};
 
-/// Receives `(mono samples, sample rate, channel count)`; called on Media3's playback thread, so it must not block.
+/// Receives `(interleaved stereo samples, sample rate, channel count = 2)`; called on Media3's playback thread, so it must not block.
 pub type PcmTap = Arc<dyn Fn(&[f32], u32, u16) + Send + Sync>;
 
 static TAP: RwLock<Option<PcmTap>> = RwLock::new(None);
@@ -47,7 +49,7 @@ thread_local! {
     static SAMPLES: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Hand `len` mono samples, filled into a reused buffer by `fill`, to the installed consumer. Nothing is copied when no
+/// Hand `len` interleaved stereo floats (2 per frame), filled into a reused buffer by `fill`, to the installed consumer. Nothing is copied when no
 /// consumer is installed. Returns whether a consumer got them.
 fn deliver(len: usize, sample_rate: u32, fill: impl FnOnce(&mut [f32]) -> bool) -> bool {
     let Some(tap) = current_tap() else {
@@ -67,7 +69,7 @@ fn deliver(len: usize, sample_rate: u32, fill: impl FnOnce(&mut [f32]) -> bool) 
         if !fill(samples) {
             return false;
         }
-        tap(samples, sample_rate, 1);
+        tap(samples, sample_rate, 2);
         true
     })
 }
@@ -125,8 +127,8 @@ mod jni_exports {
     use jni::sys::jint;
     use jni::JNIEnv;
 
-    /// `VisualizerTap.nativeOnVisualizerPcm(samples, sampleRate)`: the mono samples played since the previous
-    /// hand-off (the whole array), oldest first.
+    /// `VisualizerTap.nativeOnVisualizerPcm(samples, sampleRate)`: the interleaved stereo samples (L, R, L, R, ...)
+    /// played since the previous hand-off (the whole array, 2 floats per frame), oldest first.
     #[no_mangle]
     pub extern "system" fn Java_com_moemusicplayer_mediaindex_VisualizerTap_nativeOnVisualizerPcm(
         env: JNIEnv,
@@ -155,7 +157,7 @@ mod tests {
     static LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn samples_reach_the_installed_tap_as_mono_and_nothing_without_one() {
+    fn samples_reach_the_installed_tap_as_stereo_and_nothing_without_one() {
         let _guard = LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -174,8 +176,8 @@ mod tests {
                 .unwrap()
                 .push((samples.to_vec(), rate, channels));
         })));
-        assert!(deliver(3, 44_100, |buffer| {
-            buffer.copy_from_slice(&[0.5, -0.25, 1.0]);
+        assert!(deliver(4, 44_100, |buffer| {
+            buffer.copy_from_slice(&[0.5, -0.25, 1.0, 0.0]);
             true
         }));
         // A shorter window after a longer one gets exactly its own length.
@@ -194,8 +196,8 @@ mod tests {
         assert_eq!(
             *seen,
             vec![
-                (vec![0.5, -0.25, 1.0], 44_100, 1),
-                (vec![0.1, 0.2], 48_000, 1)
+                (vec![0.5, -0.25, 1.0, 0.0], 44_100, 2),
+                (vec![0.1, 0.2], 48_000, 2)
             ]
         );
     }
