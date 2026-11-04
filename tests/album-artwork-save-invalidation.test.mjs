@@ -20,5 +20,5 @@ test('a song details save keeps the album cover cache key and clears the edited 
   const index = await readFile(new URL('../src/lib/AlbumIndex.svelte', import.meta.url), 'utf8');
   assert.match(index, /<AlbumCard [^>]*refreshKey=\{artworkKey \?\? refreshKey\}/);
   const backend = await readFile(new URL('../src-tauri/src/track_details.rs', import.meta.url), 'utf8');
-  assert.match(backend, /forget_saved_album_covers\(&app_for_reread, &state, album_before, album_index_key\(&state, id\)\)/);
+  assert.match(backend, /forget_saved_album_covers\(\s*&app_for_reread,\s*&state,\s*album_before,\s*album_index_key\(&state, id\),?\s*\)/);
 });
