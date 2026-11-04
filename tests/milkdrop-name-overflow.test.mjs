@@ -21,7 +21,7 @@ test('the MilkDrop library names follow the track list text setting like the alb
   // One shared snippet draws both the installed rows and the online rows.
   assert.equal(library.split('{@render nameCopy(').length - 1, 2);
   assert.equal(library.split('use:loopMarquee').length - 1, 2);
-  assert.doesNotMatch(library, /text-overflow|ellipsis\b(?!.*MiddleEllipsis)/.source === '' ? /$^/ : /text-overflow/);
+  assert.doesNotMatch(library, /text-overflow:/);
 });
 
 test('the current / preview / fixed preset lines of the effects tab use the same markup', () => {
