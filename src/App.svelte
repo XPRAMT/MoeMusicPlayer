@@ -752,7 +752,7 @@
     { key: 'sensitivityPercent', label: tr('聲音靈敏度'), hint: tr('越高，小聲也有明顯的變化'), min: VISUALIZER_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
     { key: 'opacityPercent', label: tr('不透明度'), hint: tr('越高越清楚，越低越淡'), min: VISUALIZER_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
     { key: 'smoothingPercent', label: tr('回落柔和度'), hint: tr('0% 立刻跟著聲音，越高回落越慢、越柔和'), min: VISUALIZER_SMOOTHING_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
-    { key: 'cycleSeconds', label: tr('切換間隔'), hint: tr('每個預設顯示幾秒後換下一個'), min: MILKDROP_CYCLE_SECONDS_MIN, max: MILKDROP_CYCLE_SECONDS_MAX, unit: tr('秒') },
+    { key: 'cycleSeconds', label: tr('切換間隔'), hint: tr('每個預設顯示幾秒後換下一個'), min: MILKDROP_CYCLE_SECONDS_MIN, max: MILKDROP_CYCLE_SECONDS_MAX, step: 5, unit: tr('秒') },
     { key: 'blendSeconds', label: tr('轉場時間'), hint: tr('兩個預設之間漸變的秒數，0 秒為直接切換'), min: MILKDROP_BLEND_SECONDS_MIN, max: MILKDROP_BLEND_SECONDS_MAX, unit: tr('秒') },
   ] as const;
   const NOW_PLAYING_SETTINGS_TAB_LABELS = [['appearance', tr('外觀')], ['shuffle', tr('隨機模式')], ['effects', tr('特效')]] as const;
@@ -5476,7 +5476,7 @@
                         type="range"
                         min={slider.min}
                         max={slider.max}
-                        step="1"
+                        step={'step' in slider ? slider.step : 1}
                         value={shownValues[slider.key]}
                         aria-label={slider.label}
                         oninput={(event) => updateVisualizerStyleValues({ [slider.key]: Number(event.currentTarget.value) })}

@@ -416,3 +416,9 @@ test('milkdrop pace: a sound blip during the silence restarts the 0.3 s wait; ba
   const bad = milkdropPace(createMilkdropPaceState(), true, Number.NaN);
   assert.deepEqual(bad.state, { silentSeconds: 0, timeScale: 1 });
 });
+
+test('the cycle interval slider moves in steps of 5 seconds', () => {
+  const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8').replaceAll(String.fromCharCode(13), '');
+  assert.match(app, /key: 'cycleSeconds'[^\n]*step: 5,/);
+  assert.match(app, /step=\{'step' in slider \? slider\.step : 1\}/);
+});
