@@ -746,15 +746,26 @@
     ['milkdrop', tr('MilkDrop 預設'), tr('社群的 MilkDrop 特效預設，需先在預設庫安裝')],
     ['waveform', tr('水平波形'), tr('橫向的一到兩條波形，跟著音樂擺動')],
   ] as const;
-  const WAVE_FILL_STYLE_CHOICES = [
-    ['center', tr('中心填色'), tr('靠近波形線最濃，往視窗邊緣漸淡')],
-    ['edge', tr('邊緣到中間'), tr('靠近視窗邊緣最濃，往波形線漸淡')],
+  const WAVE_LANE_COUNT_CHOICES = [
+    [1, tr('1 條'), tr('畫左右混合的一條波形')],
+    [2, tr('2 條'), tr('第 1 條畫左聲道、第 2 條畫右聲道')],
   ] as const;
+  // The fill styles' hints depend on the lane count (two lines enclose a band, one line has a window edge to fade from).
+  const WAVE_FILL_STYLE_CHOICES = {
+    1: [
+      ['edge', tr('邊緣到中心'), tr('靠視窗邊緣最濃，往波形線漸淡')],
+      ['center', tr('中心'), tr('靠波形線最濃，往視窗邊緣漸淡')],
+    ],
+    2: [
+      ['edge', tr('邊緣到中心'), tr('從視窗上下邊緣填到兩條線，中間留空')],
+      ['center', tr('中心'), tr('兩條線之間填色')],
+    ],
+  } as const;
   const WAVE_FILL_DIRECTION_CHOICES = [
     ['up', tr('向上'), tr('波形線以上，填到視窗最上緣')],
     ['down', tr('向下'), tr('波形線以下，填到視窗最下緣')],
   ] as const;
-  const WAVE_LANE_LABELS = [tr('波形 1'), tr('波形 2')] as const;
+  const WAVE_LANE_LABELS = [tr('波形 1（左聲道）'), tr('波形 2（右聲道）')] as const;
   const MILKDROP_MODE_CHOICES = [
     ['cycle', tr('輪播'), tr('依序輪流顯示已安裝的預設')],
     ['fixed', tr('固定'), tr('只顯示你選的那一個預設')],
@@ -766,7 +777,7 @@
   ] as const;
   // The sliders of the 特效 tab: a style shows the ones listed in its `VISUALIZER_STYLE_KEYS` entry, in this order.
   const VISUALIZER_SLIDERS = [
-    { key: 'heightPercent', label: tr('波形高度'), hint: tr('波形上下擺動的幅度，占視窗高度的百分比'), min: VISUALIZER_HEIGHT_PERCENT_MIN, max: VISUALIZER_HEIGHT_PERCENT_MAX },
+    { key: 'heightPercent', label: tr('波形高度'), hint: tr('頻帶滿刻度時，波形離基準線的高度，占視窗高度的百分比'), min: VISUALIZER_HEIGHT_PERCENT_MIN, max: VISUALIZER_HEIGHT_PERCENT_MAX },
     { key: 'speedPercent', label: tr('動畫速度'), hint: tr('光帶流動、粒子飄動、光環旋轉、波形顏色流動的快慢'), min: VISUALIZER_SPEED_PERCENT_MIN, max: VISUALIZER_SPEED_PERCENT_MAX },
     { key: 'sensitivityPercent', label: tr('聲音靈敏度'), hint: tr('越高，小聲也有明顯的變化'), min: VISUALIZER_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
     { key: 'opacityPercent', label: tr('不透明度'), hint: tr('越高越清楚，越低越淡'), min: VISUALIZER_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
@@ -835,7 +846,7 @@
     if (visualizerSettings.style !== 'milkdrop' || !isTauri()) return;
     untrack(() => void loadMilkdropInstalled());
   });
-  /** Changes one waveform lane (the other keeps its values); a lane is always one of exactly two. */
+  /** Changes the rest line of one waveform lane (the other keeps its value); a lane is always one of exactly two. */
   function updateWaveLane(index: 0 | 1, patch: Partial<VisualizerWaveLaneSettings>, immediate = false): void {
     const lanes = visualizerSettings.waveform.lanes.map((lane, position) => (position === index ? { ...lane, ...patch } : lane));
     updateVisualizerStyleValues({ lanes }, immediate);
@@ -5536,72 +5547,93 @@
                     </div>
                   {/each}
                   {#if visualizerSettings.style === 'waveform'}
-                    <p class="source-muted-note">{tr("兩條都開時，第 1 條畫左聲道、第 2 條畫右聲道；只開一條時畫混合聲道。")}</p>
-                    {#each visualizerSettings.waveform.lanes as lane, index (index)}
-                      {@const laneIndex = index as 0 | 1}
-                      <div class="cover-corner-setting" role="group" aria-label={WAVE_LANE_LABELS[laneIndex]}>
-                        <span class="cover-corner-setting-label"><strong>{WAVE_LANE_LABELS[laneIndex]}</strong></span>
-                        <label class="settings-check">
-                          <input
-                            type="checkbox"
-                            checked={lane.enabled}
-                            onchange={(event) => updateWaveLane(laneIndex, { enabled: event.currentTarget.checked }, true)}
-                          />
-                          <span class="settings-check-copy"><strong>{tr("啟用")}</strong></span>
-                        </label>
-                        <div class="lyrics-preference-range">
-                          <span><strong>{tr("垂直位置")}</strong><output>{lane.positionPercent}%</output></span>
-                          <input
-                            type="range"
-                            min={VISUALIZER_POSITION_PERCENT_MIN}
-                            max={VISUALIZER_POSITION_PERCENT_MAX}
-                            step="1"
-                            value={lane.positionPercent}
-                            aria-label={tr("垂直位置")}
-                            oninput={(event) => updateWaveLane(laneIndex, { positionPercent: Number(event.currentTarget.value) })}
-                            onchange={() => updateVisualizerSettings({}, true)}
-                          />
-                          <p class="source-muted-note">{tr("0% 在視窗最上方，100% 在最下方")}</p>
+                    {@const wave = visualizerSettings.waveform}
+                    <div class="cover-corner-setting" role="group" aria-label={tr("條數")}>
+                      <span class="cover-corner-setting-label"><strong>{tr("條數")}</strong></span>
+                      <div class="layout-choice-row">
+                        {#each WAVE_LANE_COUNT_CHOICES as [laneCount, label, hint] (laneCount)}
+                          <button
+                            type="button"
+                            aria-pressed={wave.laneCount === laneCount}
+                            class:is-active={wave.laneCount === laneCount}
+                            onclick={() => updateVisualizerStyleValues({ laneCount }, true)}
+                          >
+                            <strong>{label}</strong><span>{hint}</span>
+                          </button>
+                        {/each}
+                      </div>
+                    </div>
+                    <label class="settings-check">
+                      <input
+                        type="checkbox"
+                        checked={wave.fill}
+                        onchange={(event) => updateVisualizerStyleValues({ fill: event.currentTarget.checked }, true)}
+                      />
+                      <span class="settings-check-copy">
+                        <strong>{tr("填滿")}</strong>
+                        <small>{tr("關閉時只畫細線")}</small>
+                      </span>
+                    </label>
+                    {#if wave.fill}
+                      <div class="cover-corner-setting" role="group" aria-label={tr("填色方式")}>
+                        <span class="cover-corner-setting-label"><strong>{tr("填色方式")}</strong></span>
+                        <div class="layout-choice-row">
+                          {#each WAVE_FILL_STYLE_CHOICES[wave.laneCount] as [fillStyle, label, hint] (fillStyle)}
+                            <button
+                              type="button"
+                              aria-pressed={wave.fillStyle === fillStyle}
+                              class:is-active={wave.fillStyle === fillStyle}
+                              onclick={() => updateVisualizerStyleValues({ fillStyle }, true)}
+                            >
+                              <strong>{label}</strong><span>{hint}</span>
+                            </button>
+                          {/each}
                         </div>
-                        <label class="settings-check">
-                          <input
-                            type="checkbox"
-                            checked={lane.fill}
-                            onchange={(event) => updateWaveLane(laneIndex, { fill: event.currentTarget.checked }, true)}
-                          />
-                          <span class="settings-check-copy">
-                            <strong>{tr("填滿")}</strong>
-                            <small>{tr("關閉時只畫一條細線")}</small>
-                          </span>
-                        </label>
-                        {#if lane.fill}
-                          <div class="layout-choice-row" role="group" aria-label={tr("填色方式")}>
-                            {#each WAVE_FILL_STYLE_CHOICES as [fillStyle, label, hint] (fillStyle)}
-                              <button
-                                type="button"
-                                aria-pressed={lane.fillStyle === fillStyle}
-                                class:is-active={lane.fillStyle === fillStyle}
-                                onclick={() => updateWaveLane(laneIndex, { fillStyle }, true)}
-                              >
-                                <strong>{label}</strong><span>{hint}</span>
-                              </button>
-                            {/each}
-                          </div>
-                          <div class="layout-choice-row" role="group" aria-label={tr("填滿方向")}>
+                      </div>
+                      {#if wave.laneCount === 1}
+                        <div class="cover-corner-setting" role="group" aria-label={tr("填色方向")}>
+                          <span class="cover-corner-setting-label"><strong>{tr("填色方向")}</strong></span>
+                          <div class="layout-choice-row">
                             {#each WAVE_FILL_DIRECTION_CHOICES as [fillDirection, label, hint] (fillDirection)}
                               <button
                                 type="button"
-                                aria-pressed={lane.fillDirection === fillDirection}
-                                class:is-active={lane.fillDirection === fillDirection}
-                                onclick={() => updateWaveLane(laneIndex, { fillDirection }, true)}
+                                aria-pressed={wave.fillDirection === fillDirection}
+                                class:is-active={wave.fillDirection === fillDirection}
+                                onclick={() => updateVisualizerStyleValues({ fillDirection }, true)}
                               >
                                 <strong>{label}</strong><span>{hint}</span>
                               </button>
                             {/each}
                           </div>
-                        {/if}
+                        </div>
+                      {/if}
+                    {/if}
+                    {#snippet wavePosition(laneIndex: 0 | 1)}
+                      <div class="lyrics-preference-range">
+                        <span><strong>{tr("垂直位置")}</strong><output>{wave.lanes[laneIndex].positionPercent}%</output></span>
+                        <input
+                          type="range"
+                          min={VISUALIZER_POSITION_PERCENT_MIN}
+                          max={VISUALIZER_POSITION_PERCENT_MAX}
+                          step="1"
+                          value={wave.lanes[laneIndex].positionPercent}
+                          aria-label={wave.laneCount === 2 ? WAVE_LANE_LABELS[laneIndex] : tr("垂直位置")}
+                          oninput={(event) => updateWaveLane(laneIndex, { positionPercent: Number(event.currentTarget.value) })}
+                          onchange={() => updateVisualizerSettings({}, true)}
+                        />
+                        <p class="source-muted-note">{tr("0% 在視窗最上方，100% 在最下方")}</p>
                       </div>
-                    {/each}
+                    {/snippet}
+                    {#if wave.laneCount === 2}
+                      {#each WAVE_LANE_LABELS as laneLabel, index (index)}
+                        <div class="cover-corner-setting" role="group" aria-label={laneLabel}>
+                          <span class="cover-corner-setting-label"><strong>{laneLabel}</strong></span>
+                          {@render wavePosition(index as 0 | 1)}
+                        </div>
+                      {/each}
+                    {:else}
+                      {@render wavePosition(0)}
+                    {/if}
                   {/if}
                   {#if visualizerSettings.style === 'milkdrop'}
                     {#if milkdropUnavailable}<p class="source-error-message" role="alert">{milkdropUnavailable === 'context-lost' ? tr("顯示卡的繪圖環境中斷了，MilkDrop 特效已停止。") : tr("這台裝置無法執行 MilkDrop 特效（需要 WebGL 2）。")}</p>{/if}

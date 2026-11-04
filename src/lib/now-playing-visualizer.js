@@ -36,8 +36,9 @@ export const VISUALIZER_POSITION_PERCENT_MAX = 100;
 export const VISUALIZER_STYLES = Object.freeze(/** @type {const} */ (['ribbons', 'particles', 'ring', 'milkdrop', 'waveform']));
 export const VISUALIZER_FILL_STYLES = Object.freeze(/** @type {const} */ (['center', 'edge']));
 export const VISUALIZER_FILL_DIRECTIONS = Object.freeze(/** @type {const} */ (['up', 'down']));
-/** The waveform style always has two lanes (ADR 0059). */
+/** The waveform style always stores two lanes (rest lines); `laneCount` says how many are drawn (ADR 0059). */
 export const VISUALIZER_WAVE_LANE_COUNT = 2;
+export const VISUALIZER_WAVE_LANE_COUNT_MIN = 1;
 export const VISUALIZER_SPREAD_MODES = Object.freeze(/** @type {const} */ (['outward', 'inward', 'linear']));
 
 /**
@@ -49,15 +50,12 @@ export const VISUALIZER_STYLE_KEYS = Object.freeze({
   particles: Object.freeze(['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'spreadMode', 'angleDeg']),
   ring: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent']),
   milkdrop: Object.freeze(['opacityPercent', 'presetMode', 'fixedPreset', 'cycleSeconds', 'blendSeconds']),
-  waveform: Object.freeze(['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'lanes']),
+  waveform: Object.freeze(['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'fillDirection', 'lanes']),
 });
 
-/** The defaults of waveform lane `index` (the Rust `VisualizerWaveLane::default_for`): the first is on near the bottom, the second off near the top. */
-/** @param {number} index */
+/** The rest line (percent of the window height from the top) of waveform lane `index` by default: the first near the bottom, the second near the top. @param {number} index */
 function defaultWaveLane(index) {
-  return index === 0
-    ? Object.freeze({ enabled: true, positionPercent: 75, fill: true, fillStyle: /** @type {'center' | 'edge'} */ ('center'), fillDirection: /** @type {'up' | 'down'} */ ('down') })
-    : Object.freeze({ enabled: false, positionPercent: 25, fill: true, fillStyle: /** @type {'center' | 'edge'} */ ('center'), fillDirection: /** @type {'up' | 'down'} */ ('up') });
+  return Object.freeze({ positionPercent: index === 0 ? 75 : 25 });
 }
 
 /** The front-end copy of the Rust defaults (`get_visualizer_settings` when settings.json has no value); they must agree. */
@@ -82,11 +80,15 @@ export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
     blendSeconds: 3,
   }),
   waveform: Object.freeze({
-    heightPercent: 6,
+    heightPercent: 18,
     speedPercent: 100,
     sensitivityPercent: 100,
     opacityPercent: 85,
     smoothingPercent: 60,
+    laneCount: 1,
+    fill: true,
+    fillStyle: /** @type {'center' | 'edge'} */ ('center'),
+    fillDirection: /** @type {'up' | 'down'} */ ('down'),
     lanes: Object.freeze([defaultWaveLane(0), defaultWaveLane(1)]),
   }),
 });
@@ -97,8 +99,8 @@ function styleOf(style) {
 }
 
 /**
- * The two waveform lanes from a stored value: a lane that is missing or malformed takes that lane's defaults field by
- * field, extra entries are ignored (the Rust `lenient_visualizer` does the same).
+ * The two waveform lanes from a stored value: a lane that is missing or malformed takes that lane's default, extra
+ * entries are ignored (the Rust `lenient_visualizer` does the same). A lane holds only its rest line.
  * @param {unknown} value
  */
 function normalizeWaveLanes(value) {
@@ -107,15 +109,16 @@ function normalizeWaveLanes(value) {
   const lane = (index) => {
     const d = defaultWaveLane(index);
     const input = list[index] && typeof list[index] === 'object' ? /** @type {Record<string, unknown>} */ (list[index]) : {};
-    return {
-      enabled: typeof input.enabled === 'boolean' ? input.enabled : d.enabled,
-      positionPercent: clampPercent(input.positionPercent, VISUALIZER_POSITION_PERCENT_MIN, VISUALIZER_POSITION_PERCENT_MAX, d.positionPercent),
-      fill: typeof input.fill === 'boolean' ? input.fill : d.fill,
-      fillStyle: input.fillStyle === 'edge' || input.fillStyle === 'center' ? input.fillStyle : d.fillStyle,
-      fillDirection: input.fillDirection === 'up' || input.fillDirection === 'down' ? input.fillDirection : d.fillDirection,
-    };
+    return { positionPercent: clampPercent(input.positionPercent, VISUALIZER_POSITION_PERCENT_MIN, VISUALIZER_POSITION_PERCENT_MAX, d.positionPercent) };
   };
   return /** @type {[ReturnType<typeof lane>, ReturnType<typeof lane>]} */ ([lane(0), lane(1)]);
+}
+
+/** The lane count: a whole number clamped to 1..2; anything else is the default. @param {unknown} value */
+function normalizeWaveLaneCount(value) {
+  const number = typeof value === 'number' ? value : NaN;
+  if (!Number.isInteger(number)) return DEFAULT_VISUALIZER_SETTINGS.waveform.laneCount;
+  return /** @type {1 | 2} */ (Math.max(VISUALIZER_WAVE_LANE_COUNT_MIN, Math.min(VISUALIZER_WAVE_LANE_COUNT, number)));
 }
 
 /** @param {unknown} value @param {number} min @param {number} max @param {number} fallback */
@@ -197,6 +200,10 @@ export function normalizeVisualizerSettings(value = {}) {
       sensitivityPercent: wavePercent('sensitivityPercent'),
       opacityPercent: wavePercent('opacityPercent'),
       smoothingPercent: wavePercent('smoothingPercent'),
+      laneCount: normalizeWaveLaneCount(waveform?.laneCount),
+      fill: typeof waveform?.fill === 'boolean' ? waveform.fill : d.waveform.fill,
+      fillStyle: waveform?.fillStyle === 'edge' || waveform?.fillStyle === 'center' ? waveform.fillStyle : d.waveform.fillStyle,
+      fillDirection: waveform?.fillDirection === 'up' || waveform?.fillDirection === 'down' ? waveform.fillDirection : d.waveform.fillDirection,
       lanes: normalizeWaveLanes(waveform?.lanes),
     },
   };
