@@ -1114,8 +1114,6 @@
   "擴散方式": "Spread mode",
   "飄動角度": "Drift angle",
   "{0} KB": "{0} KB",
-  "上一頁": "Previous",
-  "下一頁": "Next",
   "下載中…": "Downloading…",
   "已安裝": "Installed",
   "切換間隔": "Switch interval",
@@ -1129,12 +1127,10 @@
   "依序輪流顯示已安裝的預設": "Show the installed presets in turn",
   "兩個預設之間漸變的秒數，0 秒為直接切換": "Seconds of the blend between two presets; 0 switches at once",
   "固定": "Fixed",
-  "固定預設": "Fixed preset",
   "尚未安裝預設。到「線上瀏覽」預覽喜歡的預設，再按「安裝」；沒有安裝預設時，特效不會顯示。": "No presets are installed yet. Preview one you like under Online, then press Install; without an installed preset the effect shows nothing.",
   "社群的 MilkDrop 特效預設，需先在預設庫安裝": "Community MilkDrop effect presets; install some in the preset library first",
   "秒": "s",
   "停止預覽": "Stop preview",
-  "第 {0} / {1} 頁，共 {2} 個": "Page {0} / {1}, {2} in total",
   "這台裝置無法執行 MilkDrop 特效（需要 WebGL 2）。": "This device cannot run the MilkDrop effect (WebGL 2 is required).",
   "無法下載「{0}」：{1}": "Cannot download \"{0}\": {1}",
   "無法安裝「{0}」：{1}": "Cannot install \"{0}\": {1}",
@@ -1152,5 +1148,7 @@
   "輪播": "Cycle",
   "轉場時間": "Blend time",
   "顯示卡的繪圖環境中斷了，MilkDrop 特效已停止。": "The graphics context was lost, so the MilkDrop effect stopped.",
-  "MilkDrop 預設": "MilkDrop presets"
+  "MilkDrop 預設": "MilkDrop presets",
+  "目前固定：{0}": "Fixed now: {0}",
+  "尚未選擇固定預設，請到下方「已安裝」按「使用」。": "No fixed preset chosen yet. Press \"Use\" in \"Installed\" below."
 }

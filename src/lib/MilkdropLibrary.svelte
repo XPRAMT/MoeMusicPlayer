@@ -1,9 +1,9 @@
 ﻿<script lang="ts">
   // The 預設庫 of the MilkDrop effect style (ADR 0058), inside the 特效 tab: the installed presets (remove, pick the
   // fixed one) and the online list of community presets (search, preview live on the now-playing background, install).
-  // The lists are plain paged lists (50 rows per page), so the DOM never holds thousands of rows. Nothing here is a
-  // setting except the fixed preset, which App writes through `onpickfixed`.
-  import { onDestroy } from 'svelte';
+  // The online list is the shared virtual list over in-memory rows (infinite scroll,
+  // only the rows near the viewport in the DOM). Nothing here is a setting except the fixed preset, which App writes through `onpickfixed`.
+  import { onDestroy, untrack } from 'svelte';
   import {
     fetchMilkdropOnlinePreset,
     getErrorText,
@@ -14,13 +14,14 @@
   } from './ipc';
   import { tr } from './i18n.js';
 
+  import PagedVirtualList from './PagedVirtualList.svelte';
   import {
+    MILKDROP_ROW_PX,
     createMilkdropPreviewState,
     filterMilkdropRows,
     milkdropPreviewReducer,
     milkdropRowState,
     normalizeMilkdropNames,
-    pageOfMilkdropRows,
     parseMilkdropName,
   } from './milkdrop-engine.js';
 
@@ -40,14 +41,22 @@
   let onlineState = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
   let onlineError = $state<string | null>(null);
   let query = $state('');
-  let page = $state(0);
   let previewState = $state(createMilkdropPreviewState());
   let previewJson = '';
   let actionError = $state<string | null>(null);
 
   const installedNames = $derived(new Set(installed.map((row) => row.name)));
   const filtered = $derived(filterMilkdropRows(online, query));
-  const shown = $derived(pageOfMilkdropRows(filtered, page));
+  type OnlineRow = { name: string };
+  // The virtual list re-reads its rows when this number changes (new list, search, install state, preview state).
+  let listRevision = $state(0);
+  $effect(() => {
+    void filtered;
+    void installedNames;
+    void previewState;
+    untrack(() => { listRevision += 1; });
+  });
+  const itemAt = (index: number): OnlineRow | null => filtered[index] ?? null;
 
   function dispatch(action: Parameters<typeof milkdropPreviewReducer>[1]): void {
     previewState = milkdropPreviewReducer(previewState, action);
@@ -175,7 +184,7 @@
       value={query}
       placeholder={tr("搜尋作者或名稱")}
       aria-label={tr("搜尋作者或名稱")}
-      oninput={(event) => { query = event.currentTarget.value; page = 0; }}
+      oninput={(event) => { query = event.currentTarget.value; }}
     />
     {#if onlineState === 'loading'}
       <p class="source-muted-note">{tr("正在讀取線上預設清單…")}</p>
@@ -184,29 +193,47 @@
     {:else if filtered.length === 0}
       <p class="source-muted-note">{online.length === 0 ? tr("線上清單是空的。") : tr("沒有符合的預設。")}</p>
     {:else}
-      {#each shown.rows as row (row.name)}
-        {@const state = milkdropRowState(row.name, installedNames, previewState)}
-        <div class="configured-source">
-          {@render nameCopy(row.name)}
-          <div class="configured-source-actions">
-            {#if state === 'installed'}
-              <span>{tr("已安裝")}</span>
-            {:else if state === 'loading'}
-              <span>{tr("下載中…")}</span>
-            {:else if state === 'previewing' || state === 'installing'}
-              <span>{tr("預覽中")}</span>
-              <button class="soft-button" type="button" disabled={state === 'installing'} onclick={() => void installPreviewed(row.name)}>{state === 'installing' ? tr("安裝中…") : tr("安裝")}</button>
-              <button class="soft-button" type="button" disabled={state === 'installing'} onclick={stopPreview}>{tr("停止預覽")}</button>
-            {:else}
-              <button class="soft-button" type="button" onclick={() => startPreview(row.name)}>{tr("預覽")}</button>
-            {/if}
-          </div>
-        </div>
-      {/each}
-      <div class="configured-source">
-        <button class="soft-button" type="button" disabled={shown.page === 0} onclick={() => { page = shown.page - 1; }}>{tr("上一頁")}</button>
-        <span class="configured-source-actions">{tr("第 {0} / {1} 頁，共 {2} 個", [shown.page + 1, shown.pageCount, filtered.length])}</span>
-        <button class="soft-button" type="button" disabled={shown.page >= shown.pageCount - 1} onclick={() => { page = shown.page + 1; }}>{tr("下一頁")}</button>
+      <div class="milkdrop-list-box">
+      <PagedVirtualList
+        totalCount={filtered.length}
+        revision={listRevision}
+        generation={0}
+        scrollResetKey={query}
+        {itemAt}
+        getKey={(row: OnlineRow) => row.name}
+        rowHeight={MILKDROP_ROW_PX}
+        headerHeight={0}
+        fillAvailable
+        listId="milkdrop-online-presets"
+        ariaLabel={tr("線上瀏覽")}
+        columnCount={2}
+        gridTemplate="minmax(0,1fr) auto"
+        rowClassName="track-row virtual-track-row"
+        listName="milkdrop-online"
+        onRange={() => {}}
+        onPlay={() => {}}
+        rowActivates={false}
+      >
+        {#snippet row({ item })}
+          {#if item}
+            {@const state = milkdropRowState(item.name, installedNames, previewState)}
+            <div role="gridcell">{@render nameCopy(item.name)}</div>
+            <div class="configured-source-actions" role="gridcell">
+              {#if state === 'installed'}
+                <span>{tr("已安裝")}</span>
+              {:else if state === 'loading'}
+                <span>{tr("下載中…")}</span>
+              {:else if state === 'previewing' || state === 'installing'}
+                <span>{tr("預覽中")}</span>
+                <button class="soft-button" type="button" disabled={state === 'installing'} onclick={() => void installPreviewed(item.name)}>{state === 'installing' ? tr("安裝中…") : tr("安裝")}</button>
+                <button class="soft-button" type="button" disabled={state === 'installing'} onclick={stopPreview}>{tr("停止預覽")}</button>
+              {:else}
+                <button class="soft-button" type="button" onclick={() => startPreview(item.name)}>{tr("預覽")}</button>
+              {/if}
+            </div>
+          {/if}
+        {/snippet}
+      </PagedVirtualList>
       </div>
     {/if}
     <p class="source-muted-note">{tr("預覽會顯示在播放頁的背景；按「安裝」後才會保存，安裝後可離線使用。")}</p>

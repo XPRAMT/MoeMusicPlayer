@@ -5465,19 +5465,7 @@
                       </div>
                     </div>
                     {#if visualizerSettings.milkdrop.presetMode === 'fixed'}
-                      <label class="cover-corner-setting">
-                        <span class="cover-corner-setting-label"><strong>{tr("固定預設")}</strong></span>
-                        <select
-                          class="text-field"
-                          value={visualizerSettings.milkdrop.fixedPreset ?? ''}
-                          onchange={(event) => updateVisualizerStyleValues({ fixedPreset: event.currentTarget.value || null }, true)}
-                        >
-                          <option value="">{tr("尚未選擇")}</option>
-                          {#each milkdropInstalled as preset (preset.name)}
-                            <option value={preset.name}>{preset.name}</option>
-                          {/each}
-                        </select>
-                      </label>
+                      <p class="source-muted-note">{visualizerSettings.milkdrop.fixedPreset ? tr("目前固定：{0}", [visualizerSettings.milkdrop.fixedPreset]) : tr("尚未選擇固定預設，請到下方「已安裝」按「使用」。")}</p>
                     {/if}
                   {/if}
                   {#each VISUALIZER_SLIDERS.filter((slider) => visualizerShownSliderKeys(visualizerSettings, VISUALIZER_SLIDERS.map((entry) => entry.key)).includes(slider.key)) as slider (slider.key)}

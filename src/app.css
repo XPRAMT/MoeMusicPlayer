@@ -3235,6 +3235,22 @@ input:focus-visible {
   color: var(--text-soft);
 }
 
+/* The native select popup: the options follow the theme (a themed field's own colour is light on the popup's own
+   white background otherwise). */
+/* The MilkDrop online preset list: half of the window height, scrolls inside. */
+.milkdrop-list-box {
+  display: flex;
+  flex-direction: column;
+  height: 50dvh;
+  min-height: 0;
+}
+
+select option,
+select optgroup {
+  background-color: var(--page);
+  color: var(--text);
+}
+
 /* The checkbox in a line of other controls (toolbar, list row, dialog row): no box, same checkbox and name sizes. */
 .text-field {
   box-sizing: border-box;

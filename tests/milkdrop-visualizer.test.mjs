@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import './helpers/untr-fs.mjs';
 import {
-  MILKDROP_PAGE_SIZE,
+  MILKDROP_ROW_PX,
   MILKDROP_WAVEFORM_FRAME_BYTES,
   MILKDROP_WAVEFORM_LENGTH,
   createMilkdropCycleState,
@@ -15,7 +15,6 @@ import {
   milkdropRenderSize,
   milkdropRowState,
   normalizeMilkdropNames,
-  pageOfMilkdropRows,
   parseMilkdropName,
   parseMilkdropPreset,
   resolveButterchurn,
@@ -23,6 +22,7 @@ import {
   splitMilkdropWaveform,
   stepMilkdropCycle,
 } from '../src/lib/milkdrop-engine.js';
+import * as engine from '../src/lib/milkdrop-engine.js';
 import {
   DEFAULT_VISUALIZER_SETTINGS,
   VISUALIZER_STYLE_KEYS,
@@ -61,15 +61,9 @@ test('list filtering: every word must match, case-insensitive, author or title',
   assert.deepEqual(filterMilkdropRows(rows, 'nothing'), []);
 });
 
-test('paging: bounded rows per page, page clamped', () => {
-  const rows = Array.from({ length: 4321 }, (_, i) => ({ name: `n${i}` }));
-  const first = pageOfMilkdropRows(rows, 0);
-  assert.equal(first.rows.length, MILKDROP_PAGE_SIZE);
-  assert.equal(first.pageCount, Math.ceil(4321 / MILKDROP_PAGE_SIZE));
-  assert.equal(pageOfMilkdropRows(rows, 9999).page, first.pageCount - 1);
-  assert.equal(pageOfMilkdropRows(rows, 9999).rows.length, 4321 % MILKDROP_PAGE_SIZE);
-  assert.equal(pageOfMilkdropRows(rows, -3).page, 0);
-  assert.deepEqual(pageOfMilkdropRows([], 0), { rows: [], page: 0, pageCount: 1 });
+test('infinite list: no paging helper is left; the list box is half the window height', () => {
+  assert.equal(typeof engine.pageOfMilkdropRows, 'undefined');
+  assert.ok(MILKDROP_ROW_PX > 0);
 });
 
 function sequenceRandom(values) {
@@ -217,7 +211,7 @@ test('the tab shows exactly the MilkDrop controls: opacity, mode, fixed picker (
   // 樣式 choice has the 4th option, with the owner's wording.
   assert.match(app, /\['milkdrop', 'MilkDrop 預設', '社群的 MilkDrop 特效預設，需先在預設庫安裝'\]/);
   assert.match(tab, /\{#if visualizerSettings\.style === 'milkdrop'\}\s*<div class="cover-corner-setting" role="group" aria-label="播放方式">/);
-  assert.match(tab, /\{#if visualizerSettings\.milkdrop\.presetMode === 'fixed'\}\s*<label class="cover-corner-setting">[\s\S]*?<strong>固定預設<\/strong>/);
+  assert.match(tab, /\{#if visualizerSettings\.milkdrop\.presetMode === 'fixed'\}\s*<p class="source-muted-note">[^<]*目前固定：/);
   assert.match(app, /\['cycle', '輪播'[^\]]*\],\s*\['fixed', '固定'/);
   assert.match(app, /key: 'cycleSeconds', label: '切換間隔'/);
   assert.match(app, /key: 'blendSeconds', label: '轉場時間'/);
@@ -306,8 +300,19 @@ test('App mounts exactly one effect component by style, and the stacking order o
   assert.ok(!/z-index: -/.test(css), 'no other negative z-index in app.css');
 });
 
-test('the library: paged lists, attribution note, install only after a ready preview, shared classes only', () => {
-  assert.match(library, /pageOfMilkdropRows\(filtered, page\)/);
+test('the online list box is 50dvh and the list fills it', () => {
+  assert.match(read('../src/app.css'), /\.milkdrop-list-box \{[^}]*height: 50dvh/);
+  assert.match(library, /<PagedVirtualList[\s\S]*?fillAvailable/);
+});
+
+test('the library: infinite virtual list, attribution note, install only after a ready preview, shared classes only', () => {
+  // The shared virtual list over in-memory rows; the search resets the scroll position; no paging is left.
+  assert.match(library, /<PagedVirtualList[\s\S]*?totalCount=\{filtered\.length\}/);
+  assert.match(library, /scrollResetKey=\{query\}/);
+  assert.match(library, /itemAt/);
+  assert.ok(!/\bpage\b|上一頁|下一頁|pageOfMilkdropRows/.test(library.replace(/\/\/[^\n]*/g, '')), 'no paging left');
+  assert.ok(!/<select/.test(library + app.slice(app.indexOf('<MilkdropLibrary') - 6000, app.indexOf('<MilkdropLibrary') + 400)), 'no native select in the milkdrop controls');
+  assert.match(app, /目前固定：/);
   assert.match(library, /filterMilkdropRows\(online, query\)/);
   assert.match(library, /預設由 MilkDrop 社群作者創作，從 jberg\/butterchurn-presets 線上取得；作者若要求移除請聯絡我們。/);
   assert.match(library, /previewState\.phase !== 'ready'/);
@@ -315,7 +320,7 @@ test('the library: paged lists, attribution note, install only after a ready pre
   for (const text of ['已安裝', '線上瀏覽', '預覽中', '安裝', '移除', '預覽']) assert.ok(library.includes(text), text);
   assert.ok(!/<style>/.test(library), 'no component CSS');
   const allowed = new Set(['settings-tabs', 'content-tabs', 'soft-button', 'settings-tab', 'configured-sources', 'configured-sources-heading', 'configured-sources-title',
-    'configured-source', 'configured-source-copy', 'configured-source-location', 'configured-source-actions', 'text-field', 'source-muted-note', 'source-error-message', 'is-active']);
+    'configured-source', 'configured-source-copy', 'configured-source-location', 'configured-source-actions', 'text-field', 'source-muted-note', 'source-error-message', 'is-active', 'milkdrop-list-box']);
   for (const match of library.matchAll(/class="([^"]+)"/g)) for (const name of match[1].split(/\s+/)) assert.ok(allowed.has(name), name);
   assert.ok(!/style="|style:|\d+px/.test(library));
 });

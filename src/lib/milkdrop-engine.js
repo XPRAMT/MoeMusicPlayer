@@ -7,8 +7,8 @@ import { isVisualizerActive } from './now-playing-visualizer.js';
 export const MILKDROP_WAVEFORM_LENGTH = 1024;
 /** `visualizer_waveform` answers 3 windows in one buffer: mixed (timeByteArray), left, right. */
 export const MILKDROP_WAVEFORM_FRAME_BYTES = MILKDROP_WAVEFORM_LENGTH * 3;
-/** Rows of the online list per page. */
-export const MILKDROP_PAGE_SIZE = 50;
+/** Height of one row of the online list (title, author line, buttons). */
+export const MILKDROP_ROW_PX = 56;
 
 /**
  * "Author - Title" (the name of a community preset carries its author). The first " - " splits; a name without one has
@@ -56,18 +56,6 @@ export function filterMilkdropRows(rows, query) {
     const text = row.name.toLowerCase();
     return words.every((word) => text.includes(word));
   });
-}
-
-/**
- * One page of a list. The page is clamped into range.
- * @template T
- * @param {T[]} rows @param {number} page 0-based @param {number} [pageSize]
- * @returns {{ rows: T[], page: number, pageCount: number }}
- */
-export function pageOfMilkdropRows(rows, page, pageSize = MILKDROP_PAGE_SIZE) {
-  const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
-  const clamped = Math.min(pageCount - 1, Math.max(0, Math.trunc(Number(page)) || 0));
-  return { rows: rows.slice(clamped * pageSize, (clamped + 1) * pageSize), page: clamped, pageCount };
 }
 
 // ---- Cycle scheduler ----
