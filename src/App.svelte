@@ -299,14 +299,16 @@
   } from './lib/lyrics-preferences.js';
   import {
     DEFAULT_VISUALIZER_SETTINGS,
-    VISUALIZER_PARTICLE_ANGLE_MAX,
-    VISUALIZER_PARTICLE_ANGLE_MIN,
+    VISUALIZER_ANGLE_MAX,
+    VISUALIZER_ANGLE_MIN,
     VISUALIZER_PERCENT_MAX,
     VISUALIZER_PERCENT_MIN,
     VISUALIZER_SMOOTHING_PERCENT_MIN,
     VISUALIZER_SPEED_PERCENT_MAX,
     VISUALIZER_SPEED_PERCENT_MIN,
+    VISUALIZER_STYLE_KEYS,
     normalizeVisualizerSettings,
+    withVisualizerStyleValues,
   } from './lib/now-playing-visualizer.js';
   import NowPlayingVisualizer from './lib/NowPlayingVisualizer.svelte';
 
@@ -726,10 +728,17 @@
     ['particles', tr('粒子'), tr('跟著聲音流動的光點，低音越重流得越快')],
     ['ring', tr('環形頻譜'), tr('以歌詞區為中心的環形頻譜，跟著聲音旋轉')],
   ] as const;
-  const VISUALIZER_DIRECTION_CHOICES = [
+  const VISUALIZER_SPREAD_CHOICES = [
     ['outward', tr('由內向外'), tr('從封面中央向四周散開')],
     ['inward', tr('由外向內'), tr('從四周聚向封面中央')],
     ['linear', tr('單一方向'), tr('整個視窗往同一個角度流動')],
+  ] as const;
+  // The sliders of the 特效 tab: a style shows the ones listed in its `VISUALIZER_STYLE_KEYS` entry, in this order.
+  const VISUALIZER_SLIDERS = [
+    { key: 'speedPercent', label: tr('動畫速度'), hint: tr('光帶流動、粒子飄動、光環旋轉的快慢'), min: VISUALIZER_SPEED_PERCENT_MIN, max: VISUALIZER_SPEED_PERCENT_MAX },
+    { key: 'sensitivityPercent', label: tr('聲音靈敏度'), hint: tr('越高，小聲也有明顯的變化'), min: VISUALIZER_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
+    { key: 'opacityPercent', label: tr('不透明度'), hint: tr('越高越清楚，越低越淡'), min: VISUALIZER_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
+    { key: 'smoothingPercent', label: tr('回落柔和度'), hint: tr('0% 立刻跟著聲音，越高回落越慢、越柔和'), min: VISUALIZER_SMOOTHING_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
   ] as const;
   const NOW_PLAYING_SETTINGS_TAB_LABELS = [['appearance', tr('外觀')], ['shuffle', tr('隨機模式')], ['effects', tr('特效')]] as const;
   // Now-playing effect (flowing light ribbons, ADR 0056), shared by the settings page and the quick-settings drawer.
@@ -766,6 +775,10 @@
       return;
     }
     visualizerSettingsWriter.schedule(visualizerSettings, immediate);
+  }
+  /** Changes only the values of the style being shown (every style keeps its own). */
+  function updateVisualizerStyleValues(patch: Record<string, unknown>, immediate = false): void {
+    updateVisualizerSettings(withVisualizerStyleValues(visualizerSettings, visualizerSettings.style, patch), immediate);
   }
   // Shuffle preference and randomness (ADR 0005), shared by the settings page and the quick-settings drawer.
   let shuffleMode = $state<ShuffleModeSettings>({ ...DEFAULT_SHUFFLE_MODE });
@@ -5372,91 +5385,55 @@
                     </div>
                   </div>
                   {#if visualizerSettings.style === 'particles'}
-                    <div class="cover-corner-setting" role="group" aria-label={tr("粒子方向")}>
-                      <span class="cover-corner-setting-label"><strong>{tr("方向")}</strong></span>
+                    <div class="cover-corner-setting" role="group" aria-label={tr("擴散方式")}>
+                      <span class="cover-corner-setting-label"><strong>{tr("擴散方式")}</strong></span>
                       <div class="layout-choice-row">
-                        {#each VISUALIZER_DIRECTION_CHOICES as [direction, label, hint] (direction)}
+                        {#each VISUALIZER_SPREAD_CHOICES as [spreadMode, label, hint] (spreadMode)}
                           <button
                             type="button"
-                            aria-pressed={visualizerSettings.particleDirection === direction}
-                            class:is-active={visualizerSettings.particleDirection === direction}
-                            onclick={() => updateVisualizerSettings({ particleDirection: direction }, true)}
+                            aria-pressed={visualizerSettings.particles.spreadMode === spreadMode}
+                            class:is-active={visualizerSettings.particles.spreadMode === spreadMode}
+                            onclick={() => updateVisualizerStyleValues({ spreadMode }, true)}
                           >
                             <strong>{label}</strong><span>{hint}</span>
                           </button>
                         {/each}
                       </div>
                     </div>
-                    {#if visualizerSettings.particleDirection === 'linear'}
-                      <label class="lyrics-preference-range">
-                        <span><strong>{tr("角度")}</strong><output>{visualizerSettings.particleAngleDeg}°</output></span>
+                    {#if visualizerSettings.particles.spreadMode === 'linear'}
+                      <div class="lyrics-preference-range">
+                        <span><strong>{tr("飄動角度")}</strong><output>{visualizerSettings.particles.angleDeg}°</output></span>
                         <input
                           type="range"
-                          min={VISUALIZER_PARTICLE_ANGLE_MIN}
-                          max={VISUALIZER_PARTICLE_ANGLE_MAX}
+                          min={VISUALIZER_ANGLE_MIN}
+                          max={VISUALIZER_ANGLE_MAX}
                           step="1"
-                          value={visualizerSettings.particleAngleDeg}
-                          aria-label={tr("粒子角度")}
-                          oninput={(event) => updateVisualizerSettings({ particleAngleDeg: Number(event.currentTarget.value) })}
+                          value={visualizerSettings.particles.angleDeg}
+                          aria-label={tr("飄動角度")}
+                          oninput={(event) => updateVisualizerStyleValues({ angleDeg: Number(event.currentTarget.value) })}
                           onchange={() => updateVisualizerSettings({}, true)}
                         />
-                      </label>
-                      <p class="source-muted-note">{tr("0° 往右、90° 往上，逆時針增加。")}</p>
+                        <p class="source-muted-note">{tr("0° 往右、90° 往上，逆時針增加")}</p>
+                      </div>
                     {/if}
                   {/if}
-                  <label class="lyrics-preference-range">
-                    <span><strong>{tr("速度")}</strong><output>{visualizerSettings.speedPercent}%</output></span>
-                    <input
-                      type="range"
-                      min={VISUALIZER_SPEED_PERCENT_MIN}
-                      max={VISUALIZER_SPEED_PERCENT_MAX}
-                      step="1"
-                      value={visualizerSettings.speedPercent}
-                      aria-label={tr("特效速度")}
-                      oninput={(event) => updateVisualizerSettings({ speedPercent: Number(event.currentTarget.value) })}
-                      onchange={() => updateVisualizerSettings({}, true)}
-                    />
-                  </label>
-                  <label class="lyrics-preference-range">
-                    <span><strong>{tr("強度")}</strong><output>{visualizerSettings.intensityPercent}%</output></span>
-                    <input
-                      type="range"
-                      min={VISUALIZER_PERCENT_MIN}
-                      max={VISUALIZER_PERCENT_MAX}
-                      step="1"
-                      value={visualizerSettings.intensityPercent}
-                      aria-label={tr("特效強度")}
-                      oninput={(event) => updateVisualizerSettings({ intensityPercent: Number(event.currentTarget.value) })}
-                      onchange={() => updateVisualizerSettings({}, true)}
-                    />
-                  </label>
-                  <label class="lyrics-preference-range">
-                    <span><strong>{tr("透明度")}</strong><output>{visualizerSettings.opacityPercent}%</output></span>
-                    <input
-                      type="range"
-                      min={VISUALIZER_PERCENT_MIN}
-                      max={VISUALIZER_PERCENT_MAX}
-                      step="1"
-                      value={visualizerSettings.opacityPercent}
-                      aria-label={tr("特效透明度")}
-                      oninput={(event) => updateVisualizerSettings({ opacityPercent: Number(event.currentTarget.value) })}
-                      onchange={() => updateVisualizerSettings({}, true)}
-                    />
-                  </label>
-                  <label class="lyrics-preference-range">
-                    <span><strong>{tr("平滑")}</strong><output>{visualizerSettings.smoothingPercent}%</output></span>
-                    <input
-                      type="range"
-                      min={VISUALIZER_SMOOTHING_PERCENT_MIN}
-                      max={VISUALIZER_PERCENT_MAX}
-                      step="1"
-                      value={visualizerSettings.smoothingPercent}
-                      aria-label={tr("特效平滑")}
-                      oninput={(event) => updateVisualizerSettings({ smoothingPercent: Number(event.currentTarget.value) })}
-                      onchange={() => updateVisualizerSettings({}, true)}
-                    />
-                  </label>
-                  <p class="source-muted-note">{tr("0% 立即跟著聲音變化，數值越高光帶回落得越慢。")}</p>
+                  {#each VISUALIZER_SLIDERS.filter((slider) => (VISUALIZER_STYLE_KEYS[visualizerSettings.style] as readonly string[]).includes(slider.key)) as slider (slider.key)}
+                    {@const shownValues = visualizerSettings[visualizerSettings.style] as unknown as Record<string, number>}
+                    <div class="lyrics-preference-range">
+                      <span><strong>{slider.label}</strong><output>{shownValues[slider.key]}%</output></span>
+                      <input
+                        type="range"
+                        min={slider.min}
+                        max={slider.max}
+                        step="1"
+                        value={shownValues[slider.key]}
+                        aria-label={slider.label}
+                        oninput={(event) => updateVisualizerStyleValues({ [slider.key]: Number(event.currentTarget.value) })}
+                        onchange={() => updateVisualizerSettings({}, true)}
+                      />
+                      <p class="source-muted-note">{slider.hint}</p>
+                    </div>
+                  {/each}
                   {#if visualizerSettingsError}<p class="source-error-message" role="alert">{visualizerSettingsError}</p>{/if}
                 {/if}
               </div>

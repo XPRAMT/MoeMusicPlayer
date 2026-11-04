@@ -1015,54 +1015,139 @@ pub enum VisualizerStyle {
     Ring,
 }
 
-/// How the particles move: away from the cover centre, toward it, or all in one direction (`particleAngleDeg`).
+/// How the particles spread: away from the cover centre, toward it, or all in one direction (`angleDeg`).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum VisualizerParticleDirection {
+pub enum VisualizerSpreadMode {
     #[default]
     Outward,
     Inward,
     Linear,
 }
 
+/// Settings of the ribbons style. Every style stores only the settings it uses (the table in ADR 0056).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VisualizerRibbons {
+    pub speed_percent: u8,
+    pub sensitivity_percent: u8,
+    pub opacity_percent: u8,
+    pub smoothing_percent: u8,
+}
+
+/// Settings of the particles style; `angle_deg` is used only in the `linear` spread mode.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VisualizerParticles {
+    pub speed_percent: u8,
+    pub sensitivity_percent: u8,
+    pub opacity_percent: u8,
+    pub smoothing_percent: u8,
+    pub spread_mode: VisualizerSpreadMode,
+    /// Direction in the `linear` spread mode, degrees counter-clockwise from the right (0-360).
+    pub angle_deg: u16,
+}
+
+/// Settings of the ring style. The ring measures each band against its own running mean, which cancels a
+/// sensitivity gain, so it has none.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VisualizerRing {
+    pub speed_percent: u8,
+    pub opacity_percent: u8,
+    pub smoothing_percent: u8,
+}
+
 /// The real-time visual effect of the Now Playing page (ADR 0056), drawn over the whole window behind every control.
-/// The page keeps the same defaults (`tests/fixtures/visualizer-settings-defaults.json` holds both copies' values).
-/// Fields that are no longer used (`widthMode`, `widthPercent` of the removed side zones) are ignored when loading.
+/// Every style keeps its own settings; `enabled` and `style` are global. The page keeps the same defaults
+/// (`tests/fixtures/visualizer-settings-defaults.json` holds both copies' values).
+/// A file written before the per-style split (the settings at the top level of `visualizer`) is read once: each
+/// style takes the values it uses, and the next save writes only the new shape. Fields that are no longer used
+/// (`widthMode`, `widthPercent` of the removed side zones) are ignored when loading.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VisualizerSettings {
     pub enabled: bool,
     pub style: VisualizerStyle,
-    pub particle_direction: VisualizerParticleDirection,
-    /// Direction of the particles in `linear` mode, degrees counter-clockwise from the right (0-360).
-    pub particle_angle_deg: u16,
-    /// Speed of the motion in both styles (10-200; 100 = the approved preview).
-    pub speed_percent: u8,
-    /// Height scale of the bands (1-100).
-    pub intensity_percent: u8,
-    /// Opacity of the effect (1-100).
-    pub opacity_percent: u8,
-    /// How slowly the drawn levels follow the bands (0-100; 0 = no smoothing).
-    pub smoothing_percent: u8,
+    pub ribbons: VisualizerRibbons,
+    pub particles: VisualizerParticles,
+    pub ring: VisualizerRing,
 }
 
 impl VisualizerSettings {
-    pub const INTENSITY_PERCENT_RANGE: (u8, u8) = (1, 100);
-    pub const OPACITY_PERCENT_RANGE: (u8, u8) = (1, 100);
-    pub const SMOOTHING_PERCENT_RANGE: (u8, u8) = (0, 100);
+    /// Speed of the motion (100 = the approved preview).
     pub const SPEED_PERCENT_RANGE: (u8, u8) = (10, 200);
-    pub const PARTICLE_ANGLE_DEG_RANGE: (u16, u16) = (0, 360);
+    /// Height scale of the bands.
+    pub const SENSITIVITY_PERCENT_RANGE: (u8, u8) = (1, 100);
+    pub const OPACITY_PERCENT_RANGE: (u8, u8) = (1, 100);
+    /// How slowly the drawn levels follow the bands (0 = no smoothing).
+    pub const SMOOTHING_PERCENT_RANGE: (u8, u8) = (0, 100);
+    pub const ANGLE_DEG_RANGE: (u16, u16) = (0, 360);
 
     pub fn normalized(self) -> Self {
-        let clamp = |value: u8, (low, high): (u8, u8)| value.clamp(low, high);
-        let (angle_low, angle_high) = Self::PARTICLE_ANGLE_DEG_RANGE;
+        let within = |value: u8, (low, high): (u8, u8)| value.clamp(low, high);
+        let speed = |value| within(value, Self::SPEED_PERCENT_RANGE);
+        let sensitivity = |value| within(value, Self::SENSITIVITY_PERCENT_RANGE);
+        let opacity = |value| within(value, Self::OPACITY_PERCENT_RANGE);
+        let smoothing = |value| within(value, Self::SMOOTHING_PERCENT_RANGE);
         Self {
-            particle_angle_deg: self.particle_angle_deg.clamp(angle_low, angle_high),
-            speed_percent: clamp(self.speed_percent, Self::SPEED_PERCENT_RANGE),
-            intensity_percent: clamp(self.intensity_percent, Self::INTENSITY_PERCENT_RANGE),
-            opacity_percent: clamp(self.opacity_percent, Self::OPACITY_PERCENT_RANGE),
-            smoothing_percent: clamp(self.smoothing_percent, Self::SMOOTHING_PERCENT_RANGE),
+            ribbons: VisualizerRibbons {
+                speed_percent: speed(self.ribbons.speed_percent),
+                sensitivity_percent: sensitivity(self.ribbons.sensitivity_percent),
+                opacity_percent: opacity(self.ribbons.opacity_percent),
+                smoothing_percent: smoothing(self.ribbons.smoothing_percent),
+            },
+            particles: VisualizerParticles {
+                speed_percent: speed(self.particles.speed_percent),
+                sensitivity_percent: sensitivity(self.particles.sensitivity_percent),
+                opacity_percent: opacity(self.particles.opacity_percent),
+                smoothing_percent: smoothing(self.particles.smoothing_percent),
+                angle_deg: self
+                    .particles
+                    .angle_deg
+                    .clamp(Self::ANGLE_DEG_RANGE.0, Self::ANGLE_DEG_RANGE.1),
+                ..self.particles
+            },
+            ring: VisualizerRing {
+                speed_percent: speed(self.ring.speed_percent),
+                opacity_percent: opacity(self.ring.opacity_percent),
+                smoothing_percent: smoothing(self.ring.smoothing_percent),
+            },
             ..self
+        }
+    }
+}
+
+impl Default for VisualizerRibbons {
+    fn default() -> Self {
+        Self {
+            speed_percent: 100,
+            sensitivity_percent: 100,
+            opacity_percent: 85,
+            smoothing_percent: 60,
+        }
+    }
+}
+
+impl Default for VisualizerParticles {
+    fn default() -> Self {
+        Self {
+            speed_percent: 100,
+            sensitivity_percent: 100,
+            opacity_percent: 85,
+            smoothing_percent: 60,
+            spread_mode: VisualizerSpreadMode::Outward,
+            angle_deg: 90,
+        }
+    }
+}
+
+impl Default for VisualizerRing {
+    fn default() -> Self {
+        Self {
+            speed_percent: 100,
+            opacity_percent: 85,
+            smoothing_percent: 60,
         }
     }
 }
@@ -1072,48 +1157,131 @@ impl Default for VisualizerSettings {
         Self {
             enabled: true,
             style: VisualizerStyle::Ribbons,
-            particle_direction: VisualizerParticleDirection::Outward,
-            particle_angle_deg: 90,
-            speed_percent: 100,
-            intensity_percent: 100,
-            opacity_percent: 85,
-            smoothing_percent: 60,
+            ribbons: VisualizerRibbons::default(),
+            particles: VisualizerParticles::default(),
+            ring: VisualizerRing::default(),
         }
     }
 }
 
-/// Field by field: a missing or malformed value takes its default, a number out of range is clamped.
+type JsonObject = serde_json::Map<String, serde_json::Value>;
+
+/// Field by field: a missing or malformed value takes its default, a number out of range is clamped. A style's value
+/// comes from its own object; when that has none, from the old top-level key of the same setting (the file written
+/// before the per-style split), so an old file seeds every style once (`intensityPercent` became
+/// `sensitivityPercent`, `particleDirection` became `spreadMode`, `particleAngleDeg` became `angleDeg`).
 pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettings {
     let defaults = VisualizerSettings::default();
-    let object = value.and_then(serde_json::Value::as_object);
-    let field = |name: &str| object.and_then(|object| object.get(name));
-    let number = |name: &str| {
-        field(name)
+    let root = value.and_then(serde_json::Value::as_object);
+    let global = |name: &str| root.and_then(|object| object.get(name));
+    let style_object = |name: &str| global(name).and_then(serde_json::Value::as_object);
+    // The value of `name` in the style's object, else the old top-level `legacy` key.
+    fn find<'a>(
+        style: Option<&'a JsonObject>,
+        root: Option<&'a JsonObject>,
+        name: &str,
+        legacy: &str,
+    ) -> Option<&'a serde_json::Value> {
+        style
+            .and_then(|object| object.get(name))
+            .or_else(|| root.and_then(|object| object.get(legacy)))
+    }
+    let number = |style: Option<&JsonObject>, name: &str, legacy: &str| {
+        find(style, root, name, legacy)
             .and_then(serde_json::Value::as_f64)
             .filter(|value| value.is_finite())
             .map(f64::round)
     };
-    let percent = |name: &str, default: u8| {
-        number(name).map_or(default, |value| value.clamp(0.0, 255.0) as u8)
+    let percent = |style: Option<&JsonObject>, name: &str, legacy: &str, default: u8| {
+        number(style, name, legacy).map_or(default, |value| value.clamp(0.0, 255.0) as u8)
     };
     fn choice<T: serde::de::DeserializeOwned>(value: Option<&serde_json::Value>) -> Option<T> {
         value.and_then(|value| serde_json::from_value(value.clone()).ok())
     }
+    let (ribbons, particles, ring) = (
+        style_object("ribbons"),
+        style_object("particles"),
+        style_object("ring"),
+    );
+    let (d_ribbons, d_particles, d_ring) = (defaults.ribbons, defaults.particles, defaults.ring);
     VisualizerSettings {
-        enabled: field("enabled")
+        enabled: global("enabled")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(defaults.enabled),
-        style: choice(field("style")).unwrap_or(defaults.style),
-        particle_direction: choice(field("particleDirection"))
-            .unwrap_or(defaults.particle_direction),
-        particle_angle_deg: number("particleAngleDeg")
-            .map_or(defaults.particle_angle_deg, |value| {
-                value.clamp(0.0, f64::from(u16::MAX)) as u16
-            }),
-        speed_percent: percent("speedPercent", defaults.speed_percent),
-        intensity_percent: percent("intensityPercent", defaults.intensity_percent),
-        opacity_percent: percent("opacityPercent", defaults.opacity_percent),
-        smoothing_percent: percent("smoothingPercent", defaults.smoothing_percent),
+        style: choice(global("style")).unwrap_or(defaults.style),
+        ribbons: VisualizerRibbons {
+            speed_percent: percent(
+                ribbons,
+                "speedPercent",
+                "speedPercent",
+                d_ribbons.speed_percent,
+            ),
+            sensitivity_percent: percent(
+                ribbons,
+                "sensitivityPercent",
+                "intensityPercent",
+                d_ribbons.sensitivity_percent,
+            ),
+            opacity_percent: percent(
+                ribbons,
+                "opacityPercent",
+                "opacityPercent",
+                d_ribbons.opacity_percent,
+            ),
+            smoothing_percent: percent(
+                ribbons,
+                "smoothingPercent",
+                "smoothingPercent",
+                d_ribbons.smoothing_percent,
+            ),
+        },
+        particles: VisualizerParticles {
+            speed_percent: percent(
+                particles,
+                "speedPercent",
+                "speedPercent",
+                d_particles.speed_percent,
+            ),
+            sensitivity_percent: percent(
+                particles,
+                "sensitivityPercent",
+                "intensityPercent",
+                d_particles.sensitivity_percent,
+            ),
+            opacity_percent: percent(
+                particles,
+                "opacityPercent",
+                "opacityPercent",
+                d_particles.opacity_percent,
+            ),
+            smoothing_percent: percent(
+                particles,
+                "smoothingPercent",
+                "smoothingPercent",
+                d_particles.smoothing_percent,
+            ),
+            spread_mode: choice(find(particles, root, "spreadMode", "particleDirection"))
+                .unwrap_or(d_particles.spread_mode),
+            angle_deg: number(particles, "angleDeg", "particleAngleDeg")
+                .map_or(d_particles.angle_deg, |value| {
+                    value.clamp(0.0, f64::from(u16::MAX)) as u16
+                }),
+        },
+        ring: VisualizerRing {
+            speed_percent: percent(ring, "speedPercent", "speedPercent", d_ring.speed_percent),
+            opacity_percent: percent(
+                ring,
+                "opacityPercent",
+                "opacityPercent",
+                d_ring.opacity_percent,
+            ),
+            smoothing_percent: percent(
+                ring,
+                "smoothingPercent",
+                "smoothingPercent",
+                d_ring.smoothing_percent,
+            ),
+        },
     }
     .normalized()
 }
@@ -4455,8 +4623,8 @@ mod tests {
             )
         };
         assert_eq!(
-            VisualizerSettings::INTENSITY_PERCENT_RANGE,
-            range("intensityPercent")
+            VisualizerSettings::SENSITIVITY_PERCENT_RANGE,
+            range("sensitivityPercent")
         );
         assert_eq!(
             VisualizerSettings::OPACITY_PERCENT_RANGE,
@@ -4470,9 +4638,9 @@ mod tests {
             VisualizerSettings::SPEED_PERCENT_RANGE,
             range("speedPercent")
         );
-        let angle = fixture["ranges"]["particleAngleDeg"].as_array().unwrap();
+        let angle = fixture["ranges"]["angleDeg"].as_array().unwrap();
         assert_eq!(
-            VisualizerSettings::PARTICLE_ANGLE_DEG_RANGE,
+            VisualizerSettings::ANGLE_DEG_RANGE,
             (
                 angle[0].as_u64().unwrap() as u16,
                 angle[1].as_u64().unwrap() as u16
@@ -4482,10 +4650,27 @@ mod tests {
             let parsed: VisualizerStyle = serde_json::from_value(style.clone()).unwrap();
             assert_eq!(&serde_json::to_value(parsed).unwrap(), style);
         }
-        for direction in fixture["particleDirections"].as_array().unwrap() {
-            let parsed: VisualizerParticleDirection =
-                serde_json::from_value(direction.clone()).unwrap();
-            assert_eq!(&serde_json::to_value(parsed).unwrap(), direction);
+        for mode in fixture["spreadModes"].as_array().unwrap() {
+            let parsed: VisualizerSpreadMode = serde_json::from_value(mode.clone()).unwrap();
+            assert_eq!(&serde_json::to_value(parsed).unwrap(), mode);
+        }
+        // The keys each style stores are the table of ADR 0056.
+        let keys = |value: &serde_json::Value| {
+            let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        let saved = serde_json::to_value(VisualizerSettings::default()).unwrap();
+        for style in fixture["styles"].as_array().unwrap() {
+            let style = style.as_str().unwrap();
+            let mut expected: Vec<String> = fixture["styleKeys"][style]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|key| key.as_str().unwrap().to_owned())
+                .collect();
+            expected.sort();
+            assert_eq!(keys(&saved[style]), expected, "{style}");
         }
     }
 
@@ -4499,47 +4684,63 @@ mod tests {
         let read = lenient_visualizer(Some(&serde_json::json!({
             "enabled": false,
             "style": "particles",
-            "particleDirection": "linear",
-            "particleAngleDeg": 400,
-            "speedPercent": 5,
-            "intensityPercent": 0,
-            "opacityPercent": 300,
-            "smoothingPercent": -5,
+            "ribbons": { "speedPercent": 5, "sensitivityPercent": 0, "opacityPercent": 300, "smoothingPercent": -5 },
+            "particles": {
+                "spreadMode": "linear",
+                "angleDeg": 400,
+                "speedPercent": 150,
+                "sensitivityPercent": 40,
+                "opacityPercent": 30,
+                "smoothingPercent": 10,
+            },
+            "ring": { "speedPercent": 999, "opacityPercent": 0, "smoothingPercent": 101, "sensitivityPercent": 5 },
         })));
         assert_eq!(
             read,
             VisualizerSettings {
                 enabled: false,
                 style: VisualizerStyle::Particles,
-                particle_direction: VisualizerParticleDirection::Linear,
-                particle_angle_deg: 360,
-                speed_percent: 10,
-                intensity_percent: 1,
-                opacity_percent: 100,
-                smoothing_percent: 0,
+                ribbons: VisualizerRibbons {
+                    speed_percent: 10,
+                    sensitivity_percent: 1,
+                    opacity_percent: 100,
+                    smoothing_percent: 0,
+                },
+                particles: VisualizerParticles {
+                    speed_percent: 150,
+                    sensitivity_percent: 40,
+                    opacity_percent: 30,
+                    smoothing_percent: 10,
+                    spread_mode: VisualizerSpreadMode::Linear,
+                    angle_deg: 360,
+                },
+                ring: VisualizerRing {
+                    speed_percent: 200,
+                    opacity_percent: 1,
+                    smoothing_percent: 100,
+                },
             }
         );
         let partial = lenient_visualizer(Some(&serde_json::json!({
-            "opacityPercent": "half",
-            "intensityPercent": 20.4,
             "style": "stars",
-            "particleDirection": 3,
-            "particleAngleDeg": -20,
-            "speedPercent": 999,
+            "ribbons": { "opacityPercent": "half", "sensitivityPercent": 20.4 },
+            "particles": { "spreadMode": 3, "angleDeg": -20, "speedPercent": 999 },
         })));
         assert_eq!(partial.style, VisualizerStyle::Ribbons);
         assert_eq!(
             lenient_visualizer(Some(&serde_json::json!({ "style": "ring" }))).style,
             VisualizerStyle::Ring
         );
-        assert_eq!(
-            partial.particle_direction,
-            VisualizerParticleDirection::Outward
-        );
-        assert_eq!(partial.particle_angle_deg, 0);
-        assert_eq!(partial.speed_percent, 200);
-        assert_eq!(partial.opacity_percent, 85);
-        assert_eq!(partial.intensity_percent, 20);
+        assert_eq!(partial.particles.spread_mode, VisualizerSpreadMode::Outward);
+        assert_eq!(partial.particles.angle_deg, 0);
+        assert_eq!(partial.particles.speed_percent, 200);
+        assert_eq!(partial.ribbons.opacity_percent, 85);
+        assert_eq!(partial.ribbons.sensitivity_percent, 20);
+        // Each style keeps its own values: changing one leaves the others as they were.
+        let mut changed = read;
+        changed.ribbons.opacity_percent = 10;
+        assert_eq!(changed.particles, read.particles);
+        assert_eq!(changed.ring, read.ring);
         // A settings.json written before the side zones were removed still loads; the old fields are dropped.
         let old = lenient_visualizer(Some(&serde_json::json!({
             "enabled": false,
@@ -4548,9 +4749,9 @@ mod tests {
             "opacityPercent": 40,
         })));
         assert!(!old.enabled);
-        assert_eq!(old.opacity_percent, 40);
+        assert_eq!(old.ribbons.opacity_percent, 40);
         assert_eq!(old.style, VisualizerStyle::Ribbons);
-        assert_eq!(old.speed_percent, 100);
+        assert_eq!(old.ribbons.speed_percent, 100);
         // The command argument (`set_visualizer_settings`) deserializes the struct directly: missing fields default.
         let direct: VisualizerSettings =
             serde_json::from_value(serde_json::json!({ "enabled": false })).unwrap();
@@ -4583,10 +4784,89 @@ mod tests {
         assert!(json.contains("\"visualizer\""), "{json}");
         // An `AppSettings` deserialized directly (e.g. a backup import) is clamped too.
         let mut value = serde_json::to_value(AppSettings::default()).unwrap();
-        value["visualizer"] = serde_json::json!({ "opacityPercent": 300, "widthPercent": 99 });
+        value["visualizer"] =
+            serde_json::json!({ "ribbons": { "opacityPercent": 300 }, "widthPercent": 99 });
         let settings: AppSettings = serde_json::from_value(value).unwrap();
-        assert_eq!(settings.visualizer.opacity_percent, 100);
+        assert_eq!(settings.visualizer.ribbons.opacity_percent, 100);
         assert!(settings.visualizer.enabled);
+    }
+
+    #[test]
+    fn a_flat_visualizer_file_seeds_every_style_once() {
+        let flat = serde_json::json!({
+            "enabled": true,
+            "style": "ring",
+            "particleDirection": "linear",
+            "particleAngleDeg": 45,
+            "speedPercent": 130,
+            "intensityPercent": 70,
+            "opacityPercent": 55,
+            "smoothingPercent": 20,
+        });
+        let migrated = lenient_visualizer(Some(&flat));
+        assert_eq!(migrated.style, VisualizerStyle::Ring);
+        assert_eq!(
+            migrated.ribbons,
+            VisualizerRibbons {
+                speed_percent: 130,
+                sensitivity_percent: 70,
+                opacity_percent: 55,
+                smoothing_percent: 20,
+            }
+        );
+        assert_eq!(
+            migrated.particles,
+            VisualizerParticles {
+                speed_percent: 130,
+                sensitivity_percent: 70,
+                opacity_percent: 55,
+                smoothing_percent: 20,
+                spread_mode: VisualizerSpreadMode::Linear,
+                angle_deg: 45,
+            }
+        );
+        assert_eq!(
+            migrated.ring,
+            VisualizerRing {
+                speed_percent: 130,
+                opacity_percent: 55,
+                smoothing_percent: 20,
+            }
+        );
+        // The real round trip: an old file on disk is read, the next save writes only the new shape.
+        let directory = test_directory("visualizer-flat");
+        let path = directory.join("settings.json");
+        let store = SettingsStore::open(&path, AppSettings::default()).expect("create settings");
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        file["visualizer"] = flat;
+        fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        drop(store);
+        let reopened = SettingsStore::open(&path, AppSettings::default()).expect("reopen settings");
+        assert_eq!(reopened.snapshot().unwrap().visualizer, migrated);
+        reopened
+            .update(|settings| {
+                settings.visualizer.ring.opacity_percent = 20;
+                Ok(())
+            })
+            .expect("save");
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let visualizer = saved["visualizer"].as_object().unwrap();
+        for old in [
+            "particleDirection",
+            "particleAngleDeg",
+            "speedPercent",
+            "intensityPercent",
+            "opacityPercent",
+            "smoothingPercent",
+        ] {
+            assert!(!visualizer.contains_key(old), "{old} is gone after a save");
+        }
+        let again = SettingsStore::open(&path, AppSettings::default()).expect("reopen again");
+        let visualizer = again.snapshot().unwrap().visualizer;
+        assert_eq!(visualizer.ring.opacity_percent, 20);
+        assert_eq!(visualizer.ribbons.opacity_percent, 55);
+        assert_eq!(visualizer.particles.opacity_percent, 55);
     }
 
     #[test]

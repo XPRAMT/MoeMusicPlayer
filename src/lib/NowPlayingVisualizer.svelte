@@ -27,6 +27,7 @@
     visualizerRingGeometry,
     visualizerRingRotationStep,
     visualizerSpeedFactor,
+    visualizerStyleSettings,
     visualizerTargetsFromBands,
     visualizerVertexCount,
     type VisualizerEffect,
@@ -53,6 +54,8 @@
   let drawable = $state(true);
 
   const styleId = $derived(settings.style === 'particles' || settings.style === 'ring' ? settings.style : 'ribbons');
+  /** The shown style's own values (speed, sensitivity, opacity, smoothing, spread mode); switching the style switches them. */
+  const values = $derived(visualizerStyleSettings(settings));
   /** Measuring needs the overlay to be open; it is skipped while nothing could be shown. */
   const measuring = $derived(settings.enabled && open && documentVisible);
   const active = $derived(isVisualizerActive({
@@ -256,7 +259,7 @@
 
   function onBands(payload: VisualizerBandsEvent): void {
     if (!active) return;
-    visualizerTargetsFromBands(payload?.bands, settings.intensityPercent, target);
+    visualizerTargetsFromBands(payload?.bands, values.sensitivityPercent, target);
     lastBandsAt = performance.now();
   }
 
@@ -299,11 +302,11 @@
     const dt = lastFrameAt > 0 ? Math.min(0.1, (now - lastFrameAt) / 1000) : 0;
     lastFrameAt = now;
     if (now - lastBandsAt > VISUALIZER_STALE_MS) target.fill(0);
-    const mean = stepVisualizerBands(shown, target, dt, settings.smoothingPercent, bytes);
+    const mean = stepVisualizerBands(shown, target, dt, values.smoothingPercent, bytes);
     if (entry.effect.prepareBands && bandState) entry.effect.prepareBands(shown, bandState, dt, bytes);
     energy = stepVisualizerEnergy(energy, mean, dt);
     bass = stepVisualizerBass(bass, visualizerLowMean(shown), dt);
-    const speed = visualizerSpeedFactor(settings);
+    const speed = visualizerSpeedFactor(values);
     time += dt * speed;
     flow += visualizerFlowStep(dt, speed, energy, bass);
     rot += visualizerRingRotationStep(dt, speed, energy, bass);
@@ -318,13 +321,13 @@
     context.clear(context.COLOR_BUFFER_BIT);
     context.texSubImage2D(context.TEXTURE_2D, 0, 0, 0, VISUALIZER_BAND_COUNT, 1, context.LUMINANCE, context.UNSIGNED_BYTE, bytes);
     setFloat(uniforms, 't', time);
-    setFloat(uniforms, 'opacity', settings.opacityPercent / 100);
+    setFloat(uniforms, 'opacity', values.opacityPercent / 100);
     setFloat(uniforms, 'energy', energy);
     setFloat(uniforms, 'flow', flow);
     setFloat(uniforms, 'bass', bass);
     setFloat(uniforms, 'rot', rot);
     setFloat(uniforms, 'spin', spin);
-    const direction = visualizerParticleUniforms(settings);
+    const direction = visualizerParticleUniforms(values);
     setFloat(uniforms, 'inward', direction.inward);
     setFloat(uniforms, 'linear', direction.linear);
     setFloat(uniforms, 'heading', direction.heading);

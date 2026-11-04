@@ -1032,19 +1032,29 @@ export interface NowPlayingAppearancePreferences {
 export interface VisualizerSettings {
   enabled: boolean;
   style: 'ribbons' | 'particles' | 'ring';
-  /** Particles: away from / toward the cover centre, or all along `particleAngleDeg`. */
-  particleDirection: 'outward' | 'inward' | 'linear';
-  /** 0..360, counter-clockwise from the right (90 = up); used by `linear`. */
-  particleAngleDeg: number;
-  /** 10..200, both styles (100 = the approved previews). */
+  /** Every style keeps its own values (ADR 0056); a style stores only the settings it uses. */
+  ribbons: VisualizerRibbonsSettings;
+  particles: VisualizerParticlesSettings;
+  ring: VisualizerRingSettings;
+}
+export interface VisualizerRibbonsSettings {
+  /** 10..200 (100 = the approved previews). */
   speedPercent: number;
-  /** 1..100 */
-  intensityPercent: number;
-  /** 1..100 */
+  /** 1..100, how strongly the bands react to quiet sound. */
+  sensitivityPercent: number;
+  /** 1..100, 100 = fully opaque. */
   opacityPercent: number;
-  /** 0..100 */
+  /** 0..100, how slowly the levels fall back (0 = follow the sound at once). */
   smoothingPercent: number;
 }
+export interface VisualizerParticlesSettings extends VisualizerRibbonsSettings {
+  /** Away from / toward the cover centre, or all along `angleDeg`. */
+  spreadMode: 'outward' | 'inward' | 'linear';
+  /** 0..360, counter-clockwise from the right (90 = up); used by `linear`. */
+  angleDeg: number;
+}
+/** The ring has no sensitivity: it measures each band against its own running mean, which cancels a gain. */
+export type VisualizerRingSettings = Omit<VisualizerRibbonsSettings, 'sensitivityPercent'>;
 
 /** `visualizer-bands` event: 48 band levels 0..255, about 60 per second while active; nothing during silence. */
 export const VISUALIZER_BANDS_EVENT = 'visualizer-bands';

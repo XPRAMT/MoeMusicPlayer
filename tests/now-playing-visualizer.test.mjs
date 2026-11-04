@@ -14,6 +14,7 @@ import {
   VISUALIZER_RING_FRAGMENT_SHADER,
   VISUALIZER_RING_MEAN_START,
   VISUALIZER_SHADER_PRELUDE,
+  VISUALIZER_STYLE_KEYS,
   VISUALIZER_UNIFORMS,
   isVisualizerActive,
   normalizeVisualizerSettings,
@@ -33,9 +34,11 @@ import {
   visualizerRingLevels,
   visualizerRingRotationStep,
   visualizerSpeedFactor,
+  visualizerStyleSettings,
   visualizerTargetsFromBands,
   visualizerTimeConstants,
   visualizerVertexCount,
+  withVisualizerStyleValues,
 } from '../src/lib/now-playing-visualizer.js';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -47,55 +50,124 @@ const settingsRs = read('../src-tauri/src/settings.rs');
 const fixtureUrl = new URL('./fixtures/visualizer-settings-defaults.json', import.meta.url);
 
 test('front-end defaults equal the shared fixture and the Rust Default', () => {
-  assert.deepEqual({ ...DEFAULT_VISUALIZER_SETTINGS }, {
-    enabled: true, style: 'ribbons', particleDirection: 'outward', particleAngleDeg: 90, speedPercent: 100,
-    intensityPercent: 100, opacityPercent: 85, smoothingPercent: 60,
+  const snapshot = JSON.parse(JSON.stringify(DEFAULT_VISUALIZER_SETTINGS));
+  assert.deepEqual(snapshot, {
+    enabled: true,
+    style: 'ribbons',
+    ribbons: { speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60 },
+    particles: { speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60, spreadMode: 'outward', angleDeg: 90 },
+    ring: { speedPercent: 100, opacityPercent: 85, smoothingPercent: 60 },
   });
-  if (existsSync(fixtureUrl)) {
-    const fixture = JSON.parse(readFileSync(fixtureUrl, 'utf8'));
-    assert.deepEqual({ ...DEFAULT_VISUALIZER_SETTINGS }, fixture.defaults);
-    assert.deepEqual(fixture.ranges, {
-      particleAngleDeg: [0, 360], speedPercent: [10, 200], intensityPercent: [1, 100], opacityPercent: [1, 100], smoothingPercent: [0, 100],
-    });
-    assert.deepEqual(fixture.styles, ['ribbons', 'particles', 'ring']);
-    assert.deepEqual(fixture.particleDirections, ['outward', 'inward', 'linear']);
-    assert.deepEqual(Object.keys(VISUALIZER_EFFECTS), fixture.styles);
+  const fixture = JSON.parse(readFileSync(fixtureUrl, 'utf8'));
+  assert.deepEqual(snapshot, fixture.defaults);
+  assert.deepEqual(fixture.ranges, {
+    angleDeg: [0, 360], speedPercent: [10, 200], sensitivityPercent: [1, 100], opacityPercent: [1, 100], smoothingPercent: [0, 100],
+  });
+  assert.deepEqual(fixture.styles, ['ribbons', 'particles', 'ring']);
+  assert.deepEqual(fixture.spreadModes, ['outward', 'inward', 'linear']);
+  assert.deepEqual(Object.keys(VISUALIZER_EFFECTS), fixture.styles);
+  // A style stores (and the tab shows) only the settings it uses.
+  assert.deepEqual(JSON.parse(JSON.stringify(VISUALIZER_STYLE_KEYS)), fixture.styleKeys);
+  for (const style of fixture.styles) assert.deepEqual(Object.keys(snapshot[style]), fixture.styleKeys[style], style);
+  assert.ok(!('sensitivityPercent' in snapshot.ring), 'the ring has no sensitivity');
+  for (const [name, struct, expected] of [
+    ['VisualizerRibbons', 'ribbons', { speed_percent: 100, sensitivity_percent: 100, opacity_percent: 85, smoothing_percent: 60 }],
+    ['VisualizerParticles', 'particles', { speed_percent: 100, sensitivity_percent: 100, opacity_percent: 85, smoothing_percent: 60, angle_deg: 90 }],
+    ['VisualizerRing', 'ring', { speed_percent: 100, opacity_percent: 85, smoothing_percent: 60 }],
+  ]) {
+    const rust = settingsRs.match(new RegExp(`impl Default for ${name} \\{[\\s\\S]*?\\n\\}`))?.[0];
+    assert.ok(rust, `Rust has impl Default for ${name}`);
+    for (const [field, value] of Object.entries(expected)) assert.match(rust, new RegExp(`${field}: ${value},`), `${struct} ${field}`);
   }
+  assert.match(settingsRs.match(/impl Default for VisualizerParticles \{[\s\S]*?\n\}/)[0], /spread_mode: VisualizerSpreadMode::Outward,/);
   const block = settingsRs.match(/impl Default for VisualizerSettings \{[\s\S]*?\n\}/)?.[0];
   assert.ok(block, 'Rust has impl Default for VisualizerSettings');
   assert.match(block, /enabled: true,/);
   assert.match(block, /style: VisualizerStyle::Ribbons,/);
-  assert.match(block, /particle_direction: VisualizerParticleDirection::Outward,/);
-  assert.match(block, /particle_angle_deg: 90,/);
-  assert.match(block, /speed_percent: 100,/);
-  assert.match(block, /intensity_percent: 100,/);
-  assert.match(block, /opacity_percent: 85,/);
-  assert.match(block, /smoothing_percent: 60,/);
   assert.ok(!/width_mode|width_percent|VisualizerWidthMode/.test(settingsRs), 'the side-zone width settings are gone');
 });
 
-test('settings normalize: defaults for missing or malformed values, clamped and rounded ranges, old fields dropped', () => {
-  assert.deepEqual(normalizeVisualizerSettings(), { ...DEFAULT_VISUALIZER_SETTINGS });
-  assert.deepEqual(normalizeVisualizerSettings(null), { ...DEFAULT_VISUALIZER_SETTINGS });
+test('settings normalize: per style, defaults for missing or malformed values, clamped and rounded ranges, old fields dropped', () => {
+  assert.deepEqual(normalizeVisualizerSettings(), JSON.parse(JSON.stringify(DEFAULT_VISUALIZER_SETTINGS)));
+  assert.deepEqual(normalizeVisualizerSettings(null), JSON.parse(JSON.stringify(DEFAULT_VISUALIZER_SETTINGS)));
   assert.deepEqual(normalizeVisualizerSettings({
-    enabled: false, style: 'particles', particleDirection: 'linear', particleAngleDeg: 400, speedPercent: 5,
-    intensityPercent: 0, opacityPercent: 140, smoothingPercent: -5,
+    enabled: false,
+    style: 'particles',
+    ribbons: { speedPercent: 5, sensitivityPercent: 0, opacityPercent: 140, smoothingPercent: -5 },
+    particles: { spreadMode: 'linear', angleDeg: 400, speedPercent: 150, sensitivityPercent: 40, opacityPercent: 30, smoothingPercent: 10 },
+    ring: { speedPercent: 999, opacityPercent: 0, smoothingPercent: 101 },
   }), {
-    enabled: false, style: 'particles', particleDirection: 'linear', particleAngleDeg: 360, speedPercent: 10,
-    intensityPercent: 1, opacityPercent: 100, smoothingPercent: 0,
+    enabled: false,
+    style: 'particles',
+    ribbons: { speedPercent: 10, sensitivityPercent: 1, opacityPercent: 100, smoothingPercent: 0 },
+    particles: { speedPercent: 150, sensitivityPercent: 40, opacityPercent: 30, smoothingPercent: 10, spreadMode: 'linear', angleDeg: 360 },
+    ring: { speedPercent: 200, opacityPercent: 1, smoothingPercent: 100 },
   });
-  assert.deepEqual(normalizeVisualizerSettings(/** @type {any} */ ({
-    enabled: 'yes', style: 'stars', particleDirection: 'up', particleAngleDeg: -3, speedPercent: 999,
-    intensityPercent: Number.NaN, opacityPercent: '42.6', smoothingPercent: null,
-  })), {
-    enabled: true, style: 'ribbons', particleDirection: 'outward', particleAngleDeg: 0, speedPercent: 200,
-    intensityPercent: 100, opacityPercent: 43, smoothingPercent: 60,
-  });
-  assert.equal(normalizeVisualizerSettings({ particleDirection: 'inward' }).particleDirection, 'inward');
+  const partial = normalizeVisualizerSettings(/** @type {any} */ ({
+    enabled: 'yes', style: 'stars',
+    ribbons: { sensitivityPercent: Number.NaN, opacityPercent: '42.6', smoothingPercent: null },
+    particles: { spreadMode: 'up', angleDeg: -3, speedPercent: 999 },
+  }));
+  assert.equal(partial.enabled, true);
+  assert.equal(partial.style, 'ribbons');
+  assert.deepEqual(partial.ribbons, { speedPercent: 100, sensitivityPercent: 100, opacityPercent: 43, smoothingPercent: 60 });
+  assert.equal(partial.particles.spreadMode, 'outward');
+  assert.equal(partial.particles.angleDeg, 0);
+  assert.equal(partial.particles.speedPercent, 200);
   assert.equal(normalizeVisualizerSettings({ style: 'ring' }).style, 'ring');
+  assert.equal(normalizeVisualizerSettings({ particles: { spreadMode: 'inward' } }).particles.spreadMode, 'inward');
   // A value saved before the side zones were removed.
   assert.deepEqual(normalizeVisualizerSettings(/** @type {any} */ ({ enabled: false, widthMode: 'manual', widthPercent: 30 })),
-    { ...DEFAULT_VISUALIZER_SETTINGS, enabled: false });
+    { ...JSON.parse(JSON.stringify(DEFAULT_VISUALIZER_SETTINGS)), enabled: false });
+});
+
+test('an old flat settings shape seeds every style once, with the renamed keys', () => {
+  const migrated = normalizeVisualizerSettings(/** @type {any} */ ({
+    enabled: true, style: 'ring', particleDirection: 'linear', particleAngleDeg: 45, speedPercent: 130,
+    intensityPercent: 70, opacityPercent: 55, smoothingPercent: 20,
+  }));
+  assert.deepEqual(migrated, {
+    enabled: true,
+    style: 'ring',
+    ribbons: { speedPercent: 130, sensitivityPercent: 70, opacityPercent: 55, smoothingPercent: 20 },
+    particles: { speedPercent: 130, sensitivityPercent: 70, opacityPercent: 55, smoothingPercent: 20, spreadMode: 'linear', angleDeg: 45 },
+    ring: { speedPercent: 130, opacityPercent: 55, smoothingPercent: 20 },
+  });
+  // The new shape wins over a leftover old key; the old keys never come back out.
+  const mixed = normalizeVisualizerSettings(/** @type {any} */ ({ opacityPercent: 55, ring: { opacityPercent: 20 } }));
+  assert.equal(mixed.ring.opacityPercent, 20);
+  assert.equal(mixed.ribbons.opacityPercent, 55);
+  for (const old of ['particleDirection', 'particleAngleDeg', 'speedPercent', 'intensityPercent', 'opacityPercent', 'smoothingPercent']) {
+    assert.ok(!(old in migrated), old);
+  }
+});
+
+test('every style keeps its own values: a change touches only the shown style, switching shows the style\'s own', () => {
+  const start = normalizeVisualizerSettings({
+    style: 'ribbons',
+    ribbons: { opacityPercent: 90, speedPercent: 120 },
+    particles: { opacityPercent: 40, spreadMode: 'linear', angleDeg: 200 },
+    ring: { opacityPercent: 25, smoothingPercent: 5 },
+  });
+  const changed = withVisualizerStyleValues(start, 'ribbons', { opacityPercent: 10 });
+  assert.equal(changed.ribbons.opacityPercent, 10);
+  assert.deepEqual(changed.particles, start.particles);
+  assert.deepEqual(changed.ring, start.ring);
+  const onRing = { ...changed, style: /** @type {const} */ ('ring') };
+  assert.deepEqual(visualizerStyleSettings(onRing), {
+    speedPercent: 100, sensitivityPercent: 100, opacityPercent: 25, smoothingPercent: 5, spreadMode: 'outward', angleDeg: 90,
+  });
+  const onParticles = visualizerStyleSettings({ ...changed, style: 'particles' });
+  assert.equal(onParticles.opacityPercent, 40);
+  assert.equal(onParticles.spreadMode, 'linear');
+  assert.equal(onParticles.angleDeg, 200);
+  assert.equal(visualizerStyleSettings(changed).opacityPercent, 10);
+  assert.equal(visualizerStyleSettings(changed).speedPercent, 120);
+  // The ring has no sensitivity: the neutral 100 % is used whatever the other styles hold.
+  assert.equal(visualizerStyleSettings({ ...withVisualizerStyleValues(start, 'ribbons', { sensitivityPercent: 5 }), style: 'ring' }).sensitivityPercent, 100);
+  // A patch is clamped like a loaded value, and a key the style does not use is not stored for it.
+  assert.equal(withVisualizerStyleValues(start, 'ring', { opacityPercent: 500 }).ring.opacityPercent, 100);
+  assert.ok(!('sensitivityPercent' in withVisualizerStyleValues(start, 'ring', { sensitivityPercent: 5 }).ring));
 });
 
 test('band smoothing is frame-rate independent and attacks faster than it releases', () => {
@@ -126,7 +198,7 @@ test('band smoothing is frame-rate independent and attacks faster than it releas
   assert.ok(Math.abs(a - b) < 1e-9);
 });
 
-test('band bytes, intensity scaling and mean level', () => {
+test('band bytes, sensitivity scaling and mean level', () => {
   const shown = new Float32Array(3);
   const bytes = new Uint8Array(3);
   const mean = stepVisualizerBands(shown, new Float32Array([1, 0.5, 0]), 1, 0, bytes);
@@ -222,9 +294,9 @@ test('particles: the approved preview (700 seeded points, additive, flow and bas
 
 test('particle settings map to the shader uniforms', () => {
   const full = 2 * Math.PI;
-  assert.deepEqual(visualizerParticleUniforms({ particleDirection: 'outward', particleAngleDeg: 45 }), { inward: 0, linear: 0, heading: 0, spread: full });
-  assert.deepEqual(visualizerParticleUniforms({ particleDirection: 'inward', particleAngleDeg: 45 }), { inward: 1, linear: 0, heading: 0, spread: full });
-  const linear = visualizerParticleUniforms({ particleDirection: 'linear', particleAngleDeg: 90 });
+  assert.deepEqual(visualizerParticleUniforms({ spreadMode: 'outward', angleDeg: 45 }), { inward: 0, linear: 0, heading: 0, spread: full });
+  assert.deepEqual(visualizerParticleUniforms({ spreadMode: 'inward', angleDeg: 45 }), { inward: 1, linear: 0, heading: 0, spread: full });
+  const linear = visualizerParticleUniforms({ spreadMode: 'linear', angleDeg: 90 });
   assert.equal(linear.linear, 1);
   assert.equal(linear.inward, 0);
   assert.ok(Math.abs(linear.heading - Math.PI / 2) < 1e-12);
@@ -234,7 +306,7 @@ test('particle settings map to the shader uniforms', () => {
   assert.deepEqual(visualizerCoverCenter({ left: 0, top: 0, width: 0, height: 0 }, 1000, 800), [0, 0]);
 });
 
-test('speed, flow and bass: shared speed factor, frame-rate independent bass follower', () => {
+test('speed, flow and bass: the style\'s speed factor, frame-rate independent bass follower', () => {
   assert.equal(visualizerSpeedFactor({ speedPercent: 100 }), 1);
   assert.equal(visualizerSpeedFactor({ speedPercent: 50 }), 0.5);
   assert.ok(Math.abs(visualizerFlowStep(0.5, 2, 0.4, 0.2) - 0.5 * 2 * (0.15 + 0.4 * 1.25 + 0.2 * 1.5)) < 1e-12);
@@ -365,7 +437,7 @@ test('the component: one canvas, no pointer events, loop only while active, colo
   assert.match(component, /observer\.observe\(stage\)/);
   assert.match(component, /observer\.observe\(lyrics\)/);
   // A style's own band step runs after the shared smoothing; the ring rotation advances with the shared speed.
-  assert.match(component, /stepVisualizerBands\(shown, target, dt, settings\.smoothingPercent, bytes\);\s*if \(entry\.effect\.prepareBands && bandState\) entry\.effect\.prepareBands\(shown, bandState, dt, bytes\);/);
+  assert.match(component, /stepVisualizerBands\(shown, target, dt, values\.smoothingPercent, bytes\);\s*if \(entry\.effect\.prepareBands && bandState\) entry\.effect\.prepareBands\(shown, bandState, dt, bytes\);/);
   assert.match(component, /rot \+= visualizerRingRotationStep\(dt, speed, energy, bass\);/);
   assert.ok(!/querySelector/.test(component.slice(component.indexOf('function frame('), component.indexOf('function startLoop('))));
   // Colors and layout are not read inside the frame.
@@ -374,24 +446,40 @@ test('the component: one canvas, no pointer events, loop only while active, colo
   assert.ok(!/localStorage|sessionStorage|indexedDB/.test(component));
 });
 
-test('App places the effect in the now-playing overlay and the 特效 sub-tab holds its controls', () => {
+test('App places the effect in the now-playing overlay and the 特效 sub-tab shows only the controls of the selected style', () => {
   const start = app.indexOf("{#if visibleNowPlayingSettingsTab === 'effects'}");
   const end = app.indexOf("{:else if settingsSection === 'lyrics'}", start);
   assert.ok(start > 0 && end > start);
   const tab = app.slice(start, end);
   assert.match(tab, /<label class="settings-check">[\s\S]*checked=\{visualizerSettings\.enabled\}/);
   assert.ok(!/widthMode|widthPercent/.test(tab), 'no width controls');
-  for (const field of ['speedPercent', 'intensityPercent', 'opacityPercent', 'smoothingPercent']) {
-    assert.match(tab, new RegExp(`<output>\\{visualizerSettings\\.${field}\\}%</output>`), field);
+  for (const label of ['啟用特效', '樣式', '擴散方式', '飄動角度']) assert.match(tab, new RegExp(`<strong>${label}</strong>`), label);
+  // The sliders come from one table filtered by the shown style's keys; each writes into that style's object only.
+  const sliders = app.slice(app.indexOf('const VISUALIZER_SLIDERS'), app.indexOf('const NOW_PLAYING_SETTINGS_TAB_LABELS'));
+  const table = [
+    ['speedPercent', '動畫速度', '光帶流動、粒子飄動、光環旋轉的快慢'],
+    ['sensitivityPercent', '聲音靈敏度', '越高，小聲也有明顯的變化'],
+    ['opacityPercent', '不透明度', '越高越清楚，越低越淡'],
+    ['smoothingPercent', '回落柔和度', '0% 立刻跟著聲音，越高回落越慢、越柔和'],
+  ];
+  for (const [key, label, hint] of table) {
+    assert.match(sliders, new RegExp(`key: '${key}', label: '${label}', hint: '${hint}'`), key);
   }
-  for (const label of ['啟用特效', '樣式', '方向', '角度', '速度', '強度', '透明度', '平滑']) assert.match(tab, new RegExp(`<strong>${label}</strong>`), label);
-  // Style choice for both styles; the direction row only for particles; the angle slider only for 單一方向.
+  assert.match(tab, /\{#each VISUALIZER_SLIDERS\.filter\(\(slider\) => \(VISUALIZER_STYLE_KEYS\[visualizerSettings\.style\] as readonly string\[\]\)\.includes\(slider\.key\)\) as slider \(slider\.key\)\}/);
+  assert.match(tab, /<output>\{shownValues\[slider\.key\]\}%<\/output>/);
+  assert.match(tab, /<p class="source-muted-note">\{slider\.hint\}<\/p>/);
+  assert.match(tab, /updateVisualizerStyleValues\(\{ \[slider\.key\]: Number\(event\.currentTarget\.value\) \}\)/);
+  assert.match(app, /function updateVisualizerStyleValues\([^)]*\): void \{\s*updateVisualizerSettings\(withVisualizerStyleValues\(visualizerSettings, visualizerSettings\.style, patch\), immediate\);/);
+  // The spread mode row only for particles; the angle slider only for 單一方向.
   assert.match(tab, /\{#each VISUALIZER_STYLE_CHOICES as \[style, label, hint\] \(style\)\}[\s\S]*?updateVisualizerSettings\(\{ style \}, true\)/);
   const particles = tab.slice(tab.indexOf("{#if visualizerSettings.style === 'particles'}"));
-  assert.ok(particles.length < tab.length);
-  assert.match(particles, /^\{#if visualizerSettings\.style === 'particles'\}\s*<div class="cover-corner-setting" role="group" aria-label="粒子方向">[\s\S]*?\{#each VISUALIZER_DIRECTION_CHOICES as \[direction, label, hint\] \(direction\)\}[\s\S]*?\{#if visualizerSettings\.particleDirection === 'linear'\}\s*<label class="lyrics-preference-range">[\s\S]*?min=\{VISUALIZER_PARTICLE_ANGLE_MIN\}\s+max=\{VISUALIZER_PARTICLE_ANGLE_MAX\}[\s\S]*?\{\/if\}\s*\{\/if\}\s*<label class="lyrics-preference-range">\s*<span><strong>速度<\/strong>/);
-  assert.equal((tab.match(/particleAngleDeg: Number/g) ?? []).length, 1);
-  const choices = app.slice(app.indexOf('const VISUALIZER_STYLE_CHOICES'), app.indexOf('const NOW_PLAYING_SETTINGS_TAB_LABELS'));
+  assert.match(particles, /^\{#if visualizerSettings\.style === 'particles'\}\s*<div class="cover-corner-setting" role="group" aria-label="擴散方式">[\s\S]*?\{#each VISUALIZER_SPREAD_CHOICES as \[spreadMode, label, hint\] \(spreadMode\)\}[\s\S]*?\{#if visualizerSettings\.particles\.spreadMode === 'linear'\}\s*<div class="lyrics-preference-range">[\s\S]*?min=\{VISUALIZER_ANGLE_MIN\}\s+max=\{VISUALIZER_ANGLE_MAX\}[\s\S]*?\{\/if\}\s*\{\/if\}\s*\{#each VISUALIZER_SLIDERS/);
+  assert.equal((tab.match(/angleDeg: Number/g) ?? []).length, 1);
+  // Nothing of the old names is left.
+  for (const old of ['intensityPercent', 'particleDirection', 'particleAngleDeg', 'VISUALIZER_DIRECTION_CHOICES', '特效強度', '特效透明度', '特效平滑', '粒子方向', '粒子角度']) {
+    assert.ok(!app.includes(old), old);
+  }
+  const choices = app.slice(app.indexOf('const VISUALIZER_STYLE_CHOICES'), app.indexOf('const VISUALIZER_SLIDERS'));
   for (const [id, label] of [['ribbons', '流動光帶'], ['particles', '粒子'], ['ring', '環形頻譜'], ['outward', '由內向外'], ['inward', '由外向內'], ['linear', '單一方向']]) {
     assert.match(choices, new RegExp(`\\['${id}', '${label}',`), id);
   }
@@ -406,6 +494,16 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab ho
   assert.match(app, /createNowPlayingAppearanceWriter<VisualizerSettings>\(\{\s*write: setVisualizerSettings,\s*normalize: normalizeVisualizerSettings,/);
   assert.match(app, /loadVisualizerSettings\(\),/);
   assert.ok(!/localStorage[^\n]*visualizer/i.test(app));
+});
+
+test('the tab\'s controls per style: ribbons 4 sliders, particles 4 + spread mode (+ angle only for linear), ring 3 (no sensitivity)', () => {
+  const sliderKeys = ['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent'];
+  const shown = (style) => sliderKeys.filter((key) => VISUALIZER_STYLE_KEYS[style].includes(key));
+  assert.deepEqual(shown('ribbons'), ['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent']);
+  assert.deepEqual(shown('particles'), ['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent']);
+  assert.deepEqual(shown('ring'), ['speedPercent', 'opacityPercent', 'smoothingPercent']);
+  assert.deepEqual(VISUALIZER_STYLE_KEYS.particles.slice(4), ['spreadMode', 'angleDeg']);
+  assert.ok(!VISUALIZER_STYLE_KEYS.ribbons.includes('spreadMode') && !VISUALIZER_STYLE_KEYS.ring.includes('angleDeg'));
 });
 
 test('every fragment shader uses highp where the GPU has it, so device-pixel values do not overflow or step in a 16-bit mediump float', async () => {

@@ -18,21 +18,35 @@ export const VISUALIZER_PERCENT_MAX = 100;
 export const VISUALIZER_SMOOTHING_PERCENT_MIN = 0;
 export const VISUALIZER_SPEED_PERCENT_MIN = 10;
 export const VISUALIZER_SPEED_PERCENT_MAX = 200;
-export const VISUALIZER_PARTICLE_ANGLE_MIN = 0;
-export const VISUALIZER_PARTICLE_ANGLE_MAX = 360;
+export const VISUALIZER_ANGLE_MIN = 0;
+export const VISUALIZER_ANGLE_MAX = 360;
 export const VISUALIZER_STYLES = Object.freeze(/** @type {const} */ (['ribbons', 'particles', 'ring']));
-export const VISUALIZER_PARTICLE_DIRECTIONS = Object.freeze(/** @type {const} */ (['outward', 'inward', 'linear']));
+export const VISUALIZER_SPREAD_MODES = Object.freeze(/** @type {const} */ (['outward', 'inward', 'linear']));
+
+/**
+ * The settings each style stores and the 特效 tab shows (ADR 0056). The ring has no sensitivity: it measures every band
+ * against its own running mean, which cancels a gain. The particle angle is shown only for the `linear` spread mode.
+ */
+export const VISUALIZER_STYLE_KEYS = Object.freeze({
+  ribbons: Object.freeze(['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent']),
+  particles: Object.freeze(['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'spreadMode', 'angleDeg']),
+  ring: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent']),
+});
 
 /** The front-end copy of the Rust defaults (`get_visualizer_settings` when settings.json has no value); they must agree. */
 export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
   enabled: true,
   style: /** @type {'ribbons' | 'particles' | 'ring'} */ ('ribbons'),
-  particleDirection: /** @type {'outward' | 'inward' | 'linear'} */ ('outward'),
-  particleAngleDeg: 90,
-  speedPercent: 100,
-  intensityPercent: 100,
-  opacityPercent: 85,
-  smoothingPercent: 60,
+  ribbons: Object.freeze({ speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60 }),
+  particles: Object.freeze({
+    speedPercent: 100,
+    sensitivityPercent: 100,
+    opacityPercent: 85,
+    smoothingPercent: 60,
+    spreadMode: /** @type {'outward' | 'inward' | 'linear'} */ ('outward'),
+    angleDeg: 90,
+  }),
+  ring: Object.freeze({ speedPercent: 100, opacityPercent: 85, smoothingPercent: 60 }),
 });
 
 /** @param {unknown} value @param {number} min @param {number} max @param {number} fallback */
@@ -43,22 +57,85 @@ function clampPercent(value, min, max, fallback) {
 }
 
 /**
- * Unknown fields (e.g. `widthMode` / `widthPercent` of the removed side zones) are dropped.
- * @param {Partial<VisualizerSettings> | null | undefined} [value]
+ * Each style keeps its own values. A style's value comes from its own object; when that has none, from the old
+ * top-level key of the same setting (a file saved before the per-style split), so an old shape seeds every style once
+ * (`intensityPercent` became `sensitivityPercent`, `particleDirection` became `spreadMode`, `particleAngleDeg` became
+ * `angleDeg`). Unknown fields (e.g. `widthMode` / `widthPercent` of the removed side zones) are dropped.
+ * @param {Record<string, any> | null | undefined} [value]
  * @returns {VisualizerSettings}
  */
 export function normalizeVisualizerSettings(value = {}) {
   const d = DEFAULT_VISUALIZER_SETTINGS;
+  /** @param {unknown} own @param {string} key @param {string} [legacy] */
+  const read = (own, key, legacy = key) => {
+    const object = own && typeof own === 'object' ? /** @type {Record<string, unknown>} */ (own) : null;
+    return object && key in object ? object[key] : value?.[legacy];
+  };
+  /** @param {unknown} own @param {'speedPercent' | 'sensitivityPercent' | 'opacityPercent' | 'smoothingPercent'} key @param {number} fallback */
+  const percent = (own, key, fallback) => {
+    const legacy = key === 'sensitivityPercent' ? 'intensityPercent' : key;
+    const [min, max] = key === 'speedPercent'
+      ? [VISUALIZER_SPEED_PERCENT_MIN, VISUALIZER_SPEED_PERCENT_MAX]
+      : key === 'smoothingPercent' ? [VISUALIZER_SMOOTHING_PERCENT_MIN, VISUALIZER_PERCENT_MAX] : [VISUALIZER_PERCENT_MIN, VISUALIZER_PERCENT_MAX];
+    return clampPercent(read(own, key, legacy), min, max, fallback);
+  };
+  const ribbons = value?.ribbons;
+  const particles = value?.particles;
+  const ring = value?.ring;
+  const spreadMode = read(particles, 'spreadMode', 'particleDirection');
   return {
     enabled: typeof value?.enabled === 'boolean' ? value.enabled : d.enabled,
     style: value?.style === 'particles' || value?.style === 'ring' ? value.style : 'ribbons',
-    particleDirection: value?.particleDirection === 'inward' || value?.particleDirection === 'linear' ? value.particleDirection : 'outward',
-    particleAngleDeg: clampPercent(value?.particleAngleDeg, VISUALIZER_PARTICLE_ANGLE_MIN, VISUALIZER_PARTICLE_ANGLE_MAX, d.particleAngleDeg),
-    speedPercent: clampPercent(value?.speedPercent, VISUALIZER_SPEED_PERCENT_MIN, VISUALIZER_SPEED_PERCENT_MAX, d.speedPercent),
-    intensityPercent: clampPercent(value?.intensityPercent, VISUALIZER_PERCENT_MIN, VISUALIZER_PERCENT_MAX, d.intensityPercent),
-    opacityPercent: clampPercent(value?.opacityPercent, VISUALIZER_PERCENT_MIN, VISUALIZER_PERCENT_MAX, d.opacityPercent),
-    smoothingPercent: clampPercent(value?.smoothingPercent, VISUALIZER_SMOOTHING_PERCENT_MIN, VISUALIZER_PERCENT_MAX, d.smoothingPercent),
+    ribbons: {
+      speedPercent: percent(ribbons, 'speedPercent', d.ribbons.speedPercent),
+      sensitivityPercent: percent(ribbons, 'sensitivityPercent', d.ribbons.sensitivityPercent),
+      opacityPercent: percent(ribbons, 'opacityPercent', d.ribbons.opacityPercent),
+      smoothingPercent: percent(ribbons, 'smoothingPercent', d.ribbons.smoothingPercent),
+    },
+    particles: {
+      speedPercent: percent(particles, 'speedPercent', d.particles.speedPercent),
+      sensitivityPercent: percent(particles, 'sensitivityPercent', d.particles.sensitivityPercent),
+      opacityPercent: percent(particles, 'opacityPercent', d.particles.opacityPercent),
+      smoothingPercent: percent(particles, 'smoothingPercent', d.particles.smoothingPercent),
+      spreadMode: spreadMode === 'inward' || spreadMode === 'linear' ? spreadMode : 'outward',
+      angleDeg: clampPercent(read(particles, 'angleDeg', 'particleAngleDeg'), VISUALIZER_ANGLE_MIN, VISUALIZER_ANGLE_MAX, d.particles.angleDeg),
+    },
+    ring: {
+      speedPercent: percent(ring, 'speedPercent', d.ring.speedPercent),
+      opacityPercent: percent(ring, 'opacityPercent', d.ring.opacityPercent),
+      smoothingPercent: percent(ring, 'smoothingPercent', d.ring.smoothingPercent),
+    },
   };
+}
+
+/**
+ * The values the shown style uses, in one shape for the drawing code. A setting the style does not store is neutral:
+ * the ring's sensitivity is 100 % (no gain), and the spread mode / angle of the other styles are never used.
+ * @param {VisualizerSettings} settings
+ */
+export function visualizerStyleSettings(settings) {
+  const d = DEFAULT_VISUALIZER_SETTINGS;
+  const style = settings?.style === 'particles' || settings?.style === 'ring' ? settings.style : 'ribbons';
+  const own = /** @type {Record<string, any>} */ (settings?.[style] ?? d[style]);
+  return {
+    speedPercent: own.speedPercent,
+    sensitivityPercent: style === 'ring' ? 100 : own.sensitivityPercent,
+    opacityPercent: own.opacityPercent,
+    smoothingPercent: own.smoothingPercent,
+    spreadMode: style === 'particles' ? own.spreadMode : d.particles.spreadMode,
+    angleDeg: style === 'particles' ? own.angleDeg : d.particles.angleDeg,
+  };
+}
+
+/**
+ * `settings` with `patch` applied to the object of one style only (the other styles keep their values).
+ * @param {VisualizerSettings} settings
+ * @param {'ribbons' | 'particles' | 'ring'} style
+ * @param {Record<string, unknown>} patch
+ * @returns {VisualizerSettings}
+ */
+export function withVisualizerStyleValues(settings, style, patch) {
+  return normalizeVisualizerSettings({ ...settings, [style]: { ...settings[style], ...patch } });
 }
 
 /**
@@ -138,7 +215,7 @@ export function stepVisualizerBass(bass, lowMean, dt) {
   return bass + (goal - bass) * perFrameFactor(lowMean > bass ? 0.5 : 0.08, dt);
 }
 
-/** The shared speed setting as a factor (100 % = 1, the approved previews). @param {{ speedPercent: number }} settings */
+/** The style's speed setting as a factor (100 % = 1, the approved previews). @param {{ speedPercent: number }} settings */
 export function visualizerSpeedFactor(settings) {
   return Math.max(0, Number(settings?.speedPercent) || 0) / 100;
 }
@@ -152,16 +229,16 @@ export function visualizerFlowStep(dt, speed, energy, bass) {
 }
 
 /**
- * Particle direction settings as shader uniforms: outward / inward move radially from the cover centre over the full
- * circle; linear moves the whole window along `particleAngleDeg` (0 = right, 90 = up, counter-clockwise).
- * @param {{ particleDirection: string, particleAngleDeg: number }} settings
+ * Particle spread settings as shader uniforms: outward / inward move radially from the cover centre over the full
+ * circle; linear moves the whole window along `angleDeg` (0 = right, 90 = up, counter-clockwise).
+ * @param {{ spreadMode: string, angleDeg: number }} settings
  */
 export function visualizerParticleUniforms(settings) {
-  const linear = settings?.particleDirection === 'linear';
+  const linear = settings?.spreadMode === 'linear';
   return {
-    inward: settings?.particleDirection === 'inward' ? 1 : 0,
+    inward: settings?.spreadMode === 'inward' ? 1 : 0,
     linear: linear ? 1 : 0,
-    heading: linear ? (Number(settings.particleAngleDeg) || 0) * Math.PI / 180 : 0,
+    heading: linear ? (Number(settings.angleDeg) || 0) * Math.PI / 180 : 0,
     spread: 2 * Math.PI,
   };
 }
@@ -178,15 +255,15 @@ export function visualizerCoverCenter(rect, windowWidth, windowHeight) {
 }
 
 /**
- * Event payload bands (0..255) scaled by the intensity, written as 0..1 targets into `out`.
+ * Event payload bands (0..255) scaled by the sensitivity, written as 0..1 targets into `out`.
  * Missing or malformed values count as 0.
  * @param {unknown} bands
- * @param {number} intensityPercent
+ * @param {number} sensitivityPercent
  * @param {Float32Array} out
  */
-export function visualizerTargetsFromBands(bands, intensityPercent, out) {
+export function visualizerTargetsFromBands(bands, sensitivityPercent, out) {
   const list = Array.isArray(bands) ? bands : [];
-  const gain = Math.max(0, Number(intensityPercent) || 0) / 100;
+  const gain = Math.max(0, Number(sensitivityPercent) || 0) / 100;
   for (let i = 0; i < out.length; i += 1) {
     const raw = Number(list[i]);
     out[i] = Number.isFinite(raw) ? Math.max(0, Math.min(1, (raw / 255) * gain)) : 0;

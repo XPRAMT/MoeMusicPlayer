@@ -1,21 +1,39 @@
 {
-  "description": "Defaults and ranges of the Now Playing visual effect settings (settings.json key visualizer, ADR 0056). Rust (src-tauri/src/settings.rs VisualizerSettings) and the page must both match this file.",
+  "description": "Defaults and ranges of the Now Playing visual effect settings (settings.json key visualizer, ADR 0056). Rust (src-tauri/src/settings.rs VisualizerSettings) and the page must both match this file. Each style stores only the settings it uses (styleKeys).",
   "defaults": {
     "enabled": true,
     "style": "ribbons",
-    "particleDirection": "outward",
-    "particleAngleDeg": 90,
-    "speedPercent": 100,
-    "intensityPercent": 100,
-    "opacityPercent": 85,
-    "smoothingPercent": 60
+    "ribbons": {
+      "speedPercent": 100,
+      "sensitivityPercent": 100,
+      "opacityPercent": 85,
+      "smoothingPercent": 60
+    },
+    "particles": {
+      "speedPercent": 100,
+      "sensitivityPercent": 100,
+      "opacityPercent": 85,
+      "smoothingPercent": 60,
+      "spreadMode": "outward",
+      "angleDeg": 90
+    },
+    "ring": {
+      "speedPercent": 100,
+      "opacityPercent": 85,
+      "smoothingPercent": 60
+    }
   },
   "styles": ["ribbons", "particles", "ring"],
-  "particleDirections": ["outward", "inward", "linear"],
+  "spreadModes": ["outward", "inward", "linear"],
+  "styleKeys": {
+    "ribbons": ["speedPercent", "sensitivityPercent", "opacityPercent", "smoothingPercent"],
+    "particles": ["speedPercent", "sensitivityPercent", "opacityPercent", "smoothingPercent", "spreadMode", "angleDeg"],
+    "ring": ["speedPercent", "opacityPercent", "smoothingPercent"]
+  },
   "ranges": {
-    "particleAngleDeg": [0, 360],
+    "angleDeg": [0, 360],
     "speedPercent": [10, 200],
-    "intensityPercent": [1, 100],
+    "sensitivityPercent": [1, 100],
     "opacityPercent": [1, 100],
     "smoothingPercent": [0, 100]
   }
