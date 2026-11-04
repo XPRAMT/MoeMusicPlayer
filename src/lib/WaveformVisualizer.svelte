@@ -1,31 +1,41 @@
 ﻿<script lang="ts">
-  // The "horizontal waveform" effect style (ADR 0059): one or two waveform lanes drawn by one full-window WebGL 2
-  // fragment shader on its own canvas, fixed over the whole window behind every now-playing control (the same stacking
-  // as NowPlayingVisualizer). This component is mounted only while `settings.style` is `waveform`. Each frame: one
-  // `visualizer_waveform` call (skipped, never queued, while the previous one is open), the analysis and smoothing in
-  // `waveform-visualizer.js`, one 1024 x 3 texture upload and one draw. Settings-derived uniforms are uploaded only
+  // The "horizontal waveform" effect style (ADR 0059): one or two curves through the 48 band levels, drawn by one
+  // full-window WebGL 2 fragment shader on its own canvas, fixed over the whole window behind every now-playing
+  // control (the same stacking as NowPlayingVisualizer). This component is mounted only while `settings.style` is
+  // `waveform`. The data path is the one of the other styles: the `visualizer-bands` event (96 values, scaled by the
+  // sensitivity), the shared smoothing (`stepVisualizerBands`) and the shared energy / bass / flow steps for the colour.
+  // Each frame: one smoothing step, a 48 x 3 texture upload and one draw. Settings-derived uniforms are uploaded only
   // when the settings change, the size only when the window changes.
-  // Runs (and asks Rust for waveforms) only while the effect is enabled, the overlay is open, the window is visible
-  // and at least one lane is on; otherwise the rAF loop is stopped. Paused playback keeps it running on silence.
+  // Runs (and asks Rust for bands) only while the effect is enabled, the overlay is open and the window is visible;
+  // otherwise the rAF loop is stopped. Paused playback keeps it running on silence.
   import { onDestroy, onMount, untrack } from 'svelte';
-  import { getVisualizerWaveform, setVisualizerActive, type VisualizerSettings } from './ipc';
-  import { isVisualizerActive, parseRgbToken } from './now-playing-visualizer.js';
+  import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+  import { isTauri } from '@tauri-apps/api/core';
+  import { VISUALIZER_BANDS_EVENT, setVisualizerActive, type VisualizerBandsEvent, type VisualizerSettings } from './ipc';
   import {
-    WAVEFORM_BYTE_COUNT,
+    VISUALIZER_STALE_MS,
+    VISUALIZER_STEREO_BAND_COUNT,
+    isVisualizerActive,
+    parseRgbToken,
+    stepVisualizerBands,
+    stepVisualizerBass,
+    stepVisualizerEnergy,
+    visualizerFlowStep,
+    visualizerLowMean,
+    visualizerMixTargets,
+    visualizerSpeedFactor,
+    visualizerTargetsFromBands,
+  } from './now-playing-visualizer.js';
+  import {
     WAVEFORM_FRAGMENT_SHADER,
-    WAVEFORM_SAMPLE_COUNT,
+    WAVEFORM_ROW_COUNT,
+    WAVEFORM_TEXTURE_BYTES,
     WAVEFORM_UNIFORMS,
     WAVEFORM_VERTEX_SHADER,
-    WAVEFORM_ZERO,
-    createWaveformAnalysis,
-    createWaveformLaneUniforms,
-    createWaveformSmoother,
-    stepWaveformAnalysis,
-    stepWaveformSmoothing,
+    createWaveformUniforms,
     waveformCanvasSize,
-    waveformGain,
-    waveformLanePlan,
-    waveformLaneUniforms,
+    waveformTextureBytes,
+    waveformUniforms,
   } from './waveform-visualizer.js';
 
   let { open, settings }: {
@@ -39,10 +49,8 @@
   let drawable = $state(true);
 
   const values = $derived(settings.waveform);
-  /** No lane on = nothing to draw: the loop stays stopped. */
-  const hasLane = $derived(waveformLanePlan(values.lanes).count > 0);
   const active = $derived(isVisualizerActive({
-    enabled: settings.enabled && hasLane,
+    enabled: settings.enabled,
     overlayOpen: open,
     documentVisible,
     drawable,
@@ -80,12 +88,12 @@
       for (const name of WAVEFORM_UNIFORMS) uniforms[name] = context.getUniformLocation(program, name);
       context.bindTexture(context.TEXTURE_2D, texture);
       context.pixelStorei(context.UNPACK_ALIGNMENT, 1);
-      context.texImage2D(context.TEXTURE_2D, 0, context.R8, WAVEFORM_SAMPLE_COUNT, 3, 0, context.RED, context.UNSIGNED_BYTE, shownBytes);
-      context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MIN_FILTER, context.LINEAR);
-      context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MAG_FILTER, context.LINEAR);
+      context.texImage2D(context.TEXTURE_2D, 0, context.R8, bandWidth, WAVEFORM_ROW_COUNT, 0, context.RED, context.UNSIGNED_BYTE, bytes);
+      context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MIN_FILTER, context.NEAREST);
+      context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MAG_FILTER, context.NEAREST);
       context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_S, context.CLAMP_TO_EDGE);
       context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_T, context.CLAMP_TO_EDGE);
-      context.uniform1i(uniforms.uWave, 0);
+      context.uniform1i(uniforms.uBands, 0);
       context.enable(context.BLEND);
       context.blendFunc(context.ONE, context.ONE_MINUS_SRC_ALPHA);
       gl = context;
@@ -93,7 +101,6 @@
       sizeDirty = true;
       uniformsDirty = true;
       colorsDirty = true;
-      lastGain = -1;
       return true;
     } catch (error) {
       console.warn('[waveform] WebGL 2 setup failed', error);
@@ -131,14 +138,10 @@
   }
 
   // ---- Settings-derived uniforms: refilled when the settings change, uploaded by the next frame ----
-  const laneUniforms = createWaveformLaneUniforms();
+  const settingUniforms = createWaveformUniforms();
   let uniformsDirty = true;
-  let uniformAmp = 0.06;
-  let uniformOpacity = 0.85;
   $effect(() => {
-    waveformLaneUniforms(values.lanes, laneUniforms);
-    uniformAmp = values.heightPercent / 100;
-    uniformOpacity = values.opacityPercent / 100;
+    waveformUniforms(values, settingUniforms);
     uniformsDirty = true;
   });
 
@@ -161,27 +164,26 @@
     context.uniform1f(program.uniforms.uDpr, size.dpr);
   }
 
-  // ---- Data and the frame loop ----
-  /** The last response (128 = zero); fixed arrays, nothing is allocated per frame. */
-  const raw = new Uint8Array(WAVEFORM_BYTE_COUNT).fill(WAVEFORM_ZERO);
-  const shownBytes = new Uint8Array(WAVEFORM_BYTE_COUNT).fill(WAVEFORM_ZERO);
-  const analysis = createWaveformAnalysis();
-  const smoother = createWaveformSmoother();
-  let waveformPending = false;
+  // ---- Bands and the frame loop ----
+  const bandWidth = WAVEFORM_TEXTURE_BYTES / WAVEFORM_ROW_COUNT;
+  // The event's 96 targets (left then right), their smoothed levels and the 48 x 3 texture bytes; all fixed arrays.
+  const rawTarget = new Float32Array(VISUALIZER_STEREO_BAND_COUNT);
+  const target = new Float32Array(VISUALIZER_STEREO_BAND_COUNT);
+  const shown = new Float32Array(VISUALIZER_STEREO_BAND_COUNT);
+  const bytes = new Uint8Array(WAVEFORM_TEXTURE_BYTES);
+  let lastBandsAt = -Infinity;
+  let energy = 0;
+  let bass = 0;
+  /** The colour flow: time sped up by the loudness and the bass, x speed. */
+  let flow = 0;
   let frameId = 0;
   let lastFrameAt = 0;
-  let lastGain = -1;
   let lastBeat = -1;
 
-  function requestWaveform(): void {
-    if (waveformPending) return;
-    waveformPending = true;
-    getVisualizerWaveform()
-      .then((buffer) => {
-        if (buffer.byteLength >= WAVEFORM_BYTE_COUNT) raw.set(new Uint8Array(buffer, 0, WAVEFORM_BYTE_COUNT));
-      })
-      .catch(() => { raw.fill(WAVEFORM_ZERO); })
-      .finally(() => { waveformPending = false; });
+  function onBands(payload: VisualizerBandsEvent): void {
+    if (!active) return;
+    visualizerTargetsFromBands(payload?.bands, values.sensitivityPercent, rawTarget);
+    lastBandsAt = performance.now();
   }
 
   function frame(now: number): void {
@@ -189,22 +191,27 @@
     const context = gl;
     const program = built;
     if (!context || !program || context.isContextLost()) return;
-    const dt = lastFrameAt > 0 ? Math.min(0.1, (now - lastFrameAt) / 1000) : 1 / 60;
+    const dt = lastFrameAt > 0 ? Math.min(0.1, (now - lastFrameAt) / 1000) : 0;
     lastFrameAt = now;
-    requestWaveform();
-    stepWaveformAnalysis(analysis, raw, dt, values.speedPercent);
-    stepWaveformSmoothing(smoother, raw, dt, values.smoothingPercent, shownBytes);
+    if (now - lastBandsAt > VISUALIZER_STALE_MS) rawTarget.fill(0);
+    visualizerMixTargets(rawTarget, target, true);
+    const mean = stepVisualizerBands(shown, target, dt, values.smoothingPercent);
+    waveformTextureBytes(shown, bytes);
+    energy = stepVisualizerEnergy(energy, mean, dt);
+    bass = stepVisualizerBass(bass, visualizerLowMean(shown, true), dt);
+    flow += visualizerFlowStep(dt, visualizerSpeedFactor(values), energy, bass);
     if (sizeDirty || window.devicePixelRatio !== canvasDpr) applySize(context, program);
     const { uniforms } = program;
     if (uniformsDirty) {
-      context.uniform1fv(uniforms.uOn, laneUniforms.on);
-      context.uniform1fv(uniforms.uRow, laneUniforms.row);
-      context.uniform1fv(uniforms.uCentre, laneUniforms.centre);
-      context.uniform1fv(uniforms.uDirUp, laneUniforms.dirUp);
-      context.uniform1fv(uniforms.uFill, laneUniforms.fill);
-      context.uniform1fv(uniforms.uGrad, laneUniforms.grad);
-      context.uniform1f(uniforms.uAmp, uniformAmp);
-      context.uniform1f(uniforms.uOpacity, uniformOpacity);
+      context.uniform1fv(uniforms.uRow, settingUniforms.row);
+      context.uniform1fv(uniforms.uPos, settingUniforms.pos);
+      context.uniform1fv(uniforms.uSign, settingUniforms.sign);
+      context.uniform1f(uniforms.uTwo, settingUniforms.two);
+      context.uniform1f(uniforms.uFill, settingUniforms.fill);
+      context.uniform1f(uniforms.uGrad, settingUniforms.grad);
+      context.uniform1f(uniforms.uDirUp, settingUniforms.dirUp);
+      context.uniform1f(uniforms.uAmp, settingUniforms.amp);
+      context.uniform1f(uniforms.uOpacity, settingUniforms.opacity);
       uniformsDirty = false;
     }
     if (colorsDirty) {
@@ -212,14 +219,13 @@
       context.uniform3fv(uniforms.uB, colorAccent);
       colorsDirty = false;
     }
-    const gain = waveformGain(analysis.peakEnv, values.sensitivityPercent);
-    if (gain !== lastGain) { context.uniform1f(uniforms.uGain, gain); lastGain = gain; }
-    if (analysis.beatEnv !== lastBeat) { context.uniform1f(uniforms.uBeat, analysis.beatEnv); lastBeat = analysis.beatEnv; }
-    context.uniform1f(uniforms.uFlow, analysis.flow);
+    const beat = Math.min(1, bass);
+    if (beat !== lastBeat) { context.uniform1f(uniforms.uBeat, beat); lastBeat = beat; }
+    context.uniform1f(uniforms.uFlow, flow);
     context.clearColor(0, 0, 0, 0);
     context.clear(context.COLOR_BUFFER_BIT);
     context.bindTexture(context.TEXTURE_2D, program.texture);
-    context.texSubImage2D(context.TEXTURE_2D, 0, 0, 0, WAVEFORM_SAMPLE_COUNT, 3, context.RED, context.UNSIGNED_BYTE, shownBytes);
+    context.texSubImage2D(context.TEXTURE_2D, 0, 0, 0, bandWidth, WAVEFORM_ROW_COUNT, context.RED, context.UNSIGNED_BYTE, bytes);
     context.drawArrays(context.TRIANGLES, 0, 3);
   }
 
@@ -237,13 +243,14 @@
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
-    raw.fill(WAVEFORM_ZERO);
-    shownBytes.fill(WAVEFORM_ZERO);
-    smoother.shown.fill(0);
-    analysis.peakEnv = 0.2;
-    analysis.meanRms = 0;
-    analysis.beatEnv = 0;
+    rawTarget.fill(0);
+    target.fill(0);
+    shown.fill(0);
+    bytes.fill(0);
+    energy = 0;
+    bass = 0;
     lastBeat = -1;
+    lastBandsAt = -Infinity;
   }
 
   $effect(() => {
@@ -271,6 +278,7 @@
     void setVisualizerActive(next).catch(() => {});
   });
 
+  let unlistenBands: UnlistenFn | null = null;
   let themeObserver: MutationObserver | null = null;
   const onVisibility = () => { documentVisible = document.visibilityState === 'visible'; };
 
@@ -281,11 +289,19 @@
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
     window.addEventListener('resize', markSize);
     document.addEventListener('visibilitychange', onVisibility);
+    if (isTauri()) {
+      void listen<VisualizerBandsEvent>(VISUALIZER_BANDS_EVENT, (event) => onBands(event.payload))
+        .then((unlisten) => { if (destroyed) unlisten(); else unlistenBands = unlisten; })
+        .catch(() => {});
+    }
   });
 
+  let destroyed = false;
   onDestroy(() => {
+    destroyed = true;
     stopLoop();
     themeObserver?.disconnect();
+    unlistenBands?.();
     if (typeof window !== 'undefined') window.removeEventListener('resize', markSize);
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
     if (reportedActive) void setVisualizerActive(false).catch(() => {});

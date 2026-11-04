@@ -1039,23 +1039,24 @@ export interface VisualizerSettings {
   milkdrop: VisualizerMilkdropSettings;
   waveform: VisualizerWaveformSettings;
 }
-/** One lane of the waveform style (ADR 0059). */
+/** One lane of the waveform style (ADR 0059): only its rest line. */
 export interface VisualizerWaveLaneSettings {
-  enabled: boolean;
   /** 0..100, the rest line of the lane as a share of the window height (0 = top edge, 100 = bottom edge). */
   positionPercent: number;
-  /** true = a filled area to the window edge, false = a thin line. */
-  fill: boolean;
-  /** Filled lanes: densest at the waveform line (`center`), or at the window edge it fills toward (`edge`). */
-  fillStyle: 'center' | 'edge';
-  /** Filled lanes: which side of the waveform line is filled. */
-  fillDirection: 'up' | 'down';
 }
-/** Horizontal waveform lanes (ADR 0059): two enabled lanes draw the left and right channel, one draws the mix. */
+/** Horizontal waveform (ADR 0059): one lane draws the left/right mix, two lanes draw the left and the right channel. */
 export interface VisualizerWaveformSettings extends VisualizerRibbonsSettings {
-  /** 1..30, the curve amplitude (half height) as a share of the window height. */
+  /** 1..30, the height of the curve at a full-scale band as a share of the window height. */
   heightPercent: number;
-  /** Always two lanes. */
+  /** 1 = one lane (the mix, at `lanes[0]`); 2 = lane 1 the left channel, lane 2 the right channel. */
+  laneCount: 1 | 2;
+  /** true = filled areas, false = thin lines (all lanes). */
+  fill: boolean;
+  /** Filled: dense at the window edge fading toward the line (`edge`), or dense at the line / between the two lines (`center`). */
+  fillStyle: 'center' | 'edge';
+  /** One filled lane only: `down` fills from the line to the bottom edge, `up` to the top edge. */
+  fillDirection: 'up' | 'down';
+  /** Always two entries; the second is used only with `laneCount` 2. */
   lanes: [VisualizerWaveLaneSettings, VisualizerWaveLaneSettings];
 }
 /** Community MilkDrop presets drawn by Butterchurn (ADR 0058); it uses only these settings. */

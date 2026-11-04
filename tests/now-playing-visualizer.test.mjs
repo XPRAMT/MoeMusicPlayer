@@ -50,13 +50,11 @@ const ipc = read('../src/lib/ipc.ts');
 const component = read('../src/lib/NowPlayingVisualizer.svelte');
 const settingsRs = read('../src-tauri/src/settings.rs');
 const fixtureUrl = new URL('./fixtures/visualizer-settings-defaults.json', import.meta.url);
-/** The waveform style's defaults (ADR 0059): the first lane on near the bottom, the second off near the top. */
+/** The waveform style's defaults (ADR 0059): one filled lane near the bottom; the second rest line is near the top. */
 const WAVEFORM_DEFAULTS = {
-  heightPercent: 6, speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60,
-  lanes: [
-    { enabled: true, positionPercent: 75, fill: true, fillStyle: 'center', fillDirection: 'down' },
-    { enabled: false, positionPercent: 25, fill: true, fillStyle: 'center', fillDirection: 'up' },
-  ],
+  heightPercent: 18, speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60,
+  laneCount: 1, fill: true, fillStyle: 'center', fillDirection: 'down',
+  lanes: [{ positionPercent: 75 }, { positionPercent: 25 }],
 };
 
 test('front-end defaults equal the shared fixture and the Rust Default', () => {
@@ -74,7 +72,7 @@ test('front-end defaults equal the shared fixture and the Rust Default', () => {
   assert.deepEqual(snapshot, fixture.defaults);
   for (const [key, range] of Object.entries({
     angleDeg: [0, 360], speedPercent: [10, 200], sensitivityPercent: [1, 100], opacityPercent: [1, 100], smoothingPercent: [0, 100],
-    heightPercent: [1, 30], positionPercent: [0, 100],
+    heightPercent: [1, 30], positionPercent: [0, 100], laneCount: [1, 2],
   })) assert.deepEqual(fixture.ranges[key], range, key);
   assert.deepEqual(fixture.styles, ['ribbons', 'particles', 'ring', 'milkdrop', 'waveform']);
   assert.deepEqual(fixture.spreadModes, ['outward', 'inward', 'linear']);
@@ -477,7 +475,7 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab sh
   // The sliders come from one table filtered by the shown style's keys; each writes into that style's object only.
   const sliders = app.slice(app.indexOf('const VISUALIZER_SLIDERS'), app.indexOf('const NOW_PLAYING_SETTINGS_TAB_LABELS'));
   const table = [
-    ['heightPercent', '波形高度', '波形上下擺動的幅度，占視窗高度的百分比'],
+    ['heightPercent', '波形高度', '頻帶滿刻度時，波形離基準線的高度，占視窗高度的百分比'],
     ['speedPercent', '動畫速度', '光帶流動、粒子飄動、光環旋轉、波形顏色流動的快慢'],
     ['sensitivityPercent', '聲音靈敏度', '越高，小聲也有明顯的變化'],
     ['opacityPercent', '不透明度', '越高越清楚，越低越淡'],
