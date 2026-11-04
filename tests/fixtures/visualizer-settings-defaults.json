@@ -1,5 +1,5 @@
 {
-  "description": "Defaults and ranges of the Now Playing visual effect settings (settings.json key visualizer, ADR 0056). Rust (src-tauri/src/settings.rs VisualizerSettings) and the page must both match this file. Each style stores only the settings it uses (styleKeys). The milkdrop style (ADR 0058) reads the waveform, so it has no speed, sensitivity or smoothing; fixedPreset is a name from the installed presets or null.",
+  "description": "Defaults and ranges of the Now Playing visual effect settings (settings.json key visualizer, ADR 0056). Rust (src-tauri/src/settings.rs VisualizerSettings) and the page must both match this file. Each style stores only the settings it uses (styleKeys). The milkdrop style (ADR 0058) reads the waveform, so it has no speed, sensitivity or smoothing; fixedPreset is a name from the installed presets or null. The waveform style (ADR 0059) reads the waveform too: heightPercent is the curve amplitude as a share of the window height, and lanes (always two) hold the rest line of each lane (positionPercent: 0 top edge, 100 bottom edge), fill, fillStyle and fillDirection; the channel a lane draws follows from how many lanes are enabled.",
   "defaults": {
     "enabled": true,
     "style": "ribbons",
@@ -28,17 +28,44 @@
       "fixedPreset": null,
       "cycleSeconds": 30,
       "blendSeconds": 3
+    },
+    "waveform": {
+      "heightPercent": 6,
+      "speedPercent": 100,
+      "sensitivityPercent": 100,
+      "opacityPercent": 85,
+      "smoothingPercent": 60,
+      "lanes": [
+        {
+          "enabled": true,
+          "positionPercent": 75,
+          "fill": true,
+          "fillStyle": "center",
+          "fillDirection": "down"
+        },
+        {
+          "enabled": false,
+          "positionPercent": 25,
+          "fill": true,
+          "fillStyle": "center",
+          "fillDirection": "up"
+        }
+      ]
     }
   },
-  "styles": ["ribbons", "particles", "ring", "milkdrop"],
+  "styles": ["ribbons", "particles", "ring", "milkdrop", "waveform"],
   "spreadModes": ["outward", "inward", "linear"],
   "presetModes": ["cycle", "fixed"],
+  "fillStyles": ["center", "edge"],
+  "fillDirections": ["up", "down"],
   "styleKeys": {
     "ribbons": ["speedPercent", "sensitivityPercent", "opacityPercent", "smoothingPercent"],
     "particles": ["speedPercent", "sensitivityPercent", "opacityPercent", "smoothingPercent", "spreadMode", "angleDeg"],
     "ring": ["speedPercent", "opacityPercent", "smoothingPercent"],
-    "milkdrop": ["opacityPercent", "presetMode", "fixedPreset", "cycleSeconds", "blendSeconds"]
+    "milkdrop": ["opacityPercent", "presetMode", "fixedPreset", "cycleSeconds", "blendSeconds"],
+    "waveform": ["heightPercent", "speedPercent", "sensitivityPercent", "opacityPercent", "smoothingPercent", "lanes"]
   },
+  "laneKeys": ["enabled", "positionPercent", "fill", "fillStyle", "fillDirection"],
   "ranges": {
     "angleDeg": [0, 360],
     "speedPercent": [10, 200],
@@ -47,6 +74,8 @@
     "smoothingPercent": [0, 100],
     "cycleSeconds": [5, 600],
     "blendSeconds": [0, 10],
-    "fixedPresetMaxChars": 200
+    "fixedPresetMaxChars": 200,
+    "heightPercent": [1, 30],
+    "positionPercent": [0, 100]
   }
 }

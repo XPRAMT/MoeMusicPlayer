@@ -1015,6 +1015,26 @@ pub enum VisualizerStyle {
     Ring,
     /// Community MilkDrop presets drawn by Butterchurn (ADR 0058).
     Milkdrop,
+    /// One or two horizontal waveforms along the window (ADR 0059).
+    Waveform,
+}
+
+/// How a filled waveform lane is shaded: dense at the waveform line, or dense at the window edge it fills toward.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VisualizerFillStyle {
+    #[default]
+    Center,
+    Edge,
+}
+
+/// Which side of the waveform line a filled lane covers (to the window edge).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VisualizerFillDirection {
+    Up,
+    #[default]
+    Down,
 }
 
 /// How the `milkdrop` style picks its preset: it cycles through the installed presets, or stays on one.
@@ -1085,6 +1105,31 @@ pub struct VisualizerMilkdrop {
     pub blend_seconds: u8,
 }
 
+/// One lane of the waveform style (ADR 0059). `position_percent` is the lane's rest line as a share of the window
+/// height (0 = top edge, 100 = bottom edge); `fill` false draws a thin line instead of a filled area.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VisualizerWaveLane {
+    pub enabled: bool,
+    pub position_percent: u8,
+    pub fill: bool,
+    pub fill_style: VisualizerFillStyle,
+    pub fill_direction: VisualizerFillDirection,
+}
+
+/// Settings of the waveform style (ADR 0059). `height_percent` is the curve's amplitude (half height) as a share of the
+/// window height. Which channel a lane draws is not a setting: two enabled lanes draw left and right, one draws the mix.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VisualizerWaveform {
+    pub height_percent: u8,
+    pub speed_percent: u8,
+    pub sensitivity_percent: u8,
+    pub opacity_percent: u8,
+    pub smoothing_percent: u8,
+    pub lanes: [VisualizerWaveLane; 2],
+}
+
 /// The real-time visual effect of the Now Playing page (ADR 0056), drawn over the whole window behind every control.
 /// Every style keeps its own settings; `enabled` and `style` are global. The page keeps the same defaults
 /// (`tests/fixtures/visualizer-settings-defaults.json` holds both copies' values).
@@ -1100,9 +1145,14 @@ pub struct VisualizerSettings {
     pub particles: VisualizerParticles,
     pub ring: VisualizerRing,
     pub milkdrop: VisualizerMilkdrop,
+    pub waveform: VisualizerWaveform,
 }
 
 impl VisualizerSettings {
+    /// Amplitude of the waveform style's curve, as a share of the window height.
+    pub const HEIGHT_PERCENT_RANGE: (u8, u8) = (1, 30);
+    /// The rest line of a waveform lane, as a share of the window height.
+    pub const POSITION_PERCENT_RANGE: (u8, u8) = (0, 100);
     /// Speed of the motion (100 = the approved preview).
     pub const SPEED_PERCENT_RANGE: (u8, u8) = (10, 200);
     /// Height scale of the bands.
@@ -1162,6 +1212,17 @@ impl VisualizerSettings {
                     .clamp(Self::CYCLE_SECONDS_RANGE.0, Self::CYCLE_SECONDS_RANGE.1),
                 blend_seconds: within(self.milkdrop.blend_seconds, Self::BLEND_SECONDS_RANGE),
             },
+            waveform: VisualizerWaveform {
+                height_percent: within(self.waveform.height_percent, Self::HEIGHT_PERCENT_RANGE),
+                speed_percent: speed(self.waveform.speed_percent),
+                sensitivity_percent: sensitivity(self.waveform.sensitivity_percent),
+                opacity_percent: opacity(self.waveform.opacity_percent),
+                smoothing_percent: smoothing(self.waveform.smoothing_percent),
+                lanes: self.waveform.lanes.map(|lane| VisualizerWaveLane {
+                    position_percent: within(lane.position_percent, Self::POSITION_PERCENT_RANGE),
+                    ..lane
+                }),
+            },
             ..self
         }
     }
@@ -1213,6 +1274,51 @@ impl Default for VisualizerMilkdrop {
     }
 }
 
+impl VisualizerWaveLane {
+    /// The defaults of lane `index`: the first is on, near the bottom, filling down; the second is off, near the top, filling up.
+    fn default_for(index: usize) -> Self {
+        if index == 0 {
+            Self {
+                enabled: true,
+                position_percent: 75,
+                fill: true,
+                fill_style: VisualizerFillStyle::Center,
+                fill_direction: VisualizerFillDirection::Down,
+            }
+        } else {
+            Self {
+                enabled: false,
+                position_percent: 25,
+                fill: true,
+                fill_style: VisualizerFillStyle::Center,
+                fill_direction: VisualizerFillDirection::Up,
+            }
+        }
+    }
+}
+
+impl Default for VisualizerWaveLane {
+    fn default() -> Self {
+        Self::default_for(0)
+    }
+}
+
+impl Default for VisualizerWaveform {
+    fn default() -> Self {
+        Self {
+            height_percent: 6,
+            speed_percent: 100,
+            sensitivity_percent: 100,
+            opacity_percent: 85,
+            smoothing_percent: 60,
+            lanes: [
+                VisualizerWaveLane::default_for(0),
+                VisualizerWaveLane::default_for(1),
+            ],
+        }
+    }
+}
+
 impl Default for VisualizerSettings {
     fn default() -> Self {
         Self {
@@ -1222,6 +1328,7 @@ impl Default for VisualizerSettings {
             particles: VisualizerParticles::default(),
             ring: VisualizerRing::default(),
             milkdrop: VisualizerMilkdrop::default(),
+            waveform: VisualizerWaveform::default(),
         }
     }
 }
@@ -1275,6 +1382,43 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
             .map(|value| value.round().clamp(low, high))
     };
     let d_milkdrop = defaults.milkdrop.clone();
+    // The waveform style is newer than the per-style split: its values only come from its own object, and a lane that
+    // is missing or malformed takes that lane's defaults field by field.
+    let waveform = style_object("waveform");
+    let waveform_number = |name: &str, default: u8| {
+        waveform
+            .and_then(|object| object.get(name))
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite())
+            .map_or(default, |value| value.round().clamp(0.0, 255.0) as u8)
+    };
+    let d_waveform = defaults.waveform;
+    let lane_values = waveform
+        .and_then(|object| object.get("lanes"))
+        .and_then(serde_json::Value::as_array);
+    let lane = |index: usize| {
+        let default = VisualizerWaveLane::default_for(index);
+        let object = lane_values
+            .and_then(|lanes| lanes.get(index))
+            .and_then(serde_json::Value::as_object);
+        let field = |name: &str| object.and_then(|object| object.get(name));
+        VisualizerWaveLane {
+            enabled: field("enabled")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(default.enabled),
+            position_percent: field("positionPercent")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|value| value.is_finite())
+                .map_or(default.position_percent, |value| {
+                    value.round().clamp(0.0, 255.0) as u8
+                }),
+            fill: field("fill")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(default.fill),
+            fill_style: choice(field("fillStyle")).unwrap_or(default.fill_style),
+            fill_direction: choice(field("fillDirection")).unwrap_or(default.fill_direction),
+        }
+    };
     let (d_ribbons, d_particles, d_ring) = (defaults.ribbons, defaults.particles, defaults.ring);
     VisualizerSettings {
         enabled: global("enabled")
@@ -1368,6 +1512,17 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
                 .map_or(d_milkdrop.cycle_seconds, |value| value as u16),
             blend_seconds: milkdrop_number("blendSeconds", 0.0, 255.0)
                 .map_or(d_milkdrop.blend_seconds, |value| value as u8),
+        },
+        waveform: VisualizerWaveform {
+            height_percent: waveform_number("heightPercent", d_waveform.height_percent),
+            speed_percent: waveform_number("speedPercent", d_waveform.speed_percent),
+            sensitivity_percent: waveform_number(
+                "sensitivityPercent",
+                d_waveform.sensitivity_percent,
+            ),
+            opacity_percent: waveform_number("opacityPercent", d_waveform.opacity_percent),
+            smoothing_percent: waveform_number("smoothingPercent", d_waveform.smoothing_percent),
+            lanes: [lane(0), lane(1)],
         },
     }
     .normalized()
@@ -4725,6 +4880,22 @@ mod tests {
             VisualizerSettings::SPEED_PERCENT_RANGE,
             range("speedPercent")
         );
+        assert_eq!(
+            VisualizerSettings::HEIGHT_PERCENT_RANGE,
+            range("heightPercent")
+        );
+        assert_eq!(
+            VisualizerSettings::POSITION_PERCENT_RANGE,
+            range("positionPercent")
+        );
+        for value in fixture["fillStyles"].as_array().unwrap() {
+            let parsed: VisualizerFillStyle = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
+        }
+        for value in fixture["fillDirections"].as_array().unwrap() {
+            let parsed: VisualizerFillDirection = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
+        }
         let angle = fixture["ranges"]["angleDeg"].as_array().unwrap();
         assert_eq!(
             VisualizerSettings::ANGLE_DEG_RANGE,
@@ -4833,6 +5004,7 @@ mod tests {
                     smoothing_percent: 100,
                 },
                 milkdrop: VisualizerMilkdrop::default(),
+                waveform: VisualizerWaveform::default(),
             }
         );
         let partial = lenient_visualizer(Some(&serde_json::json!({
@@ -4903,6 +5075,122 @@ mod tests {
         let settings: AppSettings = serde_json::from_value(value).unwrap();
         assert_eq!(settings.visualizer.ribbons.opacity_percent, 100);
         assert!(settings.visualizer.enabled);
+    }
+
+    #[test]
+    fn the_waveform_style_is_clamped_lenient_and_independent() {
+        let defaults = VisualizerWaveform::default();
+        assert_eq!(lenient_visualizer(None).waveform, defaults);
+        assert!(defaults.lanes[0].enabled && !defaults.lanes[1].enabled);
+        // A file from before the style existed has no waveform object; legacy top-level keys never seed it.
+        let old = lenient_visualizer(Some(&serde_json::json!({
+            "style": "ring",
+            "opacityPercent": 40,
+            "speedPercent": 150,
+            "ring": { "opacityPercent": 20 }
+        })));
+        assert_eq!(old.waveform, defaults);
+        let read = lenient_visualizer(Some(&serde_json::json!({
+            "style": "waveform",
+            "waveform": {
+                "heightPercent": 12,
+                "speedPercent": 50,
+                "sensitivityPercent": 70,
+                "opacityPercent": 40,
+                "smoothingPercent": 10,
+                "lanes": [
+                    { "enabled": false, "positionPercent": 10, "fill": false, "fillStyle": "edge", "fillDirection": "up" },
+                    { "enabled": true, "positionPercent": 90, "fill": true, "fillStyle": "edge", "fillDirection": "down" },
+                    { "enabled": true, "positionPercent": 1 }
+                ]
+            }
+        })));
+        assert_eq!(read.style, VisualizerStyle::Waveform);
+        assert_eq!(
+            read.waveform,
+            VisualizerWaveform {
+                height_percent: 12,
+                speed_percent: 50,
+                sensitivity_percent: 70,
+                opacity_percent: 40,
+                smoothing_percent: 10,
+                lanes: [
+                    VisualizerWaveLane {
+                        enabled: false,
+                        position_percent: 10,
+                        fill: false,
+                        fill_style: VisualizerFillStyle::Edge,
+                        fill_direction: VisualizerFillDirection::Up,
+                    },
+                    VisualizerWaveLane {
+                        enabled: true,
+                        position_percent: 90,
+                        fill: true,
+                        fill_style: VisualizerFillStyle::Edge,
+                        fill_direction: VisualizerFillDirection::Down,
+                    },
+                ],
+            }
+        );
+        // Numbers are clamped to their ranges.
+        let high = lenient_visualizer(Some(&serde_json::json!({
+            "waveform": {
+                "heightPercent": 500,
+                "speedPercent": 1,
+                "sensitivityPercent": 0,
+                "opacityPercent": 900,
+                "smoothingPercent": -4,
+                "lanes": [{ "positionPercent": 400 }, { "positionPercent": -7 }]
+            }
+        })));
+        assert_eq!(high.waveform.height_percent, 30);
+        assert_eq!(high.waveform.speed_percent, 10);
+        assert_eq!(high.waveform.sensitivity_percent, 1);
+        assert_eq!(high.waveform.opacity_percent, 100);
+        assert_eq!(high.waveform.smoothing_percent, 0);
+        assert_eq!(high.waveform.lanes[0].position_percent, 100);
+        assert_eq!(high.waveform.lanes[1].position_percent, 0);
+        let low = lenient_visualizer(Some(
+            &serde_json::json!({ "waveform": { "heightPercent": 0 } }),
+        ));
+        assert_eq!(low.waveform.height_percent, 1);
+        // A wrong-typed value takes the default, per field and per lane.
+        for lanes in [
+            serde_json::json!("x"),
+            serde_json::json!({}),
+            serde_json::json!([]),
+            serde_json::json!([1, null]),
+            serde_json::json!([{ "enabled": "yes", "positionPercent": "top", "fill": 1, "fillStyle": "x", "fillDirection": 3 }]),
+        ] {
+            let bad = lenient_visualizer(Some(&serde_json::json!({
+                "waveform": { "heightPercent": "tall", "lanes": lanes }
+            })));
+            assert_eq!(bad.waveform, defaults, "{lanes}");
+        }
+        // One bad lane leaves the other lane alone.
+        let mixed = lenient_visualizer(Some(&serde_json::json!({
+            "waveform": { "lanes": [7, { "enabled": true, "positionPercent": 33 }] }
+        })));
+        assert_eq!(mixed.waveform.lanes[0], defaults.lanes[0]);
+        assert_eq!(mixed.waveform.lanes[1].position_percent, 33);
+        assert!(mixed.waveform.lanes[1].enabled);
+        // Round trip, and independence from the other styles.
+        let mut changed = read.clone();
+        changed.waveform.lanes[1].fill_style = VisualizerFillStyle::Center;
+        let saved = serde_json::to_value(&changed).unwrap();
+        assert_eq!(saved["style"], "waveform");
+        assert_eq!(saved["waveform"]["lanes"].as_array().unwrap().len(), 2);
+        assert_eq!(saved["waveform"]["lanes"][0]["fillStyle"], "edge");
+        assert_eq!(saved["waveform"]["lanes"][1]["fillDirection"], "down");
+        assert_eq!(lenient_visualizer(Some(&saved)), changed);
+        assert_eq!(changed.ribbons, read.ribbons);
+        // The direct normalization clamps too.
+        let mut direct = VisualizerSettings::default();
+        direct.waveform.height_percent = 0;
+        direct.waveform.lanes[0].position_percent = 200;
+        let direct = direct.normalized();
+        assert_eq!(direct.waveform.height_percent, 1);
+        assert_eq!(direct.waveform.lanes[0].position_percent, 100);
     }
 
     #[test]
