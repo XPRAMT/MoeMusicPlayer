@@ -13,7 +13,7 @@ test('saving track details refreshes that one track instead of syncing the libra
   assert.match(body, /currentTrack\?\.id === savedTrackId\)[^]*artworkController\.reload\(\)[^]*lyricsController\.reload\(\)/);
   assert.match(app, /onSaved=\{\(\) => void reloadAfterTrackDetailsSaved\(trackDetailsTrackId\)\}/);
   const backend = await readFile(new URL('../src-tauri/src/track_details.rs', import.meta.url), 'utf8');
-  assert.match(backend, /reread_saved_track\(&app_for_reread, &state, &track_id, id\)\.await\?/);
+  assert.match(backend, /reread_saved_track\(&app_for_reread, &state, &track_id, id, &details\)\.await\?/);
   assert.match(backend, /\.refresh_track_metadata\(id, &metadata, &locator\)/);
 });
 
