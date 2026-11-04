@@ -603,6 +603,7 @@ pub fn write_edit(path: &Path, edit: &TagEdit) -> Result<TrackDetails, String> {
             return write_dsf_edit(path, &temp, edit, cover.as_ref(), created);
         }
         fs::copy(path, &temp).map_err(|e| format!("建立暫存檔失敗：{e}"))?;
+        trim_zero_padding_after_id3v2(&temp)?;
         if let Some(file_type) = FileType::from_path(&temp).filter(|t| is_ape_family(*t)) {
             write_ape_edit(&temp, file_type, edit, cover.as_ref())?;
             lofty::read_from_path(&temp).map_err(|e| format!("寫入後驗證失敗：{e}"))?;
@@ -629,6 +630,76 @@ pub fn write_edit(path: &Path, edit: &TagEdit) -> Result<TrackDetails, String> {
     }
     result?;
     read_details(path)
+}
+
+/// Remove zero bytes that sit between an ID3v2 tag (as its header declares it) and the data after it. Some tag editors
+/// leave such padding outside the tag's declared size; lofty then reads the file by its extension but finds no format in
+/// its content when writing, and the save fails. The padding is neither tag nor audio, and the tag is rewritten anyway.
+/// Works on the temporary copy only; a file without an ID3v2 header, without such padding, or made only of zeros after
+/// the tag is left as it is.
+fn trim_zero_padding_after_id3v2(temp: &Path) -> Result<(), String> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    let io_error = |e: std::io::Error| format!("整理暫存檔失敗：{e}");
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(temp)
+        .map_err(io_error)?;
+    let mut header = [0_u8; 10];
+    if file.read_exact(&mut header).is_err()
+        || &header[..3] != b"ID3"
+        || header[6..10].iter().any(|byte| byte & 0x80 != 0)
+    {
+        return Ok(());
+    }
+    let size = (u64::from(header[6]) << 21)
+        | (u64::from(header[7]) << 14)
+        | (u64::from(header[8]) << 7)
+        | u64::from(header[9]);
+    // A footer (ID3v2.4 flag 0x10) is 10 bytes more.
+    let footer = if header[5] & 0x10 != 0 { 10 } else { 0 };
+    let end = 10 + size + footer;
+    let length = file.metadata().map_err(io_error)?.len();
+    if end >= length {
+        return Ok(());
+    }
+    file.seek(SeekFrom::Start(end)).map_err(io_error)?;
+    let mut zeros = 0_u64;
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(io_error)?;
+        if read == 0 {
+            // Nothing but zeros up to the end: not padding in front of data.
+            return Ok(());
+        }
+        match buffer[..read].iter().position(|byte| *byte != 0) {
+            Some(first) => {
+                zeros += first as u64;
+                break;
+            }
+            None => zeros += read as u64,
+        }
+    }
+    if zeros == 0 {
+        return Ok(());
+    }
+    // Move the rest of the file down over the padding, then cut the end.
+    let mut read_at = end + zeros;
+    let mut write_at = end;
+    while read_at < length {
+        file.seek(SeekFrom::Start(read_at)).map_err(io_error)?;
+        let read = file.read(&mut buffer).map_err(io_error)?;
+        if read == 0 {
+            break;
+        }
+        file.seek(SeekFrom::Start(write_at)).map_err(io_error)?;
+        file.write_all(&buffer[..read]).map_err(io_error)?;
+        read_at += read as u64;
+        write_at += read as u64;
+    }
+    file.set_len(write_at).map_err(io_error)?;
+    file.flush().map_err(io_error)
 }
 
 /// WavPack and Monkey's Audio: edit the file's own `ApeTag`. lofty's generic `Tag` neither carries the covers of an
