@@ -19,20 +19,24 @@
     MILKDROP_ROW_PX,
     createMilkdropPreviewState,
     filterMilkdropRows,
+    milkdropInstalledRowInUse,
     milkdropPreviewReducer,
     milkdropRowState,
     normalizeMilkdropNames,
     parseMilkdropName,
   } from './milkdrop-engine.js';
 
-  let { installed, presetMode, fixedPreset, onchanged, onpreview, onpickfixed }: {
+  let { installed, presetMode, fixedPreset, current, onchanged, onpreview, onpickfixed }: {
     installed: MilkdropInstalledPreset[];
     presetMode: 'cycle' | 'fixed';
     fixedPreset: string | null;
+    /** The preset being rendered now (null: none); a temporary preview is flagged. */
+    current: { name: string; preview: boolean } | null;
     /** The installed list changed (install / remove): App reloads it. */
     onchanged: () => Promise<void> | void;
     /** The preset to preview on the background (null ends the preview). */
     onpreview: (preview: { name: string; json: string } | null) => void;
+    /** "Use" this preset: App sets the fixed preset (fixed mode) or jumps to it once (cycle mode, no setting changes). */
     onpickfixed: (name: string) => void;
   } = $props();
 
@@ -161,13 +165,12 @@
       <p class="source-muted-note">{tr("尚未安裝預設。到「線上瀏覽」預覽喜歡的預設，再按「安裝」；沒有安裝預設時，特效不會顯示。")}</p>
     {:else}
       {#each installed as row (row.name)}
+        {@const inUse = milkdropInstalledRowInUse({ name: row.name, presetMode, fixedPreset, current })}
         <div class="configured-source">
           {@render nameCopy(row.name)}
           <div class="configured-source-actions">
             <span>{sizeText(row.sizeBytes)}</span>
-            {#if presetMode === 'fixed'}
-              <button class="soft-button" type="button" aria-pressed={fixedPreset === row.name} class:is-active={fixedPreset === row.name} onclick={() => onpickfixed(row.name)}>{fixedPreset === row.name ? tr("使用中") : tr("使用")}</button>
-            {/if}
+            <button class="soft-button" type="button" aria-pressed={inUse} class:is-active={inUse} onclick={() => onpickfixed(row.name)}>{inUse ? tr("使用中") : tr("使用")}</button>
             <button class="soft-button" type="button" onclick={() => void remove(row.name)}>{tr("移除")}</button>
           </div>
         </div>

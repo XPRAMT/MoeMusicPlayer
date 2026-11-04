@@ -6,13 +6,17 @@ import {
   MILKDROP_ROW_PX,
   MILKDROP_WAVEFORM_FRAME_BYTES,
   MILKDROP_WAVEFORM_LENGTH,
+  createMilkdropCurrentReporter,
   createMilkdropCycleState,
   createMilkdropPaceState,
   createMilkdropPreviewState,
   filterMilkdropRows,
   isMilkdropActive,
   isMilkdropWaveformSilent,
+  milkdropCurrentLine,
+  milkdropDisplayName,
   milkdropFrameSeconds,
+  milkdropInstalledRowInUse,
   milkdropPace,
   milkdropPreviewReducer,
   milkdropRenderSize,
@@ -421,4 +425,90 @@ test('the cycle interval slider moves in steps of 5 seconds', () => {
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8').replaceAll(String.fromCharCode(13), '');
   assert.match(app, /key: 'cycleSeconds'[^\n]*step: 5,/);
   assert.match(app, /step=\{'step' in slider \? slider\.step : 1\}/);
+});
+
+test('what is shown now: display name, the line under the play mode, and the installed-row 使用中 rule', () => {
+  assert.equal(milkdropDisplayName('Geiss - Cauldron.json'), 'Geiss - Cauldron');
+  assert.equal(milkdropDisplayName('No Author'), 'No Author');
+  assert.deepEqual(milkdropCurrentLine(null), { kind: 'none', name: '' });
+  assert.deepEqual(milkdropCurrentLine({ name: 'A - B', preview: false }), { kind: 'shown', name: 'A - B' });
+  assert.deepEqual(milkdropCurrentLine({ name: 'A - B', preview: true }), { kind: 'preview', name: 'A - B' });
+  const inUse = (input) => milkdropInstalledRowInUse({ fixedPreset: null, current: null, ...input });
+  const shown = { name: 'X', preview: false };
+  // Cycle: the rendered row reads 使用中, the others 使用; a preview marks no installed row; nothing shown marks none.
+  assert.equal(inUse({ name: 'X', presetMode: 'cycle', current: shown }), true);
+  assert.equal(inUse({ name: 'Y', presetMode: 'cycle', current: shown }), false);
+  assert.equal(inUse({ name: 'X', presetMode: 'cycle', current: { name: 'X', preview: true } }), false);
+  assert.equal(inUse({ name: 'X', presetMode: 'cycle' }), false);
+  // Fixed: only the fixed row, whatever is rendered.
+  assert.equal(inUse({ name: 'X', presetMode: 'fixed', fixedPreset: 'X', current: shown }), true);
+  assert.equal(inUse({ name: 'Y', presetMode: 'fixed', fixedPreset: 'X', current: { name: 'Y', preview: false } }), false);
+  assert.equal(inUse({ name: 'Y', presetMode: 'fixed', fixedPreset: null }), false);
+});
+
+test('the current-preset reporter calls back only on a change and starts silent at "nothing shown"', () => {
+  const calls = [];
+  const report = createMilkdropCurrentReporter((name, options) => calls.push([name, options.preview]));
+  report(null);
+  assert.deepEqual(calls, []);
+  report('A', false); report('A', false);
+  report('A', true); report('A', true);
+  report('B', true);
+  report(null); report(null, true);
+  report('A');
+  assert.deepEqual(calls, [['A', false], ['A', true], ['B', true], [null, false], ['A', false]]);
+});
+
+test('the shown preset is reported by the effect component and listed in the tab and the installed list', () => {
+  assert.match(effect, /oncurrent: \(name: string \| null, options: \{ preview: boolean \}\) => void;/);
+  assert.match(effect, /createMilkdropCurrentReporter\(/);
+  assert.match(effect, /if \(applyPreset\(json, blendSeconds\)\) reportCurrent\(name, false\);/);
+  assert.match(effect, /if \(applyPreset\(preview\.json, values\.blendSeconds\)\) reportCurrent\(preview\.name, true\);/);
+  const stop = effect.slice(effect.indexOf('function stopLoop('), effect.indexOf('$effect('));
+  assert.match(stop, /reportCurrent\(null\)/, 'stopping (inactive, context lost, destroyed) reports nothing shown');
+  assert.match(app, /let milkdropCurrent = \$state</);
+  assert.match(app, /oncurrent=\{\(name, options\) => \{ milkdropCurrent = /);
+  assert.match(app, /current=\{milkdropCurrent\}/);
+  const tab = app.slice(app.indexOf("{#if visibleNowPlayingSettingsTab === 'effects'}"), app.indexOf("{:else if settingsSection === 'lyrics'}"));
+  assert.match(tab, /milkdropCurrentLine\(milkdropCurrent\)[\s\S]*?class="source-muted-note">[^<]*目前沒有顯示預設[^<]*預覽中：\$\{currentLine\.name\}[^<]*目前顯示：\$\{currentLine\.name\}[\s\S]*?presetMode === 'fixed'/);
+  // 使用: fixed mode writes the fixed preset; cycle mode only sends a one-shot jump (no setting change).
+  assert.match(app, /onpickfixed=\{useMilkdropPreset\}/);
+  assert.match(app, /function useMilkdropPreset\(name: string\): void \{\s*if \(visualizerSettings\.milkdrop\.presetMode === 'fixed'\) updateVisualizerStyleValues\(\{ fixedPreset: name \}, true\);\s*else milkdropJump = \{ name, id: /);
+  assert.match(app, /jump=\{milkdropJump\}/);
+  assert.match(effect, /jump\.id !== handledJumpId/);
+  assert.match(effect, /jump: pending\?\.name \?\? null/);
+  assert.match(library, /milkdropInstalledRowInUse\(/);
+  for (const text of ['使用中', '使用']) assert.ok(library.includes(`"${text}"`), text);
+  assert.ok(!/<select/.test(library + tab));
+});
+
+test('cycle jump: shows the preset now, restarts the clock, keeps the round going, ignores unknown names and fixed mode', () => {
+  const installed = ['A', 'B', 'C', 'D'];
+  const input = { installed, presetMode: 'cycle', fixedPreset: null, cycleSeconds: 30, random: () => 0 };
+  const first = stepMilkdropCycle(createMilkdropCycleState(), { ...input, nowMs: 1000 });
+  const shown = first.name;
+  const target = installed.find((name) => name !== shown);
+  // 20 s into the preset a jump shows `target` now, with the full interval again from this moment.
+  const jumped = stepMilkdropCycle(first.state, { ...input, nowMs: 21000, jump: target });
+  assert.equal(jumped.name, target);
+  assert.equal(jumped.switched, true);
+  assert.equal(jumped.state.shownAtMs, 21000);
+  assert.ok(!jumped.state.bag.includes(target), 'the jumped preset leaves the rest of the round');
+  assert.equal(stepMilkdropCycle(jumped.state, { ...input, nowMs: 50999 }).switched, false, 'the full interval runs for it');
+  const next = stepMilkdropCycle(jumped.state, { ...input, nowMs: 51000 });
+  assert.equal(next.switched, true);
+  assert.notEqual(next.name, target, 'the round continues without repeating it at once');
+  // Jumping to the preset already shown only restarts its clock.
+  const same = stepMilkdropCycle(first.state, { ...input, nowMs: 29000, jump: shown });
+  assert.equal(same.switched, false);
+  assert.equal(same.state.shownAtMs, 29000);
+  // Unknown / removed names and fixed mode ignore the jump.
+  assert.equal(stepMilkdropCycle(first.state, { ...input, nowMs: 2000, jump: 'Z' }).switched, false);
+  const fixed = stepMilkdropCycle(createMilkdropCycleState(), { ...input, presetMode: 'fixed', fixedPreset: 'B', nowMs: 1, jump: 'C' });
+  assert.equal(fixed.name, 'B');
+  // A single installed preset stays; an emptied round refills without showing the jumped one first.
+  assert.equal(stepMilkdropCycle(createMilkdropCycleState(), { ...input, installed: ['A'], nowMs: 1, jump: 'A' }).name, 'A');
+  const last = stepMilkdropCycle({ name: 'A', shownAtMs: 0, bag: [] }, { ...input, nowMs: 5, jump: 'B' });
+  const refill = stepMilkdropCycle(last.state, { ...input, nowMs: 5 + 30000 });
+  assert.notEqual(refill.name, 'B');
 });

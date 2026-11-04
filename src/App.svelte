@@ -319,6 +319,7 @@
   import NowPlayingVisualizer from './lib/NowPlayingVisualizer.svelte';
   import MilkdropVisualizer from './lib/MilkdropVisualizer.svelte';
   import MilkdropLibrary from './lib/MilkdropLibrary.svelte';
+  import { milkdropCurrentLine } from './lib/milkdrop-engine.js';
 
   const trackTextOverflowStore = writable<TrackTextOverflowMode>('marquee');
   setContext(TRACK_TEXT_OVERFLOW_CONTEXT, trackTextOverflowStore);
@@ -797,6 +798,14 @@
   let milkdropInstalled = $state<MilkdropInstalledPreset[]>([]);
   let milkdropPreview = $state<{ name: string; json: string } | null>(null);
   let milkdropUnavailable = $state<string | null>(null);
+  /** The preset the effect canvas is rendering right now (reported by MilkdropVisualizer); shared by the settings page and the drawer. */
+  let milkdropJump = $state<{ name: string; id: number } | null>(null);
+  /** 使用: fixed mode writes `fixedPreset`; cycle mode only jumps to that preset now (the setting stays cycle). */
+  function useMilkdropPreset(name: string): void {
+    if (visualizerSettings.milkdrop.presetMode === 'fixed') updateVisualizerStyleValues({ fixedPreset: name }, true);
+    else milkdropJump = { name, id: (milkdropJump?.id ?? 0) + 1 };
+  }
+  let milkdropCurrent = $state<{ name: string; preview: boolean } | null>(null);
   async function loadMilkdropInstalled(): Promise<void> {
     try {
       milkdropInstalled = await getMilkdropInstalled();
@@ -5464,6 +5473,8 @@
                         {/each}
                       </div>
                     </div>
+                    {@const currentLine = milkdropCurrentLine(milkdropCurrent)}
+                    <p class="source-muted-note">{currentLine.kind === 'none' ? tr("目前沒有顯示預設") : currentLine.kind === 'preview' ? tr("預覽中：{0}", [currentLine.name]) : tr("目前顯示：{0}", [currentLine.name])}</p>
                     {#if visualizerSettings.milkdrop.presetMode === 'fixed'}
                       <p class="source-muted-note">{visualizerSettings.milkdrop.fixedPreset ? tr("目前固定：{0}", [visualizerSettings.milkdrop.fixedPreset]) : tr("尚未選擇固定預設，請到下方「已安裝」按「使用」。")}</p>
                     {/if}
@@ -5491,9 +5502,10 @@
                       installed={milkdropInstalled}
                       presetMode={visualizerSettings.milkdrop.presetMode}
                       fixedPreset={visualizerSettings.milkdrop.fixedPreset}
+                      current={milkdropCurrent}
                       onchanged={loadMilkdropInstalled}
                       onpreview={(preview) => { milkdropPreview = preview; }}
-                      onpickfixed={(name) => updateVisualizerStyleValues({ fixedPreset: name }, true)}
+                      onpickfixed={useMilkdropPreset}
                     />
                   {/if}
                   {#if visualizerSettingsError}<p class="source-error-message" role="alert">{visualizerSettingsError}</p>{/if}
@@ -6246,7 +6258,9 @@
           settings={visualizerSettings}
           installed={milkdropInstalled.map((preset) => preset.name)}
           preview={milkdropPreview}
+          jump={milkdropJump}
           onunavailable={(reason) => { milkdropUnavailable = reason; }}
+          oncurrent={(name, options) => { milkdropCurrent = name === null ? null : { name, preview: options.preview }; }}
         />
       {:else}
         <NowPlayingVisualizer

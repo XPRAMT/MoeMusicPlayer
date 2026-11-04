@@ -1150,5 +1150,8 @@
   "顯示卡的繪圖環境中斷了，MilkDrop 特效已停止。": "The graphics context was lost, so the MilkDrop effect stopped.",
   "MilkDrop 預設": "MilkDrop presets",
   "目前固定：{0}": "Fixed now: {0}",
-  "尚未選擇固定預設，請到下方「已安裝」按「使用」。": "No fixed preset chosen yet. Press \"Use\" in \"Installed\" below."
+  "尚未選擇固定預設，請到下方「已安裝」按「使用」。": "No fixed preset chosen yet. Press \"Use\" in \"Installed\" below.",
+  "目前沒有顯示預設": "No preset is being shown",
+  "目前顯示：{0}": "Now showing: {0}",
+  "預覽中：{0}": "Previewing: {0}"
 }

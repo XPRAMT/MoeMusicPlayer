@@ -80,17 +80,24 @@ function shuffled(names, random) {
  * - `cycle`: every installed preset once in a random order (a "bag"), then a new order that never starts with the
  *   preset just shown; the next one after `cycleSeconds`, at once when the shown one is no longer installed. A single
  *   preset stays.
+ * - `jump` (cycle mode only, one call per request): an installed name is shown now and its clock restarts, so it gets the
+ *   full `cycleSeconds`; it leaves the rest of the round (it will not come again before the next round) and the round
+ *   continues with the remaining bag. An unknown / removed name, or fixed mode, ignores it. No setting changes.
  * The state is replaced, never mutated. `switched` is true when `name` differs from the previous call.
  * @param {ReturnType<typeof createMilkdropCycleState>} state
- * @param {{ nowMs: number, installed: string[], presetMode: 'cycle' | 'fixed', fixedPreset: string | null, cycleSeconds: number, random?: () => number }} input
+ * @param {{ nowMs: number, installed: string[], presetMode: 'cycle' | 'fixed', fixedPreset: string | null, cycleSeconds: number, jump?: string | null, random?: () => number }} input
  * @returns {{ state: ReturnType<typeof createMilkdropCycleState>, name: string | null, switched: boolean }}
  */
-export function stepMilkdropCycle(state, { nowMs, installed, presetMode, fixedPreset, cycleSeconds, random = Math.random }) {
+export function stepMilkdropCycle(state, { nowMs, installed, presetMode, fixedPreset, cycleSeconds, jump = null, random = Math.random }) {
   const keep = (/** @type {string | null} */ name) => ({ state, name, switched: false });
   if (presetMode === 'fixed') {
     const target = fixedPreset && installed.includes(fixedPreset) ? fixedPreset : null;
     if (target === state.name) return keep(target);
     return { state: { ...state, name: target, shownAtMs: nowMs }, name: target, switched: true };
+  }
+  if (jump && installed.includes(jump)) {
+    const bag = state.bag.filter((name) => name !== jump && installed.includes(name));
+    return { state: { name: jump, shownAtMs: nowMs, bag }, name: jump, switched: jump !== state.name };
   }
   if (installed.length === 0) {
     if (state.name === null) return keep(null);
@@ -258,6 +265,59 @@ export function milkdropRowState(name, installed, preview) {
     if (preview.phase === 'loading') return 'loading';
   }
   return 'available';
+}
+
+// ---- What is shown right now (ADR 0058) ----
+
+/** @typedef {{ name: string, preview: boolean }} MilkdropCurrent */
+
+/**
+ * "Author - Title" for display (the same split as the list rows; a name without an author is just the title).
+ * @param {unknown} name
+ */
+export function milkdropDisplayName(name) {
+  const { author, title } = parseMilkdropName(name);
+  return author ? `${author} - ${title}` : title;
+}
+
+/**
+ * The reporter of the preset the canvas is RENDERING. `report(name, preview)` calls `callback(name, { preview })` only
+ * when the name or the preview flag differs from the last report; `name` null means nothing is shown. It starts at
+ * "nothing shown", so a first `report(null)` is silent.
+ * @param {(name: string | null, options: { preview: boolean }) => void} callback
+ */
+export function createMilkdropCurrentReporter(callback) {
+  /** @type {string | null} */
+  let lastName = null;
+  let lastPreview = false;
+  return (/** @type {string | null} */ name, preview = false) => {
+    const next = name === null ? false : preview;
+    if (name === lastName && next === lastPreview) return;
+    lastName = name;
+    lastPreview = next;
+    callback(name, { preview: next });
+  };
+}
+
+/**
+ * The line under the play-mode choice.
+ * @param {MilkdropCurrent | null} current
+ * @returns {{ kind: 'none' | 'shown' | 'preview', name: string }}
+ */
+export function milkdropCurrentLine(current) {
+  if (!current || !current.name) return { kind: 'none', name: '' };
+  return { kind: current.preview ? 'preview' : 'shown', name: milkdropDisplayName(current.name) };
+}
+
+/**
+ * Whether a row of the installed list reads 使用中 (otherwise it has the 使用 button). The row of the preset being shown
+ * right now: fixed mode = the fixed preset; cycle mode = the preset the canvas is rendering. A temporary preview is
+ * never a row of this list, so it marks nothing.
+ * @param {{ name: string, presetMode: 'cycle' | 'fixed', fixedPreset: string | null, current: MilkdropCurrent | null }} input
+ */
+export function milkdropInstalledRowInUse({ name, presetMode, fixedPreset, current }) {
+  if (presetMode === 'fixed') return fixedPreset === name;
+  return current !== null && !current.preview && current.name === name;
 }
 
 // ---- Engine loading ----

@@ -15,6 +15,7 @@
     type VisualizerSettings,
   } from './ipc';
   import {
+    createMilkdropCurrentReporter,
     createMilkdropCycleState,
     createMilkdropPaceState,
     isMilkdropActive,
@@ -37,16 +38,22 @@
     render: (options: { audioLevels: ReturnType<typeof splitMilkdropWaveform>; elapsedTime: number }) => void;
   };
 
-  let { open, settings, installed, preview, onunavailable }: {
+  let { open, settings, installed, preview, jump, onunavailable, oncurrent }: {
     open: boolean;
     settings: VisualizerSettings;
     /** The names of the installed presets (App keeps the list; the library changes it). */
     installed: string[];
     /** The preset the library is previewing (temporary, not a setting); it replaces the cycle while set. */
     preview: { name: string; json: string } | null;
+    /** A one-shot request from the library (cycle mode): show this installed preset now and restart the cycle clock; each `id` is used once. */
+    jump: { name: string; id: number } | null;
     /** Why nothing can be drawn (`webgl2`, `context-lost`, `engine`), or null again. */
     onunavailable: (reason: string | null) => void;
+    /** The preset being RENDERED: its name (`preview: true` for the library's temporary preview), or null when nothing is shown. Called only when it changes. */
+    oncurrent: (name: string | null, options: { preview: boolean }) => void;
   } = $props();
+
+  const reportCurrent = createMilkdropCurrentReporter((name, options) => oncurrent(name, options));
 
   let canvas = $state<HTMLCanvasElement | undefined>();
   let documentVisible = $state(typeof document === 'undefined' || document.visibilityState === 'visible');
@@ -156,6 +163,8 @@
   // ---- Which preset is shown ----
   let cycle = createMilkdropCycleState();
   let appliedPreview: string | null = null;
+  /** The last jump request seen (a request present at mount is old and is not replayed). */
+  let handledJumpId = untrack(() => jump?.id ?? 0);
   /** Bumped by every load request; an answer for an older request is dropped. */
   let loadToken = 0;
 
@@ -177,19 +186,23 @@
     readMilkdropPreset(name)
       .then((json) => {
         if (token !== loadToken || destroyed) return;
-        if (!applyPreset(json, blendSeconds)) broken = [...broken, name];
+        if (applyPreset(json, blendSeconds)) reportCurrent(name, false);
+        else broken = [...broken, name];
       })
       .catch(() => { if (token === loadToken && !destroyed) broken = [...broken, name]; });
   }
 
   /** Per frame: the preview if any, otherwise the scheduler's choice; a change loads the preset (async, no frame waits). */
   function choosePreset(now: number): void {
+    const pending = jump && jump.id !== handledJumpId ? jump : null;
+    if (pending) handledJumpId = pending.id;
     if (preview) {
       if (appliedPreview !== preview.name) {
         appliedPreview = preview.name;
         loadToken += 1;
         // The first picture has no blend; a preview that replaces something blends like a cycle step.
-        if (!applyPreset(preview.json, values.blendSeconds)) appliedPreview = null;
+        if (applyPreset(preview.json, values.blendSeconds)) reportCurrent(preview.name, true);
+        else appliedPreview = null;
       }
       return;
     }
@@ -204,6 +217,7 @@
       presetMode: values.presetMode,
       fixedPreset: values.fixedPreset,
       cycleSeconds: values.cycleSeconds,
+      jump: pending?.name ?? null,
     });
     const first = cycle.name === null;
     cycle = step.state;
@@ -279,6 +293,7 @@
     frameId = 0;
     latest = null;
     loadToken += 1;
+    reportCurrent(null);
   }
 
   $effect(() => {
