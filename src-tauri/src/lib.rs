@@ -14402,6 +14402,24 @@ pub fn run() {
                         .map_err(|error| error.to_string())
                 })
             });
+            // Every reader of remote files (engine, covers, lyrics) goes through this one provider. It is installed before
+            // the saved session is restored: the track that was playing may be a remote one, and opening it without the
+            // provider fails at once (and showed "無法播放這首歌" after every start).
+            let remote_connections: Arc<remote_connections::RemoteConnections> = Arc::default();
+            let remote_cache = settings.data_directory().and_then(|dir| {
+                player_remote::cache::DiskCache::open(
+                    dir.join("remote-cache"),
+                    u64::from(initial_settings.remote_cache_limit_mb) * 1_000_000,
+                )
+                .ok()
+                .map(Arc::new)
+            });
+            player_core::set_remote_content(Arc::new(remote_connections::RemoteFiles {
+                connections: Arc::clone(&remote_connections),
+                settings: Arc::clone(&settings),
+                cache: remote_cache.clone(),
+                streams: Default::default(),
+            }));
             #[cfg(target_os = "windows")]
             let (playback, playback_error) = match PlayerHandle::with_output_options(
                 // Sample-rate conversion is always the rubato FFT resampler (the setting was removed).
@@ -14499,31 +14517,15 @@ pub fn run() {
                 playback.is_some(),
                 playback_error.clone(),
             );
-            let remote_connections: Arc<remote_connections::RemoteConnections> = Arc::default();
             app.manage(updater::UpdateService::default());
             app.manage(sleep_timer::SleepTimer::default());
             app.manage(LaunchIntent {
                 external_file: launched_with_external_file,
             });
-            // Every reader of remote files (engine, covers, lyrics) goes through this one provider.
             album_artwork_cache::set_limit_bytes(
                 None,
                 u64::from(initial_settings.cover_cache_limit_mb) * 1_000_000,
             );
-            let remote_cache = settings.data_directory().and_then(|dir| {
-                player_remote::cache::DiskCache::open(
-                    dir.join("remote-cache"),
-                    u64::from(initial_settings.remote_cache_limit_mb) * 1_000_000,
-                )
-                .ok()
-                .map(Arc::new)
-            });
-            player_core::set_remote_content(Arc::new(remote_connections::RemoteFiles {
-                connections: Arc::clone(&remote_connections),
-                settings: Arc::clone(&settings),
-                cache: remote_cache.clone(),
-                streams: Default::default(),
-            }));
             app.manage(AppState {
                 database,
                 database_path: stored_path.clone(),
