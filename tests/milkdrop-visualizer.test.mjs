@@ -333,7 +333,7 @@ test('the library: infinite virtual list, attribution note, install only after a
   for (const text of ['已安裝', '線上瀏覽', '預覽中', '安裝', '移除', '預覽']) assert.ok(library.includes(text), text);
   assert.ok(!/<style>/.test(library), 'no component CSS');
   const allowed = new Set(['settings-tabs', 'content-tabs', 'soft-button', 'settings-tab', 'configured-sources', 'configured-sources-heading', 'configured-sources-title',
-    'configured-source', 'configured-source-copy', 'configured-source-location', 'configured-source-actions', 'text-field', 'source-muted-note', 'source-error-message', 'is-active', 'milkdrop-list-box', 'loop-marquee', 'loop-marquee-track', 'loop-marquee-content']);
+    'configured-source', 'configured-source-copy', 'is-fluid', 'configured-source-location', 'configured-source-actions', 'text-field', 'source-muted-note', 'source-error-message', 'is-active', 'milkdrop-list-box', 'loop-marquee', 'loop-marquee-track', 'loop-marquee-content']);
   for (const match of library.matchAll(/class="([^"]+)"/g)) for (const name of match[1].split(/\s+/)) assert.ok(allowed.has(name), name);
   assert.ok(!/style="|style:|\d+px/.test(library));
 });

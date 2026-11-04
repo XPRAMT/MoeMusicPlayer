@@ -152,17 +152,17 @@
 
 {#snippet nameCopy(name: string)}
   {@const parsed = parseMilkdropName(name)}
-  <div class="configured-source-copy">
+  <div class="configured-source-copy is-fluid">
     {#if $textOverflowStore === 'marquee'}
       <strong class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{parsed.title}</span></span></strong>
     {:else}
-      <strong><MiddleEllipsis text={parsed.title} mode={$textOverflowStore === 'middle' ? 'middle' : 'end'} /></strong>
+      <strong><MiddleEllipsis text={parsed.title} mode={$textOverflowStore === 'middle' ? 'middle' : 'end'} contentSized={true} /></strong>
     {/if}
     {#if parsed.author}
       {#if $textOverflowStore === 'marquee'}
         <small class="configured-source-location loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{parsed.author}</span></span></small>
       {:else}
-        <small class="configured-source-location"><MiddleEllipsis text={parsed.author} mode={$textOverflowStore === 'middle' ? 'middle' : 'end'} /></small>
+        <small class="configured-source-location"><MiddleEllipsis text={parsed.author} mode={$textOverflowStore === 'middle' ? 'middle' : 'end'} contentSized={true} /></small>
       {/if}
     {/if}
   </div>

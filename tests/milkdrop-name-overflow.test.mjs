@@ -14,9 +14,12 @@ test('the MilkDrop library names follow the track list text setting like the alb
   assert.ok(library.includes("import { loopMarquee } from './loop-marquee.js';"));
   assert.ok(library.includes("import MiddleEllipsis from './MiddleEllipsis.svelte';"));
   assert.ok(library.includes('getContext<TrackTextOverflowStore | undefined>(TRACK_TEXT_OVERFLOW_CONTEXT)'));
-  const title = `{#if $textOverflowStore === 'marquee'}\n      <strong class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{parsed.title}</span></span></strong>\n    {:else}\n      <strong><MiddleEllipsis text={parsed.title} ${mode('$textOverflowStore')} /></strong>\n    {/if}`;
+  const title = `{#if $textOverflowStore === 'marquee'}\n      <strong class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{parsed.title}</span></span></strong>\n    {:else}\n      <strong><MiddleEllipsis text={parsed.title} ${mode('$textOverflowStore')} contentSized={true} /></strong>\n    {/if}`;
   assert.ok(library.includes(title), 'title line');
-  const author = `{#if $textOverflowStore === 'marquee'}\n        <small class="configured-source-location loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{parsed.author}</span></span></small>\n      {:else}\n        <small class="configured-source-location"><MiddleEllipsis text={parsed.author} ${mode('$textOverflowStore')} /></small>\n      {/if}`;
+  // The host is sized by its content (a flex item), so the fit must measure the room really available.
+  assert.ok(library.includes('<div class="configured-source-copy is-fluid">'));
+  assert.equal(library.split('contentSized={true}').length - 1, 2);
+  const author = `{#if $textOverflowStore === 'marquee'}\n        <small class="configured-source-location loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">{parsed.author}</span></span></small>\n      {:else}\n        <small class="configured-source-location"><MiddleEllipsis text={parsed.author} ${mode('$textOverflowStore')} contentSized={true} /></small>\n      {/if}`;
   assert.ok(library.includes(author), 'author line');
   // One shared snippet draws both the installed rows and the online rows.
   assert.equal(library.split('{@render nameCopy(').length - 1, 2);
@@ -33,4 +36,9 @@ test('the current / preview / fixed preset lines of the effects tab use the same
   assert.match(app, /milkdropNameNote\([^\n]*目前固定：[^\n]*visualizerSettings\.milkdrop\.fixedPreset/);
   // The names no longer go through a plain paragraph.
   assert.ok(!app.split('\n').some((line) => line.includes('<p class="source-muted-note">') && /預覽中：|目前顯示：|目前固定：/.test(line)));
+});
+
+test('the author line of a preset row may use the whole text column (the preset library keeps its buttons at a fixed width)', () => {
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8').replaceAll(String.fromCharCode(13), '');
+  assert.match(css, /\.configured-source-copy\.is-fluid \.configured-source-location \{\n  max-width: none;\n\}/);
 });

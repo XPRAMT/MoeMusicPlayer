@@ -3774,6 +3774,12 @@ select optgroup {
   white-space: nowrap;
 }
 
+/* A list whose rows keep their buttons at a fixed width (the MilkDrop preset library): the author line may use the
+   whole text column instead of the cap the source lists keep to leave room for their long action rows. */
+.configured-source-copy.is-fluid .configured-source-location {
+  max-width: none;
+}
+
 .configured-source-actions {
   display: flex;
   flex: 0 0 auto;
