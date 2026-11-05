@@ -12,12 +12,13 @@ export function isNavPanelLayout(viewportWidthPx) {
 /**
  * Next open state of the narrow navigation panel.
  * @param {boolean} open
- * @param {'toggle' | 'escape' | 'outside' | 'navigate' | 'widen' | 'now-playing'} event
+ * @param {'toggle' | 'open' | 'escape' | 'outside' | 'navigate' | 'widen' | 'now-playing'} event
  * @param {boolean} [narrow] whether the panel layout is active; outside it the panel is always closed
  */
 export function reduceNavPanelOpen(open, event, narrow = true) {
   if (!narrow) return false;
   if (event === 'toggle') return !open;
+  if (event === 'open') return true;
   if (event === 'escape' || event === 'outside' || event === 'navigate' || event === 'widen' || event === 'now-playing') return false;
   return open;
 }
