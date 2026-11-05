@@ -164,7 +164,7 @@ impl ActorFixture {
             requests: request_sender.clone(),
             native_commands: Mutex::new(command_receiver),
             native_events: event_sender.clone(),
-            snapshot: RwLock::new(empty_snapshot(false, RepeatMode::Off)),
+            snapshot: RwLock::new(empty_snapshot(false, RepeatMode::Off, 1.0)),
             queue: RwLock::new(None),
             queue_revision: AtomicU64::new(0),
         });

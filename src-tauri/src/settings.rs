@@ -3322,6 +3322,9 @@ pub struct AppSettings {
     /// "音量同步": the chosen playback devices' real volumes move together in proportion (works all the time, in the
     /// backend, whether or not a settings UI is open).
     pub output_volume_sync: bool,
+    /// 播放音量: the app's own playback volume (linear, `0.0..=1.0`; the dock slider and the settings slider), kept
+    /// across restarts and applied to the audio engine at startup (Windows and Android alike).
+    pub playback_volume: f64,
     /// The top-bar switch that narrows the library lists to local songs, remote songs or both (kept across restarts;
     /// the page shows the switch only while there are both kinds of source).
     #[serde(default)]
@@ -3522,6 +3525,7 @@ impl Default for AppSettings {
             output_presets: default_output_presets(),
             output_exclusive: false,
             output_volume_sync: true,
+            playback_volume: DEFAULT_PLAYBACK_VOLUME,
             library_source_scope: player_db::LibrarySourceScope::All,
             cover_zoom: CoverZoomSettings::default(),
             visualizer: VisualizerSettings::default(),
@@ -3731,6 +3735,17 @@ impl From<std::io::Error> for SettingsError {
 impl From<serde_json::Error> for SettingsError {
     fn from(error: serde_json::Error) -> Self {
         Self::Json(error)
+    }
+}
+
+/// 播放音量 when nothing was saved: full volume.
+pub const DEFAULT_PLAYBACK_VOLUME: f64 = 1.0;
+
+/// A saved 播放音量 made safe: missing or not a number gives the default, anything else is clamped to `0.0..=1.0`.
+pub fn sanitize_playback_volume(value: Option<f64>) -> f64 {
+    match value {
+        Some(volume) if volume.is_finite() => volume.clamp(0.0, 1.0),
+        _ => DEFAULT_PLAYBACK_VOLUME,
     }
 }
 
@@ -4029,6 +4044,7 @@ struct RawSettings {
     output_presets: Option<serde_json::Value>,
     output_exclusive: Option<bool>,
     output_volume_sync: Option<bool>,
+    playback_volume: Option<f64>,
     library_source_scope: Option<serde_json::Value>,
     cover_zoom: Option<serde_json::Value>,
     visualizer: Option<serde_json::Value>,
@@ -4118,6 +4134,7 @@ fn read_settings(path: &Path) -> Result<(AppSettings, bool), SettingsError> {
         output_presets: lenient_output_presets(raw.output_presets),
         output_exclusive: raw.output_exclusive.unwrap_or(false),
         output_volume_sync: raw.output_volume_sync.unwrap_or(true),
+        playback_volume: sanitize_playback_volume(raw.playback_volume),
         library_source_scope: raw
             .library_source_scope
             .and_then(|value| serde_json::from_value(value).ok())
@@ -4741,6 +4758,40 @@ mod tests {
         let persisted: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(persisted["outputVolumeSync"], false);
+    }
+
+    #[test]
+    fn the_playback_volume_defaults_to_full_survives_restart_and_is_sanitized() {
+        let directory = test_directory("playback-volume");
+        let path = directory.join("settings.json");
+        let store = SettingsStore::open(&path, AppSettings::default()).expect("create settings");
+        assert_eq!(store.snapshot().unwrap().playback_volume, 1.0);
+        store
+            .update(|settings| {
+                settings.playback_volume = 0.35;
+                Ok(())
+            })
+            .expect("persist");
+        let reopened = SettingsStore::open(&path, AppSettings::default()).expect("reopen settings");
+        assert_eq!(reopened.snapshot().unwrap().playback_volume, 0.35);
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted["playbackVolume"], 0.35);
+
+        assert_eq!(sanitize_playback_volume(None), 1.0);
+        assert_eq!(sanitize_playback_volume(Some(f64::NAN)), 1.0);
+        assert_eq!(sanitize_playback_volume(Some(f64::INFINITY)), 1.0);
+        assert_eq!(sanitize_playback_volume(Some(-0.5)), 0.0);
+        assert_eq!(sanitize_playback_volume(Some(3.0)), 1.0);
+        assert_eq!(sanitize_playback_volume(Some(0.0)), 0.0);
+
+        // An old file without the key, and one with an out-of-range value.
+        std::fs::write(&path, br#"{"outputVolumeSync": true}"#).unwrap();
+        let old = SettingsStore::open(&path, AppSettings::default()).expect("old file");
+        assert_eq!(old.snapshot().unwrap().playback_volume, 1.0);
+        std::fs::write(&path, br#"{"playbackVolume": 7}"#).unwrap();
+        let wild = SettingsStore::open(&path, AppSettings::default()).expect("wild file");
+        assert_eq!(wild.snapshot().unwrap().playback_volume, 1.0);
     }
 
     #[test]

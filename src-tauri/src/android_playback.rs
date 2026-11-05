@@ -287,6 +287,7 @@ impl AndroidPlaybackService {
         database_path: &Path,
         shuffle: bool,
         repeat_mode: RepeatMode,
+        volume: f64,
         resume: ResumeHook,
     ) -> Result<Self, String> {
         if let Some(existing) = PROCESS_SERVICE.get() {
@@ -315,7 +316,7 @@ impl AndroidPlaybackService {
             requests: request_tx,
             native_commands: Mutex::new(native_command_rx),
             native_events: native_event_tx,
-            snapshot: RwLock::new(empty_snapshot(shuffle, repeat_mode)),
+            snapshot: RwLock::new(empty_snapshot(shuffle, repeat_mode, volume)),
             queue: RwLock::new(None),
             queue_revision: AtomicU64::new(0),
         });
@@ -338,6 +339,7 @@ impl AndroidPlaybackService {
                     shuffle,
                     repeat_mode,
                 );
+                actor.desired_volume = volume;
                 actor.resume_on_restore = resume.initial;
                 actor.resume_reported.set(resume.initial);
                 actor.resume_sink = resume.sink;
@@ -409,14 +411,14 @@ impl PlaybackAction {
     }
 }
 
-fn empty_snapshot(shuffle: bool, repeat_mode: RepeatMode) -> PlaybackSnapshot {
+fn empty_snapshot(shuffle: bool, repeat_mode: RepeatMode, volume: f64) -> PlaybackSnapshot {
     PlaybackSnapshot {
         current_track: None,
         state: "empty".to_owned(),
         is_playing: false,
         position_ms: 0,
         duration_ms: None,
-        volume: 1.0,
+        volume,
         last_error: None,
         repeat_mode,
         shuffle,
@@ -467,6 +469,9 @@ struct AndroidActor {
     persisted_queue_layout: std::cell::RefCell<Option<player_core::PlaybackQueueSnapshot>>,
     stats_status: Option<String>,
     last_capabilities: Option<(bool, bool)>,
+    /// 播放音量 the user chose (from settings.json at start, then every `SetVolume`): it is sent to the service when
+    /// the service is new (first start, or restarted by Android), because the service itself starts at 100 %.
+    desired_volume: f64,
     resume_on_restore: bool,
     resume_reported: std::cell::Cell<bool>,
     resume_sink: Option<Arc<dyn Fn(bool) + Send + Sync>>,
@@ -511,6 +516,7 @@ impl AndroidActor {
             persisted_queue_layout: std::cell::RefCell::new(None),
             stats_status: None,
             last_capabilities: None,
+            desired_volume: 1.0,
             resume_on_restore: false,
             resume_reported: std::cell::Cell::new(false),
             resume_sink: None,
@@ -669,7 +675,33 @@ impl AndroidActor {
         }
     }
 
+    /// Bring the service to the 播放音量 the user chose when it reports another one (a new or restarted service starts
+    /// at 100 %). A failure is left for the next load, which tries again.
+    fn apply_desired_volume(&mut self) {
+        if (self.native.volume - self.desired_volume).abs() < 1e-6 {
+            return;
+        }
+        let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed).to_string();
+        let command = self.new_command(
+            &request_id,
+            "set_volume",
+            None,
+            None,
+            None,
+            None,
+            Some(self.desired_volume),
+            None,
+            None,
+            None,
+        );
+        match self.transact_command(command) {
+            Ok(snapshot) => self.native.volume = snapshot.volume,
+            Err(error) => eprintln!("無法還原播放音量：{error}"),
+        }
+    }
+
     fn run(mut self) {
+        self.apply_desired_volume();
         self.restore_session();
         loop {
             match self.next_request(Duration::from_millis(250)) {
@@ -765,6 +797,7 @@ impl AndroidActor {
                 if !volume.is_finite() || !(0.0..=1.0).contains(&volume) {
                     return Err("音量必須介於 0 到 1。".to_owned());
                 }
+                self.desired_volume = volume;
                 self.native_command(request_id, "set_volume", None, None, Some(volume))
             }
             PlaybackAction::OpenExternal {
@@ -1324,6 +1357,9 @@ impl AndroidActor {
     }
 
     fn transact(&mut self, command: NativeCommand) -> Result<NativePlaybackSnapshot, String> {
+        if command.op == "load" {
+            self.apply_desired_volume();
+        }
         let remote_load = command.op == "load"
             && command
                 .content_uri
