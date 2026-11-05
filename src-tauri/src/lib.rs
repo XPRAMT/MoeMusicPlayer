@@ -60,6 +60,7 @@ mod floating_lyrics;
 mod fonts;
 #[cfg(target_os = "windows")]
 mod native_lyrics;
+mod playback_volume;
 mod settings;
 mod sleep_timer;
 #[cfg(target_os = "windows")]
@@ -661,6 +662,8 @@ struct AppState {
     #[cfg(target_os = "windows")]
     shutdown: database_lifecycle::ShutdownCoordinator,
     settings: Arc<SettingsStore>,
+    /// 播放音量 saver (settings.json `playbackVolume`; trailing write, flushed at shutdown).
+    volume_persister: Arc<playback_volume::VolumePersister>,
     main_background: main_background::MainBackgroundRuntime,
     #[cfg(target_os = "windows")]
     window_frame: std::sync::Mutex<WindowFrameMemory>,
@@ -11117,13 +11120,17 @@ async fn playback_set_volume(
     {
         let service = windows_playback_service(&state)?;
         await_playback_ack(set_playback_volume(service, volume)?).await?;
+        // Saved only after the engine accepted it (a drag is coalesced into one trailing write).
+        state.volume_persister.schedule(volume);
         Ok(service.snapshot())
     }
     #[cfg(target_os = "android")]
     {
-        android_playback_service(&state)?
+        let snapshot = android_playback_service(&state)?
             .execute(android_playback::PlaybackAction::SetVolume(volume))
-            .await
+            .await?;
+        state.volume_persister.schedule(volume);
+        Ok(snapshot)
     }
     #[cfg(not(any(target_os = "windows", target_os = "android")))]
     {
@@ -12912,6 +12919,23 @@ fn seek_playback(
         .map_err(|error| playback_audio_error_message(&error))
 }
 
+/// Apply the saved 播放音量 to a new engine before anything plays (the engine itself starts at 100 %).
+#[cfg(target_os = "windows")]
+fn restore_saved_playback_volume(player: &PlayerHandle, volume: f64) {
+    let volume = settings::sanitize_playback_volume(Some(volume));
+    if volume == settings::DEFAULT_PLAYBACK_VOLUME {
+        return;
+    }
+    match player.request_set_volume(volume as f32) {
+        Ok(ticket) => {
+            if let Err(error) = ticket.wait(Duration::from_secs(2)) {
+                eprintln!("無法還原播放音量：{error}");
+            }
+        }
+        Err(error) => eprintln!("無法還原播放音量：{error}"),
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn set_playback_volume(
     service: &WindowsPlaybackService,
@@ -13376,6 +13400,8 @@ fn schedule_database_shutdown(app: AppHandle, request: database_lifecycle::Shutd
             &state.database_work,
             DATABASE_DRAIN_TIMEOUT,
             || {
+                // The last 播放音量 of a drag that ended right before closing still reaches settings.json.
+                state.volume_persister.flush();
                 if let Some(system_media) = state.system_media.as_ref() {
                     system_media.shutdown();
                 }
@@ -14435,6 +14461,8 @@ pub fn run() {
                         dop: initial_settings.dsd.dop,
                         no_native_dsd256: initial_settings.dsd.no_native_dsd256,
                     });
+                    // 播放音量 comes back before anything plays (the engine starts at 100 %).
+                    restore_saved_playback_volume(&player, initial_settings.playback_volume);
                     let service = WindowsPlaybackService::with_modes(
                         player,
                         initial_settings.shuffle,
@@ -14478,6 +14506,7 @@ pub fn run() {
                     path,
                     initial_settings.shuffle,
                     initial_settings.repeat_mode,
+                    initial_settings.playback_volume,
                     android_playback::ResumeHook {
                         initial: initial_settings.resume_playback,
                         sink: Some({
@@ -14535,6 +14564,20 @@ pub fn run() {
                 active_sync: std::sync::Mutex::new(None),
                 #[cfg(target_os = "windows")]
                 shutdown: database_lifecycle::ShutdownCoordinator::default(),
+                volume_persister: playback_volume::VolumePersister::new(
+                    playback_volume::WRITE_DELAY,
+                    {
+                        let settings = Arc::clone(&settings);
+                        Arc::new(move |volume| {
+                            if let Err(error) = settings.update(|stored| {
+                                stored.playback_volume = settings::sanitize_playback_volume(Some(volume));
+                                Ok(())
+                            }) {
+                                eprintln!("無法保存播放音量：{error}");
+                            }
+                        })
+                    },
+                ),
                 settings,
                 main_background: main_background::MainBackgroundRuntime::default(),
                 #[cfg(target_os = "windows")]
@@ -14790,6 +14833,53 @@ mod windows_library_integration_tests {
         );
         assert_eq!(extra, 1);
     }
+    #[test]
+    fn the_saved_playback_volume_is_applied_to_a_new_engine() {
+        let player = PlayerHandle::with_backend_factory(|| {
+            Ok(Box::new(CapturingAudioBackend {
+                loaded_path: Arc::new(Mutex::new(None)),
+                position: Duration::ZERO,
+            }) as Box<dyn AudioBackend>)
+        })
+        .unwrap();
+        crate::restore_saved_playback_volume(&player, 0.35);
+        let service = WindowsPlaybackService::new(player);
+        assert!((service.snapshot().volume - 0.35).abs() < 1e-6);
+    }
+
+    #[test]
+    fn setting_the_playback_volume_saves_the_final_value_to_settings() {
+        let directory =
+            std::env::temp_dir().join(format!("moe-volume-save-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("settings.json");
+        let store = Arc::new(
+            crate::settings::SettingsStore::open(&path, crate::settings::AppSettings::default())
+                .unwrap(),
+        );
+        let persister = crate::playback_volume::VolumePersister::new(Duration::from_secs(60), {
+            let store = Arc::clone(&store);
+            Arc::new(move |volume| {
+                store
+                    .update(|stored| {
+                        stored.playback_volume =
+                            crate::settings::sanitize_playback_volume(Some(volume));
+                        Ok(())
+                    })
+                    .unwrap();
+            })
+        });
+        for step in 1..=10 {
+            persister.schedule(f64::from(step) / 10.0 * 0.6);
+        }
+        persister.flush();
+        let reopened =
+            crate::settings::SettingsStore::open(&path, crate::settings::AppSettings::default())
+                .unwrap();
+        assert!((reopened.snapshot().unwrap().playback_volume - 0.6).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
     #[test]
     fn external_open_queue_never_replaces_or_checkpoints_the_saved_session() {
         let database = Database::open_in_memory().unwrap();
