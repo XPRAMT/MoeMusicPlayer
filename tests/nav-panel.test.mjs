@@ -20,6 +20,12 @@ test('logo toggle opens and closes the panel; every dismissal closes it', () => 
   }
 });
 
+test('swipe opens the panel and never closes it', () => {
+  assert.equal(reduceNavPanelOpen(false, 'open'), true);
+  assert.equal(reduceNavPanelOpen(true, 'open'), true);
+  assert.equal(reduceNavPanelOpen(false, 'open', false), false);
+});
+
 test('the panel never opens outside the narrow layout', () => {
   assert.equal(reduceNavPanelOpen(false, 'toggle', false), false);
   assert.equal(reduceNavPanelOpen(true, 'toggle', false), false);

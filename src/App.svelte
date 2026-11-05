@@ -202,6 +202,7 @@
   import type { AndroidAllFilesAccessStatus, AndroidWallpaperBackdropStatus } from './lib/ipc';
   import { formatSlideshowFolderLabel } from './lib/background-source-label.js';
   import { swipeDismiss } from './lib/swipe-dismiss.js';
+  import { navSwipeOpen } from './lib/nav-swipe-open.js';
   import {
     START_PAGE_NOW_PLAYING_WAIT_MS,
     START_PAGE_LOOKUP_RETRIES,
@@ -608,6 +609,10 @@
   $effect(() => {
     if (isNowPlayingOpen) isNavPanelOpen = false;
   });
+
+  function openNavPanel(): void {
+    isNavPanelOpen = reduceNavPanelOpen(isNavPanelOpen, 'open', isNarrowNav);
+  }
 
   function toggleNavPanel(): void {
     isNavPanelOpen = reduceNavPanelOpen(isNavPanelOpen, 'toggle', isNarrowNav);
@@ -6117,7 +6122,7 @@
     </nav>
   </aside>
 
-  <main class="workspace" inert={isNowPlayingOpen}>
+  <main class="workspace" inert={isNowPlayingOpen} use:navSwipeOpen={{ enabled: isNarrowNav && !isNavPanelOpen && !isNowPlayingOpen, onOpen: openNavPanel }}>
     <header class="topbar">
       <button
         bind:this={navPanelToggle}
