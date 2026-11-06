@@ -1384,13 +1384,12 @@
     paint-order: stroke fill;
   }
 
-  /* The primary line is clipped to 2 lines at the measured ink height, with no room beyond the descenders; the outline
-     reaches half its width (0.04em) past the glyphs and the bottoms of y, j, g and q were cut. Give the clip box that
-     room as padding and take it back with a negative margin, so the layout does not move. */
+  /* The primary line is clipped to its own box at the measured ink height, with no room beyond the descenders; the
+     outline reaches half its width (0.04em) past the glyphs and the bottoms of y, j, g and q were cut. Give the clip box
+     that room as padding and take it back with a negative margin, so the layout does not move. */
   .lyrics-view[data-text-effect='stroke'] .lyric-primary {
     padding-block: 0.06em;
     margin-block: -0.06em;
-    max-height: calc(var(--lyric-primary-font-size, var(--font-body)) * var(--lyric-primary-line-height, 1.35) * 2 + 0.12em);
   }
 
   .lyrics-view[data-text-effect='none'] .lyric-primary,
@@ -1400,11 +1399,11 @@
     -webkit-text-stroke: 0;
   }
 
+  /* No line limit (user decision): a long primary line wraps onto as many lines as it needs and is shown in full. */
   .lyric-primary {
-    display: -webkit-box;
+    display: block;
     box-sizing: border-box;
     min-width: 0;
-    max-height: calc(var(--lyric-primary-font-size, var(--font-body)) * var(--lyric-primary-line-height, 1.35) * 2);
     flex: 0 1 auto;
     margin: 0;
     overflow: hidden;
@@ -1413,10 +1412,6 @@
     font-weight: var(--lyric-primary-weight, 500);
     /* Measured ink fit (ascenders + descenders, no extra leading); vertical room comes from the shadow padding. */
     line-height: var(--lyric-primary-line-height, 1.35);
-    line-clamp: 2;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    text-overflow: ellipsis;
     text-align: center;
     opacity: var(--lyric-text-opacity, 1);
     transition: opacity var(--lyric-cue-ms) ease;

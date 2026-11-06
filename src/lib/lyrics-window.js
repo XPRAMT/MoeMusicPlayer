@@ -9,7 +9,6 @@ export const LYRICS_ROW_GAP_PX = 2;
 /** 2 x --lyric-shadow-blur (3px) in LyricsView.svelte: row padding equals the first shadow radius. */
 export const LYRICS_ROW_VERTICAL_PADDING_PX = 6;
 export const LYRICS_ROW_BORDER_PX = 0;
-export const LYRICS_PRIMARY_MAX_LINES = 2;
 /** Fallback line-height ratios; LyricsView measures the real ink fit per font (see computeLyricsInkLineHeight). */
 export const LYRICS_PRIMARY_LINE_HEIGHT = 1.35;
 export const LYRICS_AUXILIARY_LINE_HEIGHT = 1.35;
