@@ -77,10 +77,11 @@ function stateFromResult(trackId, result, failedStage, options = {}) {
  *     cancelSearch: (args: {requestId:string}) => Promise<void> | void
  *   },
  *   onChange: (state: LyricsControllerState) => void,
+ *   autoSearchAllowed?: () => Promise<boolean> | boolean,
  *   createRequestId?: () => string
  * }} options
  */
-export function createLyricsController({ api, onChange, createRequestId: makeRequestId = createRequestId }) {
+export function createLyricsController({ api, onChange, autoSearchAllowed = () => true, createRequestId: makeRequestId = createRequestId }) {
   /** @type {LyricsControllerState} */
   let state = emptyState(null);
   /** @type {string | null} */
@@ -179,6 +180,9 @@ export function createLyricsController({ api, onChange, createRequestId: makeReq
       // Cleared means the user removed lyrics and the file has none of its own (a cleared track
       // with embedded or sidecar lyrics comes back ready); do not auto-search or auto-apply.
       if (!result.lyrics && result.status !== 'error' && result.status !== 'cleared') {
+        // Automatic online search off (master switch or no usable source): stay on the empty result, no searching phase.
+        const allowed = await autoSearchAllowed();
+        if (!isCurrent(trackId, requestGeneration) || !allowed) return;
         await startSearch(trackId, requestGeneration);
       }
     } catch (error) {

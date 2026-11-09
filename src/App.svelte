@@ -4,6 +4,7 @@
   import './lib/header-text-offset.js';
   import { forgetAlbumCardArtwork } from './lib/album-artwork.js';
   import { createLyricsController } from './lib/lyrics-controller.js';
+  import { autoOnlineSearchAllowed } from './lib/lyrics-search-state.svelte';
   import { defaultLyricsApi } from './lib/lyrics-api';
   import { lyricsForDisplay } from './lib/lyrics-traditional.js';
   import { buildTaskbarLyricsData, type TaskbarLyricsData } from './lib/taskbar-lyrics-data.js';
@@ -1167,6 +1168,7 @@
   // search separately and disagreed after a manual choice, a removal or a preference change.
   const lyricsController = createLyricsController({
     api: defaultLyricsApi,
+    autoSearchAllowed: autoOnlineSearchAllowed,
     onChange(next) {
       lyricsState = next;
     },

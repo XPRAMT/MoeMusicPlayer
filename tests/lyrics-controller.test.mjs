@@ -893,3 +893,31 @@ test('manualOpen is false after the automatic search and true once the user open
   assert.equal(controller.getState().manualOpen, false);
   controller.dispose();
 });
+
+test('automatic online search off: no searching phase and no automatic api.search; local lyrics still show', async () => {
+  const calls = [];
+  const phases = [];
+  const make = (getTrack) => createLyricsController({
+    api: {
+      getTrack,
+      search: async (args) => { calls.push(args); return emptyResult(); },
+      selectCandidate: async () => { throw new Error('unexpected'); },
+      cancelSearch: async () => {},
+    },
+    autoSearchAllowed: async () => false,
+    onChange(state) { phases.push(state.phase); },
+  });
+  const empty = make(async () => emptyResult());
+  await empty.setTrack('t1');
+  assert.deepEqual(calls, []);
+  assert.equal(empty.getState().phase, 'empty');
+  assert.ok(!phases.includes('searching'));
+  empty.dispose();
+  const local = make(async (args) => readyResult(args.trackId));
+  await local.setTrack('t2');
+  assert.equal(local.getState().phase, 'ready');
+  await local.searchAgain();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].manual, true);
+  local.dispose();
+});

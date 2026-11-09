@@ -38,7 +38,7 @@
     timedNavigationKind,
     type ScrollGlide,
   } from './lyrics-scroll-glide';
-  import { ensureLyricsSearchSettingsLoaded, lyricsSearchState } from './lyrics-search-state.svelte';
+  import { autoOnlineSearchAllowed, ensureLyricsSearchSettingsLoaded, lyricsSearchState } from './lyrics-search-state.svelte';
   import { frozenRowWidth } from './lyrics-layout-freeze.js';
   import { APP_FONT_STACK_CSS, fontFamilyCss } from './font-picker.js';
   import { isAndroidWebView } from './font-faces.js';
@@ -289,6 +289,7 @@
       clearTrack: (args) => api.clearTrack(args),
       loadMore: (args) => api.loadMore?.(args) ?? Promise.resolve({ lyrics: null, candidates: [], status: 'empty', error: null, hasMore: false }),
     },
+    autoSearchAllowed: autoOnlineSearchAllowed,
     onChange(nextState: LyricsViewState) {
       ownState = nextState;
     },
@@ -985,7 +986,7 @@
   {#if !trackId}
     <p class="lyrics-placeholder" role="status">{tr("播放歌曲後會在此顯示歌詞。")}</p>
   {:else if viewState.phase === 'loading' && !viewState.lyrics}
-    <p class="lyrics-placeholder" role="status">{tr("正在讀取本機與已保存的歌詞…")}</p>
+    <!-- Reading is fast: no text and no placeholder while loading. -->
   {:else}
     {#if timingPanelOpen && isTimed}
       <div bind:this={timingPanelElement} class="lyrics-timing-panel floating-surface" role="group" aria-label={tr("歌詞同步")} data-testid="lyrics-timing-panel">
