@@ -83,3 +83,15 @@ test('the picker opens by itself only while the online master switch is on; the 
   assert.match(searchAgain.slice(0, 600), /manualOpen: true/);
   assert.match(controller, /manualOpen: manual \|\| state\.manualOpen/);
 });
+
+test('automatic online search availability follows the shared source rule; reading shows no text', async () => {
+  const { lyricsOnlineSearchAvailable } = await import('../src/lib/lyrics-search-sources.js');
+  assert.equal(lyricsOnlineSearchAvailable({ ...DEFAULT_LYRICS_SEARCH_SOURCES }), true);
+  assert.equal(lyricsOnlineSearchAvailable({ ...DEFAULT_LYRICS_SEARCH_SOURCES, enabled: false }), false);
+  assert.equal(lyricsOnlineSearchAvailable({ ...DEFAULT_LYRICS_SEARCH_SOURCES, netease: false, qqmusic: false, hanserLyrics: false }), false);
+  const view = readFileSync(new URL('../src/lib/LyricsView.svelte', import.meta.url), 'utf8');
+  assert.ok(!view.includes('正在讀取本機與已保存的歌詞'));
+  assert.match(view, /autoSearchAllowed: autoOnlineSearchAllowed/);
+  const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
+  assert.match(app, /autoSearchAllowed: autoOnlineSearchAllowed/);
+});

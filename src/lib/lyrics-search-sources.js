@@ -27,3 +27,8 @@ export const DEFAULT_LYRICS_LOCAL_SEARCH = Object.freeze({
 export function lyricsSearchSourceAvailable(source, settings) {
   return settings.enabled === true && (source.requires === null || settings[source.requires] === true);
 }
+
+/** Automatic online search can run only while the master switch is on and at least one source is usable. @param {Record<string, boolean>} settings */
+export function lyricsOnlineSearchAvailable(settings) {
+  return LYRICS_SEARCH_SOURCES.some((source) => settings[source.key] === true && lyricsSearchSourceAvailable(source, settings));
+}
