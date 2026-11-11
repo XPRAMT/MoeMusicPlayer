@@ -17,8 +17,48 @@ export function displayCuePositions(startTimesMs: readonly number[], offsetMs: n
     const position = start - offsetMs;
     if (!leading) return position;
     const room = index === 0 ? Math.max(0, position) : Math.max(0, start - startTimesMs[index - 1]);
-    return position - Math.min(LYRIC_CUE_LEAD_MS, room);
+    return position - cueLeadMs(room);
   });
+}
+
+/** The lead / animation length of a line change with `roomMs` before the line: LYRIC_CUE_LEAD_MS, shortened to the room. */
+export function cueLeadMs(roomMs: number): number {
+  return Math.min(LYRIC_CUE_LEAD_MS, Math.max(0, roomMs));
+}
+
+/** A compressed sweep never gets shorter than this (ms), so a line squeezed against the next one still has a visible edge. */
+export const MIN_SWEEP_MS = 50;
+
+export interface SweepWord { s: number; e: number; t?: string }
+
+/**
+ * The previous line's word sweep when the line change to the next line is about to animate: if the previous line's end
+ * (its last word's end) is later than `nextStartMs` minus that change's animation length (`cueLeadMs` of the
+ * start-to-start gap, the same cap `displayCuePositions` uses), every word's start and end is compressed
+ * proportionally into `[firstStart, nextStartMs - animation]`, keeping the first start fixed and all relative
+ * positions and durations. Never lengthens: when the line already ends early enough, or has no usable end, or there is
+ * no next line (`nextStartMs` null), the very same `words` array is returned. The compressed span is at least
+ * MIN_SWEEP_MS (still never longer than the original). All values are lyric time, so the display offset needs no
+ * handling: it shifts both lines alike.
+ */
+export function sweepWordsBeforeNextLine<T extends SweepWord>(
+  words: T[],
+  prevStartMs: number,
+  nextStartMs: number | null | undefined,
+): T[] {
+  if (words.length === 0 || typeof nextStartMs !== 'number' || !Number.isFinite(nextStartMs) || !Number.isFinite(prevStartMs)) return words;
+  const first = words[0].s;
+  let end = -Infinity;
+  for (const word of words) end = Math.max(end, word.e);
+  if (!Number.isFinite(first) || !Number.isFinite(end)) return words;
+  const allowedEnd = nextStartMs - cueLeadMs(nextStartMs - prevStartMs);
+  if (end <= allowedEnd) return words;
+  const span = end - first;
+  if (!(span > 0)) return words;
+  const newEnd = Math.min(end, Math.max(allowedEnd, first + MIN_SWEEP_MS));
+  if (newEnd >= end) return words;
+  const factor = (newEnd - first) / span;
+  return words.map((word) => ({ ...word, s: first + (word.s - first) * factor, e: first + (word.e - first) * factor }));
 }
 
 /** Index of the line shown at `positionMs` (-1 before the first). */
