@@ -732,29 +732,50 @@ input:focus-visible {
   border-radius: var(--floating-surface-radius);
 }
 
+/* In-app tooltip (appTooltip): one `popover="manual"` element in the top layer (painted above any modal dialog shown
+   earlier), anchored to the hovered or focused element through `showPopover({ source })`. The browser centers it on the
+   anchor (plain `anchor-center`: the `safe` keyword lets it overflow the inset), prefers above, flips below
+   when it does not fit, and keeps it `--space-8` plus the `--android-safe-*` insets inside the window. The `[popover]`
+   UA defaults (inset, margin, overflow) are reset here; border, background, blur and shadow come from `.floating-surface`. */
 .app-tooltip {
-  position: fixed;
-  z-index: 10000;
+  position-area: top;
+  align-self: end;
+  justify-self: anchor-center;
+  position-try-fallbacks: --app-tooltip-below;
+  inset: 0;
+  inset-block: calc(var(--space-8) + var(--android-safe-top, 0px)) var(--space-8);
+  inset-inline: calc(var(--space-8) + var(--android-safe-left, 0px)) calc(var(--space-8) + var(--android-safe-right, 0px));
+  margin: 0;
   width: max-content;
+  height: auto;
   max-width: min(360px, calc(100vw - 16px));
   box-sizing: border-box;
   padding: var(--space-8) var(--space-8);
+  overflow: visible;
   color: var(--text);
   font-size: var(--font-caption);
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   pointer-events: none;
-  visibility: hidden;
   opacity: 0;
   transform: translateY(2px);
-  transition: opacity 120ms ease, transform 120ms ease, visibility 120ms ease;
+  transition: opacity 120ms ease, transform 120ms ease, display 120ms allow-discrete, overlay 120ms allow-discrete;
 }
 
-.app-tooltip.is-visible {
-  visibility: visible;
+@position-try --app-tooltip-below {
+  position-area: bottom;
+  align-self: start;
+  inset-block: var(--space-8) calc(var(--space-8) + var(--android-safe-bottom, 0px));
+}
+
+.app-tooltip:popover-open {
   opacity: 1;
   transform: translateY(0);
+  @starting-style {
+    opacity: 0;
+    transform: translateY(2px);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

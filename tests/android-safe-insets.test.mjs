@@ -3,13 +3,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { getAppTooltipPosition } from '../src/lib/app-tooltip.js';
-import { parseSafeInsetPx, readSafeInsets, SAFE_INSET_PROPERTIES } from '../src/lib/safe-viewport.js';
 
 const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
 const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
 const favorite = readFileSync(new URL('../src/lib/FavoritePopover.svelte', import.meta.url), 'utf8');
-const tooltip = readFileSync(new URL('../src/lib/app-tooltip.js', import.meta.url), 'utf8');
 const policy = readFileSync(
   new URL('../src-tauri/gen/android/app/src/main/java/com/moemusicplayer/app/AndroidInsetsPolicy.kt', import.meta.url),
   'utf8',
@@ -36,7 +33,7 @@ test('native insets cover left, top and right from systemBars | displayCutout, a
   assert.match(activity, /\.put\("safeLeftPx", insets\.controls\.left\)/);
   assert.match(activity, /\.put\("safeRightPx", insets\.controls\.right\)/);
   assert.match(activity, /moe:android-insets/);
-  for (const property of Object.values(SAFE_INSET_PROPERTIES)) {
+  for (const property of ['--android-safe-left', '--android-safe-top', '--android-safe-right', '--android-safe-bottom']) {
     assert.ok(app.includes(`['${property}', insets.`), `App.svelte must set ${property}`);
   }
 });
@@ -75,20 +72,5 @@ test('popovers and tooltips clamp to the safe area, not the raw window', () => {
   assert.match(rule('.anchored-popover'), /inset-inline: calc\(var\(--space-8\) \+ var\(--android-safe-left, 0px\)\) calc\(var\(--space-8\) \+ var\(--android-safe-right, 0px\)\);/);
   assert.doesNotMatch(app, /getPopoverHorizontalShiftPx|getVolumePopoverLeftShiftPx/);
   assert.doesNotMatch(favorite, /getPopoverHorizontalShiftPx|getVolumePopoverLeftShiftPx/);
-  assert.match(tooltip, /window\.innerHeight, readSafeInsets\(\), readSpaceTokenPx\(8\)\)/);
-});
-
-test('tooltips stay inside the safe area', () => {
-  const safe = { left: 0, top: 24, right: 48, bottom: 0 };
-  assert.deepEqual(getAppTooltipPosition({ left: 960, right: 990, top: 300, bottom: 330 }, 120, 32, 1000, 600, safe, 8), { left: 824, top: 260 });
-  assert.deepEqual(getAppTooltipPosition({ left: 100, right: 140, top: 30, bottom: 50 }, 120, 32, 1000, 600, safe, 8), { left: 60, top: 58 });
-});
-
-test('safe inset values parse to CSS px, with 0 for unset or unresolved values', () => {
-  assert.equal(parseSafeInsetPx('48px'), 48);
-  assert.equal(parseSafeInsetPx(' 12.5px '), 12.5);
-  assert.equal(parseSafeInsetPx('env(safe-area-inset-left, 0px)'), 0);
-  assert.equal(parseSafeInsetPx(''), 0);
-  assert.equal(parseSafeInsetPx('-3px'), 0);
-  assert.deepEqual(readSafeInsets(null), { left: 0, top: 0, right: 0, bottom: 0 });
+  assert.match(rule('.app-tooltip'), /inset-inline: calc\(var\(--space-8\) \+ var\(--android-safe-left, 0px\)\) calc\(var\(--space-8\) \+ var\(--android-safe-right, 0px\)\);/);
 });
