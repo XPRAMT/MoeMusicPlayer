@@ -43,7 +43,7 @@
   });
 </script>
 
-<dialog
+<dialog closedby="any"
   bind:this={dialog}
   class="update-dialog folder-browser floating-surface"
   {style}

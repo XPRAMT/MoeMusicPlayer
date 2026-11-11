@@ -67,7 +67,7 @@
   });
 </script>
 
-<dialog
+<dialog closedby="any"
   bind:this={dialog}
   class="update-dialog floating-surface"
   style={`--quick-settings-opacity:${surfaceOpacityPercent}%;--quick-settings-blur:${surfaceBlurPx}px`}

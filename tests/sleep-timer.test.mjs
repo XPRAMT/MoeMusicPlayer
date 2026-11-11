@@ -62,21 +62,21 @@ test('sleep timer button sits immediately left of the lyrics controls and the de
   const lyrics = app.indexOf('{#if lyricsTopbarStatus}', tools);
   assert.ok(tools >= 0 && timer > tools && lyrics > tools, 'timer anchor precedes the 歌詞 group');
   assert.match(app, /class="soft-button icon-button sleep-timer-toggle"[\s\S]*?aria-label="睡眠定時"[\s\S]*?<IconAlarm/);
-  assert.match(app, /class="sleep-timer-popover floating-surface"/);
+  assert.match(app, /class="sleep-timer-popover anchored-popover anchored-popover-below floating-surface"/);
   assert.match(app, /invokeCommand\('sleep_timer_set', \{ durationMs \}\)/);
   assert.match(rust, /crate::playback_pause\(/, 'expiry pauses (not stops) playback');
   assert.match(rust, /SystemTime::now\(\)/, 'deadline uses the wall clock');
 });
 
-test('sleep timer popover reuses the shared centered/clamped popover positioning', async () => {
+test('sleep timer popover reuses the shared CSS-anchored popover positioning', async () => {
   const { readFileSync } = await import('node:fs');
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
-  assert.match(app, /sleepTimerPopoverShiftX = getPopoverHorizontalShiftPx\(/);
+  assert.doesNotMatch(app, /sleepTimerPopoverShiftX|getPopoverHorizontalShiftPx/);
+  assert.match(css, /\.sleep-timer-anchor \{[^}]*anchor-name: --sleep-timer-popover-anchor;/);
   const rule = css.match(/\.sleep-timer-popover \{[^}]*\}/)[0];
-  assert.match(rule, /left: 50%;/);
-  assert.match(rule, /translateX\(calc\(-50% \+ var\(--sleep-timer-popover-shift-x, 0px\)\)\)/);
-  assert.doesNotMatch(rule, /right: 0/);
+  assert.match(rule, /position-anchor: --sleep-timer-popover-anchor;/);
+  assert.doesNotMatch(rule, /left: 50%|translateX|position: absolute/);
 });
 
 test('interference: live rounding/decay cannot leak into the other field during a gesture', () => {

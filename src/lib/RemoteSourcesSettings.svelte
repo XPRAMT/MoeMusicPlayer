@@ -662,7 +662,7 @@
   {/each}
 </section>
 
-<dialog
+<dialog closedby="any"
   bind:this={localNetworkPermissionDialog}
   class="update-dialog remote-dialog floating-surface"
   aria-labelledby="remote-network-permission-title"
@@ -681,7 +681,7 @@
   </div>
 </dialog>
 
-<dialog bind:this={formDialog} class="update-dialog remote-dialog floating-surface" aria-labelledby="remote-form-title" oncancel={(event) => { event.preventDefault(); closeForm(); }}>
+<dialog closedby="any" bind:this={formDialog} class="update-dialog remote-dialog floating-surface" aria-labelledby="remote-form-title" oncancel={(event) => { event.preventDefault(); closeForm(); }}>
   {#if form}
     <div class="update-dialog-content">
       <!-- While the protocol selector is hidden (flag off), the title names the only protocol: SMB. -->
@@ -745,7 +745,7 @@
   {/if}
 </dialog>
 
-<dialog bind:this={shareDialog} class="update-dialog remote-dialog floating-surface" aria-labelledby="remote-share-title" oncancel={(event) => { event.preventDefault(); shareDialog?.close(); }}>
+<dialog closedby="any" bind:this={shareDialog} class="update-dialog remote-dialog floating-surface" aria-labelledby="remote-share-title" oncancel={(event) => { event.preventDefault(); shareDialog?.close(); }}>
   <div class="update-dialog-content">
     <h2 id="remote-share-title">{tr("選擇根目錄")}</h2>
     <div class="folder-browser-path" title={pickPath}>{form?.host ?? ''}{pickPath ? ` / ${pickPath}` : ''}</div>
@@ -774,7 +774,7 @@
   </div>
 </dialog>
 
-<dialog bind:this={trustDialog} class="update-dialog remote-dialog floating-surface" aria-labelledby="remote-trust-title" oncancel={(event) => { event.preventDefault(); answerTrust(false); }}>
+<dialog closedby="any" bind:this={trustDialog} class="update-dialog remote-dialog floating-surface" aria-labelledby="remote-trust-title" oncancel={(event) => { event.preventDefault(); answerTrust(false); }}>
   <div class="update-dialog-content">
     <h2 id="remote-trust-title">{tr("信任這個伺服器的憑證？")}</h2>
     <p>{tr("伺服器使用的憑證不是由受信任的機構簽發（例如 NAS 的自簽憑證）。請確認下方指紋與伺服器上顯示的相同；信任後只接受這張憑證，憑證改變時會停止連線並提示。")}</p>
@@ -786,7 +786,7 @@
   </div>
 </dialog>
 
-<dialog bind:this={browseDialog} class="update-dialog remote-dialog floating-surface" aria-labelledby="remote-browse-title" oncancel={(event) => { event.preventDefault(); closeBrowser(); }}>
+<dialog closedby="any" bind:this={browseDialog} class="update-dialog remote-dialog floating-surface" aria-labelledby="remote-browse-title" oncancel={(event) => { event.preventDefault(); closeBrowser(); }}>
   <div class="update-dialog-content">
     <h2 id="remote-browse-title">{browseMode === 'add' ? tr('選擇遠端資料夾') : browseMode === 'playlist' ? tr('選擇遠端播放清單') : tr('選擇排除遠端資料夾')}</h2>
     {#if browseAccount}

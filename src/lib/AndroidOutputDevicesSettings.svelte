@@ -650,7 +650,7 @@
   {#if btCodec.failure}<p class="source-error-message" role="alert">{btCodec.failure}</p>{/if}
 
 
-<dialog
+<dialog closedby="any"
   bind:this={permissionDialog}
   class="update-dialog floating-surface"
   aria-labelledby="bluetooth-permission-title"
@@ -669,7 +669,7 @@
   </div>
 </dialog>
 
-<dialog
+<dialog closedby="any"
   bind:this={mixerDialog}
   class="update-dialog floating-surface"
   aria-labelledby="mixer-source-title"
