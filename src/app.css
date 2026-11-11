@@ -4754,18 +4754,32 @@ button.sg-button:disabled {
 }
 
 /* Icon stays in the dock row; slider+percent open in a popover so width shrink never overlaps transport. */
+/* Anchor of the volume popover: the wrapper, not the button, so the popover centers on the whole control. */
 .dock-volume {
   position: relative;
   width: auto;
   flex: 0 0 auto;
+  anchor-name: --volume-popover-anchor;
 }
 
+/* Shared CSS anchor positioning of the dock/top-bar popovers (volume, sleep timer, favorite): the browser centers the
+   popover on its anchor and keeps it inside the window (8px plus the system-bar safe insets, `--android-safe-*`),
+   and flips it to the other side when it does not fit. No JS measuring. Do not add the `safe` keyword to anchor-center: it
+   lets the popover overflow the inset. Each popover only names its own anchor (`position-anchor`). */
+.anchored-popover {
+  position: fixed;
+  justify-self: anchor-center;
+  position-try-fallbacks: flip-block;
+  inset-block: 0;
+  inset-inline: calc(var(--space-8) + var(--android-safe-left, 0px)) calc(var(--space-8) + var(--android-safe-right, 0px));
+  margin: var(--anchored-popover-gap) 0;
+  transform: none;
+}
+.anchored-popover-above { --anchored-popover-gap: 14px; position-area: top; align-self: end; }
+.anchored-popover-below { --anchored-popover-gap: var(--space-8); position-area: bottom; align-self: start; }
+
 .volume-popover {
-  position: absolute;
-  left: 50%;
-  right: auto;
-  bottom: calc(100% + 14px);
-  transform: translateX(calc(-50% - var(--volume-popover-shift-left, 0px)));
+  position-anchor: --volume-popover-anchor;
   z-index: 40;
   display: flex;
   min-width: 168px;
@@ -5362,14 +5376,11 @@ button.sg-button:disabled {
 }
 
 /* Sleep timer (睡眠定時): Now Playing top bar popover; shares the floating-surface tokens. */
-.sleep-timer-anchor { position: relative; display: flex; flex: 0 0 auto; }
+.sleep-timer-anchor { position: relative; display: flex; flex: 0 0 auto; anchor-name: --sleep-timer-popover-anchor; }
 .sleep-timer-toggle.is-active { border-color: var(--selected-border); }
 .sleep-timer-popover {
-  position: absolute;
+  position-anchor: --sleep-timer-popover-anchor;
   z-index: 40;
-  top: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(calc(-50% + var(--sleep-timer-popover-shift-x, 0px)));
   display: grid;
   width: max-content;
   max-width: min(260px, calc(100vw - 24px));

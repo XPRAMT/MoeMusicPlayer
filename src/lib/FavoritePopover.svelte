@@ -3,9 +3,6 @@
   import { tick } from 'svelte';
   import { IconHeart, IconHeartCheck, IconPlus } from '@tabler/icons-svelte-runes';
   import { invokeCommand, type FavoritePlaylist, type FavoritePlaylists } from './ipc';
-  import { getPopoverHorizontalShiftPx } from './volume-popover-position.js';
-  import { readSafeInsets } from './safe-viewport.js';
-  import { readSpaceTokenPx } from './space-tokens.js';
   import { appTooltip } from './app-tooltip.js';
   import { displayPlaylistName } from './unknown-label.js';
 
@@ -31,8 +28,6 @@
   let lastObservedTrackId: string | null = null;
   let favoriteButtonElement = $state<HTMLButtonElement | null>(null);
   let favoriteControlElement = $state<HTMLDivElement | null>(null);
-  let favoritePopoverElement = $state<HTMLDivElement | null>(null);
-  let favoritePopoverShiftX = $state(0);
 
   $effect(() => {
     const currentTrackId = trackId;
@@ -61,35 +56,15 @@
     }
   });
 
+  // The dock hides the heart button when it gets narrow (CSS media queries): close the popover then.
   $effect(() => {
-    if (!open) {
-      favoritePopoverShiftX = 0;
-      return;
-    }
-
-    let active = true;
-    const updateAlignment = (): void => {
-      if (!active || !favoriteButtonElement || !favoriteControlElement || !favoritePopoverElement) return;
-      if (getComputedStyle(favoriteButtonElement).display === 'none') {
-        open = false;
-        return;
-      }
-      const anchor = favoriteControlElement.getBoundingClientRect();
-      favoritePopoverShiftX = getPopoverHorizontalShiftPx(
-        anchor.left + anchor.width / 2,
-        favoritePopoverElement.getBoundingClientRect().width,
-        window.innerWidth,
-        readSpaceTokenPx(8),
-        readSafeInsets(),
-      );
+    if (!open) return;
+    const closeWhenButtonHidden = (): void => {
+      if (favoriteButtonElement && getComputedStyle(favoriteButtonElement).display === 'none') open = false;
     };
-
-    window.addEventListener('resize', updateAlignment);
-    void tick().then(updateAlignment);
-    return () => {
-      active = false;
-      window.removeEventListener('resize', updateAlignment);
-    };
+    window.addEventListener('resize', closeWhenButtonHidden);
+    void tick().then(closeWhenButtonHidden);
+    return () => window.removeEventListener('resize', closeWhenButtonHidden);
   });
 
   async function refresh(currentTrackId: string | null = trackId): Promise<void> {
@@ -216,13 +191,11 @@
   </button>
   {#if open}
     <div
-      class="favorite-popover floating-surface"
+      class="favorite-popover anchored-popover anchored-popover-above floating-surface"
       role="dialog"
       tabindex="-1"
       aria-label={tr("收藏到播放清單")}
       data-testid="favorite-popover"
-      bind:this={favoritePopoverElement}
-      style:--favorite-popover-shift-x={`${favoritePopoverShiftX}px`}
     >
       <header class="favorite-popover-heading">
         <strong>{tr("加入播放清單")}</strong>
@@ -286,6 +259,7 @@
 <style>
   .favorite-control {
     position: relative;
+    anchor-name: --favorite-popover-anchor;
     display: flex;
     flex: 0 0 auto;
   }
@@ -295,15 +269,12 @@
   }
 
   .favorite-popover {
-    position: absolute;
+    position-anchor: --favorite-popover-anchor;
     z-index: 55;
-    left: 50%;
-    bottom: calc(100% + 14px);
     width: min(310px, calc(100vw - 24px));
     max-height: min(60vh, 420px);
     overflow-y: auto;
     padding: 12px;
-    transform: translateX(calc(-50% + var(--favorite-popover-shift-x, 0px)));
   }
 
   .favorite-popover-heading {

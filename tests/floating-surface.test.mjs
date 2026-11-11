@@ -24,7 +24,7 @@ test('floating panels share Quick Settings surface tokens', async () => {
     if (/\.sidebar(?![-\w])(?![^,]*\s)/.test(rule[2]) && /background\s*:|backdrop-filter\s*:/.test(rule[3])) assert.match(rule[2], /:not\(\.floating-surface\)/, `sidebar rule overrides floating surface: ${rule[2].trim()}`);
   }
   // The sleep timer popover uses the same surface and never sets its own background.
-  assert.match(app, /class="sleep-timer-popover floating-surface"/);
+  assert.match(app, /class="sleep-timer-popover anchored-popover anchored-popover-below floating-surface"/);
   assert.doesNotMatch(css.match(/\.sleep-timer-popover \{[^}]*\}/)?.[0] ?? '', /background|backdrop-filter/);
   assert.match(css, /\.app-shell \.sidebar\.floating-surface \{[^}]*position: fixed;[^}]*top: var\(--window-titlebar-height\);[^}]*padding-top: calc\(var\(--sidebar-brand-inset\) \+ var\(--android-safe-top, 0px\)\);[^}]*bottom: calc\(var\(--dock-height\) \+ var\(--android-safe-bottom, 0px\) \+ var\(--nav-panel-dock-overhang\)\);[^}]*left: 0;[^}]*border-radius: 0;/s);
   // The panel ends at the top of the edge-timeline band (derived from the band row, not a literal).
@@ -32,11 +32,10 @@ test('floating panels share Quick Settings surface tokens', async () => {
   assert.match(css, /\.app-shell:has\(> \.player-dock\[data-timeline-style="edge"\]\) \{\s*--dock-timeline-band: var\(--dock-edge-progress-track\);/);
 
   assert.match(app, /class="now-playing-quick-settings-drawer floating-surface"/);
-  assert.match(app, /class="volume-popover floating-surface"/);
-  assert.match(css, /\.volume-popover\s*\{[^}]*bottom:\s*calc\(100% \+ 14px\)/s);
-  assert.match(favorites, /class="favorite-popover floating-surface"/);
-  assert.match(favorites, /bottom:\s*calc\(100% \+ 14px\)/);
-  assert.match(favorites, /getPopoverHorizontalShiftPx/);
+  assert.match(app, /class="volume-popover anchored-popover anchored-popover-above floating-surface"/);
+  assert.match(css, /\.anchored-popover-above\s*\{[^}]*--anchored-popover-gap:\s*14px/s);
+  assert.match(favorites, /class="favorite-popover anchored-popover anchored-popover-above floating-surface"/);
+  assert.doesNotMatch(favorites, /getPopoverHorizontalShiftPx/);
   assert.match(lyrics, /class="lyrics-timing-panel floating-surface"/);
   assert.match(update, /class="update-dialog floating-surface"/);
   assert.match(app, /surfaceOpacityPercent=\{themePreferences\.quickSettingsOpacityPercent\}/);

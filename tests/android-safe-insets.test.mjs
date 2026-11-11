@@ -5,7 +5,6 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { getAppTooltipPosition } from '../src/lib/app-tooltip.js';
 import { parseSafeInsetPx, readSafeInsets, SAFE_INSET_PROPERTIES } from '../src/lib/safe-viewport.js';
-import { getPopoverHorizontalShiftPx, getVolumePopoverLeftShiftPx } from '../src/lib/volume-popover-position.js';
 
 const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
 const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
@@ -72,19 +71,11 @@ test('the Now Playing tools never shrink below their buttons, so none overflow p
 });
 
 test('popovers and tooltips clamp to the safe area, not the raw window', () => {
-  assert.match(app, /sleepTimerPopover\.getBoundingClientRect\(\)\.width, window\.innerWidth, readSpaceTokenPx\(8\), readSafeInsets\(\)\)/);
-  assert.match(app, /volumePopoverLeftShiftPx = getVolumePopoverLeftShiftPx\(\s*anchorRect\.left \+ anchorRect\.width \/ 2,\s*popover\.getBoundingClientRect\(\)\.width,\s*window\.innerWidth,\s*readSpaceTokenPx\(8\),\s*readSafeInsets\(\),\s*\)/);
-  assert.match(favorite, /window\.innerWidth,\s*readSpaceTokenPx\(8\),\s*readSafeInsets\(\),\s*\)/);
+  // The popovers are CSS-anchored (no JS measuring): the shared rule insets them by 8px plus the safe insets.
+  assert.match(rule('.anchored-popover'), /inset-inline: calc\(var\(--space-8\) \+ var\(--android-safe-left, 0px\)\) calc\(var\(--space-8\) \+ var\(--android-safe-right, 0px\)\);/);
+  assert.doesNotMatch(app, /getPopoverHorizontalShiftPx|getVolumePopoverLeftShiftPx/);
+  assert.doesNotMatch(favorite, /getPopoverHorizontalShiftPx|getVolumePopoverLeftShiftPx/);
   assert.match(tooltip, /window\.innerHeight, readSafeInsets\(\), readSpaceTokenPx\(8\)\)/);
-});
-
-test('popover shift keeps the edge gap from a side navigation bar', () => {
-  const right = { left: 0, right: 48 };
-  assert.equal(getPopoverHorizontalShiftPx(500, 192, 1000, 8, right), 0);
-  assert.equal(getPopoverHorizontalShiftPx(920, 192, 1000, 8, right), -72);
-  assert.equal(getPopoverHorizontalShiftPx(80, 192, 1000, 8, { left: 30 }), 54);
-  assert.equal(getVolumePopoverLeftShiftPx(940, 120, 1000, 8, right), 56);
-  assert.equal(getVolumePopoverLeftShiftPx(940, 120, 1000, 8), 8);
 });
 
 test('tooltips stay inside the safe area', () => {

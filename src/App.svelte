@@ -16,9 +16,6 @@
   import SpectrogramView from './lib/SpectrogramView.svelte';
   import FolderBrowserDialog from './lib/FolderBrowserDialog.svelte';
   import RemoteSourcesSettings from './lib/RemoteSourcesSettings.svelte';
-  import { getPopoverHorizontalShiftPx, getVolumePopoverLeftShiftPx } from './lib/volume-popover-position.js';
-  import { readSafeInsets } from './lib/safe-viewport.js';
-  import { readSpaceTokenPx } from './lib/space-tokens.js';
   import {
     IconAlertCircle,
     IconArrowLeft,
@@ -401,8 +398,6 @@
     }
   }
   let sleepTimerAnchor = $state<HTMLDivElement | null>(null);
-  let sleepTimerPopover = $state<HTMLDivElement | null>(null);
-  let sleepTimerPopoverShiftX = $state(0);
   let sleepTimerToggle = $state<HTMLButtonElement | null>(null);
   let sleepTimerDrag: { pointerId: number; lastY: number; carry: number; field: SleepTimerField } | null = null;
   let sleepTimerWheelCarry = 0;
@@ -513,27 +508,6 @@
     if (next === previous && sleepTimerActive === next > 0) return;
     void setSleepTimerMinutes(next);
   }
-
-  // Same positioning as the volume and favorite popovers: centered on the button, shifted only as
-  // far as needed to keep the shared 8px window inset (getPopoverHorizontalShiftPx).
-  $effect(() => {
-    if (!isSleepTimerOpen) {
-      sleepTimerPopoverShiftX = 0;
-      return;
-    }
-    let active = true;
-    const updateAlignment = (): void => {
-      if (!active || !sleepTimerAnchor || !sleepTimerPopover) return;
-      const anchor = sleepTimerAnchor.getBoundingClientRect();
-      sleepTimerPopoverShiftX = getPopoverHorizontalShiftPx(anchor.left + anchor.width / 2, sleepTimerPopover.getBoundingClientRect().width, window.innerWidth, readSpaceTokenPx(8), readSafeInsets());
-    };
-    window.addEventListener('resize', updateAlignment);
-    void tick().then(updateAlignment);
-    return () => {
-      active = false;
-      window.removeEventListener('resize', updateAlignment);
-    };
-  });
 
   function toggleSleepTimerPopover(): void {
     isSleepTimerOpen = !isSleepTimerOpen;
@@ -1120,8 +1094,6 @@
     observer.observe(label);
     return () => observer.disconnect();
   });
-  let volumePopoverElement = $state<HTMLElement | null>(null);
-  let volumePopoverLeftShiftPx = $state(0);
   let themeSaveTimer: ReturnType<typeof setTimeout> | undefined;
   let themeSaveQueue: Promise<void> = Promise.resolve();
   let themeRevision = 0;
@@ -4287,7 +4259,7 @@
     if (androidSpectrogramTrackId) { androidSpectrogramTrackId = null; return true; }
     if (trackDetailsTrackId) { window.dispatchEvent(new CustomEvent('moe:track-details-request-close')); return true; }
     if (isSleepTimerOpen) { closeSleepTimerPopover(false); return true; }
-    if (volumeExpanded) { volumeExpanded = false; volumePopoverLeftShiftPx = 0; return true; }
+    if (volumeExpanded) { volumeExpanded = false; return true; }
     if (isQuickSettingsOpen) { void closeQuickSettings(); return true; }
     if (isNavPanelOpen) { closeNavPanel('escape', false); return true; }
     if (isNowPlayingOpen) { void closeNowPlaying(); return true; }
@@ -4617,28 +4589,6 @@
   function toggleVolumeExpanded(event: MouseEvent): void {
     event.stopPropagation();
     volumeExpanded = !volumeExpanded;
-    if (volumeExpanded) {
-      void tick().then(updateVolumePopoverAlignment);
-    } else {
-      volumePopoverLeftShiftPx = 0;
-    }
-  }
-
-  function updateVolumePopoverAlignment(): void {
-    const anchor = volumePanelElement;
-    const popover = volumePopoverElement;
-    if (!volumeExpanded || !anchor || !popover) {
-      volumePopoverLeftShiftPx = 0;
-      return;
-    }
-    const anchorRect = anchor.getBoundingClientRect();
-    volumePopoverLeftShiftPx = getVolumePopoverLeftShiftPx(
-      anchorRect.left + anchorRect.width / 2,
-      popover.getBoundingClientRect().width,
-      window.innerWidth,
-      readSpaceTokenPx(8),
-      readSafeInsets(),
-    );
   }
 
   function handleDockPointerDown(event: PointerEvent): void {
@@ -4771,7 +4721,7 @@
 
 </script>
 
-<svelte:window onpointerup={finishVolumeInteraction} onpointercancel={finishVolumeInteraction} onpointerdown={handleWindowPointerDown} onkeydown={handleWindowKeydown} onresize={updateVolumePopoverAlignment} />
+<svelte:window onpointerup={finishVolumeInteraction} onpointercancel={finishVolumeInteraction} onpointerdown={handleWindowPointerDown} onkeydown={handleWindowKeydown} />
 
 {#snippet settingsTabs(scope: string)}
             <div class="settings-tabs category-tabs" role="tablist" aria-label={tr("設定分類")}>
@@ -6511,7 +6461,7 @@
               <IconAlarm size={18} stroke={1.7} aria-hidden="true" />
             </button>
             {#if isSleepTimerOpen}
-              <div bind:this={sleepTimerPopover} class="sleep-timer-popover floating-surface" style:--sleep-timer-popover-shift-x={`${sleepTimerPopoverShiftX}px`} role="dialog" aria-label={tr("睡眠定時")}>
+              <div class="sleep-timer-popover anchored-popover anchored-popover-below floating-surface" role="dialog" aria-label={tr("睡眠定時")}>
                 <div class="sleep-timer-value" class:is-active={sleepTimerActive}>
                   <span
                     class="sleep-timer-field"
@@ -6774,12 +6724,10 @@
             {/if}
           </button>
           <div
-            class="volume-popover floating-surface"
+            class="volume-popover anchored-popover anchored-popover-above floating-surface"
             role="dialog"
             aria-label={tr("音量控制")}
             hidden={!volumeExpanded}
-            bind:this={volumePopoverElement}
-            style:--volume-popover-shift-left={`${volumePopoverLeftShiftPx}px`}
           >
             <input
               class="volume-slider"
@@ -6813,7 +6761,7 @@
     style={`--quick-settings-opacity:${themePreferences.quickSettingsOpacityPercent}%;--quick-settings-blur:${themePreferences.quickSettingsBlurPx}px`}
     onFinish={finishFolderPicker}
   />
-  <dialog
+  <dialog closedby="any"
     bind:this={allFilesPromptDialog}
     class="update-dialog floating-surface"
     style={`--quick-settings-opacity:${themePreferences.quickSettingsOpacityPercent}%;--quick-settings-blur:${themePreferences.quickSettingsBlurPx}px`}
@@ -6831,7 +6779,7 @@
       </div>
     </div>
   </dialog>
-  <dialog
+  <dialog closedby="any"
     bind:this={wallpaperPermissionPromptDialog}
     class="update-dialog floating-surface"
     style={`--quick-settings-opacity:${themePreferences.quickSettingsOpacityPercent}%;--quick-settings-blur:${themePreferences.quickSettingsBlurPx}px`}

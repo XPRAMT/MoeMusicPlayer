@@ -246,7 +246,7 @@
   {#if about.linkError}<p class="source-error-message" role="alert">{tr("無法開啟連結：")}{about.linkError}</p>{/if}
 </div>
 
-<dialog bind:this={exportDialog} class="update-dialog backup-dialog floating-surface" aria-labelledby="{idPrefix}backup-export-title" oncancel={(event) => { event.preventDefault(); closeExport(); }}>
+<dialog closedby="any" bind:this={exportDialog} class="update-dialog backup-dialog floating-surface" aria-labelledby="{idPrefix}backup-export-title" oncancel={(event) => { event.preventDefault(); closeExport(); }}>
   {#if exportOpen}
     <div class="update-dialog-content">
       <h2 id="{idPrefix}backup-export-title">{tr("匯出備份")}</h2>
@@ -277,7 +277,7 @@
   {/if}
 </dialog>
 
-<dialog bind:this={accountsDialog} class="update-dialog backup-dialog floating-surface" aria-labelledby="{idPrefix}backup-accounts-title" oncancel={(event) => { event.preventDefault(); closeAccountsPrompt(); }}>
+<dialog closedby="any" bind:this={accountsDialog} class="update-dialog backup-dialog floating-surface" aria-labelledby="{idPrefix}backup-accounts-title" oncancel={(event) => { event.preventDefault(); closeAccountsPrompt(); }}>
   {#if accountsOpen}
     <div class="update-dialog-content">
       <h2 id="{idPrefix}backup-accounts-title">{tr("還原遠端帳號")}</h2>
