@@ -1,5 +1,10 @@
-import { NO_SAFE_INSETS, readSafeInsets } from './safe-viewport.js';
-import { readSpaceTokenPx } from './space-tokens.js';
+// In-app tooltip. Display and placement are standard browser features: one `popover="manual"` element (top layer) is
+// opened with `showPopover({ source })`, which makes the hovered element its implicit CSS anchor, and `.app-tooltip` in
+// app.css positions it (above, flipping below, kept inside the window). No JS measuring.
+//
+// Why not `interestfor`: interest invokers only work on `<a>` and `<button>`, but tooltips are also put on `span`,
+// `img`, `div` and `small` (truncated text labels, the Hi-Res badge). So hover/focus detection and the 500 ms delay
+// stay here; only showing and positioning are native.
 
 const APP_TOOLTIP_ID = 'moe-app-tooltip';
 const APP_TOOLTIP_DELAY_MS = 500;
@@ -9,42 +14,12 @@ let tooltipElement = null;
 /** @type {HTMLElement | null} */
 let activeTarget = null;
 
-/**
- * Place a tooltip near its anchor, preferring above unless that would clip.
- * @param {{ left: number, right: number, top: number, bottom: number }} anchor
- * @param {number} tooltipWidth
- * @param {number} tooltipHeight
- * @param {number} viewportWidth
- * @param {number} viewportHeight
- * @param {import('./safe-viewport.js').SafeInsets} [safeInsets] system-bar insets kept clear (Android)
- * @param {number} [gapPx] distance kept to the anchor and the viewport edges: the CSS token `--space-8` (the caller reads it)
- */
-export function getAppTooltipPosition(anchor, tooltipWidth, tooltipHeight, viewportWidth, viewportHeight, safeInsets = NO_SAFE_INSETS, gapPx = 0) {
-  const gap = Number.isFinite(gapPx) && gapPx > 0 ? gapPx : 0;
-  const minLeft = safeInsets.left + gap;
-  const maxRight = viewportWidth - safeInsets.right - gap;
-  const minTop = safeInsets.top + gap;
-  const maxBottom = viewportHeight - safeInsets.bottom - gap;
-  const centeredLeft = (anchor.left + anchor.right - tooltipWidth) / 2;
-  const left = Math.min(Math.max(centeredLeft, minLeft), Math.max(minLeft, maxRight - tooltipWidth));
-  const above = anchor.top - tooltipHeight - gap;
-  const below = anchor.bottom + gap;
-  const maxTop = Math.max(minTop, maxBottom - tooltipHeight);
-  const aboveFits = above >= minTop;
-  const belowFits = below + tooltipHeight <= maxBottom;
-  const top = aboveFits
-    ? above
-    : belowFits
-      ? below
-      : Math.min(Math.max(anchor.top - (viewportHeight - anchor.bottom), minTop), maxTop);
-  return { left, top };
-}
-
 function getTooltipElement() {
   if (tooltipElement?.isConnected) return tooltipElement;
   tooltipElement = document.createElement('div');
   tooltipElement.id = APP_TOOLTIP_ID;
   tooltipElement.className = 'app-tooltip floating-surface';
+  tooltipElement.setAttribute('popover', 'manual');
   tooltipElement.setAttribute('role', 'tooltip');
   tooltipElement.setAttribute('aria-hidden', 'true');
   document.body.append(tooltipElement);
@@ -60,23 +35,29 @@ function removeTooltipDescription(target) {
   else target.removeAttribute('aria-describedby');
 }
 
+/** @param {HTMLElement} element */
+function isPopoverOpen(element) {
+  try {
+    return element.matches(':popover-open');
+  } catch {
+    return false;
+  }
+}
+
 function hideTooltip() {
-  window.removeEventListener('resize', repositionTooltip);
   window.removeEventListener('scroll', hideTooltip, true);
   if (tooltipElement) {
-    tooltipElement.classList.remove('is-visible');
+    if (typeof tooltipElement.hidePopover === 'function' && isPopoverOpen(tooltipElement)) {
+      try {
+        tooltipElement.hidePopover();
+      } catch {
+        // Already hidden.
+      }
+    }
     tooltipElement.setAttribute('aria-hidden', 'true');
   }
   removeTooltipDescription(activeTarget);
   activeTarget = null;
-}
-
-function repositionTooltip() {
-  if (!activeTarget || !tooltipElement) return;
-  const rect = activeTarget.getBoundingClientRect();
-  const position = getAppTooltipPosition(rect, tooltipElement.offsetWidth, tooltipElement.offsetHeight, window.innerWidth, window.innerHeight, readSafeInsets(), readSpaceTokenPx(8));
-  tooltipElement.style.left = `${position.left}px`;
-  tooltipElement.style.top = `${position.top}px`;
 }
 
 /** @param {HTMLElement} target @param {string} text */
@@ -95,9 +76,14 @@ function showTooltip(target, text) {
   element.style.setProperty('--quick-settings-opacity', targetStyle.getPropertyValue('--quick-settings-opacity').trim() || '70%');
   element.style.setProperty('--quick-settings-blur', targetStyle.getPropertyValue('--quick-settings-blur').trim() || '12px');
   element.setAttribute('aria-hidden', 'false');
-  element.classList.add('is-visible');
-  repositionTooltip();
-  window.addEventListener('resize', repositionTooltip);
+  // Already open for this same element (text update): keep it where it is.
+  if (typeof element.showPopover === 'function' && !isPopoverOpen(element)) {
+    try {
+      element.showPopover({ source: target });
+    } catch {
+      // Not connected: stays hidden rather than misplaced.
+    }
+  }
   window.addEventListener('scroll', hideTooltip, true);
 }
 

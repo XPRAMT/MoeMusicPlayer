@@ -1,14 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appTooltip, getAppTooltipPosition } from '../src/lib/app-tooltip.js';
+import { readFileSync } from 'node:fs';
+import { appTooltip } from '../src/lib/app-tooltip.js';
+
+const source = readFileSync(new URL('../src/lib/app-tooltip.js', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
 
 class FakeElement extends EventTarget {
   attributes = new Map();
   classes = new Set();
   style = { setProperty() {} };
   isConnected = true;
-  offsetWidth = 140;
-  offsetHeight = 32;
+  popoverOpen = false;
+  shownFor = [];
   textContent = '';
   classList = {
     add: (name) => this.classes.add(name),
@@ -20,7 +24,9 @@ class FakeElement extends EventTarget {
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   removeAttribute(name) { this.attributes.delete(name); }
   contains(node) { return node === this; }
-  getBoundingClientRect() { return { left: 20, right: 60, top: 40, bottom: 60 }; }
+  matches(selector) { return selector === ':popover-open' && this.popoverOpen; }
+  showPopover(options) { this.popoverOpen = true; this.shownFor.push(options?.source); }
+  hidePopover() { this.popoverOpen = false; }
   emit(type, properties = {}) {
     const event = new Event(type);
     for (const [name, value] of Object.entries(properties)) {
@@ -70,25 +76,55 @@ function installTooltipDom() {
   };
 }
 
-test('tooltip prefers above the anchor when there is room', () => {
-  assert.deepEqual(
-    getAppTooltipPosition({ left: 100, right: 140, top: 100, bottom: 120 }, 120, 32, 800, 600, undefined, 8),
-    { left: 60, top: 60 },
-  );
+function rule(selector) {
+  const start = css.indexOf(`\n${selector} {`);
+  assert.notEqual(start, -1, selector);
+  return css.slice(start, css.indexOf('\n}', start));
+}
+
+test('tooltip placement is CSS anchor positioning, not JS measuring', () => {
+  assert.doesNotMatch(source, /getBoundingClientRect|offsetWidth|offsetHeight|style\.left|style\.top|'resize'|readSafeInsets|getAppTooltipPosition/);
+  assert.match(source, /showPopover\(\{ source: target \}\)/);
+  assert.match(source, /setAttribute\('popover', 'manual'\)/);
+  assert.match(source, /APP_TOOLTIP_DELAY_MS = 500/);
+  assert.match(source, /interestfor/);
 });
 
-test('tooltip uses the space below near the window titlebar', () => {
-  assert.deepEqual(
-    getAppTooltipPosition({ left: 100, right: 140, top: 4, bottom: 24 }, 120, 32, 800, 600, undefined, 8),
-    { left: 60, top: 32 },
-  );
+test('tooltip CSS: above, centered on the anchor, flips below, kept inside the safe window', () => {
+  const tooltipRule = rule('.app-tooltip');
+  assert.match(tooltipRule, /position-area: top;/);
+  assert.match(tooltipRule, /justify-self: anchor-center;/);
+  assert.doesNotMatch(tooltipRule, /safe anchor-center/);
+  assert.match(tooltipRule, /position-try-fallbacks: --app-tooltip-below;/);
+  assert.match(tooltipRule, /inset-block: calc\(var\(--space-8\) \+ var\(--android-safe-top, 0px\)\) var\(--space-8\);/);
+  assert.match(tooltipRule, /inset-inline: calc\(var\(--space-8\) \+ var\(--android-safe-left, 0px\)\) calc\(var\(--space-8\) \+ var\(--android-safe-right, 0px\)\);/);
+  assert.match(tooltipRule, /margin: 0;/);
+  const below = css.slice(css.indexOf('@position-try --app-tooltip-below'));
+  assert.match(below.slice(0, below.indexOf('\n}')), /position-area: bottom;[^]*inset-block: var\(--space-8\) calc\(var\(--space-8\) \+ var\(--android-safe-bottom, 0px\)\);/);
+  assert.match(css, /\.app-tooltip:popover-open \{[^]*@starting-style/);
+  assert.match(css, /prefers-reduced-motion: reduce\) \{\s*\.app-tooltip \{ transition: none; \}/);
 });
 
-test('tooltip stays inside horizontal and vertical viewport edges', () => {
-  assert.deepEqual(
-    getAppTooltipPosition({ left: 780, right: 800, top: 580, bottom: 600 }, 180, 48, 800, 600, undefined, 8),
-    { left: 612, top: 524 },
-  );
+test('tooltip is shown as a popover anchored to its target and hidden again', () => {
+  const dom = installTooltipDom();
+  let action;
+  try {
+    const target = new FakeElement();
+    action = appTooltip(target, 'Anchored');
+    target.emit('pointerenter', { pointerType: 'mouse' });
+    dom.runTimers();
+    const tip = document.querySelector('#moe-app-tooltip');
+    assert.equal(tip.popoverOpen, true);
+    assert.deepEqual(tip.shownFor, [target]);
+    assert.equal(tip.textContent, 'Anchored');
+    assert.equal(target.getAttribute('aria-describedby'), 'moe-app-tooltip');
+    target.emit('pointerleave');
+    assert.equal(tip.popoverOpen, false);
+    assert.equal(target.getAttribute('aria-describedby'), null);
+  } finally {
+    action?.destroy();
+    dom.restore();
+  }
 });
 
 test('pointer-clicked tooltip hides on pointer leave even while its button keeps focus', () => {
