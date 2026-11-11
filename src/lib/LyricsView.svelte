@@ -25,6 +25,7 @@
     LYRIC_CUE_LEAD_MS,
     LYRIC_OFFSET_GLIDE_MS,
     cueAnimationMs,
+    sweepWordsBeforeNextLine,
     displayCuePositions,
     findDisplayCueIndex,
     nextDisplayCuePosition,
@@ -373,9 +374,12 @@
     const index = visibleActiveTimedIndex;
     const line = index >= 0 ? timedLines[index]?.line : undefined;
     // A line with its own end but no word times is swept as one word spanning it (`karaokeWordsOf`).
-    const words = karaokeWordsOf(line);
+    // When the next line's change animation would cut its tail, the sweep is compressed into the room before it.
+    const prevStartMs = index >= 0 ? timedLines[index].startMs : 0;
+    const nextStartMs = index >= 0 ? timedLines[index + 1]?.startMs : undefined;
+    const words = sweepWordsBeforeNextLine(karaokeWordsOf(line), prevStartMs, nextStartMs);
     // Romanization rows get word effects only with their own word timing; translation rows never do.
-    const romanizationWords = line?.romanizationWords ?? [];
+    const romanizationWords = sweepWordsBeforeNextLine(line?.romanizationWords ?? [], prevStartMs, nextStartMs);
     if (words.length === 0 && romanizationWords.length === 0) return null;
     const jump = playbackClock?.jumpId ?? 0;
     const playing = wordsPlaying;

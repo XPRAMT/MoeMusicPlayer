@@ -10,7 +10,7 @@
  * so the edge runs across the rows in reading order, and the edge's coordinate is the share of the line's total
  * width. One CSS animation drives it, with the curve as its `linear()` timing function; no style is written per frame:
  * the timing is set again only when the line, a seek, play/pause or the offset changes (and the word widths are
- * measured once then). Word timing is not led: the 200 ms cue lead (ADR 0029) applies to line changes only.
+ * measured once then). Word timing is not led (the 200 ms cue lead, ADR 0029, applies to line changes), but a line whose end is too close to the next line's start arrives already compressed (`sweepWordsBeforeNextLine`).
  * Reduced motion: no sweep; each word turns wholly accent when it starts (steps in the timing function).
  */
 
