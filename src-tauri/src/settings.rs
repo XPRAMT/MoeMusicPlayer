@@ -1876,8 +1876,10 @@ pub struct UiPreferences {
     pub cover_edit: Option<CoverEditPreferences>,
     pub artist_index_title_width_px: Option<u16>,
     pub lyrics_settings_tab: Option<String>,
-    /// The last sub-tab of Settings -> 播放 (`appearance`, `shuffle` or `effects`).
+    /// The last sub-tab of Settings -> 播放 (`appearance`, `shuffle`, `effects` or `rgb`).
     pub now_playing_settings_tab: Option<String>,
+    /// The last sub-tab of Settings -> 輸出 (`sound` or `rgb`).
+    pub output_settings_tab: Option<String>,
 }
 
 /// Which channel the spectrogram shows: `mix`, `separate`, or `channel` with its index.
@@ -1933,7 +1935,9 @@ pub const SPECTROGRAM_COLORMAPS: [&str; 6] =
     ["spek", "fire", "magma", "inferno", "viridis", "grayscale"];
 pub const SPECTROGRAM_COMPARE_MODES: [&str; 5] = ["single", "sideH", "sideV", "overlay", "wipe"];
 pub const LYRICS_SETTINGS_TABS: [&str; 4] = ["search", "general", "taskbar", "floating"];
-pub const NOW_PLAYING_SETTINGS_TABS: [&str; 3] = ["appearance", "shuffle", "effects"];
+pub const NOW_PLAYING_SETTINGS_TABS: [&str; 4] = ["appearance", "shuffle", "effects", "rgb"];
+/// The sub-tabs of Settings -> 輸出 (`sound`: the output devices; `rgb`: OpenRGB, ADR 0061).
+pub const OUTPUT_SETTINGS_TABS: [&str; 2] = ["sound", "rgb"];
 pub const ARTIST_INDEX_TITLE_WIDTH_RANGE: (u16, u16) = (120, 1200);
 
 fn finite_number(value: Option<&serde_json::Value>) -> Option<f64> {
@@ -2045,6 +2049,13 @@ fn normalize_now_playing_settings_tab(value: &serde_json::Value) -> Option<Strin
         .map(str::to_owned)
 }
 
+fn normalize_output_settings_tab(value: &serde_json::Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|tab| OUTPUT_SETTINGS_TABS.contains(tab))
+        .map(str::to_owned)
+}
+
 /// Shuffle preference and randomness (ADR 0005). Unknown preference keys fall back to `less`,
 /// a missing or malformed percent to 20, and the percent is clamped to 1..=100.
 pub fn lenient_shuffle_mode(value: Option<serde_json::Value>) -> ShuffleMode {
@@ -2086,6 +2097,9 @@ pub fn lenient_ui_preferences(value: Option<serde_json::Value>) -> UiPreferences
         now_playing_settings_tab: object
             .get("nowPlayingSettingsTab")
             .and_then(normalize_now_playing_settings_tab),
+        output_settings_tab: object
+            .get("outputSettingsTab")
+            .and_then(normalize_output_settings_tab),
     }
 }
 
@@ -5078,6 +5092,23 @@ mod tests {
         let bad =
             lenient_ui_preferences(Some(serde_json::json!({"nowPlayingSettingsTab": "other"})));
         assert_eq!(bad.now_playing_settings_tab, None);
+        let rgb = lenient_ui_preferences(Some(serde_json::json!({"nowPlayingSettingsTab": "rgb"})));
+        assert_eq!(rgb.now_playing_settings_tab.as_deref(), Some("rgb"));
+    }
+
+    #[test]
+    fn output_settings_tab_is_a_remembered_ui_preference() {
+        for tab in OUTPUT_SETTINGS_TABS {
+            let read = lenient_ui_preferences(Some(serde_json::json!({"outputSettingsTab": tab})));
+            assert_eq!(read.output_settings_tab.as_deref(), Some(tab));
+        }
+        let bad = lenient_ui_preferences(Some(serde_json::json!({"outputSettingsTab": "other"})));
+        assert_eq!(bad.output_settings_tab, None);
+        assert_eq!(
+            lenient_ui_preferences(Some(serde_json::json!({"outputSettingsTab": 3})))
+                .output_settings_tab,
+            None
+        );
     }
 
     #[test]

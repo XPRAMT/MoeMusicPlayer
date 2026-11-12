@@ -7,7 +7,10 @@ const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8').
 const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
 test('the output settings start with a volume section whose slider is the dock volume button\'s control', () => {
-  const panel = app.match(/id="\{scope\}playback-panel"[^>]*>\n([\s\S]*?)\n\s*\{#if capabilities\?\.platform === 'windows'\}/)?.[1] ?? '';
+  const whole = app.match(/id="\{scope\}playback-panel"[^>]*>\n([\s\S]*?)\n\s*\{#if capabilities\?\.platform === 'windows'\}/)?.[1] ?? '';
+  // The 聲音 / RGB sub-tab row comes first; the 聲音 page is everything after `{:else}`.
+  assert.match(whole.trimStart(), /^<div class="settings-tabs content-tabs" role="tablist"/);
+  const panel = whole.slice(whole.indexOf('{:else}') + '{:else}'.length);
   // (tests read the source through untr-fs, which turns tr('…') into the plain text)
   // First item of the panel (above the platform-specific devices): a 音量 section header, then the 播放音量 card.
   assert.match(panel.trimStart(), /^<div class="settings-panel-header">\s*<div>\s*<h3>音量<\/h3>/);
