@@ -150,8 +150,8 @@ fn embedded_cover(
 
 /// The lyric texts of a remote track, read now (ADR 0040): the ones embedded in its tags (shared with a cover lookup of
 /// the same file that just read them), and its sidecar (each raw, not yet parsed). `sidecar` is what the library knows of
-/// the sidecar: the file it names is read, `Absent` reads none, `NotScanned` tries `.lrc`, `.qrc`, `.ass`, `.srt`; sidecars
-/// are read through the disk cache, so a song that plays without its server has its sidecar too. After a network error
+/// the sidecar; every lookup tries `.lrc`, `.qrc`, `.ass`, `.srt` beside the song and the file it names, whatever it says;
+/// sidecars are read through the disk cache, so a song that plays without its server has its sidecar too. After a network error
 /// nothing else on the server is tried. Texts larger than the lyric limit are dropped and reported through the last value.
 pub(crate) fn remote_lyric_texts(
     source_id: SourceId,
@@ -189,17 +189,37 @@ pub(crate) fn remote_lyric_texts(
         Some(Err(error)) => unreachable = is_remote_network_error(&error),
         None => {}
     }
-    let candidates: Vec<String> = match sidecar {
-        _ if !kinds.sidecar => Vec::new(),
-        LyricSidecarLookup::Absent => Vec::new(),
-        LyricSidecarLookup::Present { .. } => match sidecar.sidecar_locator() {
-            Some(MediaLocator::Remote { path, .. }) => vec![path],
-            _ => Vec::new(),
-        },
-        LyricSidecarLookup::NotScanned => player_core::LYRIC_SIDECAR_EXTENSIONS
+    // Only the song that plays is looked at, so every lookup asks the server for each kind of sidecar beside it (four small
+    // requests, the same as for a source never scanned) whatever the sync recorded (ADR 0040: the file is the truth);
+    // the recorded file joins them (its name may differ in case). Candidates are in the order of
+    // `LYRIC_SIDECAR_EXTENSIONS`. The lookup runs on the lyrics' own worker: playback never waits for it, and an
+    // unreachable server fails at once (`GuardedFs`) and ends the loop below at the first network error.
+    let candidates: Vec<String> = if !kinds.sidecar {
+        Vec::new()
+    } else {
+        let mut ranked: Vec<(usize, String)> = player_core::LYRIC_SIDECAR_EXTENSIONS
             .iter()
-            .map(|extension| remote_with_extension(path, extension))
-            .collect(),
+            .enumerate()
+            .map(|(rank, extension)| (rank, remote_with_extension(path, extension)))
+            .collect();
+        if let Some(MediaLocator::Remote { path: recorded, .. }) = sidecar.sidecar_locator() {
+            let rank = recorded
+                .rsplit_once('.')
+                .and_then(|(_, extension)| {
+                    player_core::LYRIC_SIDECAR_EXTENSIONS
+                        .iter()
+                        .position(|known| known.eq_ignore_ascii_case(extension))
+                })
+                .unwrap_or(usize::MAX);
+            if !ranked
+                .iter()
+                .any(|(r, candidate)| *r == rank && candidate.eq_ignore_ascii_case(&recorded))
+            {
+                ranked.push((rank, recorded));
+            }
+        }
+        ranked.sort_by_key(|(rank, _)| *rank);
+        ranked.into_iter().map(|(_, candidate)| candidate).collect()
     };
     let mut sidecars = Vec::new();
     for sidecar_path in candidates.iter().filter(|_| !unreachable) {
@@ -282,7 +302,8 @@ mod tests {
             remote_lyric_texts(source, "a/missing.wv", &search, LocalLyricsKinds::ALL);
         assert!(none.is_empty());
         assert!(empty.is_empty());
-        // The sidecar the sync found is read by its name, with its current content; a known absence reads none.
+        // Every lookup tries the four kinds beside the song and the file the sync recorded, in the order of the kinds,
+        // with their current content, whatever the sync knows (the file is the truth).
         std::fs::write(
             root.join("a/other.srt"),
             "1\n00:00:01,000 --> 00:00:02,000\nsrt\n",
@@ -297,14 +318,25 @@ mod tests {
         };
         let (sidecar, _, _) =
             remote_lyric_texts(source, "a/song.wv", &known, LocalLyricsKinds::ALL);
-        assert_eq!(sidecar, ["1\n00:00:01,000 --> 00:00:02,000\nsrt\n"]);
+        assert_eq!(
+            sidecar,
+            [
+                "[00:01.00]line\n".to_owned(),
+                "1\n00:00:01,000 --> 00:00:02,000\nsrt\n".to_owned()
+            ],
+            "the .lrc beside the song, then the recorded .srt"
+        );
         let (sidecar, embedded, _) = remote_lyric_texts(
             source,
             "a/song.wv",
             &LyricSidecarLookup::Absent,
             LocalLyricsKinds::ALL,
         );
-        assert!(sidecar.is_empty());
+        assert_eq!(
+            sidecar,
+            ["[00:01.00]line\n"],
+            "a recorded absence does not hide a sidecar that is there now"
+        );
         assert!(!embedded.is_empty());
         // A kind that is switched off is not read; the other one still is.
         let (sidecar, embedded, _) = remote_lyric_texts(

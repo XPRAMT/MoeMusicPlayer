@@ -1814,10 +1814,10 @@ async fn read_local_lyrics_of_track(
 /// The lyrics beside and inside the track's file, as the files hold them now.
 ///
 /// Nothing of the lyrics' content is kept in the library (ADR 0040): the tags are read every time (for a remote track
-/// the cover lookup of the same song shares its tag read), and the sidecar is the file the sync found beside the song
-/// (read through the disk cache for a remote track), so an edit made anywhere shows without a sync. Only a source that
-/// was never scanned for sidecars is searched beside the file. A server that cannot be reached fails at once
-/// (`GuardedFs` backoff); local tracks never wait on one.
+/// the cover lookup of the same song shares its tag read), and the sidecar is looked for beside the song every time (the
+/// kinds of `LYRIC_SIDECAR_EXTENSIONS` and the file the sync recorded; read through the disk cache for a remote track),
+/// so an edit or a new file made anywhere shows without a sync. The work runs on its own blocking worker, never in the
+/// playback path. A server that cannot be reached fails at once (`GuardedFs` backoff); local tracks never wait on one.
 async fn local_lyrics_for_track(
     app: Option<&AppHandle>,
     _sources: &[super::settings::SourceEntry],
@@ -2093,24 +2093,38 @@ fn android_find_all_lyrics(
     }
 
     if let Some(path) = audio_path.as_deref().filter(|_| kinds.sidecar) {
-        // The file the sync found beside the song, or (never scanned) every kind of sidecar with its name.
-        let candidates: Vec<std::path::PathBuf> = match sidecar {
-            LyricSidecarLookup::Absent => Vec::new(),
-            LyricSidecarLookup::Present { .. } => match sidecar.sidecar_locator() {
-                Some(player_core::MediaLocator::FileSystem(sidecar_path))
-                    if sidecar_path.parent() == path.parent() =>
-                {
-                    vec![sidecar_path]
+        // The file is the truth (ADR 0040): a file beside the song is looked for every time, whatever the sync recorded
+        // (a sidecar added after the last sync, or a better one than the recorded one, shows at once): four stats.
+        // The file the sync recorded joins them (it may differ from the probes in the case of its name, which the sync
+        // matched without regard to case); the candidates are in the order of `LYRIC_SIDECAR_EXTENSIONS`.
+        let mut ranked: Vec<(usize, std::path::PathBuf)> = player_core::LYRIC_SIDECAR_EXTENSIONS
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, extension)| {
+                tauri_plugin_media_index::fs_scan::sibling_with_extension(path, extension)
+                    .map(|found| (rank, found))
+            })
+            .collect();
+        if let Some(player_core::MediaLocator::FileSystem(recorded)) = sidecar.sidecar_locator() {
+            if recorded.parent() == path.parent() {
+                let rank = recorded
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .and_then(|e| {
+                        player_core::LYRIC_SIDECAR_EXTENSIONS
+                            .iter()
+                            .position(|known| known.eq_ignore_ascii_case(e))
+                    })
+                    .unwrap_or(usize::MAX);
+                if !ranked.iter().any(|(r, p)| {
+                    *r == rank && p.as_os_str().eq_ignore_ascii_case(recorded.as_os_str())
+                }) {
+                    ranked.push((rank, recorded));
                 }
-                _ => Vec::new(),
-            },
-            LyricSidecarLookup::NotScanned => player_core::LYRIC_SIDECAR_EXTENSIONS
-                .iter()
-                .filter_map(|extension| {
-                    tauri_plugin_media_index::fs_scan::sibling_with_extension(path, extension)
-                })
-                .collect(),
-        };
+            }
+        }
+        ranked.sort_by_key(|(rank, _)| *rank);
+        let candidates: Vec<std::path::PathBuf> = ranked.into_iter().map(|(_, p)| p).collect();
         let mut texts = Vec::new();
         for sidecar_path in candidates {
             match std::fs::metadata(&sidecar_path) {
@@ -4272,11 +4286,11 @@ mod tests {
         assert_eq!(fixture.shown().await, None);
     }
 
-    /// A sidecar the sync recorded is read by its name with its current content; one added after a scan that found none
-    /// waits for the next sync (where it is, is a library fact), while the tags are always read.
+    /// A sidecar beside a local song is looked for every time, recorded or not: one added after a scan that found none
+    /// shows at once, and a recorded one is read with its current content (the file is the truth, ADR 0040).
     #[cfg(target_os = "windows")]
     #[tokio::test]
-    async fn the_recorded_sidecar_is_read_live_and_an_unrecorded_one_waits_for_the_sync() {
+    async fn a_local_sidecar_is_found_live_whether_or_not_the_sync_recorded_it() {
         let mut fixture = EmbeddedFixture::new(None);
         fs::write(
             fixture.directory.0.join("track.lrc"),
@@ -4285,8 +4299,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             fixture.shown().await,
-            None,
-            "the scan found no sidecar for this song"
+            Some((LyricsSourceDto::Local, "還沒同步的 LRC".to_owned())),
+            "an unrecorded sidecar is found beside the song"
         );
         fixture
             .database
