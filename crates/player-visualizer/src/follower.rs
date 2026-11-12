@@ -28,10 +28,10 @@ pub fn time_constants(smoothing_percent: f64) -> (f64, f64) {
 }
 
 fn follow_factor(dt: f64, tau: f64) -> f64 {
-    if !(tau > 0.0) {
+    if tau.is_nan() || tau <= 0.0 {
         return 1.0;
     }
-    if !(dt > 0.0) {
+    if dt.is_nan() || dt <= 0.0 {
         return 0.0;
     }
     1.0 - (-dt / tau).exp()

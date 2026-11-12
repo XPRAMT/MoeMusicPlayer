@@ -56,10 +56,13 @@ use playlist_exchange::{import_playlist_file_with_id, read_playlist_file};
 mod background_fallback;
 mod backup;
 #[cfg(target_os = "windows")]
+mod engine_state;
+#[cfg(target_os = "windows")]
 mod floating_lyrics;
 mod fonts;
 #[cfg(target_os = "windows")]
 mod native_lyrics;
+mod openrgb;
 mod playback_volume;
 mod settings;
 mod sleep_timer;
@@ -14322,6 +14325,10 @@ pub fn run() {
             visualizer::set_visualizer_settings,
             visualizer::set_visualizer_active,
             visualizer::visualizer_waveform,
+            openrgb::openrgb_get_settings,
+            openrgb::openrgb_set_settings,
+            openrgb::openrgb_get_status,
+            openrgb::openrgb_reconnect,
             milkdrop_presets::milkdrop_online_list,
             milkdrop_presets::milkdrop_online_fetch,
             milkdrop_presets::milkdrop_installed,
@@ -14546,6 +14553,12 @@ pub fn run() {
             let initial_settings = settings
                 .snapshot()
                 .map_err(|error| format!("讀取使用者設定失敗：{error}"))?;
+            // OpenRGB music lighting (ADR 0061): the same worker on every platform.
+            openrgb::start(
+                app.handle(),
+                initial_settings.openrgb.clone(),
+                &initial_settings.theme.accent_hex,
+            );
             #[cfg(target_os = "android")]
             android_dsd::set_gain_db(initial_settings.dsd.gain_db);
             #[cfg(target_os = "android")]
@@ -14636,6 +14649,12 @@ pub fn run() {
                     });
                     // 播放音量 comes back before anything plays (the engine starts at 100 %).
                     restore_saved_playback_volume(&player, initial_settings.playback_volume);
+                    // Every follower of the engine's state shares its one listener; the OpenRGB lighting is told
+                    // whether audio plays before the saved session can resume.
+                    player.set_state_listener(Some(engine_state::fan_out()));
+                    engine_state::add(Arc::new(|state| {
+                        openrgb::set_playing(state == AudioPlaybackState::Playing)
+                    }));
                     let service = WindowsPlaybackService::with_modes(
                         player,
                         initial_settings.shuffle,
@@ -14686,6 +14705,7 @@ pub fn run() {
                         sink: Some({
                             let settings = Arc::clone(&settings);
                             Arc::new(move |playing| {
+                                openrgb::set_playing(playing);
                                 if let Err(error) = settings.update(|settings| {
                                     settings.resume_playback = playing;
                                     Ok(())
@@ -14866,6 +14886,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("MoeMusicPlayer could not start")
         .run(|app_handle, event| {
+            // The OpenRGB lighting puts the devices' own modes back (bounded wait, ADR 0061).
+            if matches!(event, tauri::RunEvent::Exit) {
+                openrgb::shutdown(openrgb::SHUTDOWN_LIMIT);
+            }
             #[cfg(target_os = "windows")]
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
                 let state = app_handle.state::<AppState>();

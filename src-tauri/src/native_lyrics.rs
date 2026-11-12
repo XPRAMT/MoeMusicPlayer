@@ -160,19 +160,13 @@ fn engine_activity_source(app: AppHandle) -> player_lyrics_native::ActivitySourc
     })
 }
 
-/// 「暫停時隱藏」 follows the audio engine: its state listener only wakes the renderer (on the audio worker: a channel
-/// send and a thread message, never blocking), and the renderer reads the state itself. The listener is registered
+/// 「暫停時隱藏」 follows the audio engine: its state listener (shared through `engine_state`) only wakes the
+/// renderer (on the audio worker: a channel send and a thread message, never blocking), and the renderer reads the
+/// state itself. The listener is registered
 /// before the source is handed over, so the renderer's first read comes after it and no change is missed.
 fn follow_engine_state(app: &AppHandle, renderer: &NativeLyrics) {
-    if let Some(playback) = app.try_state::<crate::AppState>().and_then(|state| {
-        state
-            .playback
-            .as_ref()
-            .map(|playback| playback.player.clone())
-    }) {
-        let wake = renderer.clone();
-        playback.set_state_listener(Some(Arc::new(move |_| wake.activity_changed())));
-    }
+    let wake = renderer.clone();
+    crate::engine_state::add(Arc::new(move |_| wake.activity_changed()));
     renderer.set_activity_source(engine_activity_source(app.clone()));
 }
 
