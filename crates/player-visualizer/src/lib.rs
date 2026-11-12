@@ -35,6 +35,8 @@
 //! Everything is allocated in [`BandAnalyzer::new`]; pushing, advancing and computing allocate nothing, so the push may
 //! run on an audio thread (a reset only rewinds counters, it does not clear the ring).
 
+pub mod follower;
+
 use std::sync::Arc;
 use std::time::Duration;
 
