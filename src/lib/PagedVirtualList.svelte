@@ -526,7 +526,8 @@
     if (nextScrollTop !== scrollTop) setLogicalScrollTop(nextScrollTop);
   }
 
-  function scrollIndexIntoView(index: number, align: 'nearest' | 'center' = 'center'): void {
+  /** `group-top`: the group's heading row (just above `index`, the group's first item) lands at the top of the list. */
+  function scrollIndexIntoView(index: number, align: 'nearest' | 'center' | 'group-top' = 'center'): void {
     const maxIndex = Math.max(0, virtualDataCount - 1);
     const target = Math.max(0, Math.min(maxIndex, index));
     activeIndex = target;
@@ -536,6 +537,8 @@
     const rowsHeight = getVisibleRowsHeight();
     if (align === 'center') {
       nextScrollTop = rowTop - Math.max(0, (rowsHeight - rowHeight) / 2);
+    } else if (align === 'group-top') {
+      nextScrollTop = rowTop - groupRowHeight;
     } else {
       const rowBottom = rowTop + rowHeight;
       if (rowTop < nextScrollTop) nextScrollTop = rowTop;
@@ -622,7 +625,7 @@
     quickIndexOpen = false;
     const group = renderGroupRows.find((candidate) => candidate.label === label);
     if (group) {
-      scrollIndexIntoView(group.beforeIndex, 'center');
+      scrollIndexIntoView(group.beforeIndex, 'group-top');
       viewport?.focus();
     }
   }
