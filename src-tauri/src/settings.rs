@@ -1685,6 +1685,183 @@ fn deserialize_visualizer<'de, D: serde::Deserializer<'de>>(
     Ok(lenient_visualizer(value.as_ref()))
 }
 
+/// How the OpenRGB lighting colours the LEDs (ADR 0061): the accent (the one the page really uses, automatic accent
+/// included); a gradient from the text colour (low) to the accent (high), the same mix as the page's effect; or a
+/// rainbow hue from red (low) to violet (high).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OpenRgbColorMode {
+    #[default]
+    Accent,
+    Gradient,
+    Rainbow,
+}
+
+/// The lighting's own response (not the page effect's): brightness cap, sensitivity, smoothing (the page's follower
+/// with these values) and the floor glow kept while quiet.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OpenRgbEffect {
+    pub color_mode: OpenRgbColorMode,
+    pub brightness_percent: u8,
+    pub sensitivity_percent: u8,
+    pub smoothing_percent: u8,
+    pub floor_percent: u8,
+}
+
+impl OpenRgbEffect {
+    pub const BRIGHTNESS_PERCENT_RANGE: (u8, u8) = (1, 100);
+    pub const SENSITIVITY_PERCENT_RANGE: (u8, u8) = VisualizerSettings::SENSITIVITY_PERCENT_RANGE;
+    pub const SMOOTHING_PERCENT_RANGE: (u8, u8) = VisualizerSettings::SMOOTHING_PERCENT_RANGE;
+    pub const FLOOR_PERCENT_RANGE: (u8, u8) = (0, 100);
+
+    pub fn normalized(self) -> Self {
+        let within = |value: u8, (low, high): (u8, u8)| value.clamp(low, high);
+        Self {
+            color_mode: self.color_mode,
+            brightness_percent: within(self.brightness_percent, Self::BRIGHTNESS_PERCENT_RANGE),
+            sensitivity_percent: within(self.sensitivity_percent, Self::SENSITIVITY_PERCENT_RANGE),
+            smoothing_percent: within(self.smoothing_percent, Self::SMOOTHING_PERCENT_RANGE),
+            floor_percent: within(self.floor_percent, Self::FLOOR_PERCENT_RANGE),
+        }
+    }
+}
+
+impl Default for OpenRgbEffect {
+    /// Sensitivity and smoothing start at the visual effect's defaults.
+    fn default() -> Self {
+        let visualizer = VisualizerParticles::default();
+        Self {
+            color_mode: OpenRgbColorMode::Accent,
+            brightness_percent: 100,
+            sensitivity_percent: visualizer.sensitivity_percent,
+            smoothing_percent: visualizer.smoothing_percent,
+            floor_percent: 10,
+        }
+    }
+}
+
+/// One device's check box, keyed by the device's name and location (OpenRGB's index changes after a rescan).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRgbDeviceChoice {
+    pub name: String,
+    pub location: String,
+    pub enabled: bool,
+}
+
+/// OpenRGB music lighting (ADR 0061). A device that is not in `devices` is checked.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OpenRgbSettings {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub devices: Vec<OpenRgbDeviceChoice>,
+    pub effect: OpenRgbEffect,
+}
+
+impl OpenRgbSettings {
+    pub const DEFAULT_HOST: &'static str = "127.0.0.1";
+    pub const DEFAULT_PORT: u16 = 6742;
+    /// Longest host name kept (a DNS name is at most 253 characters).
+    pub const HOST_MAX_CHARS: usize = 253;
+    /// Most device entries kept.
+    pub const DEVICES_MAX: usize = 256;
+
+    /// Whether the device `name` at `location` is checked (a new device is).
+    pub fn device_enabled(&self, name: &str, location: &str) -> bool {
+        self.devices
+            .iter()
+            .find(|choice| choice.name == name && choice.location == location)
+            .is_none_or(|choice| choice.enabled)
+    }
+}
+
+impl Default for OpenRgbSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: Self::DEFAULT_HOST.to_owned(),
+            port: Self::DEFAULT_PORT,
+            devices: Vec::new(),
+            effect: OpenRgbEffect::default(),
+        }
+    }
+}
+
+/// The `openrgb` value of a settings file or of the settings command: missing or malformed fields take their
+/// defaults, numbers are clamped, malformed device entries are dropped (the first entry of a name and location wins).
+pub fn lenient_openrgb(value: Option<&serde_json::Value>) -> OpenRgbSettings {
+    let defaults = OpenRgbSettings::default();
+    let root = value.and_then(serde_json::Value::as_object);
+    let field = |object: Option<&JsonObject>, name: &str| object.and_then(|o| o.get(name)).cloned();
+    let number = |object: Option<&JsonObject>, name: &str| {
+        field(object, name)
+            .and_then(|value| value.as_f64())
+            .filter(|value| value.is_finite())
+            .map(f64::round)
+    };
+    let percent = |object: Option<&JsonObject>, name: &str, default: u8| {
+        number(object, name).map_or(default, |value| value.clamp(0.0, 255.0) as u8)
+    };
+    let host = field(root, "host")
+        .and_then(|value| value.as_str().map(|host| host.trim().to_owned()))
+        .filter(|host| {
+            !host.is_empty()
+                && host.chars().count() <= OpenRgbSettings::HOST_MAX_CHARS
+                && !host.chars().any(|c| c.is_whitespace() || c.is_control())
+        })
+        .unwrap_or_else(|| defaults.host.clone());
+    let port = number(root, "port")
+        .filter(|port| (1.0..=65535.0).contains(port))
+        .map_or(defaults.port, |port| port as u16);
+    let mut devices: Vec<OpenRgbDeviceChoice> = Vec::new();
+    if let Some(serde_json::Value::Array(list)) = field(root, "devices") {
+        for entry in list {
+            let Ok(choice) = serde_json::from_value::<OpenRgbDeviceChoice>(entry) else {
+                continue;
+            };
+            if devices.len() >= OpenRgbSettings::DEVICES_MAX
+                || devices
+                    .iter()
+                    .any(|seen| seen.name == choice.name && seen.location == choice.location)
+            {
+                continue;
+            }
+            devices.push(choice);
+        }
+    }
+    let effect_value = field(root, "effect");
+    let effect = effect_value.as_ref().and_then(serde_json::Value::as_object);
+    let d = defaults.effect;
+    OpenRgbSettings {
+        enabled: field(root, "enabled")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(defaults.enabled),
+        host,
+        port,
+        devices,
+        effect: OpenRgbEffect {
+            color_mode: field(effect, "colorMode")
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or(d.color_mode),
+            brightness_percent: percent(effect, "brightnessPercent", d.brightness_percent),
+            sensitivity_percent: percent(effect, "sensitivityPercent", d.sensitivity_percent),
+            smoothing_percent: percent(effect, "smoothingPercent", d.smoothing_percent),
+            floor_percent: percent(effect, "floorPercent", d.floor_percent),
+        }
+        .normalized(),
+    }
+}
+
+fn deserialize_openrgb<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<OpenRgbSettings, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(lenient_openrgb(value.as_ref()))
+}
+
 /// Choices made inside panels and dialogs that the user sees again next time (moved here from the page's
 /// localStorage): the spectrogram options and A/B compare view (ADR 0013), the cover edit options of the song details
 /// panel, the dragged width of the artist column and the last tab of Settings -> lyrics. `None` means never chosen
@@ -3479,6 +3656,9 @@ pub struct AppSettings {
     /// The real-time visual effect of the Now Playing page (ADR 0056).
     #[serde(default, deserialize_with = "deserialize_visualizer")]
     pub visualizer: VisualizerSettings,
+    /// OpenRGB music lighting (ADR 0061).
+    #[serde(default, deserialize_with = "deserialize_openrgb")]
+    pub openrgb: OpenRgbSettings,
     /// The page the app was on when it closed (restored at the next start; see `LastPageSettings`).
     #[serde(default)]
     pub last_page: LastPageSettings,
@@ -3679,6 +3859,7 @@ impl Default for AppSettings {
             library_source_scope: player_db::LibrarySourceScope::All,
             cover_zoom: CoverZoomSettings::default(),
             visualizer: VisualizerSettings::default(),
+            openrgb: OpenRgbSettings::default(),
             last_page: LastPageSettings::default(),
             lyrics_search: LyricsSearchSettings::default(),
             lyrics_local_search: LyricsLocalSearchSettings::default(),
@@ -4200,6 +4381,7 @@ struct RawSettings {
     library_source_scope: Option<serde_json::Value>,
     cover_zoom: Option<serde_json::Value>,
     visualizer: Option<serde_json::Value>,
+    openrgb: Option<serde_json::Value>,
     last_page: Option<serde_json::Value>,
     lyrics_search: Option<serde_json::Value>,
     lyrics_local_search: Option<serde_json::Value>,
@@ -4295,6 +4477,7 @@ fn read_settings(path: &Path) -> Result<(AppSettings, bool), SettingsError> {
             .unwrap_or_default(),
         cover_zoom: lenient_cover_zoom(raw.cover_zoom),
         visualizer: lenient_visualizer(raw.visualizer.as_ref()),
+        openrgb: lenient_openrgb(raw.openrgb.as_ref()),
         last_page: lenient_last_page(raw.last_page),
         lyrics_search: lenient_lyrics_search(raw.lyrics_search),
         lyrics_local_search: lenient_lyrics_local_search(raw.lyrics_local_search),
@@ -5058,6 +5241,111 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(persisted["dsd"]["nativePassthrough"], true);
         assert_eq!(persisted["dsd"]["nativeByteOrder"], "b");
+    }
+
+    #[test]
+    fn openrgb_defaults_match_the_shared_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/openrgb-settings-defaults.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(OpenRgbSettings::default()).unwrap(),
+            fixture["defaults"]
+        );
+        let range = |name: &str| {
+            let pair = fixture["ranges"][name].as_array().unwrap();
+            (pair[0].as_u64().unwrap(), pair[1].as_u64().unwrap())
+        };
+        let wide = |(a, b): (u8, u8)| (u64::from(a), u64::from(b));
+        assert_eq!(
+            range("brightnessPercent"),
+            wide(OpenRgbEffect::BRIGHTNESS_PERCENT_RANGE)
+        );
+        assert_eq!(
+            range("sensitivityPercent"),
+            wide(OpenRgbEffect::SENSITIVITY_PERCENT_RANGE)
+        );
+        assert_eq!(
+            range("smoothingPercent"),
+            wide(OpenRgbEffect::SMOOTHING_PERCENT_RANGE)
+        );
+        assert_eq!(
+            range("floorPercent"),
+            wide(OpenRgbEffect::FLOOR_PERCENT_RANGE)
+        );
+        assert_eq!(range("port"), (1, 65535));
+        let visualizer = VisualizerSettings::default();
+        assert_eq!(
+            OpenRgbEffect::default().sensitivity_percent,
+            visualizer.particles.sensitivity_percent
+        );
+        assert_eq!(
+            OpenRgbEffect::default().smoothing_percent,
+            visualizer.particles.smoothing_percent
+        );
+    }
+
+    #[test]
+    fn openrgb_settings_are_lenient_and_new_devices_are_checked() {
+        assert_eq!(lenient_openrgb(None), OpenRgbSettings::default());
+        assert_eq!(
+            lenient_openrgb(Some(&serde_json::json!("x"))),
+            OpenRgbSettings::default()
+        );
+        let read = lenient_openrgb(Some(&serde_json::json!({
+            "enabled": true,
+            "host": "  192.168.1.5 ",
+            "port": 7000,
+            "devices": [
+                { "name": "Board", "location": "HID: 1", "enabled": false },
+                { "name": "Board", "location": "HID: 1", "enabled": true },
+                { "name": "Broken" },
+                "nope"
+            ],
+            "effect": { "colorMode": "rainbow", "brightnessPercent": 0, "sensitivityPercent": 500,
+                        "smoothingPercent": -4, "floorPercent": 33.4 }
+        })));
+        assert!(read.enabled);
+        assert_eq!(read.host, "192.168.1.5");
+        assert_eq!(read.port, 7000);
+        assert_eq!(
+            read.devices.len(),
+            1,
+            "malformed and repeated entries are dropped"
+        );
+        assert!(!read.device_enabled("Board", "HID: 1"));
+        assert!(
+            read.device_enabled("Board", "HID: 2"),
+            "a new device is checked"
+        );
+        assert_eq!(read.effect.color_mode, OpenRgbColorMode::Rainbow);
+        assert_eq!(read.effect.brightness_percent, 1);
+        assert_eq!(read.effect.sensitivity_percent, 100);
+        assert_eq!(read.effect.smoothing_percent, 0);
+        assert_eq!(read.effect.floor_percent, 33);
+        let bad = lenient_openrgb(Some(&serde_json::json!({
+            "host": "has space", "port": 0, "effect": { "colorMode": "plaid" }
+        })));
+        assert_eq!(bad.host, OpenRgbSettings::DEFAULT_HOST);
+        assert_eq!(bad.port, OpenRgbSettings::DEFAULT_PORT);
+        assert_eq!(bad.effect.color_mode, OpenRgbColorMode::Accent);
+        // An old settings file without the key reads the defaults; a saved value comes back.
+        let directory = test_directory("openrgb");
+        let path = directory.join("settings.json");
+        let store = SettingsStore::open(&path, AppSettings::default()).unwrap();
+        assert_eq!(
+            store.snapshot().unwrap().openrgb,
+            OpenRgbSettings::default()
+        );
+        store
+            .update(|settings| {
+                settings.openrgb = read.clone();
+                Ok(())
+            })
+            .unwrap();
+        let reopened = SettingsStore::open(&path, AppSettings::default()).unwrap();
+        assert_eq!(reopened.snapshot().unwrap().openrgb, read);
     }
 
     #[test]

@@ -1,0 +1,24 @@
+{
+  "description": "Defaults and ranges of the OpenRGB music lighting settings (settings.json key openrgb, ADR 0061). Rust (src-tauri/src/settings.rs OpenRgbSettings) and the page (src/lib/openrgb-settings.js) must both match this file. devices lists { name, location, enabled }; a device not in the list is checked. effect is the lighting's own response: sensitivity and smoothing start at the visual effect's defaults (visualizer particles/ribbons/waveform), smoothing uses the page's follower; floorPercent is the accent glow kept while quiet; colorMode is accent | gradient | rainbow.",
+  "defaults": {
+    "enabled": false,
+    "host": "127.0.0.1",
+    "port": 6742,
+    "devices": [],
+    "effect": {
+      "colorMode": "accent",
+      "brightnessPercent": 100,
+      "sensitivityPercent": 100,
+      "smoothingPercent": 60,
+      "floorPercent": 10
+    }
+  },
+  "ranges": {
+    "port": [1, 65535],
+    "brightnessPercent": [1, 100],
+    "sensitivityPercent": [1, 100],
+    "smoothingPercent": [0, 100],
+    "floorPercent": [0, 100]
+  },
+  "colorModes": ["accent", "gradient", "rainbow"]
+}

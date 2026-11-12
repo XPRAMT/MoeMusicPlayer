@@ -13,8 +13,12 @@
 //! - The MilkDrop style (ADR 0058) pulls instead of listening: [`visualizer_waveform`] returns the 3072 bytes of the
 //!   44.1 kHz-equivalent mixed, left and right waveforms ending at the playhead as one binary response, once per page
 //!   frame. It only reads the analyzer under the same lock the emitter uses (briefly); the audio tap still never waits.
-//! - [`set_visualizer_active`] is called by the page while the effect is shown and playing. Deactivating also clears
-//!   the analyzer, so a later activation never shows stale audio.
+//! - [`set_visualizer_active`] is called by the page while the effect is shown and playing; the OpenRGB lighting
+//!   ([`set_lights_active`], ADR 0061) asks for the analysis too while it draws (lighting on, connected, playing),
+//!   whether or not the page is open. The analysis runs while either wants it; the page gets [`BANDS_EVENT`] only
+//!   while it asked, the lighting gets every frame whose playhead moved ([`crate::openrgb::offer_frame`], a one-slot
+//!   mailbox that never waits for the network). Deactivating both also clears the analyzer, so a later activation
+//!   never shows stale audio.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, TryLockError};
@@ -33,7 +37,14 @@ pub const BANDS_EVENT: &str = "visualizer-bands";
 /// Time between two frames (about 60 per second).
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
+/// The analysis runs (the page's or the lighting's wish).
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The page shows the effect while playing.
+static PAGE_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The OpenRGB lighting draws.
+static LIGHTS_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Serialises the updates of the three flags.
+static ACTIVITY: Mutex<()> = Mutex::new(());
 static ANALYZER: LazyLock<Mutex<BandAnalyzer>> = LazyLock::new(|| Mutex::new(BandAnalyzer::new()));
 static EMITTER: OnceLock<Thread> = OnceLock::new();
 static PLATFORM_HOOK: Mutex<Option<fn(bool)>> = Mutex::new(None);
@@ -85,6 +96,20 @@ fn lock_analyzer() -> std::sync::MutexGuard<'static, BandAnalyzer> {
     ANALYZER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn set_wish<R: Runtime>(app: &AppHandle<R>, wish: &AtomicBool, value: bool) {
+    let _serial = ACTIVITY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    wish.store(value, Ordering::SeqCst);
+    let active = PAGE_ACTIVE.load(Ordering::SeqCst) || LIGHTS_ACTIVE.load(Ordering::SeqCst);
+    set_active(app, active);
+}
+
+/// The OpenRGB lighting draws (`true`) or stopped (ADR 0061).
+pub fn set_lights_active<R: Runtime>(app: &AppHandle<R>, active: bool) {
+    set_wish(app, &LIGHTS_ACTIVE, active);
 }
 
 fn set_active<R: Runtime>(app: &AppHandle<R>, active: bool) {
@@ -147,7 +172,9 @@ impl FrameGate {
     }
 }
 
-/// One frame: move the playhead by `elapsed`, then compute and gate the bands of the window ending there.
+/// One page frame: move the playhead by `elapsed`, then compute and gate the bands of the window ending there (the
+/// emitter does the same inline, sharing the computed bands with the lighting).
+#[cfg(test)]
 fn next_frame(
     analyzer: &mut BandAnalyzer,
     gate: &mut FrameGate,
@@ -161,10 +188,12 @@ fn next_frame(
 fn run_emitter<R: Runtime>(app: &AppHandle<R>) {
     let mut gate = FrameGate::default();
     let mut last_tick: Option<Instant> = None;
+    let mut lights_cursor: Option<u64> = None;
     loop {
         if !ACTIVE.load(Ordering::SeqCst) {
             gate = FrameGate::default();
             last_tick = None;
+            lights_cursor = None;
             // An unpark between the check and here makes this return at once.
             std::thread::park();
             continue;
@@ -173,11 +202,28 @@ fn run_emitter<R: Runtime>(app: &AppHandle<R>) {
         let elapsed = last_tick.map_or(Duration::ZERO, |last| now - last);
         last_tick = Some(now);
         let next = now + FRAME_INTERVAL;
-        let (frame, high_hz) = {
+        let page = PAGE_ACTIVE.load(Ordering::Relaxed);
+        let lights = LIGHTS_ACTIVE.load(Ordering::Relaxed);
+        let (frame, light_frame, high_hz) = {
             let mut analyzer = lock_analyzer();
-            let frame = next_frame(&mut analyzer, &mut gate, elapsed);
-            (frame, analyzer.high_hz())
+            analyzer.advance(elapsed);
+            let cursor = analyzer.cursor();
+            let bands = analyzer.stereo_bands();
+            // The lighting smooths by time, so it gets every moved frame, silent ones included.
+            let light_frame = bands.filter(|_| lights && lights_cursor != Some(cursor));
+            if light_frame.is_some() {
+                lights_cursor = Some(cursor);
+            }
+            let frame = if page {
+                gate.admit(cursor, bands)
+            } else {
+                None
+            };
+            (frame, light_frame, analyzer.high_hz())
         };
+        if let Some(bands) = light_frame {
+            crate::openrgb::offer_frame(&bands);
+        }
         if let Some(bands) = frame {
             let _ = app.emit(
                 BANDS_EVENT,
@@ -197,7 +243,7 @@ fn run_emitter<R: Runtime>(app: &AppHandle<R>) {
 /// Called by the page: `true` while the effect is shown and audio is playing, `false` otherwise.
 #[tauri::command]
 pub fn set_visualizer_active<R: Runtime>(app: AppHandle<R>, active: bool) {
-    set_active(&app, active);
+    set_wish(&app, &PAGE_ACTIVE, active);
 }
 
 /// The waveform bytes for the page: [`WAVEFORM_BYTES`] bytes = mixed, left, right (1024 each, 128 = zero). When no

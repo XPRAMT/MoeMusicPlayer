@@ -3197,6 +3197,8 @@ dependencies = [
  "player-formats",
  "player-lyrics-native",
  "player-lyrics-rules",
+ "player-openrgb",
+ "player-output-rules",
  "player-platform-windows",
  "player-remote",
  "player-tags",

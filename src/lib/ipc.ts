@@ -1131,6 +1131,65 @@ export interface VisualizerBandsEvent {
   highHz: number;
 }
 
+/** OpenRGB music lighting (settings.json `openrgb`, ADR 0061; defaults in `openrgb-settings.js` equal the Rust ones). */
+export type OpenRgbColorMode = 'accent' | 'gradient' | 'rainbow';
+export interface OpenRgbEffectSettings {
+  /** accent: the accent the page uses; gradient: text colour (low) to accent (high); rainbow: red (low) to violet (high). */
+  colorMode: OpenRgbColorMode;
+  /** 1..100: brightness cap. */
+  brightnessPercent: number;
+  /** 1..100. */
+  sensitivityPercent: number;
+  /** 0..100: the page effect's follower with this value. */
+  smoothingPercent: number;
+  /** 0..100: accent glow kept while quiet. */
+  floorPercent: number;
+}
+/** A device's check box, keyed by name and location; a device that is not listed is checked. */
+export interface OpenRgbDeviceChoice {
+  name: string;
+  location: string;
+  enabled: boolean;
+}
+export interface OpenRgbSettings {
+  enabled: boolean;
+  host: string;
+  port: number;
+  devices: OpenRgbDeviceChoice[];
+  effect: OpenRgbEffectSettings;
+}
+export interface OpenRgbZoneStatus {
+  name: string;
+  /** How the lighting draws it. */
+  kind: 'single' | 'linear' | 'matrix';
+  ledCount: number;
+  width: number | null;
+  height: number | null;
+}
+export interface OpenRgbDeviceStatus {
+  name: string;
+  location: string;
+  ledCount: number;
+  zones: OpenRgbZoneStatus[];
+  /** Checked in the settings. */
+  selected: boolean;
+  /** The lighting drives it now. */
+  active: boolean;
+}
+export interface OpenRgbStatus {
+  state: 'disabled' | 'connecting' | 'connected' | 'disconnected';
+  host: string;
+  port: number;
+  protocolVersion: number | null;
+  /** Why the last connection failed or ended; null while connected. */
+  error: string | null;
+  /** Drawing now (connected, playing, at least one device lit). */
+  lightsActive: boolean;
+  devices: OpenRgbDeviceStatus[];
+}
+/** `openrgb-status` event: the new {@link OpenRgbStatus} whenever it changes. */
+export const OPENRGB_STATUS_EVENT = 'openrgb-status';
+
 interface IpcContract {
   library_get_quick_index_for_tracks: {
     args: { query: string | null; fieldFilter: TrackFieldFilter | null; sort: LibraryListSort };
@@ -1660,6 +1719,22 @@ interface IpcContract {
     args: Record<string, never>;
     result: ArrayBuffer;
   };
+  openrgb_get_settings: {
+    args: Record<string, never>;
+    result: OpenRgbSettings;
+  };
+  openrgb_set_settings: {
+    args: { settings: OpenRgbSettings };
+    result: OpenRgbSettings;
+  };
+  openrgb_get_status: {
+    args: Record<string, never>;
+    result: OpenRgbStatus;
+  };
+  openrgb_reconnect: {
+    args: Record<string, never>;
+    result: null;
+  };
   milkdrop_online_list: {
     args: Record<string, never>;
     result: MilkdropOnlinePreset[];
@@ -2176,6 +2251,25 @@ export function getVisualizerSettings(): Promise<VisualizerSettings> {
 
 export function setVisualizerSettings(settings: VisualizerSettings): Promise<VisualizerSettings> {
   return invokeCommand('set_visualizer_settings', { settings });
+}
+
+export function getOpenRgbSettings(): Promise<OpenRgbSettings> {
+  return invokeCommand('openrgb_get_settings', {});
+}
+
+/** Saves and applies at once (another host reconnects; an unchecked device fades out and gets its own mode back). */
+export function setOpenRgbSettings(settings: OpenRgbSettings): Promise<OpenRgbSettings> {
+  return invokeCommand('openrgb_set_settings', { settings });
+}
+
+/** Connection state and devices (a device list the server announced as changed is read first). */
+export function getOpenRgbStatus(): Promise<OpenRgbStatus> {
+  return invokeCommand('openrgb_get_status', {});
+}
+
+/** Try connecting again now. */
+export function reconnectOpenRgb(): Promise<null> {
+  return invokeCommand('openrgb_reconnect', {});
 }
 
 /** The newest waveform frame (3072 bytes, see the contract above); call once per frame while the MilkDrop effect is active. */
