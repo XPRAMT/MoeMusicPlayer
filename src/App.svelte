@@ -1518,6 +1518,16 @@
     });
     appliedAccentHex = accentHex;
     applyTheme(document.documentElement, themePreferences, { contrastBackgroundHex, pageBackgroundHex, accentHex });
+    publishLyricsAccent(accentHex);
+  }
+
+  // The accent the page really uses (automatic modes pick it from the cover or the background, so it is not
+  // `themePreferences.accentHex`) goes to the native lyrics windows' word highlight (ADR 0041; 「無」 mode lights the
+  // word being sung), so every lyrics surface shows the same colour as the page.
+  function publishLyricsAccent(hex: string | null): void {
+    if (!hex || !isTauri()) return;
+    if (isWindowsPlatform) void emit('lyrics-accent-color', hex).catch(() => {});
+    if (isAndroidPlatform) void invokeCommand('floating_lyrics_android', { command: 'floatingLyricsUpdate', payload: { accentColor: hex } }).catch(() => {});
   }
 
   $effect(() => {
@@ -2441,7 +2451,7 @@
     if (!isTauri() || !isWindowsPlatform) return;
     const trackId = taskbarLyricsData?.trackId ?? null;
     if (trackId) void loadLyricsTimingOffsetSec(trackId).then((delaySec) => emit('lyrics-native-delay', { trackId, delaySec })).catch(() => {});
-    void emit('lyrics-accent-color', themePreferences.accentHex).catch(() => {});
+    void emit('lyrics-accent-color', appliedAccentHex ?? themePreferences.accentHex).catch(() => {});
     void emit('floating-lyrics-tips', { lock: tr('鎖定位置（滑鼠穿透）'), unlock: tr('解除鎖定（可移動）') }).catch(() => {});
   }
   $effect(() => {
@@ -2513,13 +2523,6 @@
     void invokeCommand('floating_lyrics_android', { command: 'floatingLyricsUpdate', payload: { settings } })
       .then(() => refreshFloatingLyricsAndroidStatus())
       .catch(() => {});
-  });
-  // The theme accent for the native lyrics windows' word highlight (ADR 0041; 「無」 mode lights the word being sung).
-  $effect(() => {
-    const accentColor = themePreferences.accentHex;
-    if (!isTauri()) return;
-    if (isWindowsPlatform) void emit('lyrics-accent-color', accentColor).catch(() => {});
-    if (isAndroidPlatform) void invokeCommand('floating_lyrics_android', { command: 'floatingLyricsUpdate', payload: { accentColor } }).catch(() => {});
   });
   // The main window follows changes made from the floating window itself (its lock button).
   $effect(() => {
