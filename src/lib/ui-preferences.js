@@ -17,7 +17,7 @@ const ARTIST_TITLE_WIDTH_KEY = 'moe.artistIndex.titleWidthPx';
 const LYRICS_TAB_KEY = 'moe.settings.lyricsTab';
 
 /** The keys of `uiPreferences`. */
-export const UI_PREFERENCE_KEYS = Object.freeze(['spectrogram', 'spectrogramCompare', 'coverEdit', 'artistIndexTitleWidthPx', 'lyricsSettingsTab', 'nowPlayingSettingsTab']);
+export const UI_PREFERENCE_KEYS = Object.freeze(['spectrogram', 'spectrogramCompare', 'coverEdit', 'artistIndexTitleWidthPx', 'lyricsSettingsTab', 'nowPlayingSettingsTab', 'outputSettingsTab']);
 
 /** Dragged 演出者 column width (same range as settings.rs `ARTIST_INDEX_TITLE_WIDTH_RANGE`). */
 export const ARTIST_TITLE_WIDTH_MIN = 120;

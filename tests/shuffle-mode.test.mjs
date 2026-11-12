@@ -63,13 +63,14 @@ test('the 純隨機 card sits above the groups listening, release date, date add
   assert.equal(normalizeShufflePreference('random'), 'random');
 });
 
-test('settings -> 播放 keeps its section id, is renamed and has the 外觀, 隨機模式 and 特效 sub-tabs', () => {
+test('settings -> 播放 keeps its section id, is renamed and has the 外觀, 隨機模式, 特效 and RGB sub-tabs', () => {
   assert.match(app, /id="\{scope\}now-playing-tab"[\s\S]{0,300}onclick=\{\(\) => selectSettingsSection\('now-playing'\)\}\n\s*>播放<\/button>/);
-  assert.match(app, /const NOW_PLAYING_SETTINGS_TAB_LABELS = \[\['appearance', '外觀'\], \['shuffle', '隨機模式'\], \['effects', '特效'\]\] as const;/);
+  assert.match(app, /const NOW_PLAYING_SETTINGS_TAB_LABELS = \[\['appearance', '外觀'\], \['shuffle', '隨機模式'\], \['effects', '特效'\], \['rgb', 'RGB'\]\] as const;/);
   assert.ok(app.includes('播放設定分頁'));
-  assert.deepEqual([...NOW_PLAYING_SETTINGS_TABS], ['appearance', 'shuffle', 'effects']);
+  assert.deepEqual([...NOW_PLAYING_SETTINGS_TABS], ['appearance', 'shuffle', 'effects', 'rgb']);
   assert.equal(normalizeNowPlayingSettingsTab('shuffle'), 'shuffle');
   assert.equal(normalizeNowPlayingSettingsTab('effects'), 'effects');
+  assert.equal(normalizeNowPlayingSettingsTab('rgb'), 'rgb');
   assert.equal(normalizeNowPlayingSettingsTab('x'), 'appearance');
   // The lyrics sub-tab "播放頁" is a different tab and stays.
   assert.match(app, /\['general', '播放頁'\]/);
@@ -120,9 +121,9 @@ test('the selected sub-tab and the shuffle mode live in settings.json, not in br
   assert.match(app, /invokeCommand\('settings_set_shuffle_mode', \{ mode: shuffleMode \}\)/);
   assert.match(app, /invokeCommand\('settings_get_shuffle_mode', \{\}\)/);
   assert.ok(!/localStorage[^\n]*(shuffle|nowPlayingSettingsTab)/i.test(app));
-  assert.match(ipc, /nowPlayingSettingsTab: 'appearance' \| 'shuffle' \| 'effects' \| null;/);
+  assert.match(ipc, /nowPlayingSettingsTab: 'appearance' \| 'shuffle' \| 'effects' \| 'rgb' \| null;/);
   // Rust only remembers tabs it knows; every front-end sub-tab must be in its list.
-  assert.match(settingsRs, /NOW_PLAYING_SETTINGS_TABS: \[&str; 3\] = \["appearance", "shuffle", "effects"\]/);
+  assert.match(settingsRs, /NOW_PLAYING_SETTINGS_TABS: \[&str; 4\] = \["appearance", "shuffle", "effects", "rgb"\]/);
   assert.match(settingsRs, /pub shuffle_mode: ShuffleMode,/);
 });
 

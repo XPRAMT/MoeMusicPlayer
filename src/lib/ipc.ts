@@ -493,7 +493,9 @@ export interface UiPreferences {
   artistIndexTitleWidthPx: number | null;
   lyricsSettingsTab: 'search' | 'general' | 'taskbar' | 'floating' | null;
   /** The last sub-tab of Settings -> 播放. */
-  nowPlayingSettingsTab: 'appearance' | 'shuffle' | 'effects' | null;
+  nowPlayingSettingsTab: 'appearance' | 'shuffle' | 'effects' | 'rgb' | null;
+  /** The last sub-tab of Settings -> 輸出. */
+  outputSettingsTab: 'sound' | 'rgb' | null;
 }
 
 /** Which online lyrics sources a search queries (settings.json `lyricsSearch`). */

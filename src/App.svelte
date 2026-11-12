@@ -273,10 +273,13 @@
     normalizeShuffleMode,
     normalizeShuffleRandomnessPercent,
   } from './lib/shuffle-mode.js';
+  import { normalizeOutputSettingsTab } from './lib/openrgb-settings.js';
+  import { findScrollParent } from './lib/scroll-chain.js';
   import type { ShuffleModeSettings } from './lib/ipc';
   import LyricsSearchSettings from './lib/LyricsSearchSettings.svelte';
   import OutputDevicesSettings from './lib/OutputDevicesSettings.svelte';
   import AndroidOutputDevicesSettings from './lib/AndroidOutputDevicesSettings.svelte';
+  import OpenRgbSettings from './lib/OpenRgbSettings.svelte';
   import OpacityCalculation from './lib/OpacityCalculation.svelte';
   import WindowTitlebar from './lib/WindowTitlebar.svelte';
   import AboutPage from './lib/AboutPage.svelte';
@@ -727,20 +730,39 @@
   let lyricsSettingsTab = $state<'search' | 'general' | 'taskbar' | 'floating'>('general');
   let lyricsSettingsTabChosen = false;
   // The last sub-tab of Settings -> 播放 is kept in settings.json too (`uiPreferences.nowPlayingSettingsTab`).
-  let nowPlayingSettingsTab = $state<'appearance' | 'shuffle' | 'effects'>('appearance');
+  let nowPlayingSettingsTab = $state<'appearance' | 'shuffle' | 'effects' | 'rgb'>('appearance');
   let nowPlayingSettingsTabChosen = false;
+  // The last sub-tab of Settings -> 輸出 (`uiPreferences.outputSettingsTab`): 聲音 or RGB (ADR 0061).
+  let outputSettingsTab = $state<'sound' | 'rgb'>('sound');
+  let outputSettingsTabChosen = false;
   if (isTauri()) {
     void loadUiPreferences()
       .then((stored) => {
         if (!lyricsSettingsTabChosen) lyricsSettingsTab = normalizeLyricsSettingsTab(stored.lyricsSettingsTab, true);
         if (!nowPlayingSettingsTabChosen) nowPlayingSettingsTab = normalizeNowPlayingSettingsTab(stored.nowPlayingSettingsTab);
+        if (!outputSettingsTabChosen) outputSettingsTab = normalizeOutputSettingsTab(stored.outputSettingsTab);
       })
       .catch(() => {});
   }
-  function chooseNowPlayingSettingsTab(tab: 'appearance' | 'shuffle' | 'effects'): void {
+  function chooseNowPlayingSettingsTab(tab: 'appearance' | 'shuffle' | 'effects' | 'rgb'): void {
     nowPlayingSettingsTabChosen = true;
     nowPlayingSettingsTab = tab;
     if (isTauri()) saveUiPreferences({ nowPlayingSettingsTab: tab });
+  }
+  function chooseOutputSettingsTab(tab: 'sound' | 'rgb'): void {
+    outputSettingsTabChosen = true;
+    outputSettingsTab = tab;
+    if (isTauri()) saveUiPreferences({ outputSettingsTab: tab });
+  }
+  /** The jump buttons of the two RGB sub-pages (播放 / RGB and 輸出 / RGB): switch both tab rows, then show the sub-page from its top. */
+  function jumpToRgbSettings(target: 'now-playing' | 'playback', from: HTMLElement): void {
+    const scroller = findScrollParent(from);
+    if (target === 'now-playing') chooseNowPlayingSettingsTab('rgb');
+    else chooseOutputSettingsTab('rgb');
+    selectSettingsSection(target);
+    void tick().then(() => {
+      if (scroller) scroller.scrollTop = 0;
+    });
   }
   // The shown styles, in this order. 流動光帶 (`ribbons`) has no entry while it is redesigned; its drawing stays, and a
   // stored `ribbons` reads as `ring` (`normalizeVisualizerSettings`).
@@ -789,7 +811,8 @@
   ] as const;
   // The waveform's 波形高度 is not in the table: the waveform block shows it right above 垂直位置, with the same slider markup.
   const WAVE_HEIGHT_SLIDER = { key: 'heightPercent', label: tr('波形高度'), hint: tr('頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比'), min: VISUALIZER_HEIGHT_PERCENT_MIN, max: VISUALIZER_HEIGHT_PERCENT_MAX } as const;
-  const NOW_PLAYING_SETTINGS_TAB_LABELS = [['appearance', tr('外觀')], ['shuffle', tr('隨機模式')], ['effects', tr('特效')]] as const;
+  const NOW_PLAYING_SETTINGS_TAB_LABELS = [['appearance', tr('外觀')], ['shuffle', tr('隨機模式')], ['effects', tr('特效')], ['rgb', tr('RGB')]] as const;
+  const OUTPUT_SETTINGS_TAB_LABELS = [['sound', tr('聲音')], ['rgb', tr('RGB')]] as const;
   // Now-playing effect (ADR 0056, 0058, 0059), shared by the settings page and the quick-settings drawer.
   let visualizerSettings = $state<VisualizerSettings>(normalizeVisualizerSettings(DEFAULT_VISUALIZER_SETTINGS));
   let visualizerSettingsRevision = 0;
@@ -2487,6 +2510,7 @@
     }
   });
   let visibleNowPlayingSettingsTab = $derived(normalizeNowPlayingSettingsTab(nowPlayingSettingsTab));
+  let visibleOutputSettingsTab = $derived(normalizeOutputSettingsTab(outputSettingsTab));
   let visibleLyricsSettingsTab = $derived(normalizeLyricsSettingsTab(lyricsSettingsTab, isWindowsPlatform));
   let floatingLyricsEnabled = $derived(floatingLyricsSettings.enabled);
   let androidFloatingDelayRequest = 0;
@@ -5189,6 +5213,20 @@
               </div>
             {:else if settingsSection === 'playback'}
               <div id="{scope}playback-panel" class="settings-panel" role="tabpanel" aria-labelledby="{scope}playback-tab" tabindex="0">
+                <div class="settings-tabs content-tabs" role="tablist" aria-label={tr("輸出設定分頁")}>
+                  {#each OUTPUT_SETTINGS_TAB_LABELS as [tab, label] (tab)}
+                    <button
+                      class="soft-button settings-tab"
+                      type="button"
+                      role="tab"
+                      aria-selected={visibleOutputSettingsTab === tab}
+                      onclick={() => chooseOutputSettingsTab(tab)}
+                    >{label}</button>
+                  {/each}
+                </div>
+                {#if visibleOutputSettingsTab === 'rgb'}
+                <OpenRgbSettings view="connection" onjump={(from) => jumpToRgbSettings('now-playing', from)} />
+                {:else}
                 <div class="settings-panel-header">
                   <div>
                     <h3>{tr("音量")}</h3>
@@ -5343,6 +5381,7 @@
                   {/if}
                   {#if dsdSettingsError}<p class="source-error-message" role="alert">{dsdSettingsError}</p>{/if}
                 </div>
+                {/if}
               </div>
             {:else if settingsSection === 'now-playing'}
               <div id="{scope}now-playing-layout-panel" class="settings-panel" role="tabpanel" aria-labelledby="{scope}now-playing-tab" tabindex="0">
@@ -5678,6 +5717,9 @@
                       <p class="source-muted-note">{slider.hint}</p>
                     </div>
                   {/snippet}
+                {/if}
+                {#if visibleNowPlayingSettingsTab === 'rgb'}
+                  <OpenRgbSettings view="effect" onjump={(from) => jumpToRgbSettings('playback', from)} />
                 {/if}
               </div>
             {:else if settingsSection === 'lyrics'}
