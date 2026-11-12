@@ -1,6 +1,6 @@
 ﻿# OpenRGB 音樂燈效（以頻帶驅動 RGB 裝置）研究
 
-狀態：已採納方案 B（2026-11-12 使用者決定；實作中）
+狀態：已採納方案 B（2026-11-12 使用者決定）；後端與 IPC 已實作，設定介面與實機寫入待做
 
 日期：2026-11-12（Asia/Taipei）
 
@@ -75,3 +75,13 @@
 - 實際送顏色的延遲與各裝置可達幀率（尤其 Akko 2.4G 與 Wiz 燈泡）。
 - Akko 在 Music 模式下由 SDK 送矩陣的實際效果。
 - Android 經 Wi‑Fi 連 PC 的延遲與耗電。
+
+## 8. 實作重點
+
+- **用戶端**：`crates/player-openrgb`（授權 PolyForm Noncommercial）只依 `OpenRGBSDK.md` 寫成，std TCP、無 async；握手取 min(5, 伺服器) 版本（伺服器不回版本請求就當協定 0）。協定 v0／v1／v3／v4／v5 的欄位差異（vendor、亮度欄、區段、區域旗標、LED 別名與控制器旗標）都依版本解析；任何長度不符、截斷或超大數量都回錯誤不 panic（手工位元組向量測試）。`data_size` 含自己 4 位元組：實測本機 5 台裝置以此解析剛好讀完，`UpdateLEDs`／`UpdateMode` 依同樣慣例送。`MODE_FLAG_HAS_PER_LED_COLOR`＝bit 5（0x20），與實測各 Direct 模式的旗標一致。
+- **燈效設定獨立**（使用者 2026-11-12 改定，取代 §1／§4B「共用播放頁的靈敏度、平滑」）：`openrgb.effect` 有自己的 `colorMode`（`accent`／`gradient`／`rainbow`）、`brightnessPercent`、`sensitivityPercent`、`smoothingPercent`、`floorPercent`（安靜時的主色底光）；靈敏度與平滑的預設值等於播放頁特效的預設，平滑演算法仍是前端的同一份（`player-visualizer` `follower.rs`，共用向量）。
+- **只依區域型態畫**：單點（或 1 顆的區域）＝平均響度＋低頻衝擊；線性與未知型態＝依頻帶位置平均重新取樣（LED 比頻帶多時在頻帶中心之間線性內插）；有矩陣圖的矩陣＝每欄一段頻帶、柱高＝音量×列數，最上面那格依小數部分部分點亮，只點矩陣圖有 LED 的格子；沒有矩陣圖的矩陣當線性。裝置的 LED 依區域順序連續排列，`UpdateLEDs` 一律送裝置的 LED 總數。
+- **還原**：開始時重讀該台資料，記下作用中模式（所有欄位）與目前顏色；目前模式沒有逐顆顏色旗標才送 `SetCustomMode`。結束時先 `UpdateMode` 原本模式，原本是逐顆顏色模式再送回原本顏色（不支援逐顆顏色的模式不送顏色，例如 Akko 的 Music 模式送顏色會被換算成柱狀）。
+- **執行緒與鎖**：一個 `moe-openrgb` 執行緒持有連線；所有輸入（含音訊執行緒呼叫的 `set_playing`）只在短暫鎖內寫入並喚醒它，網路 I/O 一律在鎖外。新幀只保留最新一格；燈效依時間平滑，所以掉幀不影響速度。淡出期間沒有新幀時自己以 60 fps 計時，結束後完全休眠（沒有輪詢）。
+- **播放狀態的來源**：Windows 引擎只有一個 state listener，改由 `engine_state.rs` 分送給原生歌詞與燈效；Android 用播放 actor 本來就有的「是否播放」回呼。兩邊都只呼叫同一個 `openrgb::set_playing`，燈效本身沒有平台分支。
+- **重連**：第一次連線立即嘗試；失敗或斷線後依共享重試規則，觸發只有「開始播放」（`resume`）與「存設定／`openrgb_reconnect`」（`settingChanged`），每個觸發一次，不另設計時器。
