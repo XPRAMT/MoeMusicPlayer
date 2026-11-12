@@ -1,0 +1,8 @@
+[package]
+name = "player-openrgb"
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "OpenRGB SDK client (written from the public protocol document, no OpenRGB code) and the music lighting drawn from the spectrum bands (ADR 0061)"
+
+[dependencies]

@@ -1,0 +1,493 @@
+//! The music lighting: one colour per LED from the smoothed spectrum, decided only by each zone's type (ADR 0061).
+//!
+//! - **Single** (one LED, or a zone of type single): brightness = overall loudness + bass kick.
+//! - **Linear** (N LEDs, and any zone type this app does not know): the 48 log-spaced bands resampled to N LEDs, low
+//!   on the first LED, high on the last; brightness = that part's level.
+//! - **Matrix** (W×H with a map): each column one part of the spectrum, a bar from the bottom row up (the top lit row
+//!   partly lit); only cells the map names get a colour. A matrix zone without a map is drawn as linear.
+//!
+//! Colour ([`ColorMode`]): the accent; a gradient from the text colour (low) to the accent (high) mixed like the page's
+//! effect (`mix(cText, cAccent, x)`); or a rainbow hue from red (low) to violet (high). A single LED takes its
+//! gradient position or hue from the spectrum's centroid. Every LED keeps at least the floor glow (the accent at
+//! `floor`), the whole result is scaled by the brightness cap and by the fade.
+
+use crate::protocol::{Device, Zone, MATRIX_NO_LED, ZONE_TYPE_MATRIX, ZONE_TYPE_SINGLE};
+
+/// Hue of the highest band in the rainbow mode (degrees; 0 = red).
+pub const RAINBOW_HIGH_HUE: f32 = 270.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rgb {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+}
+
+impl Rgb {
+    pub const BLACK: Rgb = Rgb {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+    };
+
+    pub fn from_bytes(r: u8, g: u8, b: u8) -> Self {
+        Self {
+            r: f32::from(r) / 255.0,
+            g: f32::from(g) / 255.0,
+            b: f32::from(b) / 255.0,
+        }
+    }
+
+    /// `#RRGGBB` (or `RRGGBB`).
+    pub fn parse_hex(value: &str) -> Option<Self> {
+        let hex = value.trim().trim_start_matches('#');
+        if hex.len() != 6 || !hex.is_ascii() {
+            return None;
+        }
+        let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
+        Some(Self::from_bytes(byte(0)?, byte(2)?, byte(4)?))
+    }
+
+    pub fn scale(self, k: f32) -> Self {
+        Self {
+            r: self.r * k,
+            g: self.g * k,
+            b: self.b * k,
+        }
+    }
+
+    pub fn mix(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        Self {
+            r: self.r + (other.r - self.r) * t,
+            g: self.g + (other.g - self.g) * t,
+            b: self.b + (other.b - self.b) * t,
+        }
+    }
+
+    /// Fully saturated colour of `hue` degrees.
+    pub fn hue(hue: f32) -> Self {
+        let h = hue.rem_euclid(360.0) / 60.0;
+        let x = 1.0 - (h % 2.0 - 1.0).abs();
+        let (r, g, b) = match h as u32 {
+            0 => (1.0, x, 0.0),
+            1 => (x, 1.0, 0.0),
+            2 => (0.0, 1.0, x),
+            3 => (0.0, x, 1.0),
+            4 => (x, 0.0, 1.0),
+            _ => (1.0, 0.0, x),
+        };
+        Self { r, g, b }
+    }
+
+    /// The protocol's `R | G << 8 | B << 16`.
+    pub fn packed(self) -> u32 {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+        byte(self.r) | (byte(self.g) << 8) | (byte(self.b) << 16)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorMode {
+    #[default]
+    Accent,
+    Gradient,
+    Rainbow,
+}
+
+/// Everything a frame is drawn from.
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    pub mode: ColorMode,
+    pub accent: Rgb,
+    pub text: Rgb,
+    /// Brightness cap 0..1.
+    pub brightness: f32,
+    /// Floor glow 0..1 (of the accent).
+    pub floor: f32,
+}
+
+impl Palette {
+    /// The colour at spectrum position `x` (0 = lowest band, 1 = highest).
+    fn color_at(&self, x: f32) -> Rgb {
+        match self.mode {
+            ColorMode::Accent => self.accent,
+            ColorMode::Gradient => self.text.mix(self.accent, x),
+            ColorMode::Rainbow => Rgb::hue(x.clamp(0.0, 1.0) * RAINBOW_HIGH_HUE),
+        }
+    }
+
+    /// One LED: the floor glow, rising to the spectrum colour at `intensity`, then the cap and the fade.
+    fn led(&self, x: f32, intensity: f32, fade: f32) -> u32 {
+        let floor = self.accent.scale(self.floor);
+        floor
+            .mix(self.color_at(x), intensity)
+            .scale(self.brightness * fade.clamp(0.0, 1.0))
+            .packed()
+    }
+}
+
+/// The smoothed spectrum of one frame (`crate`'s caller owns the follower).
+#[derive(Clone, Copy, Debug)]
+pub struct Spectrum<'a> {
+    /// 0..1 per band, low to high.
+    pub bands: &'a [f32],
+    /// Mean of the bands.
+    pub mean: f32,
+    /// The bass kick.
+    pub bass: f32,
+}
+
+impl Spectrum<'_> {
+    /// The mean level over band positions `[from, to)` (fractions of the band count, piecewise-constant bands).
+    fn average(&self, from: f32, to: f32) -> f32 {
+        let n = self.bands.len();
+        if n == 0 {
+            return 0.0;
+        }
+        let a = (from.clamp(0.0, 1.0) * n as f32).min(n as f32);
+        let b = (to.clamp(0.0, 1.0) * n as f32).min(n as f32);
+        if b - a < 1e-6 {
+            let index = (a as usize).min(n - 1);
+            return self.bands[index];
+        }
+        let mut sum = 0.0;
+        let mut index = a.floor() as usize;
+        while (index as f32) < b && index < n {
+            let lo = (index as f32).max(a);
+            let hi = ((index + 1) as f32).min(b);
+            sum += self.bands[index] * (hi - lo).max(0.0);
+            index += 1;
+        }
+        sum / (b - a)
+    }
+
+    /// Level of part `i` of `count` equal parts of the spectrum: the average for `count <= bands`, a linear
+    /// interpolation between band centres for more parts than bands.
+    pub fn part(&self, i: usize, count: usize) -> f32 {
+        let n = self.bands.len();
+        if count == 0 || n == 0 {
+            return 0.0;
+        }
+        if count <= n {
+            return self.average(i as f32 / count as f32, (i + 1) as f32 / count as f32);
+        }
+        let centre = (i as f32 + 0.5) / count as f32 * n as f32 - 0.5;
+        let lo = centre.floor().clamp(0.0, (n - 1) as f32) as usize;
+        let hi = (lo + 1).min(n - 1);
+        let t = (centre - lo as f32).clamp(0.0, 1.0);
+        self.bands[lo] + (self.bands[hi] - self.bands[lo]) * t
+    }
+
+    /// 0..1 position of the spectrum's centroid (0.5 when silent).
+    pub fn centroid(&self) -> f32 {
+        let n = self.bands.len();
+        let total: f32 = self.bands.iter().sum();
+        if n < 2 || total <= 1e-6 {
+            return 0.5;
+        }
+        let weighted: f32 = self
+            .bands
+            .iter()
+            .enumerate()
+            .map(|(i, v)| i as f32 * v)
+            .sum();
+        (weighted / total / (n - 1) as f32).clamp(0.0, 1.0)
+    }
+}
+
+/// How a zone is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoneKind {
+    Single,
+    Linear,
+    Matrix,
+}
+
+pub fn zone_kind(zone: &Zone) -> ZoneKind {
+    if zone.zone_type == ZONE_TYPE_SINGLE || zone.leds_count <= 1 {
+        ZoneKind::Single
+    } else if zone.zone_type == ZONE_TYPE_MATRIX && zone.matrix.is_some() {
+        ZoneKind::Matrix
+    } else {
+        ZoneKind::Linear
+    }
+}
+
+fn position(i: usize, count: usize) -> f32 {
+    if count <= 1 {
+        0.5
+    } else {
+        i as f32 / (count - 1) as f32
+    }
+}
+
+fn draw_zone(zone: &Zone, spectrum: &Spectrum<'_>, palette: &Palette, fade: f32, out: &mut [u32]) {
+    match zone_kind(zone) {
+        ZoneKind::Single => {
+            let intensity = (spectrum.mean + spectrum.bass).clamp(0.0, 1.0);
+            let color = palette.led(spectrum.centroid(), intensity, fade);
+            out.iter_mut().for_each(|led| *led = color);
+        }
+        ZoneKind::Linear => {
+            let count = out.len();
+            for (i, led) in out.iter_mut().enumerate() {
+                *led = palette.led(position(i, count), spectrum.part(i, count), fade);
+            }
+        }
+        ZoneKind::Matrix => {
+            let Some(matrix) = zone.matrix.as_ref() else {
+                return;
+            };
+            let width = matrix.width as usize;
+            let height = matrix.height as usize;
+            let floor_only = palette.led(0.0, 0.0, fade);
+            out.iter_mut().for_each(|led| *led = floor_only);
+            for x in 0..width {
+                let lit = spectrum.part(x, width) * height as f32;
+                let at = position(x, width);
+                for y in 0..height {
+                    let Some(&cell) = matrix.map.get(y * width + x) else {
+                        continue;
+                    };
+                    if cell == MATRIX_NO_LED {
+                        continue;
+                    }
+                    let Some(led) = out.get_mut(cell as usize) else {
+                        continue;
+                    };
+                    let from_bottom = (height - 1 - y) as f32;
+                    *led = palette.led(at, (lit - from_bottom).clamp(0.0, 1.0), fade);
+                }
+            }
+        }
+    }
+}
+
+/// One colour per LED of `device` (its `led_count`), zones laid out one after another in their order.
+pub fn render_device(
+    device: &Device,
+    spectrum: &Spectrum<'_>,
+    palette: &Palette,
+    fade: f32,
+) -> Vec<u32> {
+    let mut colors = vec![palette.led(0.0, 0.0, fade); device.led_count];
+    let mut start = 0usize;
+    for zone in &device.zones {
+        let len = zone.leds_count as usize;
+        let end = start.saturating_add(len).min(colors.len());
+        if start >= end {
+            break;
+        }
+        draw_zone(zone, spectrum, palette, fade, &mut colors[start..end]);
+        start = end;
+    }
+    colors
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{parse_device, tests::keyboard_block, Matrix, ZONE_TYPE_LINEAR};
+
+    fn palette(mode: ColorMode) -> Palette {
+        Palette {
+            mode,
+            accent: Rgb::from_bytes(0, 0, 255),
+            text: Rgb::from_bytes(255, 255, 255),
+            brightness: 1.0,
+            floor: 0.0,
+        }
+    }
+
+    fn zone(zone_type: i32, leds: u32, matrix: Option<Matrix>) -> Zone {
+        Zone {
+            name: "z".into(),
+            zone_type,
+            leds_min: leds,
+            leds_max: leds,
+            leds_count: leds,
+            matrix,
+            flags: 0,
+        }
+    }
+
+    fn device(zones: Vec<Zone>) -> Device {
+        let mut device = parse_device(&keyboard_block(5), 5).unwrap();
+        device.led_count = zones.iter().map(|z| z.leds_count as usize).sum();
+        device.zones = zones;
+        device
+    }
+
+    fn blue(color: u32) -> u32 {
+        (color >> 16) & 0xFF
+    }
+
+    #[test]
+    fn colours_pack_red_green_blue_low_to_high() {
+        assert_eq!(Rgb::from_bytes(0x11, 0x22, 0x33).packed(), 0x0033_2211);
+        assert_eq!(
+            Rgb::parse_hex("#A9C3FE"),
+            Some(Rgb::from_bytes(0xA9, 0xC3, 0xFE))
+        );
+        assert_eq!(Rgb::parse_hex("nope"), None);
+        assert_eq!(Rgb::hue(0.0).packed(), 0x0000_00FF);
+        assert_eq!(Rgb::hue(240.0).packed(), 0x00FF_0000);
+    }
+
+    #[test]
+    fn a_linear_strip_puts_the_low_bands_first() {
+        let mut bands = [0.0f32; 48];
+        bands[..24].fill(1.0);
+        let spectrum = Spectrum {
+            bands: &bands,
+            mean: 0.5,
+            bass: 0.0,
+        };
+        let colors = render_device(
+            &device(vec![zone(ZONE_TYPE_LINEAR, 4, None)]),
+            &spectrum,
+            &palette(ColorMode::Accent),
+            1.0,
+        );
+        assert_eq!(
+            colors.iter().map(|&c| blue(c)).collect::<Vec<_>>(),
+            [255, 255, 0, 0]
+        );
+        // More LEDs than bands: still low first, no panic.
+        let colors = render_device(
+            &device(vec![zone(ZONE_TYPE_LINEAR, 100, None)]),
+            &spectrum,
+            &palette(ColorMode::Accent),
+            1.0,
+        );
+        assert_eq!(blue(colors[0]), 255);
+        assert_eq!(blue(colors[99]), 0);
+    }
+
+    #[test]
+    fn a_single_led_follows_loudness_and_bass_and_the_fade() {
+        let bands = [0.3f32; 48];
+        let spectrum = Spectrum {
+            bands: &bands,
+            mean: 0.3,
+            bass: 0.2,
+        };
+        let d = device(vec![zone(ZONE_TYPE_SINGLE, 1, None)]);
+        assert_eq!(
+            blue(render_device(&d, &spectrum, &palette(ColorMode::Accent), 1.0)[0]),
+            128
+        );
+        assert_eq!(
+            blue(render_device(&d, &spectrum, &palette(ColorMode::Accent), 0.5)[0]),
+            64
+        );
+        assert_eq!(
+            render_device(&d, &spectrum, &palette(ColorMode::Accent), 0.0)[0],
+            0
+        );
+    }
+
+    #[test]
+    fn the_floor_glow_and_the_cap_apply_to_every_led() {
+        let bands = [0.0f32; 48];
+        let spectrum = Spectrum {
+            bands: &bands,
+            mean: 0.0,
+            bass: 0.0,
+        };
+        let mut p = palette(ColorMode::Rainbow);
+        p.floor = 0.1;
+        p.brightness = 0.5;
+        let colors = render_device(
+            &device(vec![zone(ZONE_TYPE_LINEAR, 3, None)]),
+            &spectrum,
+            &p,
+            1.0,
+        );
+        assert!(colors
+            .iter()
+            .all(|&c| c == Rgb::from_bytes(0, 0, 255).scale(0.05).packed()));
+    }
+
+    #[test]
+    fn a_matrix_draws_bars_from_the_bottom_only_on_mapped_cells() {
+        // 2 columns x 3 rows; the top-right cell has no LED.
+        let matrix = Matrix {
+            height: 3,
+            width: 2,
+            map: vec![0, MATRIX_NO_LED, 1, 2, 3, 4],
+        };
+        let mut bands = [0.0f32; 48];
+        bands[..24].fill(1.0); // left column full
+        bands[24..].fill(0.5); // right column half: 1.5 rows
+        let spectrum = Spectrum {
+            bands: &bands,
+            mean: 0.75,
+            bass: 0.0,
+        };
+        let colors = render_device(
+            &device(vec![zone(ZONE_TYPE_MATRIX, 5, Some(matrix))]),
+            &spectrum,
+            &palette(ColorMode::Accent),
+            1.0,
+        );
+        let levels: Vec<u32> = colors.iter().map(|&c| blue(c)).collect();
+        // LED 0 top-left, 1 middle-left, 2 middle-right, 3 bottom-left, 4 bottom-right.
+        assert_eq!(levels, [255, 255, 128, 255, 255]);
+    }
+
+    #[test]
+    fn gradient_and_rainbow_run_from_low_to_high() {
+        let bands = [1.0f32; 48];
+        let spectrum = Spectrum {
+            bands: &bands,
+            mean: 1.0,
+            bass: 0.0,
+        };
+        let d = device(vec![zone(ZONE_TYPE_LINEAR, 2, None)]);
+        let gradient = render_device(&d, &spectrum, &palette(ColorMode::Gradient), 1.0);
+        assert_eq!(gradient, [0x00FF_FFFF, 0x00FF_0000]);
+        let rainbow = render_device(&d, &spectrum, &palette(ColorMode::Rainbow), 1.0);
+        assert_eq!(rainbow[0], 0x0000_00FF);
+        assert_eq!(rainbow[1], Rgb::hue(RAINBOW_HIGH_HUE).packed());
+        // A single LED takes the centroid: bass-heavy is red in the rainbow mode.
+        let mut low = [0.0f32; 48];
+        low[0] = 1.0;
+        let spectrum = Spectrum {
+            bands: &low,
+            mean: 1.0,
+            bass: 0.0,
+        };
+        let single = render_device(
+            &device(vec![zone(ZONE_TYPE_SINGLE, 1, None)]),
+            &spectrum,
+            &palette(ColorMode::Rainbow),
+            1.0,
+        );
+        assert_eq!(single[0], 0x0000_00FF);
+    }
+
+    #[test]
+    fn zones_are_laid_out_in_order_and_short_devices_do_not_panic() {
+        let bands = [1.0f32; 48];
+        let spectrum = Spectrum {
+            bands: &bands,
+            mean: 1.0,
+            bass: 0.0,
+        };
+        let mut d = device(vec![
+            zone(ZONE_TYPE_SINGLE, 1, None),
+            zone(ZONE_TYPE_LINEAR, 3, None),
+        ]);
+        assert_eq!(
+            render_device(&d, &spectrum, &palette(ColorMode::Accent), 1.0).len(),
+            4
+        );
+        d.led_count = 2; // the server reports fewer LEDs than the zones claim
+        assert_eq!(
+            render_device(&d, &spectrum, &palette(ColorMode::Accent), 1.0).len(),
+            2
+        );
+    }
+}

@@ -21,6 +21,7 @@ members = [
     "crates/player-audio-windows",
     "crates/player-tags",
     "crates/player-visualizer",
+    "crates/player-openrgb",
     "plugins/tauri-plugin-media-index",
 ]
 default-members = ["src-tauri"]
