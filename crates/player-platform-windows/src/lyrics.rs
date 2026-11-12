@@ -33,8 +33,8 @@ pub enum LyricsLookup {
 }
 
 /// The playback lookup for a track (ADR 0041): the lyrics embedded in its tags first, then the sidecar beside it. `sidecar`
-/// is what the library knows of the sidecar (`Database::track_lyric_sidecar`): the file it names is read, `Absent` reads
-/// none, and only `NotScanned` looks for `.lrc`, `.qrc`, `.ass`, `.srt` beside the file. An enabled content URI is ignored
+/// is what the library knows of the sidecar (`Database::track_lyric_sidecar`); every lookup tries `.lrc`, `.qrc`, `.ass`,
+/// `.srt` beside the file and the file it names, whatever it says. An enabled content URI is ignored
 /// by this Windows-only filesystem adapter.
 pub fn find_lyrics(locators: &[MediaLocator], sidecar: &LyricSidecarLookup) -> LyricsLookup {
     find_lyrics_of_kinds(locators, sidecar, LocalLyricsKinds::ALL)
@@ -106,6 +106,17 @@ pub fn find_all_lyrics_of_kinds(
     found
 }
 
+/// Where an extension stands in `LYRIC_SIDECAR_EXTENSIONS` (an unknown one last).
+fn sidecar_rank(extension: Option<&str>) -> usize {
+    extension
+        .and_then(|extension| {
+            player_core::LYRIC_SIDECAR_EXTENSIONS
+                .iter()
+                .position(|known| known.eq_ignore_ascii_case(extension))
+        })
+        .unwrap_or(usize::MAX)
+}
+
 /// One lookup: whether something was too large, and whether the server of a remote track could not be reached (then
 /// nothing else on it is tried).
 #[derive(Default)]
@@ -143,49 +154,74 @@ impl Reader {
         locators: &[MediaLocator],
         sidecar: &LyricSidecarLookup,
     ) -> Option<ParsedLyrics> {
-        match sidecar {
-            LyricSidecarLookup::Absent => None,
-            LyricSidecarLookup::Present { audio, .. } => {
-                match (audio, sidecar.sidecar_locator()?) {
-                    (MediaLocator::FileSystem(audio), MediaLocator::FileSystem(path)) => {
-                        sidecar_file_lyrics(audio, &path, &mut self.oversized)
-                    }
-                    (_, MediaLocator::Remote { source_id, path }) if !self.unreachable => {
-                        self.remote_sidecar_file(source_id, &path)
-                    }
-                    _ => None,
+        // The file is the truth (ADR 0040): the sidecars beside the song are looked for every time, whatever the sync
+        // recorded (one added after the last sync, or a better one than the recorded one, shows at once); the
+        // recorded file joins them (its name may differ in case). Candidates go in the order of
+        // `LYRIC_SIDECAR_EXTENSIONS`; only the song that plays is looked at, and a remote server that cannot be
+        // reached ends the lookup at its first network error.
+        let recorded = sidecar.sidecar_locator();
+        for path in filesystem_paths(locators) {
+            let recorded_here = match &recorded {
+                Some(MediaLocator::FileSystem(file)) if file.parent() == path.parent() => {
+                    Some(file.clone())
+                }
+                _ => None,
+            };
+            let mut ranked: Vec<(usize, std::path::PathBuf)> =
+                player_core::LYRIC_SIDECAR_EXTENSIONS
+                    .iter()
+                    .enumerate()
+                    .map(|(rank, extension)| (rank, path.with_extension(extension)))
+                    .collect();
+            if let Some(file) = recorded_here {
+                let rank = sidecar_rank(file.extension().and_then(|e| e.to_str()));
+                if !ranked.iter().any(|(r, p)| {
+                    *r == rank && p.as_os_str().eq_ignore_ascii_case(file.as_os_str())
+                }) {
+                    ranked.push((rank, file));
                 }
             }
-            LyricSidecarLookup::NotScanned => {
-                for path in filesystem_paths(locators) {
-                    if let Some(lyrics) =
-                        player_core::LYRIC_SIDECAR_EXTENSIONS
-                            .iter()
-                            .find_map(|extension| {
-                                sidecar_file_lyrics(
-                                    path,
-                                    &path.with_extension(extension),
-                                    &mut self.oversized,
-                                )
-                            })
-                    {
-                        return Some(lyrics);
-                    }
+            ranked.sort_by_key(|(rank, _)| *rank);
+            for (_, candidate) in ranked {
+                if let Some(lyrics) = sidecar_file_lyrics(path, &candidate, &mut self.oversized) {
+                    return Some(lyrics);
                 }
-                for (source_id, path) in remote_tracks(locators) {
-                    for extension in player_core::LYRIC_SIDECAR_EXTENSIONS {
-                        if self.unreachable {
-                            return None;
-                        }
-                        let sidecar = player_core::remote_with_extension(path, extension);
-                        if let Some(lyrics) = self.remote_sidecar_file(source_id, &sidecar) {
-                            return Some(lyrics);
-                        }
-                    }
-                }
-                None
             }
         }
+        for (source_id, path) in remote_tracks(locators) {
+            let mut ranked: Vec<(usize, String)> = player_core::LYRIC_SIDECAR_EXTENSIONS
+                .iter()
+                .enumerate()
+                .map(|(rank, extension)| {
+                    (rank, player_core::remote_with_extension(path, extension))
+                })
+                .collect();
+            if let Some(MediaLocator::Remote {
+                source_id: recorded_source,
+                path: file,
+            }) = &recorded
+            {
+                if *recorded_source == source_id {
+                    let rank = sidecar_rank(file.rsplit_once('.').map(|(_, e)| e));
+                    if !ranked
+                        .iter()
+                        .any(|(r, p)| *r == rank && p.eq_ignore_ascii_case(file))
+                    {
+                        ranked.push((rank, file.clone()));
+                    }
+                }
+            }
+            ranked.sort_by_key(|(rank, _)| *rank);
+            for (_, candidate) in ranked {
+                if self.unreachable {
+                    return None;
+                }
+                if let Some(lyrics) = self.remote_sidecar_file(source_id, &candidate) {
+                    return Some(lyrics);
+                }
+            }
+        }
+        None
     }
 
     /// A sidecar on a server, read through the disk cache (so a song that plays without its server has it too).
@@ -518,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn a_known_sidecar_is_read_by_its_name_and_a_known_absence_reads_none() {
+    fn every_lookup_tries_the_sidecars_beside_the_song_whatever_the_sync_knows() {
         let dir = TestDirectory::new();
         let audio = dir.path().join("song.mp3");
         fs::write(&audio, b"not audio").expect("placeholder");
@@ -542,15 +578,24 @@ from srt
             }
             other => panic!("{other:?}"),
         };
-        // The pointer names the file; the folder is not searched.
+        // The file is the truth (ADR 0040): the pointer names the .srt, but a .lrc (the better kind) is beside the song.
         assert_eq!(
             text(super::find_lyrics(
                 &only_path(audio.clone()),
                 &known("song.srt")
             )),
-            "from srt"
+            "from lrc"
         );
-        // Its current content, whatever it was at the sync.
+        // A recorded absence does not hide a sidecar that is there now.
+        assert_eq!(
+            text(super::find_lyrics(
+                &only_path(audio.clone()),
+                &LyricSidecarLookup::Absent
+            )),
+            "from lrc"
+        );
+        // Without the .lrc the pointed .srt is read, with its current content, whatever it was at the sync.
+        fs::remove_file(dir.path().join("song.lrc")).unwrap();
         fs::write(
             dir.path().join("song.srt"),
             "1
@@ -566,16 +611,17 @@ edited
             )),
             "edited"
         );
-        assert_eq!(
-            super::find_lyrics(&only_path(audio.clone()), &LyricSidecarLookup::Absent),
-            LyricsLookup::Missing
-        );
         // A pointer cannot leave the song's folder.
+        fs::remove_file(dir.path().join("song.srt")).unwrap();
         let outside = dir.path().join("sub");
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("x.lrc"), "[00:01.00]outside").unwrap();
         assert_eq!(
             super::find_lyrics(&only_path(audio.clone()), &known("sub/x.lrc")),
+            LyricsLookup::Missing
+        );
+        assert_eq!(
+            super::find_lyrics(&only_path(audio.clone()), &LyricSidecarLookup::Absent),
             LyricsLookup::Missing
         );
         // Embedded lyrics still come first.
