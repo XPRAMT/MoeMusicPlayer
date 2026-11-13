@@ -1,4 +1,4 @@
-# AGENTS.md
+﻿# AGENTS.md
 
 ## 專案目標與架構
 
@@ -130,7 +130,6 @@ MoeMusicPlayer 是以本機音樂庫為核心的 Windows／Android 播放器。�
 
 ## 待辦／下一步
 
-- OpenRGB 音樂燈效：後端與 IPC 已完成；設定介面（含 Android 區網權限）與實機寫入驗收未做（`docs/status/now-playing-and-lyrics.md`、ADR 0061）。
-- OpenRGB 音樂燈效（實作中，ADR 0061 方案 B）：現成 Rust 用戶端 `openrgb`／`openrgb2` 皆 GPL-2.0 不可用，依協定文件自寫；由 Rust 視覺效果發送執行緒直接送 `UpdateLEDs`（Windows／Android 共用）。
+- OpenRGB 音樂燈效：後端、IPC 與設定介面（輸出 › RGB、播放 › RGB）已完成；實機燈光效果、Akko 鍵盤 Music 模式（DIRECT 模式只顯示左上第一格顏色）與 Android 連線未驗收（`docs/status/now-playing-and-lyrics.md`、ADR 0061）。
 
 - Android App 端 rubato FFT 重取樣（未做）：曲目取樣率不在系統輸出取樣率清單時（例 176.4k 曲目、藍牙只有 44.1–96k），App 先用 rubato FFT 2048 轉成目標取樣率，不交給 AudioFlinger。依據：AudioFlinger 預設 DYN_MED Kaiser sinc（84 dB、halfLength 16–32、tbwCheat>1 容許混疊、CPU 預算可降級），NX809J／平板皆未設 `af.resampler.quality`（來源 AOSP `AudioResamplerDyn.cpp`）。目標取樣率用既有藍牙播放前預測（audio_policy 輸出清單）與 flinger 讀值（ADR 0048/0051）。主要工作：rubato 從 `player-audio-windows` 抽成共用元件；非 Rust 解碼格式需在 Media3 AudioProcessor 層接或 JNI 往返。未確認：廠商是否改過重取樣參數；rubato 確切截止／阻帶數值。
