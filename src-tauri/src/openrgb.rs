@@ -290,6 +290,9 @@ struct Engaged {
     mode_index: i32,
     mode: Mode,
     colors: Vec<u32>,
+    /// The device's active mode really changed when the lighting started (read back after `SetCustomMode`; some
+    /// drivers ignore it). Only then is the kept mode sent back: some drivers reinitialise on every mode change.
+    mode_switched: bool,
     /// 0 = dark (released when the target is off), 1 = full.
     fade: f32,
 }
@@ -322,6 +325,30 @@ fn color_mode(mode: OpenRgbColorMode) -> ColorMode {
         OpenRgbColorMode::Accent => ColorMode::Accent,
         OpenRgbColorMode::Gradient => ColorMode::Gradient,
         OpenRgbColorMode::Rainbow => ColorMode::Rainbow,
+    }
+}
+
+/// Whether the device read back after `SetCustomMode` is in a different mode than `before`.
+fn mode_changed(before: i32, after: &Device) -> bool {
+    after.active_mode != before
+}
+
+/// What [`Worker::restore`] sends for a device being released.
+#[derive(Debug, PartialEq, Eq)]
+struct RestorePlan {
+    /// `UpdateMode` with the kept mode: only when starting switched the mode (a mode change reinitialises some
+    /// drivers, so an unchanged mode is never sent again).
+    mode: bool,
+    /// `UpdateLEDs` with the kept colours: when the kept mode takes per-LED colours. A device with neither stays as
+    /// the fade-out's last (dark) frame left it.
+    colors: bool,
+}
+
+fn restore_plan(engaged: &Engaged) -> RestorePlan {
+    RestorePlan {
+        mode: engaged.mode_switched,
+        colors: engaged.mode.has_per_led_color()
+            && engaged.colors.len() == engaged.device.led_count,
     }
 }
 
@@ -663,9 +690,15 @@ impl Worker {
             let Some((mode_index, mode)) = device.active().map(|(i, m)| (i, m.clone())) else {
                 continue;
             };
+            let mut mode_switched = false;
             if !mode.has_per_led_color() {
                 if let Err(error) = client.set_custom_mode(index) {
                     return self.disconnect(Some(error));
+                }
+                // Read it back: only a mode that really changed is put back later.
+                match client.device(index) {
+                    Ok(after) => mode_switched = mode_changed(mode_index, &after),
+                    Err(error) => return self.disconnect(Some(error)),
                 }
             }
             let colors = device.colors.clone();
@@ -677,6 +710,7 @@ impl Worker {
                     mode_index,
                     mode,
                     colors,
+                    mode_switched,
                     fade: 0.0,
                 },
             );
@@ -751,13 +785,17 @@ impl Worker {
         }
     }
 
-    /// Puts the kept mode back (and the kept colours of a per-LED mode).
+    /// Puts back what the lighting changed (see [`restore_plan`]): the kept mode only when starting really switched
+    /// it, and the kept colours of a per-LED mode.
     fn restore(&mut self, engaged: &Engaged) -> Result<(), ClientError> {
         let Some(client) = self.client.as_mut() else {
             return Ok(());
         };
-        client.update_mode(engaged.index, engaged.mode_index, &engaged.mode)?;
-        if engaged.mode.has_per_led_color() && engaged.colors.len() == engaged.device.led_count {
+        let plan = restore_plan(engaged);
+        if plan.mode {
+            client.update_mode(engaged.index, engaged.mode_index, &engaged.mode)?;
+        }
+        if plan.colors {
             client.update_leds(engaged.index, &engaged.colors)?;
         }
         Ok(())
@@ -946,6 +984,75 @@ mod tests {
         );
         assert_eq!(parse_rgb_token("x"), None);
         assert_eq!(parse_rgb_token("1, 2"), None);
+    }
+
+    fn engaged(flags: u32, mode_switched: bool) -> Engaged {
+        let mode = Mode {
+            name: "Mode".into(),
+            flags,
+            ..Mode::default()
+        };
+        let device = Device {
+            device_type: 0,
+            name: "Board".into(),
+            vendor: String::new(),
+            description: String::new(),
+            version: String::new(),
+            serial: String::new(),
+            location: "loc".into(),
+            active_mode: 0,
+            modes: vec![mode.clone()],
+            zones: Vec::new(),
+            led_count: 2,
+            colors: vec![1, 2],
+            flags: 0,
+        };
+        Engaged {
+            index: 0,
+            colors: device.colors.clone(),
+            device,
+            mode_index: 0,
+            mode,
+            mode_switched,
+            fade: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_mode_counts_as_switched_only_when_the_read_back_differs() {
+        let mut after = engaged(0, false).device;
+        assert!(
+            !mode_changed(0, &after),
+            "SetCustomMode ignored by the driver"
+        );
+        after.active_mode = 3;
+        assert!(mode_changed(0, &after));
+    }
+
+    #[test]
+    fn restore_sends_the_mode_only_when_it_was_switched() {
+        use player_openrgb::protocol::MODE_FLAG_HAS_PER_LED_COLOR;
+        assert_eq!(
+            restore_plan(&engaged(0, true)),
+            RestorePlan {
+                mode: true,
+                colors: false
+            }
+        );
+        assert_eq!(
+            restore_plan(&engaged(0, false)),
+            RestorePlan {
+                mode: false,
+                colors: false
+            }
+        );
+        assert_eq!(
+            restore_plan(&engaged(MODE_FLAG_HAS_PER_LED_COLOR, false)),
+            RestorePlan {
+                mode: false,
+                colors: true
+            }
+        );
     }
 
     #[test]
