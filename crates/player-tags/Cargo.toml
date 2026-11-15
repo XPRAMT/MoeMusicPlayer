@@ -12,6 +12,8 @@ player-dsd = { path = "../player-dsd", features = ["id3"] }
 lofty = "0.25.4"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 realfft = "3"
+# The spectrogram decoder of every Symphonia format the player plays on either platform (at least the codecs of
+# `player-audio-windows`); enabled here so Android, which has no `player-audio-windows`, gets them too.
 symphonia = { version = "=0.5.5", default-features = false, features = [
     "mp3",
     "flac",
@@ -21,19 +23,19 @@ symphonia = { version = "=0.5.5", default-features = false, features = [
     "alac",
     "isomp4",
     "mkv",
+    "aiff",
+    "mp1",
+    "mp2",
     "pcm",
 ] }
 serde = { version = "1", features = ["derive"] }
 
-# libopus is built with cmake, which the Android build does not have; Android plays Opus with Media3 and has no
-# Opus spectrogram.
+# Opus and WavPack decode with the vendored C libraries (compiled with `cc`, the same on Windows and Android).
+player-opus = { path = "../player-opus" }
 player-wavpack = { path = "../player-wavpack" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "=0.62.2", features = ["Win32_Storage_FileSystem"] }
-
-[target.'cfg(not(target_os = "android"))'.dependencies]
-player-opus = { path = "../player-opus" }
 
 [dev-dependencies]
 player-core = { path = "../player-core" }

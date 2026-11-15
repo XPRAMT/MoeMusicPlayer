@@ -10,7 +10,7 @@ use image::{ImageBuffer, Rgb};
 use realfft::RealFftPlanner;
 use serde::{Deserialize, Serialize};
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL, CODEC_TYPE_OPUS};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
@@ -311,9 +311,9 @@ impl Analyzer {
     }
 }
 
-/// Opus input (ADR 0017). libopus is built with cmake, which the Android build does not have, and Android plays Opus
-/// with Media3, so there it has no Opus spectrogram.
-#[cfg(not(target_os = "android"))]
+/// Ogg Opus input (ADR 0017): the project's own reader over the vendored libopus, the decoder Windows playback uses;
+/// the same code on every platform. Opus in Matroska/WebM is demuxed by Symphonia and decoded by the same libopus
+/// (`TrackDecoder::Opus` below).
 mod opus_input {
     use std::fs::File;
     use std::io::BufReader;
@@ -342,24 +342,11 @@ mod opus_input {
     }
 }
 
-#[cfg(target_os = "android")]
-mod opus_input {
-    use std::fs::File;
-    use std::path::Path;
-
-    pub struct Reader;
-
-    pub fn is_opus(path: &Path) -> bool {
-        player_formats::decode_engine(path) == player_formats::DecodeEngine::Opus
-    }
-
-    pub fn open(_file: File) -> Result<(Reader, u32, usize, Option<u64>), String> {
-        Err("Android 不支援 Opus 頻譜圖。".to_owned())
-    }
-
-    pub fn read(_reader: &mut Reader, _out: &mut Vec<f32>) -> Result<usize, String> {
-        Err("Android 不支援 Opus 頻譜圖。".to_owned())
-    }
+/// The decoder of a track Symphonia demuxes: Symphonia's own codecs, or libopus for Opus (Symphonia 0.5 has no Opus
+/// codec), so an Opus track decodes with the same library whatever its container.
+enum TrackDecoder {
+    Symphonia(Box<dyn symphonia::core::codecs::Decoder>),
+    Opus(player_opus::PacketDecoder),
 }
 
 /// WavPack input (ADR 0025): libwavpack decodes it, Symphonia has no WavPack codec.
@@ -455,7 +442,7 @@ pub fn render_spectrogram(
     let height = options.height.clamp(64, 4096);
 
     let file = File::open(path).map_err(|e| format!("無法開啟檔案：{e}"))?;
-    // Opus has its own decoder (ADR 0017); everything else goes through Symphonia.
+    // Ogg Opus, WavPack and DSF have their own readers; everything else is demuxed by Symphonia.
     let use_opus = opus_input::is_opus(path);
     let use_wavpack = !use_opus && wavpack_input::is_wavpack(path);
     let use_dsd = !use_opus && !use_wavpack && dsd_input::is_dsd(path);
@@ -496,18 +483,39 @@ pub fn render_spectrogram(
             .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
             .ok_or("找不到音訊軌")?
             .clone();
-        let sample_rate = track.codec_params.sample_rate.ok_or("未知取樣率")?;
-        let channel_count = track
-            .codec_params
-            .channels
-            .map(|c| c.count())
-            .unwrap_or(2)
-            .max(1);
-        let decoder = symphonia::default::get_codecs()
-            .make(&track.codec_params, &DecoderOptions::default())
-            .map_err(|e| format!("不支援的編碼：{e}"))?;
-        let known_frames = track.codec_params.n_frames;
         let layout = track.codec_params.channels;
+        let (decoder, sample_rate, channel_count, known_frames, layout) =
+            if track.codec_params.codec == CODEC_TYPE_OPUS {
+                let channels = layout.map(|c| c.count()).unwrap_or(2);
+                let decoder = player_opus::PacketDecoder::new(
+                    track.codec_params.extra_data.as_deref(),
+                    u8::try_from(channels).unwrap_or(u8::MAX),
+                )
+                .map_err(|e| format!("無法開啟 Opus：{e}"))?;
+                let channels = decoder.channels();
+                // The container's length counts the pre-skip the decoder drops: the length is taken from the audio.
+                // Channels are labelled as for Ogg Opus.
+                (
+                    TrackDecoder::Opus(decoder),
+                    player_opus::OPUS_RATE,
+                    channels,
+                    None,
+                    None,
+                )
+            } else {
+                let sample_rate = track.codec_params.sample_rate.ok_or("未知取樣率")?;
+                let channel_count = layout.map(|c| c.count()).unwrap_or(2).max(1);
+                let decoder = symphonia::default::get_codecs()
+                    .make(&track.codec_params, &DecoderOptions::default())
+                    .map_err(|e| format!("不支援的編碼：{e}"))?;
+                (
+                    TrackDecoder::Symphonia(decoder),
+                    sample_rate,
+                    channel_count,
+                    track.codec_params.n_frames,
+                    layout,
+                )
+            };
         symphonia_input = Some((format, decoder, track.id));
         (sample_rate, channel_count, known_frames, layout)
     };
@@ -639,6 +647,7 @@ pub fn render_spectrogram(
         }
     } else if let Some((mut format, mut decoder, track_id)) = symphonia_input {
         let mut sample_buf: Option<SampleBuffer<f32>> = None;
+        let mut opus_buffer = Vec::new();
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err("已取消".into());
@@ -652,6 +661,19 @@ pub fn render_spectrogram(
             if packet.track_id() != track_id {
                 continue;
             }
+            let decoder = match &mut decoder {
+                TrackDecoder::Symphonia(decoder) => decoder,
+                TrackDecoder::Opus(decoder) => {
+                    opus_buffer.clear();
+                    decoder
+                        .decode(packet.buf(), &mut opus_buffer)
+                        .map_err(|e| format!("解碼失敗：{e}"))?;
+                    for frame in opus_buffer.chunks(channel_count) {
+                        feed(frame);
+                    }
+                    continue;
+                }
+            };
             let decoded = match decoder.decode(&packet) {
                 Ok(d) => d,
                 Err(SymError::DecodeError(_)) => continue,
