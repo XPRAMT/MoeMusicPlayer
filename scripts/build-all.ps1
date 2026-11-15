@@ -5,6 +5,9 @@ param([switch]$SkipWindows, [switch]$SkipAndroid, [switch]$DeepClean, [switch]$I
 if ($DryRun) { $InstallOnly = $true }
 if ($InstallOnly) { $SkipWindows = $true }
 $ErrorActionPreference = 'Stop'
+# Builds and tests run below normal priority so the rest of the PC (the user's work, other sessions) keeps the CPU it
+# needs; every process this script starts inherits the class. The player itself is started at normal priority.
+try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch { }
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 # Launched through npm.cmd, Windows PowerShell 5.1 inherits PowerShell 7 module paths, whose modules shadow the 5.1 ones
 # and fail to load, so cmdlets such as Get-FileHash and Invoke-RestMethod become "not recognized". Keep the 5.1 paths only.
@@ -224,14 +227,14 @@ namespace MoeBuild {
             IntPtr block = Marshal.StringToHGlobalUni(environment);
             // CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS, plus CREATE_BREAKAWAY_FROM_JOB so a calling shell's job
             // object does not keep the caller alive for as long as the player runs (build-all would never finish).
-            const int flags = 0x01000408;
+            const int flags = 0x01000428; // + NORMAL_PRIORITY_CLASS: not the script's below-normal class
             try {
                 if (!CreateProcess(exe, new System.Text.StringBuilder("\"" + exe + "\""), IntPtr.Zero,
                     IntPtr.Zero, false, flags, block, cwd, ref startup, out process)) {
                     int error = Marshal.GetLastWin32Error();
                     if (error != 5) throw new Win32Exception(error); // 5 = the job forbids breakaway; retry without it
                     if (!CreateProcess(exe, new System.Text.StringBuilder("\"" + exe + "\""), IntPtr.Zero,
-                        IntPtr.Zero, false, 0x00000408, block, cwd, ref startup, out process))
+                        IntPtr.Zero, false, 0x00000428, block, cwd, ref startup, out process))
                         throw new Win32Exception(Marshal.GetLastWin32Error());
                 }
                 try { return process.pid; }
