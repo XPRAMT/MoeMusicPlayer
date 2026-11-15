@@ -177,11 +177,12 @@ class LyricsFramePlannerTest {
         val mid = plan(s, clock(), 2000.0)
         val after = plan(s, clock(), 3500.0)
         val x0 = (400f - 100f) / 2f
-        // Before the first word starts there is no edge: the whole line in the text colour.
+        // Before the first word starts there is no edge: the whole line in the text colour. The band's centre runs
+        // half the band (3 px at 20 px) past both ends of the line.
         assertTrue(before.karaokeX.isNaN())
-        assertEquals(x0, plan(s, clock(), 1000.0).karaokeX, 0.01f)
+        assertEquals(x0 - 3f, plan(s, clock(), 1000.0).karaokeX, 0.01f)
         assertEquals(x0 + 50f, mid.karaokeX, 1.0f)
-        assertEquals(x0 + 100f, after.karaokeX, 0.01f)
+        assertEquals(x0 + 103f, after.karaokeX, 0.01f)
         assertTrue(mid.animating)
         assertFalse(after.animating)
     }
@@ -201,15 +202,36 @@ class LyricsFramePlannerTest {
         assertTrue(s.model.karaoke[0] != null)
         assertTrue(s.model.karaoke[1] == null)
         val x0 = (400f - 100f) / 2f
-        assertEquals(x0, plan(s, clock(), 1000.0).karaokeX, 0.01f)
+        assertEquals(x0 - 3f, plan(s, clock(), 1000.0).karaokeX, 0.01f)
         assertEquals(x0 + 50f, plan(s, clock(), 2000.0).karaokeX, 1.0f)
-        assertEquals(x0 + 100f, plan(s, clock(), 3500.0).karaokeX, 0.01f)
+        assertEquals(x0 + 103f, plan(s, clock(), 3500.0).karaokeX, 0.01f)
         val plain = state(inputs(listOf(line(1000, "abcdefghij"), line(8000, "next"))))
         assertTrue(plain.model.karaoke[0] == null)
         // Word-timed lines keep their own words, whatever their end.
         val words = listOf(1000.0 to 2000.0, 2000.0 to 3000.0)
         val timed = state(inputs(listOf(line(0, "abcdefghij", times = words, end = 9000), line(8000, "next"))))
-        assertEquals(x0 + 100f, plan(timed, clock(), 3500.0).karaokeX, 0.01f)
+        assertEquals(x0 + 103f, plan(timed, clock(), 3500.0).karaokeX, 0.01f)
+    }
+
+    @Test
+    fun theKaraokeBandEntersAndLeavesTheLineCompletely() {
+        // ADR 0041 D10: at the first word's start no pixel of the line has accent, from the last word's end on all of
+        // it has, playing or paused (a resting edge is rounded away from the line). The line spans x0..x0 + 100.
+        val words = listOf(1000.0 to 2000.0, 2000.0 to 3000.0)
+        val s = state(inputs(listOf(line(0, "abcdefghij", times = words), line(8000, "next"))))
+        val half = s.look.karaokeEdgeHalfPx.toDouble()
+        assertEquals(3.0, half, 1e-6)
+        for (playing in listOf(true, false)) {
+            val start = plan(s, clock(playing = playing), 1000.0)
+            val end = plan(s, clock(playing = playing), 3000.0)
+            val later = plan(s, clock(playing = playing), 6000.0)
+            for (k in 0..200) {
+                val x = start.mainX + k * 0.5
+                assertEquals("start $playing $x", 0.0, WordLyricsRules.karaokeAccentShare(x, start.karaokeX.toDouble(), half), 0.0)
+                assertEquals("end $playing $x", 1.0, WordLyricsRules.karaokeAccentShare(x, end.karaokeX.toDouble(), half), 0.0)
+                assertEquals("later $playing $x", 1.0, WordLyricsRules.karaokeAccentShare(x, later.karaokeX.toDouble(), half), 0.0)
+            }
+        }
     }
 
     @Test

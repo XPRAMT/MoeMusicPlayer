@@ -306,6 +306,26 @@ fn word_rules_match_the_shared_vectors() {
             &c.to_string(),
         );
     }
+    for c in cases(&v, "karaokeEdgeCentre") {
+        close(
+            karaoke_edge_centre(
+                f(&c["edge"]),
+                f(&c["left"]),
+                f(&c["width"]),
+                f(&c["halfWidth"]),
+            ),
+            f(&c["expected"]),
+            &c.to_string(),
+        );
+    }
+    for c in cases(&v, "karaokeCentre") {
+        let glide = karaoke_glide(&pairs(&c["spans"]), &pairs(&c["words"]));
+        let centre = karaoke_centre_at(&glide, f(&c["t"]), f(&c["halfWidth"]));
+        match opt(&c["expected"]) {
+            Some(expected) => close(centre.expect("a centre"), expected, &c.to_string()),
+            None => assert_eq!(centre, None, "{c}"),
+        }
+    }
     for c in cases(&v, "karaokeEdge") {
         let glide = karaoke_glide(&pairs(&c["spans"]), &pairs(&c["words"]));
         let edge = karaoke_edge_at(&glide, f(&c["t"]));

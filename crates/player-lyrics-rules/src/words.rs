@@ -90,13 +90,53 @@ pub fn karaoke_edge_at(glide: &[crate::glide::GlidePiece], time: f64) -> Option<
     (time >= first.t).then(|| crate::glide::glide_value(glide, time))
 }
 
+/// Where the soft band's centre is drawn for the glide's edge `edge` on a line whose edge travels from `left` (the
+/// first word's left, at the first word's start) over `width` (to the last word's right, at the last word's end),
+/// with the soft band `half_width` on each side: the edge's run is stretched evenly so the centre goes from
+/// `left - half_width` to `left + width + half_width`,
+/// `left - half_width + (edge - left) * (width + 2 * half_width) / width` (the run's share is clamped to 0..1). So
+/// the band comes in and goes out completely: at the first word's start no pixel of the line has any accent (as just
+/// before it), at the last word's end the whole line is accent. The glide's timing is untouched, only its output is
+/// mapped. A `half_width` of 0 (a hard edge, reduced motion), a `width` that is not above 0 or anything not finite
+/// returns `edge` as it is.
+pub fn karaoke_edge_centre(edge: f64, left: f64, width: f64, half_width: f64) -> f64 {
+    let usable = half_width > 0.0
+        && half_width.is_finite()
+        && width > 0.0
+        && width.is_finite()
+        && edge.is_finite()
+        && left.is_finite();
+    if !usable {
+        return edge;
+    }
+    let share = ((edge - left) / width).clamp(0.0, 1.0);
+    left - half_width + share * (width + 2.0 * half_width)
+}
+
+/// The soft band's centre at lyrics time `time` on a line whose glide is `glide` (`karaoke_edge_at` mapped by
+/// `karaoke_edge_centre` over the glide's own run, from its first value to its rest value): none before the first
+/// word starts, `left - half_width` at it, `right + half_width` from the last word's end on.
+pub fn karaoke_centre_at(
+    glide: &[crate::glide::GlidePiece],
+    time: f64,
+    half_width: f64,
+) -> Option<f64> {
+    let edge = karaoke_edge_at(glide, time)?;
+    let (first, last) = (glide.first()?, glide.last()?);
+    Some(karaoke_edge_centre(
+        edge,
+        first.v,
+        last.v - first.v,
+        half_width,
+    ))
+}
+
 /// The share of the accent colour (0..1; the rest is the text colour) at `x` on a karaoke line whose edge is at
 /// `edge` (same unit and origin as `x`; `None`: not started, no accent), with the soft band `half_width` on each
 /// side of it: 1 up to `edge - half_width`, linear down to 0 at `edge + half_width`, 0.5 on the edge itself. This
-/// is Now Playing's `linear-gradient(90deg, accent calc(fill - edge), text calc(fill + edge))`, both ends included:
-/// when the edge rests at the line's end, the last `half_width` of the line keeps a share below 1 (0.5 at the very
-/// end), and at the first word's start the first `half_width` already has a share up to 0.5. A `half_width` of 0 is
-/// a hard edge (accent strictly left of it).
+/// is Now Playing's `linear-gradient(90deg, accent calc(fill - edge), text calc(fill + edge))`. The callers pass
+/// the band's centre (`karaoke_edge_centre`), which runs half the band past both ends of the line. A `half_width` of 0
+/// is a hard edge (accent strictly left of it).
 pub fn karaoke_accent_share(x: f64, edge: Option<f64>, half_width: f64) -> f64 {
     let Some(edge) = edge else {
         return 0.0;
@@ -249,5 +289,40 @@ mod tests {
         assert!((karaoke_edge_at(&glide, 2000.0).unwrap() - 60.0).abs() < 1e-9);
         assert!((karaoke_edge_at(&glide, 9000.0).unwrap() - 60.0).abs() < 1e-9);
         assert_eq!(karaoke_edge_at(&[], 0.0), None);
+    }
+
+    #[test]
+    fn the_soft_band_comes_in_and_goes_out_completely() {
+        let half = 3.0;
+        // The run 10..60 is stretched to 7..63.
+        assert_eq!(karaoke_edge_centre(10.0, 10.0, 50.0, half), 7.0);
+        assert_eq!(karaoke_edge_centre(60.0, 10.0, 50.0, half), 63.0);
+        assert!((karaoke_edge_centre(35.0, 10.0, 50.0, half) - 35.0).abs() < 1e-12);
+        assert_eq!(karaoke_edge_centre(0.0, 10.0, 50.0, half), 7.0);
+        assert_eq!(karaoke_edge_centre(99.0, 10.0, 50.0, half), 63.0);
+        // A hard edge, an empty run or anything not finite: the edge as it is.
+        assert_eq!(karaoke_edge_centre(20.0, 10.0, 50.0, 0.0), 20.0);
+        assert_eq!(karaoke_edge_centre(10.0, 10.0, 0.0, half), 10.0);
+        assert_eq!(karaoke_edge_centre(10.0, 10.0, -5.0, half), 10.0);
+        assert_eq!(karaoke_edge_centre(10.0, 10.0, f64::NAN, half), 10.0);
+        let glide = crate::glide::karaoke_glide(
+            &[(10.0, 30.0), (30.0, 60.0)],
+            &[(1000.0, 1500.0), (1500.0, 2000.0)],
+        );
+        assert_eq!(karaoke_centre_at(&glide, 999.9, half), None);
+        let start = karaoke_centre_at(&glide, 1000.0, half);
+        let end = karaoke_centre_at(&glide, 2000.0, half).unwrap();
+        // At the first word's start no pixel of the line has accent; from the last word's end on all of it has.
+        for x in [10.0, 10.5, 20.0, 60.0] {
+            assert_eq!(karaoke_accent_share(x, start, half), 0.0, "{x}");
+            assert_eq!(karaoke_accent_share(x, Some(end), half), 1.0, "{x}");
+            assert_eq!(
+                karaoke_accent_share(x, karaoke_centre_at(&glide, 9000.0, half), half),
+                1.0
+            );
+        }
+        // Reduced motion (no band): the glide's own edge.
+        assert_eq!(karaoke_centre_at(&glide, 1000.0, 0.0), Some(10.0));
+        assert_eq!(karaoke_centre_at(&[], 0.0, half), None);
     }
 }

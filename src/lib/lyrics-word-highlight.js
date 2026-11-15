@@ -11,7 +11,9 @@
  * stay where they are and only the window's border moves. The text-colour window shows the row from the edge
  * onwards, the accent window up to the edge; their soft borders (a still mask, `2 * edge` wide) are complementary and
  * the accent layer is added to the other (`plus-lighter`), so every pixel is `accent * m + text * (1 - m)`.
- * The edge's coordinate is the share of the line's total width (the rows laid side by side in reading order).
+ * The edge's coordinate is the share of the line's total width (the rows laid side by side in reading order); the soft
+ * band's centre is that run stretched by half the band past both ends (`karaokeEdgeCentre`, the shared rule), so at
+ * the first word's start no pixel has accent and from the last word's end on the whole line is accent.
  * This module holds the pure geometry: the curve's points (`karaokeLineAnimation`), each row's keyframes
  * (`karaokeRowFrames`) and the windows' boxes and shifts; `karaokeLine` in LyricsView.svelte measures the rows and
  * creates the animations. No style is written per frame: everything is set again only when the line, a seek,
@@ -134,10 +136,43 @@ export function karaokeEdgePx(value, fontPx) {
 }
 
 /**
- * One visual row's edge keyframes. The edge inside the row is `q = clamp(F * total - rowStart, -edge, rowWidth + edge)`
- * (px from the row's left), `F` being the curve's value. A keyframe is added where `F` crosses the row's two clamp
- * bounds, `(rowStart - edge) / total` and `(rowStart + rowWidth + edge) / total`: without it the linear run between
- * two curve points would round the corner off.
+ * Where the soft band's centre is drawn for the curve's edge `edge` on a line whose edge travels from `left` over
+ * `width` (the first word's left to where the edge rests at the end): the run stretched evenly so the centre goes from
+ * `left - halfWidth` to `left + width + halfWidth` (the run's share clamped to 0..1), so the band comes in and goes out
+ * completely: at the first word's start the line has no accent, at the last word's end all of it is accent. A
+ * `halfWidth` of 0 (reduced motion), a `width` not above 0 or anything not finite returns `edge`. The shared rule's
+ * `karaoke_edge_centre` (player-lyrics-rules; vectors `karaokeEdgeCentre`).
+ * @param {number} edge @param {number} left @param {number} width @param {number} halfWidth
+ */
+export function karaokeEdgeCentre(edge, left, width, halfWidth) {
+  if (!(halfWidth > 0 && Number.isFinite(halfWidth) && width > 0 && Number.isFinite(width)) || !(Number.isFinite(edge) && Number.isFinite(left))) {
+    return edge;
+  }
+  const share = Math.min(1, Math.max(0, (edge - left) / width));
+  return left - halfWidth + share * (width + 2 * halfWidth);
+}
+
+/**
+ * The band's centre (px along the rows laid side by side) at each of the curve's points: `F * total` stretched by
+ * `karaokeEdgeCentre` over the curve's own run (its first point to its last).
+ * @param {[number, number][]} points the curve (`karaokeLineAnimation().points`)
+ * @param {number} total the sum of the rows' widths @param {number} edge the soft band's half width (px)
+ * @returns {number[]}
+ */
+export function karaokeLineCentres(points, total, edge) {
+  if (points.length === 0) return [];
+  const left = points[0][0] * total;
+  const width = points[points.length - 1][0] * total - left;
+  return points.map(([f]) => karaokeEdgeCentre(f * total, left, width, edge));
+}
+
+/**
+ * One visual row's edge keyframes. The band's centre inside the row is `q = clamp(x - rowStart, -edge, rowWidth + edge)`
+ * (px from the row's left), `x` being the curve's value as the band's centre (`karaokeLineCentres`: from half the band
+ * left of the line at the first word's start to half the band right of it at the end, so the first row starts with
+ * no accent and the last ends wholly accent). A keyframe is added where `x` crosses the row's two clamp bounds,
+ * `rowStart - edge` and `rowStart + rowWidth + edge`: without it the linear run between two curve points would round
+ * the corner off.
  * @param {[number, number][]} points the curve (`karaokeLineAnimation().points`)
  * @param {number} total the sum of the rows' widths
  * @param {number} rowStart the sum of the widths of the rows before this one
@@ -146,23 +181,26 @@ export function karaokeEdgePx(value, fontPx) {
  */
 export function karaokeRowFrames(points, total, rowStart, rowWidth, edge) {
   if (!(total > 0) || points.length === 0) return [];
-  const low = (rowStart - edge) / total;
-  const high = (rowStart + rowWidth + edge) / total;
-  const qAt = (/** @type {number} */ f) => Math.min(rowWidth + edge, Math.max(-edge, f * total - rowStart));
+  const xs = karaokeLineCentres(points, total, edge);
+  const low = rowStart - edge;
+  const high = rowStart + rowWidth + edge;
+  const qAt = (/** @type {number} */ x) => Math.min(rowWidth + edge, Math.max(-edge, x - rowStart));
   /** @type {{ q: number, offset: number }[]} */
   const frames = [];
   for (let k = 0; k < points.length; k += 1) {
-    const [f, at] = points[k];
+    const x = xs[k];
+    const at = points[k][1];
     if (k > 0) {
-      const [f0, at0] = points[k - 1];
-      const bounds = f >= f0 ? [low, high] : [high, low];
+      const x0 = xs[k - 1];
+      const at0 = points[k - 1][1];
+      const bounds = x >= x0 ? [low, high] : [high, low];
       for (const bound of bounds) {
-        if ((f0 < bound && bound < f) || (f < bound && bound < f0)) {
-          frames.push({ q: qAt(bound), offset: at0 + ((at - at0) * (bound - f0)) / (f - f0) });
+        if ((x0 < bound && bound < x) || (x < bound && bound < x0)) {
+          frames.push({ q: qAt(bound), offset: at0 + ((at - at0) * (bound - x0)) / (x - x0) });
         }
       }
     }
-    frames.push({ q: qAt(f), offset: at });
+    frames.push({ q: qAt(x), offset: at });
   }
   return frames;
 }

@@ -995,15 +995,17 @@ fn rasterise_area(gfx: &Gfx, width: u32, height: u32, radius: f32) -> Result<Sur
 /// edge, the text colour after it, a soft band of `rules::karaoke_edge_half_width` on each side, as in Now Playing.
 /// The edge follows `rules::karaoke_glide` (one smooth curve per line, hard at the first word's start and the last
 /// word's end, the words guiding it within the speed band) on the audio clock; before the first word starts there
-/// is no edge (`rules::karaoke_edge_at`: the whole line in the text colour). Only the share brush's offset is
-/// written, and only when the edge moved at least 1/8 device px, so a still line commits nothing and nothing is
-/// rasterised or created per frame.
+/// is no edge (`rules::karaoke_edge_at`: the whole line in the text colour). The band's centre is the glide's edge
+/// stretched by half the band past both ends of the line (`rules::karaoke_centre_at`), so at the first word's start
+/// the line has no accent and from the last word's end on all of it is accent; the centre may lie outside the
+/// surface, where the share brush is clamped. Only the share brush's offset is written, and only when the edge moved
+/// at least 1/8 device px (once at rest, its exact value), so a still line commits nothing and nothing is rasterised
+/// or created per frame.
 struct WordEdge {
     share: CompositionLinearGradientBrush,
     /// The edge (surface px) over seconds from the commit.
     glide: Vec<rules::GlidePiece>,
     times: Vec<(f64, f64)>,
-    width: f64,
     /// Half the soft band (surface px).
     half: f64,
     /// The edge last written (NaN before the first write).
@@ -1012,15 +1014,23 @@ struct WordEdge {
 
 impl WordEdge {
     fn sample(&mut self, t: f64) -> Result<bool> {
-        let edge = rules::karaoke_edge_at(&self.glide, t).map(|x| x.clamp(0.0, self.width));
-        let x = drawn_edge(edge, self.half);
-        if (x - self.shown).abs() < 0.125 {
+        let x = word_edge_at(&self.glide, t, self.half);
+        // Once the glide rests (from the last word's end on) its exact value is written even if it is within 1/8 px
+        // of the last one, so the band is wholly past the line's end.
+        let rest = self.glide.last().is_some_and(|p| t >= p.t);
+        if x == self.shown || (!rest && (x - self.shown).abs() < 0.125) {
             return Ok(false);
         }
         karaoke_blend::set_share_edge(&self.share, x)?;
         self.shown = x;
         Ok(true)
     }
+}
+
+/// Where a karaoke line's share brush is put at `t` (surface px): the band's centre (`rules::karaoke_centre_at`), or
+/// left of the surface before the first word starts (`drawn_edge`).
+fn word_edge_at(glide: &[rules::GlidePiece], t: f64, half: f64) -> f64 {
+    drawn_edge(rules::karaoke_centre_at(glide, t, half), half)
 }
 
 /// Where the share brush is put for the rule's edge (surface px): without an edge (the line has not started) left
@@ -3192,7 +3202,6 @@ fn refresh(gfx: &Gfx, win: &mut Win, ctx: &Context) -> Result<bool> {
                     share: row.share,
                     glide: rules::karaoke_glide(&spans, &times),
                     times,
-                    width: raster.surface.width as f64,
                     half: rules::karaoke_edge_half_width(font as f64),
                     shown: f64::NAN,
                 };
