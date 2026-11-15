@@ -3062,7 +3062,8 @@ input:focus-visible {
 
 /* A title row that holds a button (the cache cards): the space from the card edge to the button equals the visible space
    from the button to the slider track, so the row is pulled up by the padding (and the 1 px border) it does not need. */
-.lyrics-preference-range > span:has(.soft-button) {
+/* A card whose title row is its only content (a one-row choice card) has no slider below: the row stays centred. */
+.lyrics-preference-range > span:has(.soft-button):not(:only-child) {
   margin-top: calc(var(--space-2) + var(--slider-track-inset) - var(--settings-card-padding) - 1px);
 }
 
