@@ -1,0 +1,10 @@
+﻿[package]
+name = "player-resample"
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "The one sample-rate converter of both platforms (rubato FFT, 2048-frame chunks, one sub-chunk, Blackman-Harris squared; delay trimmed, tail flushed to the exact length): Windows wraps it around Rodio sources, Android runs it at the Media3 output stage (ADR 0063)"
+
+[dependencies]
+# High-quality sample-rate conversion (MIT OR Apache-2.0).
+rubato = { version = "=5.0.1", default-features = false, features = ["fft_resampler"] }

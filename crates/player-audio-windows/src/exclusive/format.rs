@@ -1,6 +1,6 @@
 //! Exclusive-mode formats (ADR 0020): the sample containers an endpoint can take, the order they are tried in, the
-//! sample rates tried when the endpoint refuses the track's own rate, and the `f32` to integer encoding. All pure, so
-//! it is tested without a device.
+//! negotiation over the shared rate order (`player_output_rules::rates`, ADR 0063), and the `f32` to integer
+//! encoding. All pure, so it is tested without a device.
 
 /// How one sample sits in the buffer the endpoint reads.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,51 +65,8 @@ pub(crate) trait FormatProbe {
     fn supports(&mut self, format: &StreamFormat) -> bool;
 }
 
-const FAMILY_44: [u32; 5] = [44_100, 88_200, 176_400, 352_800, 705_600];
-const FAMILY_48: [u32; 4] = [48_000, 96_000, 192_000, 384_000];
-
-/// The rates to try for a track at `native`, best first: the track's own rate, then integer multiples of it in the
-/// same family, then the other family (at or above the native rate, closest first), then lower rates (closest first).
-pub(crate) fn candidate_rates(native: u32) -> Vec<u32> {
-    let (same, other): (&[u32], &[u32]) = if native.is_multiple_of(44_100) {
-        (&FAMILY_44, &FAMILY_48)
-    } else {
-        (&FAMILY_48, &FAMILY_44)
-    };
-    let mut rates = vec![native];
-    let push = |rate: u32, rates: &mut Vec<u32>| {
-        if !rates.contains(&rate) {
-            rates.push(rate);
-        }
-    };
-    for &rate in same
-        .iter()
-        .filter(|&&rate| rate > native && rate % native == 0)
-    {
-        push(rate, &mut rates);
-    }
-    let mut higher: Vec<u32> = same
-        .iter()
-        .chain(other.iter())
-        .copied()
-        .filter(|&rate| rate > native)
-        .collect();
-    higher.sort_unstable();
-    for rate in higher {
-        push(rate, &mut rates);
-    }
-    let mut lower: Vec<u32> = same
-        .iter()
-        .chain(other.iter())
-        .copied()
-        .filter(|&rate| rate < native)
-        .collect();
-    lower.sort_unstable_by(|a, b| b.cmp(a));
-    for rate in lower {
-        push(rate, &mut rates);
-    }
-    rates
-}
+/// The rates to try for a track, best first: the one rule shared with Android (`player_output_rules::rates`, ADR 0063).
+use player_output_rules::rates::candidate_rates;
 
 /// The outcome of negotiating a track with an endpoint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -359,24 +316,6 @@ mod tests {
         encode_dop(&samples, 2, Container::Int32, &mut phase, &mut wide);
         assert_eq!(wide, [0x00, 0xCD, 0xAB, 0x05, 0x00, 0x57, 0x13, 0x05]);
         assert!((dop_idle_sample() * 8_388_608.0).round() as u32 == 0x6969);
-    }
-
-    #[test]
-    fn rates_are_tried_native_first_then_same_family_multiples_then_the_other_family_then_lower() {
-        assert_eq!(
-            candidate_rates(44_100),
-            [44_100, 88_200, 176_400, 352_800, 705_600, 48_000, 96_000, 192_000, 384_000]
-        );
-        assert_eq!(
-            candidate_rates(96_000),
-            [96_000, 192_000, 384_000, 176_400, 352_800, 705_600, 88_200, 48_000, 44_100]
-        );
-        // A rate outside both families is tried first, then an exact multiple (3x), then the standard rates above it.
-        let odd = candidate_rates(32_000);
-        assert_eq!(odd[0], 32_000);
-        assert_eq!(odd[..3], [32_000, 96_000, 192_000]);
-        assert!(!odd.contains(&0));
-        assert_eq!(candidate_rates(22_050)[1], 44_100);
     }
 
     #[test]

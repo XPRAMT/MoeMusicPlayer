@@ -9,6 +9,9 @@
 //! (`cargo run -p player-output-rules --example generate_vectors`); the Kotlin mirror `OutputRetryRules.kt` is
 //! checked against the same file. Time is always passed in explicitly (milliseconds on any monotonic clock).
 
+/// The shared rate choice (which rate a track plays at on an output that takes only some rates).
+pub mod rates;
+
 /// Minimum spacing between two attempts caused by automatic triggers.
 pub const MIN_GAP_MS: u64 = 1000;
 /// How long an automatic trigger waits, so a burst of device notifications settles into one attempt.
