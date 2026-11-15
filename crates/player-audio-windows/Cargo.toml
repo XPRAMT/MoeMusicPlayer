@@ -30,8 +30,8 @@ rodio = { version = "=0.22.2", default-features = false, features = [
     "vorbis",
     "wav",
 ] }
-# High-quality sample-rate conversion (MIT OR Apache-2.0).
-rubato = { version = "=5.0.1", default-features = false, features = ["fft_resampler"] }
+# The shared rubato FFT converter (ADR 0063).
+player-resample = { path = "../player-resample" }
 symphonia = { version = "=0.5.5", default-features = false, features = [
     "mp3",
     "flac",

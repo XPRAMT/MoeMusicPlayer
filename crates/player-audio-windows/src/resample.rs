@@ -1,45 +1,32 @@
-﻿//! In-app sample-rate conversion for the "高品質" resampling mode.
+//! In-app sample-rate conversion of a Rodio source to the output's rate.
 //!
-//! [`Resampled`] wraps a decoded Rodio source and converts it to the output
-//! stream's rate with rubato's synchronous FFT resampler, so Rodio's mixer
-//! sees matching rates and never applies its own linear/drop converter.
+//! [`Resampled`] wraps a decoded Rodio source and converts it to the output stream's rate with the shared converter
+//! (`player-resample`, the one Android runs at its output stage too; ADR 0063: rubato FFT, 2048-frame chunks, one
+//! sub-chunk, Blackman-Harris², delay trimmed, tail flushed to the exact length), so Rodio's mixer sees matching rates
+//! and never applies its own linear/drop converter.
 //!
-//! - The FFT resampler uses a 2048-frame fixed input chunk with one FFT
-//!   sub-chunk and a Blackman-Harris² window (flat to ~21 kHz, aliasing below
-//!   -130 dB in the throwaway benchmark on the user's machine).
-//! - The resampler's algorithmic delay is trimmed after construction, after a
-//!   seek and after a mid-stream rate change, so track positions and lyrics
-//!   stay aligned with the file.
-//! - At the end of a segment the last partial chunk is padded with silence
-//!   (`partial_len`) and the resampler is drained until exactly the expected
-//!   number of output frames has been produced.
-//! - The output channel count is fixed for the lifetime of the wrapper; a
-//!   mid-stream channel change is remapped (extra channels dropped, missing
-//!   ones copied from the last channel). A mid-stream rate change flushes the
-//!   old segment and rebuilds the resampler; that rebuild is the only
-//!   allocation that can happen while the audio callback pulls samples.
+//! - The converter's delay is trimmed after construction, after a seek and after a mid-stream rate change, so track
+//!   positions and lyrics stay aligned with the file.
+//! - The output channel count is fixed for the lifetime of the wrapper; a mid-stream channel change is remapped (extra
+//!   channels dropped, missing ones copied from the last channel). A mid-stream rate change flushes the old segment and
+//!   rebuilds the converter; that rebuild is the only allocation that can happen while the audio callback pulls
+//!   samples.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use player_resample::Converter;
 use rodio::source::SeekError;
 use rodio::{ChannelCount, Sample, SampleRate, Source};
-use rubato::audioadapter_buffers::direct::InterleavedSlice;
-use rubato::{Fft, FixedSync, Indexing, Resampler, ResamplerConstructionError, WindowFunction};
 
-/// Fixed input chunk of the FFT resampler in frames.
-const FFT_CHUNK_FRAMES: usize = 2048;
-/// One FFT per chunk; more sub-chunks shorten the filter and roll off the top
-/// octave (rubato's `Fft::new` default loses ~15 dB at 20 kHz for 192→48 kHz).
-const FFT_SUB_CHUNKS: usize = 1;
-/// Frames copied per step while a segment already matches the output rate.
-const BYPASS_CHUNK_FRAMES: usize = 1024;
+pub(crate) use player_resample::ConstructionError as ResamplerConstructionError;
+
 /// Frames wider than this are truncated (Rodio decoders never produce them).
 const MAX_FRAME_CHANNELS: usize = 32;
 
 /// True when a source at `source_rate` needs conversion for `output_rate`.
 pub(crate) fn needs_resampling(source_rate: SampleRate, output_rate: SampleRate) -> bool {
-    source_rate != output_rate
+    player_resample::needs_conversion(source_rate.get(), output_rate.get())
 }
 
 /// A source the resampler could not be built for, returned unchanged.
@@ -57,74 +44,31 @@ impl<S> std::fmt::Debug for Rejected<S> {
     }
 }
 
-/// `None` when `source_rate` already equals `target_rate`.
-fn build_resampler(
-    source_rate: u32,
-    target_rate: u32,
-    channels: usize,
-) -> Result<Option<Fft<f32>>, ResamplerConstructionError> {
-    if source_rate == target_rate {
-        return Ok(None);
-    }
-    Fft::<f32>::new_custom(
-        source_rate as usize,
-        target_rate as usize,
-        FFT_CHUNK_FRAMES,
-        FFT_SUB_CHUNKS,
-        channels,
-        WindowFunction::BlackmanHarris2,
-        FixedSync::Input,
-    )
-    .map(Some)
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Stage {
-    Running,
-    /// The input segment ended; `fed_partial` is set once the final partial
-    /// chunk has been processed and only silence is fed to drain the delay.
-    Flushing {
-        fed_partial: bool,
-    },
-    Finished,
-}
-
 /// A Rodio source resampled to a fixed output rate. See the module docs.
 pub(crate) struct Resampled<S> {
     inner: S,
     target_rate: u32,
     /// Output channel count; constant for the lifetime of the wrapper.
     channels: usize,
-    segment_rate: u32,
     segment_channels: usize,
     /// Samples left in the inner source's current span, if it reports spans.
     span_left: Option<usize>,
-    /// `None` while the current segment already matches `target_rate`.
-    resampler: Option<Fft<f32>>,
-    input: Vec<f32>,
-    input_frames: usize,
-    output: Vec<f32>,
-    out_pos: usize,
-    out_end: usize,
-    /// Output frames still to discard for the resampler delay.
-    skip_frames: usize,
-    /// Input frames read from `inner` in the current segment.
-    frames_in: u64,
-    /// Output frames kept (after delay trimming) in the current segment.
-    frames_out: u64,
-    stage: Stage,
+    /// The converter of the current segment (a bypass while it already matches `target_rate`).
+    converter: Converter,
+    /// The inner source ended or changed its rate: the converter is draining its tail.
+    flushing: bool,
+    finished: bool,
     pending_rate: Option<u32>,
 }
 
 impl<S: Source> Resampled<S> {
-    /// Wrap `inner` so it plays at `target_rate`. Construction allocates the
-    /// FFT plans and buffers; call it off the audio callback. On failure the
-    /// untouched source is handed back so the caller can still play it.
+    /// Wrap `inner` so it plays at `target_rate`. Construction allocates the FFT plans and buffers; call it off the
+    /// audio callback. On failure the untouched source is handed back so the caller can still play it.
     pub(crate) fn new(inner: S, target_rate: SampleRate) -> Result<Self, Box<Rejected<S>>> {
         let channels = usize::from(inner.channels().get()).clamp(1, MAX_FRAME_CHANNELS);
         let segment_rate = inner.sample_rate().get();
-        let resampler = match build_resampler(segment_rate, target_rate.get(), channels) {
-            Ok(resampler) => resampler,
+        let converter = match Converter::new(segment_rate, target_rate.get(), channels) {
+            Ok(converter) => converter,
             Err(error) => {
                 return Err(Box::new(Rejected {
                     source: inner,
@@ -133,27 +77,17 @@ impl<S: Source> Resampled<S> {
             }
         };
         let span_left = inner.current_span_len();
-        let mut resampled = Self {
+        Ok(Self {
             inner,
             target_rate: target_rate.get(),
             channels,
-            segment_rate,
             segment_channels: channels,
             span_left,
-            resampler: None,
-            input: Vec::new(),
-            input_frames: 0,
-            output: Vec::new(),
-            out_pos: 0,
-            out_end: 0,
-            skip_frames: 0,
-            frames_in: 0,
-            frames_out: 0,
-            stage: Stage::Running,
+            converter,
+            flushing: false,
+            finished: false,
             pending_rate: None,
-        };
-        resampled.install_segment(segment_rate, resampler);
-        Ok(resampled)
+        })
     }
 
     /// The wrapped source, for owners that need to look at it between samples.
@@ -165,75 +99,28 @@ impl<S: Source> Resampled<S> {
     /// Algorithmic delay of the current segment in output frames (trimmed).
     #[cfg(test)]
     pub(crate) fn output_delay_frames(&self) -> usize {
-        self.resampler
-            .as_ref()
-            .map_or(0, |resampler| resampler.output_delay())
+        self.converter.output_delay()
     }
 
     fn configure_segment(&mut self, rate: u32) -> Result<(), ResamplerConstructionError> {
-        let resampler = build_resampler(rate, self.target_rate, self.channels)?;
-        self.install_segment(rate, resampler);
+        self.converter = Converter::new(rate, self.target_rate, self.channels)?;
+        self.flushing = false;
+        self.finished = false;
         Ok(())
     }
 
-    fn install_segment(&mut self, rate: u32, resampler: Option<Fft<f32>>) {
-        self.segment_rate = rate;
-        self.resampler = resampler;
-        let (input_frames, output_frames) = match self.resampler.as_ref() {
-            Some(resampler) => (resampler.input_frames_max(), resampler.output_frames_max()),
-            None => (BYPASS_CHUNK_FRAMES, BYPASS_CHUNK_FRAMES),
-        };
-        self.input.clear();
-        self.input.resize(input_frames * self.channels, 0.0);
-        self.output.clear();
-        self.output.resize(output_frames * self.channels, 0.0);
-        self.reset_segment();
-    }
-
-    fn reset_segment(&mut self) {
-        if let Some(resampler) = self.resampler.as_mut() {
-            resampler.reset();
-        }
-        self.skip_frames = self
-            .resampler
-            .as_ref()
-            .map_or(0, |resampler| resampler.output_delay());
-        self.input_frames = 0;
-        self.out_pos = 0;
-        self.out_end = 0;
-        self.frames_in = 0;
-        self.frames_out = 0;
-        self.stage = Stage::Running;
-    }
-
-    fn chunk_frames(&self) -> usize {
-        self.resampler
-            .as_ref()
-            .map_or(BYPASS_CHUNK_FRAMES, |resampler| {
-                resampler.input_frames_next()
-            })
-    }
-
-    fn expected_output_frames(&self) -> u64 {
-        if self.resampler.is_none() {
-            return self.frames_in;
-        }
-        let target = u64::from(self.target_rate);
-        let source = u64::from(self.segment_rate);
-        (self.frames_in * target + source / 2) / source
-    }
-
-    /// Fill the input chunk. Returns `false` when the segment ended first
-    /// (end of stream or a sample-rate change at a span boundary).
-    fn read_input(&mut self, need: usize) -> bool {
+    /// Feed the converter frame by frame until it has output. Returns `false` when the segment ended first (end of
+    /// stream or a sample-rate change at a span boundary).
+    fn read_input(&mut self) -> bool {
         let channels = self.channels;
         let mut frame = [0.0 as Sample; MAX_FRAME_CHANNELS];
-        while self.input_frames < need {
+        let mut mapped = [0.0 as Sample; MAX_FRAME_CHANNELS];
+        while self.converter.pending().is_empty() {
             if self.span_left == Some(0) {
                 self.span_left = self.inner.current_span_len();
                 self.segment_channels = usize::from(self.inner.channels().get()).max(1);
                 let rate = self.inner.sample_rate().get();
-                if rate != self.segment_rate {
+                if rate != self.converter.source_rate() {
                     self.pending_rate = Some(rate);
                     return false;
                 }
@@ -252,110 +139,41 @@ impl<S: Source> Resampled<S> {
                 *left = left.saturating_sub(source_channels);
             }
             let last = source_channels.min(MAX_FRAME_CHANNELS) - 1;
-            let base = self.input_frames * channels;
-            for channel in 0..channels {
-                self.input[base + channel] = frame[channel.min(last)];
+            for (channel, slot) in mapped[..channels].iter_mut().enumerate() {
+                *slot = frame[channel.min(last)];
             }
-            self.input_frames += 1;
-            self.frames_in += 1;
+            self.converter.write(&mapped[..channels]);
         }
         true
-    }
-
-    /// Convert the buffered chunk. `partial` is the number of valid frames
-    /// when the chunk is the (silence-padded) end of a segment. Returns the
-    /// raw number of frames the resampler produced.
-    fn process(&mut self, partial: Option<usize>) -> usize {
-        let channels = self.channels;
-        let flushing = matches!(self.stage, Stage::Flushing { .. });
-        let expected = self.expected_output_frames();
-        let produced = match self.resampler.as_mut() {
-            Some(resampler) => {
-                let need = resampler.input_frames_next();
-                if let Some(valid) = partial {
-                    self.input[valid * channels..need * channels].fill(0.0);
-                }
-                let capacity = resampler.output_frames_max();
-                let indexing = partial.map(|valid| Indexing {
-                    input_offset: 0,
-                    output_offset: 0,
-                    partial_len: Some(valid),
-                    active_channels_mask: None,
-                });
-                let input = InterleavedSlice::new(&self.input[..need * channels], channels, need);
-                let output = InterleavedSlice::new_mut(
-                    &mut self.output[..capacity * channels],
-                    channels,
-                    capacity,
-                );
-                match (input, output) {
-                    (Ok(input), Ok(mut output)) => resampler
-                        .process_into_buffer(&input, &mut output, indexing.as_ref())
-                        .map_or(0, |(_, frames)| frames),
-                    _ => 0,
-                }
-            }
-            None => {
-                let frames = partial.unwrap_or(self.input_frames);
-                self.output[..frames * channels].copy_from_slice(&self.input[..frames * channels]);
-                frames
-            }
-        };
-        self.input_frames = 0;
-        let skipped = produced.min(self.skip_frames);
-        self.skip_frames -= skipped;
-        let mut kept = produced - skipped;
-        if flushing {
-            let remaining =
-                usize::try_from(expected.saturating_sub(self.frames_out)).unwrap_or(usize::MAX);
-            kept = kept.min(remaining);
-        }
-        self.frames_out += kept as u64;
-        self.out_pos = skipped * channels;
-        self.out_end = (skipped + kept) * channels;
-        produced
     }
 
     /// Produce the next block of output. Returns `false` at the end.
     fn refill(&mut self) -> bool {
         loop {
-            match self.stage {
-                Stage::Finished => return false,
-                Stage::Running => {
-                    let need = self.chunk_frames();
-                    if self.read_input(need) {
-                        self.process(None);
-                    } else {
-                        self.stage = Stage::Flushing { fed_partial: false };
-                        continue;
-                    }
-                }
-                Stage::Flushing { fed_partial } => {
-                    if fed_partial && self.frames_out >= self.expected_output_frames() {
-                        match self.pending_rate.take() {
-                            Some(rate) => {
-                                if self.configure_segment(rate).is_err() {
-                                    self.stage = Stage::Finished;
-                                    return false;
-                                }
-                                continue;
-                            }
-                            None => {
-                                self.stage = Stage::Finished;
-                                return false;
-                            }
-                        }
-                    }
-                    let partial = if fed_partial { 0 } else { self.input_frames };
-                    self.stage = Stage::Flushing { fed_partial: true };
-                    if self.process(Some(partial)) == 0 && fed_partial {
-                        // The resampler made no progress; never spin forever.
-                        self.frames_out = self.expected_output_frames();
-                    }
-                }
+            if self.finished {
+                return false;
             }
-            if self.out_pos < self.out_end {
+            if !self.flushing {
+                if self.read_input() {
+                    return true;
+                }
+                self.converter.finish();
+                self.flushing = true;
+            }
+            if self.converter.drain() {
                 return true;
+            }
+            match self.pending_rate.take() {
+                Some(rate) => {
+                    if self.configure_segment(rate).is_err() {
+                        self.finished = true;
+                        return false;
+                    }
+                }
+                None => {
+                    self.finished = true;
+                    return false;
+                }
             }
         }
     }
@@ -366,12 +184,13 @@ impl<S: Source> Iterator for Resampled<S> {
 
     #[inline]
     fn next(&mut self) -> Option<Sample> {
-        if self.out_pos >= self.out_end && !self.refill() {
+        if let Some(sample) = self.converter.next_sample() {
+            return Some(sample);
+        }
+        if !self.refill() {
             return None;
         }
-        let sample = self.output[self.out_pos];
-        self.out_pos += 1;
-        Some(sample)
+        self.converter.next_sample()
     }
 }
 
@@ -399,12 +218,14 @@ impl<S: Source> Source for Resampled<S> {
         self.span_left = self.inner.current_span_len();
         self.segment_channels = usize::from(self.inner.channels().get()).max(1);
         let rate = self.inner.sample_rate().get();
-        if rate == self.segment_rate {
-            self.reset_segment();
+        if rate == self.converter.source_rate() {
+            self.converter.reset();
+            self.flushing = false;
+            self.finished = false;
             Ok(())
         } else {
             self.configure_segment(rate).map_err(|error| {
-                self.stage = Stage::Finished;
+                self.finished = true;
                 SeekError::Other(Arc::new(error))
             })
         }
@@ -674,4 +495,93 @@ mod tests {
         // The mono segment is copied to both output channels.
         assert!(tail.chunks(2).all(|frame| frame[0] == frame[1]));
     }
+
+    /// Deterministic test signal: two tones and LCG noise, interleaved over `channels`.
+    fn reference_signal(sample_rate: u32, channels: usize, frames: usize) -> Vec<f32> {
+        let mut state: u32 = 0x1234_5678;
+        let mut out = Vec::with_capacity(frames * channels);
+        for frame in 0..frames {
+            let t = frame as f64 / f64::from(sample_rate);
+            for channel in 0..channels {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (f64::from(state >> 8) / f64::from(1u32 << 24) - 0.5) * 0.2;
+                let tone = 0.3 * (2.0 * PI * (440.0 + 110.0 * channel as f64) * t).sin()
+                    + 0.2 * (2.0 * PI * 15_000.0 * t).sin();
+                out.push((tone + noise) as f32);
+            }
+        }
+        out
+    }
+
+    /// FNV-1a over the output's bit patterns: a sample-for-sample fingerprint.
+    fn fingerprint(samples: &[f32]) -> u64 {
+        samples.iter().fold(0xcbf2_9ce4_8422_2325, |hash, sample| {
+            sample
+                .to_bits()
+                .to_le_bytes()
+                .iter()
+                .fold(hash, |hash, &byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                })
+        })
+    }
+
+    /// The output of the Windows resampler as it was before the shared crate (`player-resample`) took over the
+    /// conversion: every case must stay identical sample for sample.
+    #[test]
+    fn output_is_identical_to_the_recorded_reference() {
+        let mut actual = Vec::new();
+        for (from, to, channels, frames) in [
+            (44_100u32, 96_000u32, 2usize, 55_125usize),
+            (48_000, 96_000, 2, 30_001),
+            (192_000, 96_000, 2, 100_003),
+            (44_100, 48_000, 2, 44_100),
+            (96_000, 44_100, 2, 70_000),
+            (176_400, 96_000, 6, 40_000),
+            (32_000, 48_000, 1, 9_999),
+            (96_000, 96_000, 2, 5_000),
+        ] {
+            let input = reference_signal(from, channels, frames);
+            let source = SamplesBuffer::new(
+                ChannelCount::new(channels as u16).unwrap(),
+                rate(from),
+                input,
+            );
+            let output: Vec<f32> = Resampled::new(source, rate(to)).unwrap().collect();
+            actual.push((from, to, channels, output.len(), fingerprint(&output)));
+        }
+        // Seek after part of the stream was read.
+        let input = reference_signal(44_100, 2, 44_100);
+        let mut seeking = Resampled::new(buffer(44_100, input), rate(96_000)).unwrap();
+        for _ in 0..30_001 {
+            seeking.next().unwrap();
+        }
+        seeking.try_seek(Duration::from_millis(400)).unwrap();
+        let output: Vec<f32> = seeking.collect();
+        actual.push((44_100, 96_000, 2, output.len(), fingerprint(&output)));
+        // A mid-stream rate and channel change.
+        let first = reference_signal(44_100, 2, 22_050);
+        let second = reference_signal(48_000, 1, 24_000);
+        let source = Spans {
+            spans: vec![(2, 44_100, first), (1, 48_000, second)],
+            index: 0,
+            position: 0,
+        };
+        let output: Vec<f32> = Resampled::new(source, rate(96_000)).unwrap().collect();
+        actual.push((44_100, 96_000, 2, output.len(), fingerprint(&output)));
+        assert_eq!(actual, REFERENCE);
+    }
+
+    const REFERENCE: &[(u32, u32, usize, usize, u64)] = &[
+        (44_100, 96_000, 2, 240_000, 3_236_040_647_780_890_058),
+        (48_000, 96_000, 2, 120_004, 2_679_165_446_700_796_036),
+        (192_000, 96_000, 2, 100_004, 8_639_285_112_088_727_942),
+        (44_100, 48_000, 2, 96_000, 11_050_400_904_385_958_585),
+        (96_000, 44_100, 2, 64_312, 5_486_062_055_741_241_704),
+        (176_400, 96_000, 6, 130_614, 12_772_498_337_892_472_160),
+        (32_000, 48_000, 1, 14_999, 5_562_889_968_650_160_104),
+        (96_000, 96_000, 2, 10_000, 15_775_629_238_582_705_645),
+        (44_100, 96_000, 2, 115_200, 5_345_925_521_178_811_975),
+        (44_100, 96_000, 2, 192_000, 15_284_889_064_898_933_663),
+    ];
 }

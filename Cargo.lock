@@ -4102,9 +4102,9 @@ dependencies = [
  "player-formats",
  "player-opus",
  "player-output-rules",
+ "player-resample",
  "player-wavpack",
  "rodio",
- "rubato",
  "symphonia",
  "wasapi",
  "windows",
@@ -4254,6 +4254,13 @@ dependencies = [
  "smb-rpc",
  "sspi",
  "zeroize",
+]
+
+[[package]]
+name = "player-resample"
+version = "0.1.0"
+dependencies = [
+ "rubato",
 ]
 
 [[package]]
