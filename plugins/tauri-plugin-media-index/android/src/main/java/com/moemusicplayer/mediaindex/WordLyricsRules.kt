@@ -16,6 +16,31 @@ internal object WordLyricsRules {
     const val GLIDE_KNOT_WINDOW = 0.125
     const val MASK_BAND_EM = 1.0
     const val MASK_EDGE_EM = 1.0
+    /** Half the karaoke edge's soft band in em of the line's font size (`KARAOKE_EDGE_EM`, the Now Playing value). */
+    const val KARAOKE_EDGE_EM = 0.15
+
+    /** `karaoke_edge_half_width`: half the soft band (px) of a line drawn at `fontPx`; 0 for an empty or invalid size. */
+    fun karaokeEdgeHalfWidth(fontPx: Double): Double = if (fontPx.isFinite() && fontPx > 0) KARAOKE_EDGE_EM * fontPx else 0.0
+
+    /**
+     * `karaoke_edge_at`: the karaoke edge drawn at lyrics time `time`; null before the first word starts (the whole
+     * line in the text colour, no accent at all), from then on the glide's value (resting at the last word's right).
+     */
+    fun karaokeEdgeAt(glide: List<GlidePiece>, time: Double): Double? =
+        if (glide.isEmpty() || time < glide[0].t) null else glideValue(glide, time)
+
+    /**
+     * `karaoke_accent_share`: the share of the accent colour (0..1, the rest is the text colour) at `x` on a line whose
+     * edge is at `edge` (null: not started, no accent): 1 up to `edge - halfWidth`, linear down to 0 at
+     * `edge + halfWidth`, 0.5 on the edge; a `halfWidth` of 0 is a hard edge. What the text shader of
+     * `GlLyricsRenderer` computes per pixel.
+     */
+    fun karaokeAccentShare(x: Double, edge: Double?, halfWidth: Double): Double = when {
+        edge == null -> 0.0
+        halfWidth > 0 -> ((edge + halfWidth - x) / (2 * halfWidth)).coerceIn(0.0, 1.0)
+        x < edge -> 1.0
+        else -> 0.0
+    }
 
     /** From lyrics time `t` up to the next piece the value is `v + s u + c u^2` (`u` = time - `t`). */
     data class GlidePiece(val t: Double, val v: Double, val s: Double, val c: Double)

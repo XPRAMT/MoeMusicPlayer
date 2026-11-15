@@ -141,6 +141,8 @@ internal class RenderLook(
     val contMaskV: FloatArray,
     val backgroundArgb: Int,
     val backgroundRadiusPx: Float,
+    /** Half the karaoke edge's soft band in px (`WordLyricsRules.karaokeEdgeHalfWidth` of the main row's font size). */
+    val karaokeEdgeHalfPx: Float,
 )
 
 /** One consistent pair: published together so the renderer never mixes a model with another look's measures. */

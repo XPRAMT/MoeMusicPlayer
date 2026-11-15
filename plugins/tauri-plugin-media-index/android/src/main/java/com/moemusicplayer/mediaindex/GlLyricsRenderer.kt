@@ -242,8 +242,9 @@ internal class TextureStore(
  * OpenGL ES 2.0 drawing of the floating lyrics (ADR 0032): EGL context and window surface on the render thread, one
  * clear and one draw per frame. Each line is a premultiplied-alpha texture (tiles for wide lines); the fragment shader
  * samples it at a sub-pixel position with linear filtering and multiplies by a mask alpha computed from six gradient
- * stops (the edge fade of the "none" look, or the continuous look's centre mask), and for a karaoke line mixes the
- * text-colour and accent images at the edge. The move-mode background is drawn first by a rounded-rectangle shader.
+ * stops (the edge fade of the "none" look, or the continuous look's centre mask), and for a karaoke line cross-fades
+ * the text-colour and accent images around the edge (`WordLyricsRules.karaokeAccentShare`: the soft band of the Now
+ * Playing page). The move-mode background is drawn first by a rounded-rectangle shader.
  * All methods run on the render thread.
  */
 internal class GlLyricsRenderer(
@@ -265,6 +266,7 @@ internal class GlLyricsRenderer(
     private var textAreaLeft = 0
     private var textKaraoke = 0
     private var textEdge = 0
+    private var textEdgeHalf = 0
     private var textStopX = 0
     private var textStopV = 0
     private var bgProgram = 0
@@ -401,6 +403,7 @@ internal class GlLyricsRenderer(
             uniform sampler2D uTex1;
             uniform float uKaraoke;
             uniform float uEdge;
+            uniform float uEdgeHalf;
             uniform float uStopX[6];
             uniform float uStopV[6];
             varying vec2 vUv;
@@ -423,7 +426,7 @@ internal class GlLyricsRenderer(
               vec4 c = texture2D(uTex0, vUv);
               if (uKaraoke > 0.5) {
                 vec4 a = texture2D(uTex1, vUv);
-                c = mix(c, a, clamp(uEdge - vArea + 0.5, 0.0, 1.0));
+                c = mix(c, a, clamp((uEdge + uEdgeHalf - vArea) / (2.0 * uEdgeHalf), 0.0, 1.0));
               }
               gl_FragColor = c * maskAt(vArea);
             }
@@ -435,6 +438,7 @@ internal class GlLyricsRenderer(
         textAreaLeft = GLES20.glGetUniformLocation(textProgram, "uAreaLeft")
         textKaraoke = GLES20.glGetUniformLocation(textProgram, "uKaraoke")
         textEdge = GLES20.glGetUniformLocation(textProgram, "uEdge")
+        textEdgeHalf = GLES20.glGetUniformLocation(textProgram, "uEdgeHalf")
         textStopX = GLES20.glGetUniformLocation(textProgram, "uStopX[0]")
         textStopV = GLES20.glGetUniformLocation(textProgram, "uStopV[0]")
         GLES20.glUseProgram(textProgram)
@@ -606,7 +610,7 @@ internal class GlLyricsRenderer(
         if (p.mainLine != FrameParams.NO_LINE) {
             val key = if (p.mainLine == FrameParams.NOTE_LINE) model.noteKey else model.lineKeys[p.mainLine]
             val accent = if (!p.karaokeX.isNaN() && p.mainLine >= 0) model.accentKeys[p.mainLine] else null
-            drawLine(layout, key, accent, layout.areaLeft + p.mainX, p.karaokeX)
+            drawLine(layout, key, accent, layout.areaLeft + p.mainX, p.karaokeX, state.look.karaokeEdgeHalfPx)
         }
         if (p.secondLine != FrameParams.NO_LINE && layout.reserveTranslation) {
             drawLine(layout, model.translationKeys[p.secondLine], null, layout.areaLeft + p.secondX, -1f)
@@ -615,9 +619,10 @@ internal class GlLyricsRenderer(
 
     /**
      * One line image at `x` (the text's left edge in surface px). With `accentKey` and a karaoke edge, the accent copy
-     * shows left of `edge` (area-local px) and the text-colour copy right of it.
+     * shows left of `edge` (area-local px) and the text-colour copy right of it, cross-faded over `edgeHalf` px on each
+     * side of it (per pixel `accent * m + text * (1 - m)`, both images premultiplied; only uniforms change per frame).
      */
-    private fun drawLine(layout: LyricsLayout, key: TexKey, accentKey: TexKey?, x: Float, edge: Float) {
+    private fun drawLine(layout: LyricsLayout, key: TexKey, accentKey: TexKey?, x: Float, edge: Float, edgeHalf: Float = 0f) {
         if (key.text.isEmpty()) return
         val base = store.get(key)
         if (base == null) {
@@ -647,7 +652,11 @@ internal class GlLyricsRenderer(
         val areaRight = layout.areaLeft + layout.areaWidthPx.toFloat()
         val karaoke = accent != null && !edge.isNaN()
         GLES20.glUniform1f(textKaraoke, if (karaoke) 1f else 0f)
-        if (karaoke) GLES20.glUniform1f(textEdge, edge)
+        if (karaoke) {
+            GLES20.glUniform1f(textEdge, edge)
+            // A hard edge (no band) still divides by something: a band far below the 1/8 px the edge moves by.
+            GLES20.glUniform1f(textEdgeHalf, maxOf(edgeHalf, 1f / 64f))
+        }
         for (k in base.tiles.indices) {
             val tile = base.tiles[k]
             val left = x - base.pad + tile.srcX

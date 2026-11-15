@@ -177,7 +177,9 @@ class LyricsFramePlannerTest {
         val mid = plan(s, clock(), 2000.0)
         val after = plan(s, clock(), 3500.0)
         val x0 = (400f - 100f) / 2f
-        assertEquals(x0, before.karaokeX, 0.01f)
+        // Before the first word starts there is no edge: the whole line in the text colour.
+        assertTrue(before.karaokeX.isNaN())
+        assertEquals(x0, plan(s, clock(), 1000.0).karaokeX, 0.01f)
         assertEquals(x0 + 50f, mid.karaokeX, 1.0f)
         assertEquals(x0 + 100f, after.karaokeX, 0.01f)
         assertTrue(mid.animating)
