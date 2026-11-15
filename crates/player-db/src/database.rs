@@ -5258,6 +5258,32 @@ impl Database {
     /// Store one track's freshly read tags (the song details page just wrote the file), the same way a sync stores a
     /// changed file: the track row and its embedded lyrics. Mappings, fingerprints and the sources' sync state are left
     /// alone, so the next sync still sees the new modification time and reads the file once more (ADR 0013, 2026-10-22).
+    /// `LibraryRepository::apply_source_scan` through a shared handle: the same single transaction, for a database that
+    /// several threads read while one writes (the in-memory temporary library of opened folders, ADR 0062).
+    pub fn apply_source_scan_shared(
+        &self,
+        root: &LibraryRoot,
+        state: &SourceScanState,
+        observed: &[MediaTrackRecord],
+        changed: &[MediaTrackRecord],
+        synced_at_utc_ms: i64,
+    ) -> Result<SyncApplyStats, DatabaseError> {
+        apply_source_scan_transaction(
+            self,
+            SyncApplyRequest {
+                root,
+                state,
+                observed,
+                changed,
+                errors: &[],
+                synced_at_utc_ms,
+            },
+            &mut |_| {},
+            &SyncCancellation::default(),
+        )
+        .map(|outcome| outcome.stats)
+    }
+
     pub fn refresh_track_metadata(
         &self,
         track_id: TrackId,

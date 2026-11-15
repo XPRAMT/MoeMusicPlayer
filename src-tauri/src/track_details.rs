@@ -41,15 +41,8 @@ fn track_path_raw(state: &AppState, track_id: &str) -> Result<std::path::PathBuf
     use player_core::{MediaLocator, TrackId};
 
     let id = TrackId::parse(track_id).map_err(|error| format!("曲目 ID 無效：{error}"))?;
-    let external = state.playback.as_ref().and_then(|service| {
-        service
-            .external_tracks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&id)
-            .map(|track| track.path.clone())
-    });
-    if let Some(path) = external {
+    // A file of an opened folder that the library does not have (ADR 0062).
+    if let Some(path) = crate::temporary_track_path(state, id) {
         return Ok(path);
     }
     let database = state.database.as_ref().ok_or_else(|| {
@@ -118,6 +111,10 @@ fn track_source(state: &AppState, track_id: &str) -> Result<TrackSource, String>
     use player_core::{MediaLocator, TrackId};
 
     let id = TrackId::parse(track_id).map_err(|error| format!("曲目 ID 無效：{error}"))?;
+    // A file of an opened folder that the library does not have (ADR 0062).
+    if let Some(path) = crate::temporary_track_path(state, id) {
+        return Ok(TrackSource::File(path));
+    }
     let database = state.database.as_ref().ok_or_else(|| {
         state
             .database_error

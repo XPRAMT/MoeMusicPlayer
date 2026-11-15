@@ -6,7 +6,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::sync::Arc;
 #[cfg(target_os = "windows")]
 use std::{
-    collections::HashSet,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
@@ -21,14 +20,16 @@ use player_core::display_track_title;
 use player_core::PlayRequestPlan;
 #[cfg(target_os = "windows")]
 use player_core::PlaybackCheckpoint;
+#[cfg(test)]
+use player_core::{FileFingerprint, LibraryRepository, TrackIdentity, TrackMetadata};
 use player_core::{
-    FileFingerprint, LibraryRepository, LibraryRoot, ListTracksQuery, MediaLocator,
-    MediaSourceError, MediaSourceKind, MediaTrackRecord, Page, PlaybackQueue, PlaybackQueueContext,
-    PlaybackQueueEntry, PlaybackQueueSnapshot, PlaylistId, PlaylistListSort, PlaylistPage,
-    PlaylistSummary, QueueRepeatMode, QueueTrackListeningStats, QueueTrackOrderInfo, ShuffleMode,
-    ShufflePreference, SourceId, SourceScanState, SyncCancellation, SyncEngine, SyncProgress,
-    SyncReport, TrackFieldFilter, TrackId, TrackIdentity, TrackListSort, TrackMetadata,
-    TrackMetadataError, TrackSortDirection, TrackSortField, TrackSummary,
+    LibraryRoot, ListTracksQuery, MediaLocator, MediaSourceError, MediaSourceKind,
+    MediaTrackRecord, Page, PlaybackQueue, PlaybackQueueContext, PlaybackQueueEntry,
+    PlaybackQueueSnapshot, PlaylistId, PlaylistListSort, PlaylistPage, PlaylistSummary,
+    QueueRepeatMode, QueueTrackListeningStats, QueueTrackOrderInfo, ShuffleMode, ShufflePreference,
+    SourceId, SourceScanState, SyncCancellation, SyncEngine, SyncProgress, SyncReport,
+    TrackFieldFilter, TrackId, TrackListSort, TrackMetadataError, TrackSortDirection,
+    TrackSortField, TrackSummary,
 };
 use player_db::natural_title_cmp;
 #[cfg(target_os = "windows")]
@@ -133,13 +134,13 @@ mod remote_favorites;
 mod remote_media;
 mod remote_playlist_sync;
 mod remote_sources;
+mod temporary_library;
 #[cfg(target_os = "windows")]
 mod windows_data_directory;
 
 #[cfg(target_os = "windows")]
 use player_platform_windows::{
-    find_artwork, is_supported_audio_file, read_standalone_audio_metadata, windows_locator_key,
-    ArtworkLookup, WindowsMediaIndex,
+    find_artwork, is_supported_audio_file, windows_locator_key, ArtworkLookup, WindowsMediaIndex,
 };
 
 #[cfg(target_os = "windows")]
@@ -718,17 +719,69 @@ impl LyricsDatabase<'_> {
     }
 }
 
+/// The temporary library of opened folders (ADR 0062). One implementation on both platforms; it lives with the
+/// playback service of the platform, which is the only thing this accessor knows about the platform.
+fn temporary_library(state: &AppState) -> Option<Arc<temporary_library::TemporaryLibrary>> {
+    #[cfg(target_os = "windows")]
+    {
+        state
+            .playback
+            .as_ref()
+            .map(|playback| Arc::clone(&playback.temporary))
+    }
+    #[cfg(target_os = "android")]
+    {
+        state
+            .android_playback
+            .as_ref()
+            .map(android_playback::AndroidPlaybackService::temporary_library)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    {
+        let _ = state;
+        None
+    }
+}
+
+/// The temporary-library database that holds `track_id`, when it is a track of an opened folder (`None`: the library's).
+fn temporary_database_for_track(state: &AppState, track_id: TrackId) -> Option<Arc<Database>> {
+    temporary_library(state).and_then(|library| library.database_for(track_id))
+}
+
+/// The file of a track of an opened folder that the library does not have.
+fn temporary_track_path(state: &AppState, track_id: TrackId) -> Option<std::path::PathBuf> {
+    temporary_library(state).and_then(|library| library.path_of(track_id))
+}
+
+/// The summaries of `ids`: the library's, and the temporary library's for the tracks of opened folders.
+fn track_summaries_with_temporary(
+    database: Option<&Database>,
+    temporary: Option<&temporary_library::TemporaryLibrary>,
+    ids: &[TrackId],
+) -> Result<HashMap<TrackId, TrackSummary>, String> {
+    let mut summaries = HashMap::new();
+    if let Some(database) = database {
+        for (id, summary) in ids.iter().copied().zip(
+            database
+                .get_track_summaries(ids)
+                .map_err(|error| error.to_string())?,
+        ) {
+            if let Some(summary) = summary {
+                summaries.insert(id, summary);
+            }
+        }
+    }
+    if let Some(temporary) = temporary {
+        summaries.extend(temporary.summaries(ids)?);
+    }
+    Ok(summaries)
+}
+
 fn lyrics_database_for_track(
     state: &AppState,
     track_id: TrackId,
 ) -> Result<LyricsDatabase<'_>, String> {
-    #[cfg(target_os = "windows")]
-    let temporary_database = state
-        .playback
-        .as_ref()
-        .and_then(|playback| playback.temporary_database_for_track(track_id));
-    #[cfg(not(target_os = "windows"))]
-    let temporary_database = None;
+    let temporary_database = temporary_database_for_track(state, track_id);
     lyrics_database_from_databases(
         state.database.as_ref(),
         temporary_database,
@@ -795,9 +848,8 @@ struct WindowsPlaybackService {
     current_track: Mutex<Option<TrackSummary>>,
     command_gate: Mutex<()>,
     queue: Mutex<Option<PlaybackQueue>>,
-    external_tracks: Mutex<HashMap<TrackId, ExternalPlaybackTrack>>,
-    temporary_catalog: Mutex<Option<Arc<Database>>>,
-    external_queue_active: AtomicBool,
+    /// The files of opened folders that are not in the library (ADR 0062), shared with the commands.
+    temporary: Arc<temporary_library::TemporaryLibrary>,
     queue_revision: AtomicU64,
     /// Lets the service tell the front end the queue order changed (`playback-queue-changed`); set once at startup.
     app_handle: std::sync::OnceLock<AppHandle>,
@@ -819,14 +871,6 @@ struct WindowsPlaybackService {
 struct AccountingTrack {
     track_id: TrackId,
     temporary_database: Option<Arc<Database>>,
-}
-
-#[cfg(target_os = "windows")]
-#[derive(Clone)]
-struct ExternalPlaybackTrack {
-    path: std::path::PathBuf,
-    summary: TrackSummary,
-    transient: bool,
 }
 
 #[cfg(target_os = "windows")]
@@ -1570,9 +1614,7 @@ impl WindowsPlaybackService {
             current_track: Mutex::new(None),
             command_gate: Mutex::new(()),
             queue: Mutex::new(None),
-            external_tracks: Mutex::new(HashMap::new()),
-            temporary_catalog: Mutex::new(None),
-            external_queue_active: AtomicBool::new(false),
+            temporary: Arc::new(temporary_library::TemporaryLibrary::new()),
             queue_revision: AtomicU64::new(0),
             app_handle: std::sync::OnceLock::new(),
             notified_order_generation: player_core::QueueOrderNotifier::new(),
@@ -1610,54 +1652,32 @@ impl WindowsPlaybackService {
         playback_audio_error_message(error)
     }
 
+    /// The accounting id of a track that is loaded: its listening time goes to the database that holds the track (the
+    /// temporary library's for a file of an opened folder that the library does not have, ADR 0062).
     fn accounting_id_for(&self, track_id: TrackId) -> PlaybackAccountingId {
         let id = PlaybackAccountingId::new(track_id.as_uuid().as_u128());
-        self.accounting_track_ids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                id,
-                AccountingTrack {
-                    track_id,
-                    temporary_database: None,
-                },
-            );
-        id
-    }
-
-    fn accounting_id_for_temporary(
-        &self,
-        track_id: TrackId,
-        database: Arc<Database>,
-    ) -> PlaybackAccountingId {
-        let id = PlaybackAccountingId::new(track_id.as_uuid().as_u128());
-        self.accounting_track_ids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                id,
-                AccountingTrack {
-                    track_id,
-                    temporary_database: Some(database),
-                },
-            );
-        id
-    }
-
-    fn temporary_database_for_track(&self, track_id: TrackId) -> Option<Arc<Database>> {
-        let is_transient = self
-            .external_tracks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&track_id)
-            .is_some_and(|track| track.transient);
-        is_transient.then(|| {
-            self.temporary_catalog
+        let temporary_database = if self.temporary.contains(track_id) {
+            let runtime_id = *self
+                .statistics_runtime_id
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .cloned()
-        })?
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            runtime_id
+                .and_then(|runtime_id| self.temporary.statistics_database(runtime_id))
+                .or_else(|| self.temporary.database())
+        } else {
+            None
+        };
+        self.accounting_track_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                id,
+                AccountingTrack {
+                    track_id,
+                    temporary_database,
+                },
+            );
+        id
     }
 
     fn start_statistics_collector(&self, database_path: &std::path::Path) -> Result<(), String> {
@@ -1987,9 +2007,9 @@ fn playback_statistics_worker(
                     retry = true;
                     set_statistics_status(
                         &status,
-                        Some(format!("暫存曲庫播放時長仍待保存，背景工作會重試：{error}")),
+                        Some(format!("臨時曲庫播放時長仍待保存，背景工作會重試：{error}")),
                     );
-                    eprintln!("暫存曲庫播放時長仍待保存：{error}");
+                    eprintln!("臨時曲庫播放時長仍待保存：{error}");
                 }
             }
         }
@@ -2032,7 +2052,7 @@ fn playback_statistics_worker(
                 if let Err(error) =
                     temporary_database.finish_playback_statistics_runtime(runtime_id, &[])
                 {
-                    eprintln!("無法結束暫存曲庫播放統計工作階段：{error}");
+                    eprintln!("無法結束臨時曲庫播放統計工作階段：{error}");
                 }
             }
             set_statistics_status(&status, None);
@@ -2202,11 +2222,9 @@ impl WindowsSystemMediaService {
         let track_id = current_track.as_ref().map(|track| track.id);
         let external_locators = track_id.and_then(|track_id| {
             playback
-                .external_tracks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&track_id)
-                .map(|track| vec![MediaLocator::FileSystem(track.path.clone())])
+                .temporary
+                .path_of(track_id)
+                .map(|path| vec![MediaLocator::FileSystem(path)])
         });
         let artwork = self
             .artwork
@@ -3446,28 +3464,6 @@ async fn library_get_page(
                 .clone()
                 .unwrap_or_else(|| "曲庫資料庫尚未開啟。".to_owned())
         })?;
-        #[cfg(target_os = "windows")]
-        if let Some(temporary_database) = state
-            .playback
-            .as_ref()
-            .filter(|playback| playback.external_queue_active.load(Ordering::Acquire))
-            .and_then(|playback| {
-                playback
-                    .temporary_catalog
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone()
-            })
-        {
-            return merged_library_page(
-                database,
-                &temporary_database,
-                list_scope(state)?,
-                request,
-                &query_alternates,
-            )
-            .map_err(|error| error.to_string());
-        }
         database
             .list_tracks_page_with_alternates(list_scope(state)?, request, &query_alternates)
             .map_err(|error| error.to_string())
@@ -3503,34 +3499,6 @@ async fn library_get_track_position(
                 .clone()
                 .unwrap_or_else(|| "曲庫資料庫尚未開啟。".to_owned())
         })?;
-        #[cfg(target_os = "windows")]
-        if let Some(temporary_database) = state
-            .playback
-            .as_ref()
-            .filter(|playback| playback.external_queue_active.load(Ordering::Acquire))
-            .and_then(|playback| {
-                playback
-                    .temporary_catalog
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone()
-            })
-        {
-            // The page query merges the Explorer-opened tracks into the library list: find the track in that merge.
-            let page = merged_library_page(
-                database,
-                &temporary_database,
-                list_scope(state)?,
-                request,
-                &query_alternates,
-            )
-            .map_err(|error| error.to_string())?;
-            return Ok(page
-                .items
-                .iter()
-                .position(|track| track.id == track_id)
-                .map(|index| index as u64));
-        }
         database
             .track_position(list_scope(state)?, &request, &query_alternates, track_id)
             .map_err(|error| error.to_string())
@@ -3634,48 +3602,6 @@ async fn library_get_quick_index_for_tracks(
                 .clone()
                 .unwrap_or_else(|| "曲庫資料庫尚未開啟。".to_owned())
         })?;
-        #[cfg(target_os = "windows")]
-        if let Some(temporary_database) = state
-            .playback
-            .as_ref()
-            .filter(|playback| playback.external_queue_active.load(Ordering::Acquire))
-            .and_then(|playback| {
-                playback
-                    .temporary_catalog
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone()
-            })
-        {
-            // Quick-index construction belongs to the backend and needs the complete sorted
-            // result. Ask SQLite for that result once instead of scanning it through 1,000-row
-            // IPC-shaped pages.
-            let page = merged_library_page(
-                database,
-                &temporary_database,
-                list_scope(state)?,
-                ListTracksQuery {
-                    limit: u32::MAX,
-                    ..request.clone()
-                },
-                &alternates,
-            )?;
-            let Some((kind, _)) = quick_index_key(request.sort.field, None) else {
-                return Ok(player_db::QuickIndexSnapshot::default());
-            };
-            let keys = page
-                .items
-                .iter()
-                .map(|track| {
-                    quick_index_key(request.sort.field, Some(track))
-                        .map(|(_, key)| key)
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>();
-            return database
-                .quick_index_for_ordered_keys(kind, &keys)
-                .map_err(|error| error.to_string());
-        }
         database
             .quick_index_for_tracks(list_scope(state)?, &request, &alternates)
             .map_err(|error| error.to_string())
@@ -4650,134 +4576,6 @@ fn library_get_artist_page(
         .map_err(|error| error.to_string())
 }
 
-#[cfg(target_os = "windows")]
-fn merged_library_page(
-    database: &Database,
-    temporary_database: &Database,
-    scope: player_db::LibrarySourceScope,
-    request: ListTracksQuery,
-    query_alternates: &[String],
-) -> Result<Page<TrackSummary>, String> {
-    let sort = request.sort;
-    let temporary_query = ListTracksQuery {
-        query: request.query.clone(),
-        field_filter: request.field_filter.clone(),
-        sort,
-        ..ListTracksQuery::default()
-    };
-    // The transient catalog is already a SQLite database. Read its complete filtered result in
-    // one SQLite statement instead of repeatedly issuing small internal pages.
-    let temporary_items = temporary_database
-        .list_tracks_all_with_alternates(scope, &temporary_query, query_alternates)
-        .map_err(|error| error.to_string())?;
-
-    let mut temporary_paths = HashSet::new();
-    let mut duplicate_library_ids = HashSet::new();
-    let temporary_ids = temporary_items
-        .iter()
-        .map(|track| track.id)
-        .collect::<Vec<_>>();
-    let temporary_locators = temporary_database
-        .filesystem_locators_for_tracks(&temporary_ids)
-        .map_err(|error| error.to_string())?;
-    let paths = temporary_locators
-        .iter()
-        .map(|(_, path)| path.clone())
-        .collect::<Vec<_>>();
-    for path in &paths {
-        temporary_paths.insert(normalized_filesystem_path_key(path));
-    }
-    for track_id in database
-        .resolve_track_ids_for_windows_paths(&paths)
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .flatten()
-    {
-        duplicate_library_ids.insert(track_id);
-    }
-
-    let persistent_query = ListTracksQuery {
-        query: request.query.clone(),
-        field_filter: request.field_filter.clone(),
-        sort,
-        ..ListTracksQuery::default()
-    };
-    let persistent_total = database
-        .list_tracks_page_with_alternates(
-            scope,
-            ListTracksQuery {
-                limit: 1,
-                ..persistent_query.clone()
-            },
-            query_alternates,
-        )
-        .map_err(|error| error.to_string())?;
-    let temporary_count = temporary_items.len() as u64;
-    // A transient item can displace at most one persistent result. Fetch the first K+T
-    // persistent rows in one SQLite query, where K is the requested page end and T is the
-    // transient result count. This guarantees enough candidates even after duplicate removal,
-    // without reading the full persistent library for every visible page.
-    let persistent_candidate_limit = request
-        .offset
-        .saturating_add(u64::from(request.limit))
-        .saturating_add(temporary_count)
-        .min(persistent_total.total_count);
-    let mut persistent_items = database
-        .list_tracks_window_with_alternates(
-            scope,
-            &persistent_query,
-            query_alternates,
-            0,
-            persistent_candidate_limit,
-        )
-        .map_err(|error| error.to_string())?;
-    let mut duplicate_path_ids = database
-        .filesystem_locators_for_tracks(
-            &persistent_items
-                .iter()
-                .map(|track| track.id)
-                .collect::<Vec<_>>(),
-        )
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .filter_map(|(track_id, path)| {
-            temporary_paths
-                .contains(&normalized_filesystem_path_key(&path))
-                .then_some(track_id)
-        })
-        .collect::<HashSet<_>>();
-    duplicate_path_ids.extend(duplicate_library_ids);
-    persistent_items.retain(|track| !duplicate_path_ids.contains(&track.id));
-    let total_count = persistent_total
-        .total_count
-        .saturating_add(temporary_count)
-        .saturating_sub(duplicate_path_ids.len() as u64);
-    let mut merged_items = persistent_items;
-    merged_items.extend(temporary_items);
-    // Sorting the union is still performed by SQLite using the same registered ICU4X collation
-    // and composite sort expressions as the persistent library.
-    merged_items = sort_track_summaries_sql(database, merged_items, sort)?;
-    let items = merged_items
-        .into_iter()
-        .skip(usize::try_from(request.offset).unwrap_or(usize::MAX))
-        .take(request.limit as usize)
-        .collect();
-    Ok(Page {
-        items,
-        offset: request.offset,
-        limit: request.limit,
-        total_count,
-    })
-}
-
-#[cfg(target_os = "windows")]
-fn normalized_filesystem_path_key(path: &std::path::Path) -> String {
-    std::fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .to_lowercase()
-}
-
 fn compare_track_summaries(
     left: &TrackSummary,
     right: &TrackSummary,
@@ -4970,108 +4768,6 @@ fn compare_track_summaries(
     } else {
         order
     }
-}
-
-fn sort_track_summaries_sql(
-    database: &Database,
-    summaries: Vec<TrackSummary>,
-    sort: TrackListSort,
-) -> Result<Vec<TrackSummary>, String> {
-    let candidates = summaries
-        .iter()
-        .enumerate()
-        .map(|(entry_index, summary)| player_db::QueueSortCandidate {
-            entry_index,
-            summary: Some(summary.clone()),
-        })
-        .collect::<Vec<_>>();
-    let order = database
-        .sort_queue_candidates(&candidates, sort)
-        .map_err(|error| error.to_string())?;
-    Ok(order
-        .into_iter()
-        .filter_map(|index| summaries.get(index).cloned())
-        .collect())
-}
-
-#[cfg(target_os = "windows")]
-struct LibraryQueueSearch {
-    query: Option<String>,
-    query_alternates: Vec<String>,
-    field_filter: Option<TrackFieldFilter>,
-    sort: TrackListSort,
-}
-
-#[cfg(target_os = "windows")]
-fn queue_for_merged_library_search(
-    database: &Database,
-    temporary_database: Option<&Database>,
-    scope: player_db::LibrarySourceScope,
-    selected_track_id: TrackId,
-    search: LibraryQueueSearch,
-    shuffle: bool,
-) -> Result<PlaybackQueue, String> {
-    let LibraryQueueSearch {
-        query,
-        query_alternates,
-        field_filter,
-        sort,
-    } = search;
-    // The whole merged page the library list shows (the same function the page reads), so the queue holds exactly its
-    // rows in its order.
-    let tracks = match temporary_database {
-        Some(temporary_database) => merged_library_page(
-            database,
-            temporary_database,
-            scope,
-            ListTracksQuery {
-                query: query.clone(),
-                field_filter: field_filter.clone(),
-                sort,
-                offset: 0,
-                limit: u32::MAX,
-            },
-            &query_alternates,
-        )?
-        .items
-        .into_iter()
-        .map(|track| track.id)
-        .collect::<Vec<_>>(),
-        None => database
-            .list_track_ids_filtered_with_alternates(
-                scope,
-                query.as_deref(),
-                &query_alternates,
-                field_filter.as_ref(),
-                sort,
-            )
-            .map_err(|error| error.to_string())?,
-    };
-    let (entries, selected_index) = place_selected_entry(
-        tracks
-            .into_iter()
-            .map(|track_id| PlaybackQueueEntry {
-                track_id,
-                source_position: None,
-            })
-            .collect(),
-        PlaybackQueueEntry {
-            track_id: selected_track_id,
-            source_position: None,
-        },
-    );
-    let mut queue = PlaybackQueue::with_entries(
-        entries,
-        PlaybackQueueContext::Library {
-            query,
-            field_filter,
-            sort,
-        },
-        selected_index,
-    )
-    .ok_or_else(|| "目前搜尋結果沒有可播放的曲目。".to_owned())?;
-    set_queue_shuffle_with_mixed_stats(database, temporary_database, &mut queue, shuffle)?;
-    Ok(queue)
 }
 
 #[tauri::command]
@@ -6175,12 +5871,7 @@ fn favorite_track_locators(
     database: &Database,
     track_id: TrackId,
 ) -> Result<Vec<MediaLocator>, String> {
-    #[cfg(target_os = "windows")]
-    if let Some(temporary) = state
-        .playback
-        .as_ref()
-        .and_then(|playback| playback.temporary_database_for_track(track_id))
-    {
+    if let Some(temporary) = temporary_database_for_track(state, track_id) {
         if temporary
             .get_track_summary(track_id)
             .map_err(|error| error.to_string())?
@@ -6191,7 +5882,6 @@ fn favorite_track_locators(
                 .map_err(|error| error.to_string());
         }
     }
-    let _ = state;
     database
         .track_locators(track_id)
         .map_err(|error| error.to_string())
@@ -10412,58 +10102,12 @@ fn playback_get_queue_page(
 ) -> Result<PlaybackQueuePage, String> {
     let _database_work = enter_database_work(&state)?;
     #[cfg(target_os = "windows")]
-    {
+    let (revision, order_generation, queue) = {
         let service = windows_playback_service(&state)?;
-        let (revision, order_generation, queue) = snapshot_playback_queue(service);
-        let temporary_database = service
-            .temporary_catalog
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let mut page = build_playback_queue_page(
-            state.database.as_ref(),
-            revision,
-            order_generation,
-            queue,
-            offset,
-            limit,
-        )?;
-        if let Some(temporary_database) = temporary_database.as_ref() {
-            let temporary_ids = page
-                .items
-                .iter()
-                .filter(|item| item.track.is_none())
-                .map(|item| item.track_id)
-                .collect::<Vec<_>>();
-            let temporary_tracks = temporary_database
-                .get_track_summaries(&temporary_ids)
-                .map_err(|error| error.to_string())?;
-            let temporary_by_id = temporary_ids
-                .into_iter()
-                .zip(temporary_tracks)
-                .filter_map(|(id, track)| track.map(|track| (id, track)))
-                .collect::<HashMap<_, _>>();
-            for item in &mut page.items {
-                if let Some(track) = temporary_by_id.get(&item.track_id) {
-                    item.track = Some(track.clone());
-                }
-            }
-        }
-        let transient = service
-            .external_tracks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for item in &mut page.items {
-            if item.track.is_none() {
-                item.track = transient
-                    .get(&item.track_id)
-                    .map(|track| track.summary.clone());
-            }
-        }
-        Ok(page)
-    }
+        snapshot_playback_queue(service)
+    };
     #[cfg(target_os = "android")]
-    {
+    let (revision, order_generation, queue) = {
         let service = android_playback_service(&state)?;
         // Read the generation first: a queue change in between only makes the page look older than its
         // contents, which the next snapshot's generation corrects.
@@ -10471,6 +10115,15 @@ fn playback_get_queue_page(
         let (revision, queue) = service
             .queue_snapshot()?
             .map_or((0, None), |(revision, queue)| (revision, Some(queue)));
+        (revision, order_generation, queue)
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    {
+        let _ = (state, offset, limit);
+        return Err("此平台尚未提供本機播放佇列。".to_owned());
+    }
+    #[cfg(any(target_os = "windows", target_os = "android"))]
+    {
         let mut page = build_playback_queue_page(
             state.database.as_ref(),
             revision,
@@ -10479,27 +10132,22 @@ fn playback_get_queue_page(
             offset,
             limit,
         )?;
-        // The tracks of a queue built for a file another app opened (ADR 0054) are not in the library.
+        // The tracks of opened folders that the library does not have are in the temporary library (ADR 0062).
         let missing = page
             .items
             .iter()
             .filter(|item| item.track.is_none())
             .map(|item| item.track_id)
             .collect::<Vec<_>>();
-        if !missing.is_empty() {
-            let external = external_open::registry().summaries(&missing);
+        if let Some(temporary) = temporary_library(&state).filter(|_| !missing.is_empty()) {
+            let summaries = temporary.summaries(&missing)?;
             for item in &mut page.items {
                 if item.track.is_none() {
-                    item.track = external.get(&item.track_id).cloned();
+                    item.track = summaries.get(&item.track_id).cloned();
                 }
             }
         }
         Ok(page)
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "android")))]
-    {
-        let _ = (state, offset, limit);
-        Err("此平台尚未提供本機播放佇列。".to_owned())
     }
 }
 
@@ -10546,56 +10194,9 @@ fn playback_get_queue_quick_index_groupings(
         .iter()
         .map(|entry| entry.track_id)
         .collect::<Vec<_>>();
-    let mut summaries = HashMap::<TrackId, TrackSummary>::new();
-    for (id, summary) in track_ids.iter().copied().zip(
-        database
-            .get_track_summaries(&track_ids)
-            .map_err(|error| error.to_string())?,
-    ) {
-        if let Some(summary) = summary {
-            summaries.insert(id, summary);
-        }
-    }
-    #[cfg(target_os = "android")]
-    {
-        for (id, summary) in external_open::registry().summaries(&track_ids) {
-            summaries.entry(id).or_insert(summary);
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let service = windows_playback_service(&state)?;
-        let temporary_database = service
-            .temporary_catalog
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(temporary_database) = temporary_database {
-            let unresolved = track_ids
-                .iter()
-                .filter(|id| !summaries.contains_key(id))
-                .copied()
-                .collect::<Vec<_>>();
-            for (id, summary) in unresolved.iter().copied().zip(
-                temporary_database
-                    .get_track_summaries(&unresolved)
-                    .map_err(|error| error.to_string())?,
-            ) {
-                if let Some(summary) = summary {
-                    summaries.insert(id, summary);
-                }
-            }
-        }
-        let transient_tracks = service
-            .external_tracks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (id, external) in transient_tracks.iter() {
-            summaries
-                .entry(*id)
-                .or_insert_with(|| external.summary.clone());
-        }
-    }
+    let temporary = temporary_library(&state);
+    let summaries =
+        track_summaries_with_temporary(Some(database), temporary.as_deref(), &track_ids)?;
     let keys = queue
         .play_order
         .iter()
@@ -10626,15 +10227,8 @@ async fn library_get_track_artwork(
     {
         let _ = &app;
         let id = TrackId::parse(&track_id).map_err(|error| format!("曲目 ID 無效：{error}"))?;
-        let external_path = state.playback.as_ref().and_then(|service| {
-            service
-                .external_tracks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&id)
-                .map(|track| track.path.clone())
-        });
-        let locators = if let Some(path) = external_path {
+        // A file of an opened folder that the library does not have: its cover comes from its own path (ADR 0062).
+        let locators = if let Some(path) = temporary_track_path(&state, id) {
             vec![MediaLocator::FileSystem(path)]
         } else {
             let database = state.database.as_ref().ok_or_else(|| {
@@ -10677,9 +10271,9 @@ async fn library_get_track_artwork(
                 .unwrap_or_else(|| "曲庫資料庫尚未開啟。".to_owned())
         })?;
         let id = TrackId::parse(&track_id).map_err(|error| format!("曲目 ID 無效：{error}"))?;
-        // A file another app opened (ADR 0054) has no library locators: its cover comes from its own path.
-        let locators = match external_open::registry().get(id) {
-            Some(external) => vec![MediaLocator::FileSystem(external.path)],
+        // A file of an opened folder that the library does not have: its cover comes from its own path (ADR 0062).
+        let locators = match temporary_track_path(&state, id) {
+            Some(path) => vec![MediaLocator::FileSystem(path)],
             None => database
                 .track_locators(id)
                 .map_err(|error| error.to_string())?,
@@ -10955,22 +10549,22 @@ async fn refresh_current_track(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(|track| track.id);
-        if let (Some(track_id), Some(database)) = (current, state.database.as_ref()) {
-            let external = service
-                .external_tracks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(&track_id);
-            if !external {
-                if let Some(summary) = database
-                    .get_track_summary(track_id)
-                    .map_err(|error| error.to_string())?
-                {
-                    *service
-                        .current_track
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(summary);
-                }
+        if let Some(track_id) = current {
+            // From the database that holds the track: the library's, or the temporary library's (ADR 0062).
+            let summary = match service.temporary.summary(track_id)? {
+                Some(summary) => Some(summary),
+                None => match state.database.as_ref() {
+                    Some(database) => database
+                        .get_track_summary(track_id)
+                        .map_err(|error| error.to_string())?,
+                    None => None,
+                },
+            };
+            if let Some(summary) = summary {
+                *service
+                    .current_track
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(summary);
             }
         }
         if let Some(system_media) = state.system_media.as_ref() {
@@ -11383,26 +10977,13 @@ async fn playback_sort_queue(
             .as_ref()
             .map(PlaybackQueue::snapshot)
             .ok_or_else(|| "目前沒有播放佇列可排序。".to_owned())?;
-        let temporary_database = service
-            .temporary_catalog
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let external_tracks = service
-            .external_tracks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .map(|(id, track)| (*id, track.summary.clone()))
-            .collect::<HashMap<_, _>>();
         let order = cached_queue_display_order(
             &state,
             revision,
             &queue_snapshot,
             sort,
             state.database.as_ref(),
-            temporary_database.as_deref(),
-            Some(&external_tracks),
+            Some(&service.temporary),
         )?;
         state
             .settings
@@ -11450,8 +11031,7 @@ async fn playback_sort_queue(
             &queue,
             sort,
             state.database.as_ref(),
-            None,
-            None,
+            Some(&service.temporary_library()),
         )?;
         state
             .settings
@@ -11499,11 +11079,7 @@ async fn playback_set_shuffle(
             .shuffle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = enabled;
-        let temporary_database = service
-            .temporary_catalog
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let temporary_database = service.temporary.database();
         if let Some(queue) = service
             .queue
             .lock()
@@ -11518,16 +11094,12 @@ async fn playback_set_shuffle(
                         .clone()
                         .unwrap_or_else(|| "曲庫資料庫尚未開啟。".to_owned())
                 })?;
-                if service.external_queue_active.load(Ordering::Acquire) {
-                    set_queue_shuffle_with_mixed_stats(
-                        database,
-                        temporary_database.as_deref(),
-                        queue,
-                        true,
-                    )?;
-                } else {
-                    set_queue_shuffle_with_latest_stats(database, queue, true)?;
-                }
+                set_queue_shuffle_with_latest_stats(
+                    database,
+                    temporary_database.as_deref(),
+                    queue,
+                    true,
+                )?;
             } else {
                 queue.set_shuffle(enabled);
             }
@@ -11655,7 +11227,12 @@ fn dispatch_external_audio_open(app: AppHandle, path: std::path::PathBuf) {
                 return;
             }
         };
-        if let Err(error) = open_external_audio_path(state.database.as_ref(), service, &path) {
+        if let Err(error) = open_external_audio_path(
+            state.database.as_ref(),
+            service,
+            &path,
+            temporary_tag_reader(&app),
+        ) {
             eprintln!("無法開啟檔案總管傳入的音樂：{error}");
         }
     });
@@ -11683,8 +11260,7 @@ fn cached_queue_display_order(
     queue: &PlaybackQueueSnapshot,
     sort: TrackListSort,
     database: Option<&Database>,
-    secondary_database: Option<&Database>,
-    external_tracks: Option<&HashMap<TrackId, TrackSummary>>,
+    temporary: Option<&temporary_library::TemporaryLibrary>,
 ) -> Result<Vec<usize>, String> {
     {
         let cached = state
@@ -11703,41 +11279,10 @@ fn cached_queue_display_order(
         .iter()
         .map(|entry| entry.track_id)
         .collect::<Vec<_>>();
-    let mut summaries = HashMap::<TrackId, TrackSummary>::new();
-    if let Some(database) = database {
-        for (id, track) in track_ids.iter().copied().zip(
-            database
-                .get_track_summaries(&track_ids)
-                .map_err(|error| error.to_string())?,
-        ) {
-            if let Some(track) = track {
-                summaries.insert(id, track);
-            }
-        }
-    }
-    if let Some(database) = secondary_database {
-        let unresolved = track_ids
-            .iter()
-            .filter(|id| !summaries.contains_key(id))
-            .copied()
-            .collect::<Vec<_>>();
-        for (id, track) in unresolved.iter().copied().zip(
-            database
-                .get_track_summaries(&unresolved)
-                .map_err(|error| error.to_string())?,
-        ) {
-            if let Some(track) = track {
-                summaries.insert(id, track);
-            }
-        }
-    }
-    if let Some(external_tracks) = external_tracks {
-        for (id, track) in external_tracks {
-            summaries.entry(*id).or_insert_with(|| track.clone());
-        }
-    }
+    let summaries = track_summaries_with_temporary(database, temporary, &track_ids)?;
+    let temporary_database = temporary.and_then(temporary_library::TemporaryLibrary::database);
 
-    let order = if let Some(sort_database) = database.or(secondary_database) {
+    let order = if let Some(sort_database) = database.or(temporary_database.as_deref()) {
         sort_queue_entry_order_sql(queue, &summaries, sort, sort_database)?
     } else {
         sort_queue_entry_order(queue, &summaries, sort, None)
@@ -12003,8 +11548,11 @@ pub(crate) fn current_shuffle_mode() -> ShuffleMode {
     )
 }
 
+/// Turn the shuffle of `queue` on or off; on, the order is ranked from the latest statistics, read from each track's
+/// own database (`temporary`: the temporary library of opened folders, ADR 0062).
 fn set_queue_shuffle_with_latest_stats(
     database: &Database,
+    temporary: Option<&Database>,
     queue: &mut PlaybackQueue,
     enabled: bool,
 ) -> Result<(), String> {
@@ -12013,7 +11561,7 @@ fn set_queue_shuffle_with_latest_stats(
         return Ok(());
     }
     let mode = current_shuffle_mode();
-    let (stats_by_track, info_by_track) = queue_shuffle_data(database, None, queue, mode)?;
+    let (stats_by_track, info_by_track) = queue_shuffle_data(database, temporary, queue, mode)?;
     queue.set_shuffle_with_stats(true, &stats_by_track, &info_by_track, mode);
     Ok(())
 }
@@ -12071,7 +11619,7 @@ fn queue_shuffle_data(
             statistics.extend(
                 temporary_database
                     .playback_statistics_for(&temporary_ids)
-                    .map_err(|error| format!("讀取暫存曲庫播放統計失敗：{error}"))?,
+                    .map_err(|error| format!("讀取臨時曲庫播放統計失敗：{error}"))?,
             );
         }
     }
@@ -12094,7 +11642,7 @@ fn queue_shuffle_data(
                 order_info.extend(
                     temporary_database
                         .queue_order_info_for(&temporary_ids)
-                        .map_err(|error| format!("讀取暫存曲庫發行與加入時間失敗：{error}"))?,
+                        .map_err(|error| format!("讀取臨時曲庫發行與加入時間失敗：{error}"))?,
                 );
             }
         }
@@ -12128,24 +11676,6 @@ fn prepare_queue_next_round(
     let (stats_by_track, info_by_track) =
         queue_shuffle_data(database, temporary_database, queue, mode)?;
     queue.prepare_next_round(&stats_by_track, &info_by_track, mode);
-    Ok(())
-}
-
-#[cfg(target_os = "windows")]
-fn set_queue_shuffle_with_mixed_stats(
-    database: &Database,
-    temporary_database: Option<&Database>,
-    queue: &mut PlaybackQueue,
-    enabled: bool,
-) -> Result<(), String> {
-    if !enabled || queue.shuffle() {
-        queue.set_shuffle(enabled);
-        return Ok(());
-    }
-    let mode = current_shuffle_mode();
-    let (stats_by_track, info_by_track) =
-        queue_shuffle_data(database, temporary_database, queue, mode)?;
-    queue.set_shuffle_with_stats(true, &stats_by_track, &info_by_track, mode);
     Ok(())
 }
 
@@ -12366,258 +11896,51 @@ fn place_selected_entry(
     }
 }
 
-#[cfg(target_os = "windows")]
-fn external_track_summary(path: &std::path::Path, id: TrackId) -> TrackSummary {
-    let metadata = read_standalone_audio_metadata(path).unwrap_or_default();
-    let file_name = path
-        .file_stem()
-        .map(|name| name.to_string_lossy().into_owned());
-    TrackSummary {
-        id,
-        title: metadata.title,
-        artist: metadata.artist,
-        album: metadata.album,
-        album_artist: metadata.album_artist,
-        track_number: metadata.track_number,
-        disc_number: metadata.disc_number,
-        duration_ms: metadata.duration_ms,
-        codec: metadata.codec,
-        bitrate_bps: metadata.bitrate_bps,
-        sample_rate_hz: metadata.sample_rate_hz,
-        release_date: metadata.release_date,
-        year: metadata.year,
-        created_at_utc_ms: std::fs::metadata(path)
-            .ok()
-            .and_then(|metadata| metadata.created().ok())
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|duration| i64::try_from(duration.as_millis()).ok()),
-        bit_depth: metadata.bit_depth,
-        played_ms: 0,
-        file_name,
-        // A file opened from outside the library is a local file (the same name the library gives local tracks).
-        source_name: Some("本地".to_owned()),
-        modified_at_utc_ms: std::fs::metadata(path)
-            .ok()
-            .and_then(|metadata| metadata.modified().ok())
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|duration| i64::try_from(duration.as_millis()).ok()),
-    }
+/// The tag reader of the temporary library (ADR 0062): the reader the library's folder sync uses on this platform.
+fn temporary_tag_reader(app: &AppHandle) -> Arc<temporary_library::TagReader> {
+    let app = app.clone();
+    Arc::new(move |record: &MediaTrackRecord| {
+        track_details::read_track_record_metadata(&app, record).ok()
+    })
 }
 
-#[cfg(target_os = "windows")]
-fn same_folder_audio_files(
-    selected_path: &std::path::Path,
-) -> Result<Vec<std::path::PathBuf>, String> {
-    let selected_path = std::fs::canonicalize(selected_path)
-        .map_err(|error| format!("無法開啟音樂檔案：{error}"))?;
-    if !selected_path.is_file() || !is_supported_audio_file(&selected_path) {
-        return Err("選取的檔案不是支援的音訊格式。".to_owned());
-    }
-    let parent = selected_path
-        .parent()
-        .ok_or_else(|| "無法判斷音樂檔案所在資料夾。".to_owned())?;
-    let mut paths = std::fs::read_dir(parent)
-        .map_err(|error| format!("無法讀取音樂檔案所在資料夾：{error}"))?
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let file_type = entry.file_type().ok()?;
-            if !file_type.is_file() || !is_supported_audio_file(&entry.path()) {
-                return None;
-            }
-            std::fs::canonicalize(entry.path()).ok()
-        })
-        .collect::<Vec<_>>();
-    if !paths.iter().any(|path| path == &selected_path) {
-        paths.push(selected_path);
-    }
-    paths.sort_by(|left, right| {
-        let left_name = left.file_name().unwrap_or_default().to_string_lossy();
-        let right_name = right.file_name().unwrap_or_default().to_string_lossy();
-        natural_title_cmp(&left_name, &right_name).then_with(|| left_name.cmp(&right_name))
-    });
-    paths.dedup();
-    Ok(paths)
-}
-
+/// Play a file opened from Explorer with the audio files of its folder as the queue (ADR 0009, ADR 0062): the queue and
+/// the temporary library are the shared ones (`temporary_library`); the file is opened before anything changes, and a
+/// failure leaves the queue and the track that play as they are.
 #[cfg(target_os = "windows")]
 fn open_external_audio_path(
     database: Option<&Database>,
     service: &WindowsPlaybackService,
     selected_path: &std::path::Path,
+    read_tags: Arc<temporary_library::TagReader>,
 ) -> Result<(), String> {
-    let selected_path = std::fs::canonicalize(selected_path)
-        .map_err(|error| format!("無法開啟音樂檔案：{error}"))?;
-    let paths = same_folder_audio_files(&selected_path)?;
-
-    let mut entries = Vec::with_capacity(paths.len());
-    let mut transient = HashMap::new();
-    let mut temporary_records = Vec::new();
-    let mut selected_index = None;
-    for (index, path) in paths.iter().enumerate() {
-        let library_track = database
-            .map(|database| {
-                database
-                    .resolve_track_id_for_locator(&MediaLocator::FileSystem(path.clone()))
-                    .map_err(|error| format!("檢查曲庫路徑失敗：{error}"))?
-                    .map(|id| {
-                        database
-                            .get_track_summary(id)
-                            .map_err(|error| format!("讀取曲庫曲目失敗：{error}"))?
-                            .map(|summary| (id, summary))
-                            .ok_or_else(|| "曲庫路徑指向不存在的曲目。".to_owned())
-                    })
-                    .transpose()
-            })
-            .transpose()?
-            .flatten();
-        let (track_id, summary, transient_track) = if let Some((id, summary)) = library_track {
-            (id, summary, false)
-        } else {
-            let id = TrackId::new();
-            let summary = external_track_summary(path, id);
-            let file_metadata = std::fs::metadata(path)
-                .map_err(|error| format!("讀取音樂檔案資訊失敗：{error}"))?;
-            temporary_records.push(MediaTrackRecord {
-                identity: TrackIdentity {
-                    source_id: SourceId::new(),
-                    source_item_id: path.to_string_lossy().into_owned(),
-                    locator_key: Some(path.to_string_lossy().into_owned()),
-                },
-                locator: MediaLocator::FileSystem(path.clone()),
-                fingerprint: FileFingerprint {
-                    size_bytes: file_metadata.len(),
-                    modified_at_utc_ms: file_metadata.modified().ok().and_then(|modified| {
-                        modified
-                            .duration_since(UNIX_EPOCH)
-                            .ok()
-                            .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
-                    }),
-                    created_at_utc_ms: file_metadata.created().ok().and_then(|created| {
-                        created
-                            .duration_since(UNIX_EPOCH)
-                            .ok()
-                            .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
-                    }),
-                },
-                metadata: Some(TrackMetadata {
-                    // A track opened from outside the library keeps no lyrics of its own here.
-                    title: summary.title.clone(),
-                    artist: summary.artist.clone(),
-                    album: summary.album.clone(),
-                    album_artist: summary.album_artist.clone(),
-                    track_number: summary.track_number,
-                    disc_number: summary.disc_number,
-                    duration_ms: summary.duration_ms,
-                    codec: summary.codec.clone(),
-                    bitrate_bps: summary.bitrate_bps,
-                    sample_rate_hz: summary.sample_rate_hz,
-                    release_date: summary.release_date.clone(),
-                    year: summary.year,
-                    bit_depth: summary.bit_depth,
-                }),
-            });
-            (id, summary, true)
+    let (folder, files, selected_index) =
+        temporary_library::folder_queue_files(selected_path, true)?;
+    let library_track = |path: &std::path::Path| -> Result<Option<TrackId>, String> {
+        let Some(database) = database else {
+            return Ok(None);
         };
-        transient.insert(
-            track_id,
-            ExternalPlaybackTrack {
-                path: path.clone(),
-                summary,
-                transient: transient_track,
-            },
-        );
-        if path == &selected_path {
-            selected_index = Some(index);
-        }
-        entries.push(PlaybackQueueEntry {
-            track_id,
-            source_position: None,
-        });
-    }
-    let selected_index =
-        selected_index.ok_or_else(|| "選取的音樂檔案不在資料夾清單中。".to_owned())?;
-
-    let temporary_database = if temporary_records.is_empty() {
-        None
-    } else {
-        // Its lists are read with the same explicit scope argument as the library's (ADR 0037); it keeps none itself.
-        let mut temporary_database =
-            Database::open_in_memory().map_err(|error| format!("建立暫存曲庫失敗：{error}"))?;
-        let parent = selected_path
-            .parent()
-            .ok_or_else(|| "無法判斷音樂檔案所在資料夾。".to_owned())?;
-        let root = temporary_database
-            .add_library_root(
-                MediaSourceKind::WindowsFilesystem,
-                parent
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "檔案總管佇列".to_owned()),
-                MediaLocator::FileSystem(parent.to_path_buf()),
-            )
-            .map_err(|error| format!("建立暫存曲庫來源失敗：{error}"))?;
-        for record in &mut temporary_records {
-            record.identity.source_id = root.id;
-        }
-        temporary_database
-            .apply_source_scan(
-                &root,
-                &SourceScanState::Complete,
-                &temporary_records,
-                &temporary_records,
-                &[],
-                now_utc_epoch_ms().unwrap_or_default(),
-            )
-            .map_err(|error| format!("載入暫存曲庫失敗：{error}"))?;
-        let runtime_id = *service
-            .statistics_runtime_id
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(runtime_id) = runtime_id {
-            temporary_database
-                .register_playback_statistics_runtime(runtime_id, None, None)
-                .map_err(|error| format!("登記暫存曲庫統計工作階段失敗：{error}"))?;
-        }
-        let temporary_database = Arc::new(temporary_database);
-        for record in &temporary_records {
-            let MediaLocator::FileSystem(path) = &record.locator else {
-                continue;
-            };
-            let transient_id = transient
-                .iter()
-                .find_map(|(id, track)| (track.transient && track.path == *path).then_some(*id));
-            let Some(transient_id) = transient_id else {
-                continue;
-            };
-            let catalog_id = temporary_database
-                .resolve_track_id_for_locator(&record.locator)
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "暫存曲庫沒有建立曲目對應。".to_owned())?;
-            let mut track = transient
-                .remove(&transient_id)
-                .ok_or_else(|| "暫存曲目在建立資料庫時消失。".to_owned())?;
-            track.summary = temporary_database
-                .get_track_summary(catalog_id)
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "暫存曲庫曲目摘要不存在。".to_owned())?;
-            transient.insert(catalog_id, track);
-            for entry in &mut entries {
-                if entry.track_id == transient_id {
-                    entry.track_id = catalog_id;
-                }
-            }
-        }
-        Some(temporary_database)
+        database
+            .resolve_track_id_for_locator(&MediaLocator::FileSystem(path.to_path_buf()))
+            .map_err(|error| format!("檢查曲庫路徑失敗：{error}"))
     };
-
+    let opened = service.temporary.open_folder(
+        &folder,
+        &files,
+        selected_index,
+        &library_track,
+        read_tags.as_ref(),
+        now_utc_epoch_ms().unwrap_or_default(),
+    )?;
+    let selected_id = opened.entries[opened.selected_index].track_id;
     let mut queue = PlaybackQueue::with_entries(
-        entries,
+        opened.entries,
         PlaybackQueueContext::Library {
             query: None,
             field_filter: None,
             sort: Default::default(),
         },
-        selected_index,
+        opened.selected_index,
     )
     .ok_or_else(|| "此資料夾沒有可播放的音訊檔案。".to_owned())?;
     let repeat_mode = *service
@@ -12631,7 +11954,8 @@ fn open_external_audio_path(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if shuffle {
         if let Some(database) = database {
-            set_queue_shuffle_with_mixed_stats(
+            let temporary_database = service.temporary.database();
+            set_queue_shuffle_with_latest_stats(
                 database,
                 temporary_database.as_deref(),
                 &mut queue,
@@ -12641,127 +11965,39 @@ fn open_external_audio_path(
             queue.set_shuffle(true);
         }
     }
-    let selected_id = queue.current();
-    let selected_track = transient
-        .get(&selected_id)
-        .map(|track| track.summary.clone())
-        .ok_or_else(|| "無法讀取所選音樂檔案的曲目資訊。".to_owned())?;
-    let selected_file = transient
-        .get(&selected_id)
-        .map(|track| track.path.clone())
-        .ok_or_else(|| "無法解析所選音樂檔案路徑。".to_owned())?;
-    let ticket = if transient
-        .get(&selected_id)
-        .is_some_and(|track| track.transient)
-    {
-        let accounting_id = temporary_database
-            .as_ref()
-            .map(|database| service.accounting_id_for_temporary(selected_id, Arc::clone(database)));
-        if let Some(accounting_id) = accounting_id {
-            service
-                .player
-                .request_load_and_play_accounted(selected_file, accounting_id)
-        } else {
-            service.player.request_load_and_play(selected_file)
-        }
-    } else {
-        service
-            .player
-            .request_load_and_play_accounted(selected_file, service.accounting_id_for(selected_id))
+    let selected_track = match service.temporary.summary(selected_id)? {
+        Some(summary) => Some(summary),
+        None => database
+            .map(|database| database.get_track_summary(selected_id))
+            .transpose()
+            .map_err(|error| format!("讀取曲庫曲目失敗：{error}"))?
+            .flatten(),
     }
-    .map_err(|error| playback_audio_error_message(&error))?;
+    .ok_or_else(|| "無法讀取所選音樂檔案的曲目資訊。".to_owned())?;
+    let ticket = service
+        .player
+        .request_load_and_play_accounted(
+            files[selected_index].path.clone(),
+            service.accounting_id_for(selected_id),
+        )
+        .map_err(|error| playback_audio_error_message(&error))?;
     ticket
         .wait(Duration::from_secs(10))
         .map_err(|error| playback_audio_error_message(&error))?;
 
     *service
-        .external_tracks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = transient;
-    let previous_temporary_database = {
-        let mut catalog = service
-            .temporary_catalog
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::replace(&mut *catalog, temporary_database.clone())
-    };
-    if let Some(previous) = previous_temporary_database {
-        let old_ids = {
-            let accounting = service
-                .accounting_track_ids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            accounting
-                .iter()
-                .filter_map(|(id, target)| {
-                    target
-                        .temporary_database
-                        .as_ref()
-                        .is_some_and(|database| Arc::ptr_eq(database, &previous))
-                        .then_some((*id, target.track_id))
-                })
-                .collect::<Vec<_>>()
-        };
-        let old_accounting_ids = old_ids
-            .iter()
-            .map(|(id, _)| *id)
-            .collect::<std::collections::HashSet<_>>();
-        if let Some(runtime_id) = *service
-            .statistics_runtime_id
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
-            let deadline = Instant::now() + Duration::from_secs(6);
-            service.player.request_playback_accounting_flush();
-            loop {
-                let pending = service
-                    .player
-                    .playback_accounting_checkpoints()
-                    .iter()
-                    .any(|checkpoint| old_accounting_ids.contains(&checkpoint.id));
-                if !pending || Instant::now() >= deadline {
-                    break;
-                }
-                service.player.request_playback_accounting_flush();
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            let still_pending = service
-                .player
-                .playback_accounting_checkpoints()
-                .iter()
-                .any(|checkpoint| old_accounting_ids.contains(&checkpoint.id));
-            if !still_pending {
-                let _ = previous.finish_playback_statistics_runtime(runtime_id, &[]);
-                let mut accounting = service
-                    .accounting_track_ids
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                accounting.retain(|id, _| !old_accounting_ids.contains(id));
-            }
-        } else {
-            let mut accounting = service
-                .accounting_track_ids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            accounting.retain(|_, target| {
-                !target
-                    .temporary_database
-                    .as_ref()
-                    .is_some_and(|database| Arc::ptr_eq(database, &previous))
-            });
-        }
-    }
-    *service
         .queue
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(queue);
-    service.external_queue_active.store(true, Ordering::Release);
     *service
         .current_track
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(selected_track);
     bump_queue_revision(service);
     notify_queue_order_if_changed(service);
+    service
+        .temporary
+        .read_pending_tags_later(opened.pending_tags, read_tags);
     Ok(())
 }
 
@@ -12772,59 +12008,25 @@ fn prepare_track_load(
     track_id: TrackId,
     force_play: bool,
 ) -> Result<(CommandTicket, TrackSummary), String> {
-    if let Some(track) = service
-        .external_tracks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&track_id)
-        .cloned()
-    {
-        let ticket = if track.transient {
-            let temporary_database = service
-                .temporary_catalog
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .cloned();
-            let accounting_id = temporary_database
-                .map(|database| service.accounting_id_for_temporary(track_id, database));
-            if force_play {
-                if let Some(accounting_id) = accounting_id {
-                    service
-                        .player
-                        .request_load_and_play_accounted(track.path, accounting_id)
-                } else {
-                    service.player.request_load_and_play(track.path)
-                }
-            } else if let Some(accounting_id) = accounting_id {
-                service
-                    .player
-                    .request_load_preserving_playback_accounted(track.path, accounting_id)
-            } else {
-                service.player.request_load_preserving_playback(track.path)
-            }
-        } else {
-            let accounting_id = service.accounting_id_for(track_id);
-            if force_play {
-                service
-                    .player
-                    .request_load_and_play_accounted(track.path, accounting_id)
-            } else {
-                service
-                    .player
-                    .request_load_preserving_playback_accounted(track.path, accounting_id)
-            }
-        }
-        .map_err(|error| playback_audio_error_message(&error))?;
-        return Ok((ticket, track.summary));
-    }
-    let track = database
-        .get_track_summary(track_id)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "曲目已不在曲庫中，請重新整理列表。".to_owned())?;
-    let path = database
-        .resolve_playable_filesystem_locator(track_id)
-        .map_err(|error| error.to_string())?;
+    // A file of an opened folder that the library does not have plays from its own path (ADR 0062).
+    let (track, path) = match service.temporary.path_of(track_id) {
+        Some(path) => (
+            service
+                .temporary
+                .summary(track_id)?
+                .ok_or_else(|| "臨時曲庫的曲目已不存在。".to_owned())?,
+            path,
+        ),
+        None => (
+            database
+                .get_track_summary(track_id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "曲目已不在曲庫中，請重新整理列表。".to_owned())?,
+            database
+                .resolve_playable_filesystem_locator(track_id)
+                .map_err(|error| error.to_string())?,
+        ),
+    };
     let accounting_id = service.accounting_id_for(track_id);
     let ticket = if force_play {
         service
@@ -12849,11 +12051,7 @@ fn navigate_queue(
         .command_gate
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let temporary_database = service
-        .temporary_catalog
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let temporary_database = service.temporary.database();
     let target = {
         let mut queue = service
             .queue
@@ -13025,11 +12223,7 @@ fn begin_ended_walk(
     if *pending {
         return None;
     }
-    let temporary_database = service
-        .temporary_catalog
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let temporary_database = service.temporary.database();
     let walk = service
         .queue
         .lock()
@@ -13058,12 +12252,7 @@ fn ended_walk_server_key(
     service: &WindowsPlaybackService,
     track_id: TrackId,
 ) -> Option<String> {
-    if service
-        .external_tracks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains_key(&track_id)
-    {
+    if service.temporary.contains(track_id) {
         return None;
     }
     let path = database
@@ -13293,14 +12482,6 @@ fn commit_track_change(
 ) -> Result<(), String> {
     let queue_replaced = replacement_queue.is_some();
     if let Some(queue) = replacement_queue {
-        let contains_temporary_tracks = queue.snapshot().entries.iter().any(|entry| {
-            service
-                .external_tracks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&entry.track_id)
-                .is_some_and(|track| track.transient)
-        });
         let mut current_queue = service
             .queue
             .lock()
@@ -13309,15 +12490,6 @@ fn commit_track_change(
         bump_queue_revision(service);
         if let Some(queue) = current_queue.as_ref() {
             notify_queue_order(service, queue);
-        }
-        if !contains_temporary_tracks {
-            *service
-                .external_tracks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = HashMap::new();
-            service
-                .external_queue_active
-                .store(false, Ordering::Release);
         }
     } else if let Some(cursor) = target_cursor {
         let mut queue = service
@@ -13357,9 +12529,6 @@ fn checkpoint_playback_position(
     service: &WindowsPlaybackService,
     force: bool,
 ) -> Result<(), String> {
-    if service.external_queue_active.load(Ordering::Acquire) {
-        return Ok(());
-    }
     if !force {
         let mut last = service
             .last_position_checkpoint
@@ -13749,13 +12918,20 @@ fn restore_deferred_session(app: &AppHandle) {
 /// the one last written in full, otherwise the whole session. No caller has to
 /// know whether its queue mutation changed the layout, so no mutation path can
 /// leave a position checkpoint aimed at a stale traversal.
+///
+/// A queue that holds a track of the temporary library (a file of an opened folder that the library does not have, ADR
+/// 0062) is never written, on both platforms: after a restart its tracks are gone, so the last durable session stays.
 fn persist_playback_checkpoint(
     database: &Database,
+    temporary: &temporary_library::TemporaryLibrary,
     persisted_layout: &mut Option<player_core::PlaybackQueueSnapshot>,
     queue: player_core::PlaybackQueueSnapshot,
     position_ms: u64,
     full: bool,
 ) -> Result<(), player_db::DatabaseError> {
+    if temporary.holds_any(&queue.entries) {
+        return Ok(());
+    }
     if !full
         && persisted_layout
             .as_ref()
@@ -13798,7 +12974,14 @@ fn persist_windows_playback_session(
         .persisted_queue_layout
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    persist_playback_checkpoint(database, &mut layout, snapshot, position_ms, full)
+    persist_playback_checkpoint(
+        database,
+        &service.temporary,
+        &mut layout,
+        snapshot,
+        position_ms,
+        full,
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -13806,9 +12989,6 @@ fn save_playback_session(
     database: &Database,
     service: &WindowsPlaybackService,
 ) -> Result<(), String> {
-    if service.external_queue_active.load(Ordering::Acquire) {
-        return Ok(());
-    }
     persist_windows_playback_session(database, service, true)
         .map_err(|error| format!("保存播放佇列失敗：{error}"))?;
     *service
@@ -13847,7 +13027,7 @@ fn restore_playback_session(
         || queue.repeat_mode() != queue_repeat_mode(preferred_repeat);
     if queue.shuffle() != preferred_shuffle {
         if preferred_shuffle {
-            set_queue_shuffle_with_latest_stats(database, &mut queue, true)?;
+            set_queue_shuffle_with_latest_stats(database, None, &mut queue, true)?;
         } else {
             queue.set_shuffle(false);
         }
@@ -13951,14 +13131,17 @@ fn play_track_from_database(
     source: Option<PlaybackQueueSource>,
 ) -> Result<PreparedTrackChange, String> {
     let track_id = TrackId::parse(track_id).map_err(|error| format!("曲目 ID 無效：{error}"))?;
-    let external_track = service
-        .external_tracks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&track_id)
-        .cloned();
-    let (track, path) = if let Some(external_track) = external_track.as_ref() {
-        (external_track.summary.clone(), external_track.path.clone())
+    // A file of an opened folder that the library does not have (ADR 0062): its summary and path are the temporary
+    // library's.
+    let temporary_path = service.temporary.path_of(track_id);
+    let (track, path) = if let Some(path) = temporary_path {
+        (
+            service
+                .temporary
+                .summary(track_id)?
+                .ok_or_else(|| "臨時曲庫的曲目已不存在。".to_owned())?,
+            path,
+        )
     } else {
         let track = database
             .get_track_summary(track_id)
@@ -14004,43 +13187,17 @@ fn play_track_from_database(
                 .shuffle
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let temporary_database = service
-                .temporary_catalog
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            // A library row while a file-manager queue is active: the merged page (library and temporary tracks) the
-            // list shows. Every other list reads the library alone.
-            let queue = match &source {
-                Some(PlaybackQueueSource::Library {
-                    query,
-                    query_alternates,
-                    field_filter,
-                    sort,
-                }) if service.external_queue_active.load(Ordering::Acquire) => {
-                    let mut queue = queue_for_merged_library_search(
-                        database,
-                        temporary_database.as_deref(),
-                        scope,
-                        track_id,
-                        LibraryQueueSearch {
-                            query: query.clone(),
-                            query_alternates: query_alternates.clone(),
-                            field_filter: field_filter.clone(),
-                            sort: *sort,
-                        },
-                        shuffle,
-                    )?;
-                    queue.set_repeat_mode(queue_repeat_mode(repeat_mode));
-                    queue
-                }
-                _ => {
-                    let mut queue = queue_for_track(database, scope, track_id, source)?;
-                    queue.set_repeat_mode(queue_repeat_mode(repeat_mode));
-                    set_queue_shuffle_with_latest_stats(database, &mut queue, shuffle)?;
-                    queue
-                }
-            };
+            // Every list (the library's, a playlist's...) builds its queue from the library alone: exactly the rows its
+            // page shows (ADR 0037). The temporary library is never listed there (ADR 0062).
+            let mut queue = queue_for_track(database, scope, track_id, source)?;
+            queue.set_repeat_mode(queue_repeat_mode(repeat_mode));
+            let temporary_database = service.temporary.database();
+            set_queue_shuffle_with_latest_stats(
+                database,
+                temporary_database.as_deref(),
+                &mut queue,
+                shuffle,
+            )?;
             (Some(queue), None)
         }
     };
@@ -14057,25 +13214,6 @@ fn play_track_from_database(
             .player
             .request_play()
             .map_err(|error| playback_audio_error_message(&error))?
-    } else if external_track.as_ref().is_some_and(|track| track.transient) {
-        let accounting_id = service
-            .temporary_catalog
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .cloned()
-            .map(|database| service.accounting_id_for_temporary(track_id, database));
-        if let Some(accounting_id) = accounting_id {
-            service
-                .player
-                .request_load_and_play_accounted(path, accounting_id)
-                .map_err(|error| playback_audio_error_message(&error))?
-        } else {
-            service
-                .player
-                .request_load_and_play(path)
-                .map_err(|error| playback_audio_error_message(&error))?
-        }
     } else {
         // Library, playlist, and queue-row clicks start playback immediately.
         service
@@ -14915,12 +14053,12 @@ mod windows_library_integration_tests {
     use super::{
         apply_system_media_event, build_playback_queue_page, checkpoint_playback_position,
         commit_track_change, first_supported_audio_argument, lyrics_database_from_databases,
-        merged_library_page, navigate_queue, open_external_audio_path, pause_playback,
-        plan_play_request, play_track_from_database, playback_audio_error_message, queue_for_track,
-        restore_playback_session, same_folder_audio_files, save_playback_session,
-        set_playback_volume, set_queue_shuffle_with_latest_stats, snapshot_playback_queue,
-        sort_queue_entry_order, spectrum_request, PlaybackQueueSource, PreparedTrackChange,
-        TrackSummary, WindowsPlaybackService,
+        navigate_queue, open_external_audio_path, pause_playback, plan_play_request,
+        play_track_from_database, playback_audio_error_message, queue_for_track,
+        restore_playback_session, save_playback_session, set_playback_volume,
+        set_queue_shuffle_with_latest_stats, snapshot_playback_queue, sort_queue_entry_order,
+        spectrum_request, PlaybackQueueSource, PreparedTrackChange, TrackSummary,
+        WindowsPlaybackService,
     };
     use player_audio_windows::{
         system_media::{SystemMediaController, SystemMediaEvent},
@@ -14973,13 +14111,13 @@ mod windows_library_integration_tests {
         fs::write(directory.0.join("AUDIO_Ex_Dorm_CN_10.flac"), b"audio").unwrap();
         fs::write(directory.0.join("AUDIO_Ex_Dorm_CN_100.flac"), b"audio").unwrap();
 
-        let files = same_folder_audio_files(&directory.0.join("middle.m4a")).unwrap();
+        let (_, files, selected) =
+            crate::temporary_library::folder_queue_files(&directory.0.join("middle.m4a"), true)
+                .unwrap();
+        assert_eq!(files[selected].name, "middle.m4a");
         let names = files
             .iter()
-            .filter_map(|path| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            })
+            .map(|file| file.name.clone())
             .collect::<Vec<_>>();
         assert_eq!(
             names,
@@ -15081,8 +14219,13 @@ mod windows_library_integration_tests {
         let _ = std::fs::remove_dir_all(&directory);
     }
 
+    /// A queue that holds a track of the temporary library (ADR 0062) is never saved as the playback session, whatever
+    /// writes it; a folder whose files are all in the library makes an ordinary queue.
     #[test]
-    fn external_open_queue_never_replaces_or_checkpoints_the_saved_session() {
+    fn a_queue_with_temporary_tracks_never_replaces_or_checkpoints_the_saved_session() {
+        let directory = TestDirectory::new();
+        fs::create_dir_all(&directory.0).unwrap();
+        fs::write(directory.0.join("a.mp3"), b"audio").unwrap();
         let database = Database::open_in_memory().unwrap();
         let player = PlayerHandle::with_backend_factory(|| {
             Ok(Box::new(CapturingAudioBackend {
@@ -15092,9 +14235,10 @@ mod windows_library_integration_tests {
         })
         .unwrap();
         let service = WindowsPlaybackService::new(player);
+        let temporary_track = open_temporary_folder(&service, &directory.0, "a.mp3")[0];
         let queue = PlaybackQueue::with_entries(
             vec![PlaybackQueueEntry {
-                track_id: TrackId::new(),
+                track_id: temporary_track,
                 source_position: None,
             }],
             PlaybackQueueContext::Library {
@@ -15106,7 +14250,6 @@ mod windows_library_integration_tests {
         )
         .unwrap();
         *service.queue.lock().unwrap() = Some(queue);
-        service.external_queue_active.store(true, Ordering::Release);
 
         save_playback_session(&database, &service).unwrap();
         checkpoint_playback_position(&database, &service, true).unwrap();
@@ -16016,8 +15159,9 @@ mod windows_library_integration_tests {
             }),
         )
         .expect("album queue");
-        set_queue_shuffle_with_latest_stats(&database, &mut queue, true).expect("shuffle on");
-        set_queue_shuffle_with_latest_stats(&database, &mut queue, false).expect("shuffle off");
+        set_queue_shuffle_with_latest_stats(&database, None, &mut queue, true).expect("shuffle on");
+        set_queue_shuffle_with_latest_stats(&database, None, &mut queue, false)
+            .expect("shuffle off");
         assert_eq!(queue_ids(&queue), page);
         let mut traversal = vec![queue.current()];
         while traversal.len() < page.len() {
@@ -16391,129 +15535,142 @@ mod windows_library_integration_tests {
         assert_eq!(queue_ids(&hidden_click), expected);
     }
 
+    /// The library page and the queues its rows build hold the library alone, also while a folder opened from Explorer
+    /// plays (ADR 0037, ADR 0062): the temporary library is seen in the playback queue only.
     #[test]
-    fn explorer_catalog_search_merges_naturally_paginates_and_deduplicates_paths() {
-        let directory = TestDirectory::new();
-        fs::create_dir_all(&directory.0).unwrap();
-        let duplicate_path = directory.0.join("duplicate.flac");
-        let first_path = directory.0.join("Song 1.flac");
-        let second_path = directory.0.join("Song 2.flac");
-        let last_path = directory.0.join("Song 10.flac");
-        for path in [&duplicate_path, &first_path, &second_path, &last_path] {
-            fs::write(path, b"fixture").unwrap();
-        }
+    fn the_library_list_and_its_queue_never_hold_temporary_tracks() {
+        let temporary = TestDirectory::new();
+        let library_folder = temporary.0.join("library");
+        let opened_folder = temporary.0.join("opened");
+        fs::create_dir_all(&library_folder).unwrap();
+        fs::create_dir_all(&opened_folder).unwrap();
+        write_tagged_mp3(&library_folder.join("x.mp3"));
+        write_tagged_mp3(&library_folder.join("y.mp3"));
+        write_tagged_mp3(&opened_folder.join("a.mp3"));
+        write_tagged_mp3(&opened_folder.join("b.mp3"));
+        let mut database =
+            Database::open(temporary.0.join("library.sqlite3")).expect("open isolated database");
+        add_windows_folder_to_database(&database, library_folder.to_str().unwrap()).unwrap();
+        sync_windows_sources(&mut database).unwrap();
+        let service = capturing_playback_service();
+        open_external_audio_path(
+            Some(&database),
+            &service,
+            &opened_folder.join("a.mp3"),
+            fixture_tag_reader(),
+        )
+        .expect("open a file from the file manager");
+        let opened: Vec<TrackId> = service
+            .queue
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .entries
+            .iter()
+            .map(|entry| entry.track_id)
+            .collect();
+        assert_eq!(opened.len(), 2);
+        assert!(opened.iter().all(|id| service.temporary.contains(*id)));
 
-        let mut library = Database::open_in_memory().unwrap();
-        let library_root = library
-            .add_library_root(
-                MediaSourceKind::WindowsFilesystem,
-                "persistent",
-                MediaLocator::FileSystem(directory.0.clone()),
-            )
-            .unwrap();
-        let mut temporary = Database::open_in_memory().unwrap();
-        let temporary_root = temporary
-            .add_library_root(
-                MediaSourceKind::WindowsFilesystem,
-                "temporary",
-                MediaLocator::FileSystem(directory.0.clone()),
-            )
-            .unwrap();
-        let record = |root: SourceId, item: &str, title: &str, path: &Path| MediaTrackRecord {
-            identity: TrackIdentity {
-                source_id: root,
-                source_item_id: item.to_owned(),
-                locator_key: Some(item.to_owned()),
-            },
-            locator: MediaLocator::FileSystem(path.to_path_buf()),
-            fingerprint: FileFingerprint {
-                size_bytes: 1,
-                modified_at_utc_ms: Some(1),
-                created_at_utc_ms: None,
-            },
-            metadata: Some(TrackMetadata {
-                title: Some(title.to_owned()),
-                ..TrackMetadata::default()
-            }),
+        let request = ListTracksQuery {
+            limit: 100,
+            ..ListTracksQuery::default()
         };
-        let persistent_records = vec![
-            record(library_root.id, "first", "Song 1", &first_path),
-            record(library_root.id, "duplicate", "Duplicate", &duplicate_path),
-            record(library_root.id, "last", "Song 10", &last_path),
-        ];
-        library
-            .apply_source_scan(
-                &library_root,
-                &SourceScanState::Complete,
-                &persistent_records,
-                &persistent_records,
+        let page = database
+            .list_tracks_page_with_alternates(
+                player_db::LibrarySourceScope::All,
+                request.clone(),
                 &[],
-                1,
             )
             .unwrap();
-        let transient_records = vec![
-            record(temporary_root.id, "middle", "Song 2", &second_path),
-            record(
-                temporary_root.id,
-                "duplicate-again",
-                "Duplicate",
-                &duplicate_path,
-            ),
-        ];
-        temporary
-            .apply_source_scan(
-                &temporary_root,
-                &SourceScanState::Complete,
-                &transient_records,
-                &transient_records,
-                &[],
-                1,
-            )
-            .unwrap();
+        assert_eq!(page.total_count, 2);
+        assert!(page.items.iter().all(|track| !opened.contains(&track.id)));
 
-        let first_page = merged_library_page(
-            &library,
-            &temporary,
+        // A library row: the queue is the library list, the opened folder's files are out of it.
+        let change = play_track_from_database(
+            &database,
+            &service,
             player_db::LibrarySourceScope::All,
-            ListTracksQuery {
-                offset: 0,
-                limit: 2,
+            &page.items[0].id.to_string(),
+            Some(PlaybackQueueSource::Library {
+                query: None,
+                query_alternates: Vec::new(),
+                field_filter: None,
                 sort: TrackListSort::default(),
-                ..Default::default()
-            },
-            &[],
+            }),
+        )
+        .expect("play a library row");
+        let queue = change.replacement_queue.as_ref().expect("a library queue");
+        let ids: Vec<TrackId> = queue
+            .snapshot()
+            .entries
+            .iter()
+            .map(|entry| entry.track_id)
+            .collect();
+        assert_eq!(
+            ids,
+            page.items.iter().map(|track| track.id).collect::<Vec<_>>()
+        );
+        change.ticket.wait(Duration::from_secs(2)).expect("load");
+        commit_track_change(
+            &database,
+            &service,
+            change.track,
+            change.replacement_queue,
+            change.target_cursor,
         )
         .unwrap();
-        assert_eq!(first_page.total_count, 4);
-        assert_eq!(
-            first_page
-                .items
+        // The temporary library stays in memory after the queue moved on.
+        assert!(opened.iter().all(|id| service.temporary.contains(*id)));
+        // A library queue is saved again.
+        assert!(database.load_playback_session().unwrap().is_some());
+    }
+
+    /// Opening a second folder keeps the first one's temporary library; opening the first again reuses its tracks and
+    /// their listening data (ADR 0062).
+    #[test]
+    fn opening_another_folder_keeps_the_first_and_reopening_reuses_its_tracks() {
+        let temporary = TestDirectory::new();
+        let first = temporary.0.join("first");
+        let second = temporary.0.join("second");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        write_tagged_mp3(&first.join("a.mp3"));
+        write_tagged_mp3(&first.join("b.mp3"));
+        write_tagged_mp3(&second.join("c.mp3"));
+        let service = capturing_playback_service();
+        let queue_ids = |service: &WindowsPlaybackService| -> Vec<TrackId> {
+            service
+                .queue
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .snapshot()
+                .entries
                 .iter()
-                .map(|track| track.title.as_deref().unwrap())
-                .collect::<Vec<_>>(),
-            vec!["Duplicate", "Song 1"]
-        );
-        let second_page = merged_library_page(
-            &library,
-            &temporary,
-            player_db::LibrarySourceScope::All,
-            ListTracksQuery {
-                offset: 2,
-                limit: 2,
-                sort: TrackListSort::default(),
-                ..Default::default()
-            },
-            &[],
-        )
-        .unwrap();
+                .map(|entry| entry.track_id)
+                .collect()
+        };
+        open_external_audio_path(None, &service, &first.join("b.mp3"), fixture_tag_reader())
+            .unwrap();
+        let first_ids = queue_ids(&service);
         assert_eq!(
-            second_page
-                .items
-                .iter()
-                .map(|track| track.title.as_deref().unwrap())
-                .collect::<Vec<_>>(),
-            vec!["Song 2", "Song 10"]
+            service
+                .snapshot()
+                .current_track
+                .and_then(|track| track.title),
+            Some("Tagged b".to_owned()),
+            "the file that starts has its tags at once"
         );
+        open_external_audio_path(None, &service, &second.join("c.mp3"), fixture_tag_reader())
+            .unwrap();
+        assert!(first_ids.iter().all(|id| service.temporary.contains(*id)));
+        open_external_audio_path(None, &service, &first.join("a.mp3"), fixture_tag_reader())
+            .unwrap();
+        assert_eq!(queue_ids(&service), first_ids, "the same tracks again");
     }
 
     #[test]
@@ -17029,7 +16186,7 @@ mod windows_library_integration_tests {
         let second_track = TrackId::new();
         let mut queue = PlaybackQueue::with_seed(vec![track_id, second_track, track_id], 0, 17)
             .expect("make a queue with a duplicate playlist slot");
-        set_queue_shuffle_with_latest_stats(&database, &mut queue, true)
+        set_queue_shuffle_with_latest_stats(&database, None, &mut queue, true)
             .expect("build weighted shuffle from persisted stats");
         let shuffled = queue.snapshot();
         assert!(shuffled.shuffle);
@@ -17059,49 +16216,10 @@ mod windows_library_integration_tests {
         fs::create_dir_all(&temporary.0).unwrap();
         let permanent_path = temporary.0.join("library.sqlite3");
         let permanent = Database::open(&permanent_path).unwrap();
-        let audio_path = temporary.0.join("transient.wav");
+        let folder = temporary.0.join("opened");
+        fs::create_dir_all(&folder).unwrap();
+        let audio_path = folder.join("transient.wav");
         fs::write(&audio_path, b"fixture").unwrap();
-        let mut temporary_database = Database::open_in_memory().unwrap();
-        let root = temporary_database
-            .add_library_root(
-                MediaSourceKind::WindowsFilesystem,
-                "explorer queue",
-                MediaLocator::FileSystem(temporary.0.clone()),
-            )
-            .unwrap();
-        let record = MediaTrackRecord {
-            identity: TrackIdentity {
-                source_id: root.id,
-                source_item_id: "transient.wav".to_owned(),
-                locator_key: None,
-            },
-            locator: MediaLocator::FileSystem(audio_path.clone()),
-            fingerprint: FileFingerprint {
-                size_bytes: 1,
-                modified_at_utc_ms: None,
-                created_at_utc_ms: None,
-            },
-            metadata: Some(TrackMetadata {
-                title: Some("Transient".to_owned()),
-                duration_ms: Some(60_000),
-                ..TrackMetadata::default()
-            }),
-        };
-        temporary_database
-            .apply_source_scan(
-                &root,
-                &SourceScanState::Complete,
-                std::slice::from_ref(&record),
-                std::slice::from_ref(&record),
-                &[],
-                1,
-            )
-            .unwrap();
-        let resolved_id = temporary_database
-            .resolve_track_id_for_locator(&MediaLocator::FileSystem(audio_path.clone()))
-            .unwrap()
-            .unwrap();
-        let temporary_database = Arc::new(temporary_database);
         let player = PlayerHandle::with_backend_factory(|| {
             Ok(Box::new(ClockedAudioBackend {
                 loaded: false,
@@ -17118,28 +16236,9 @@ mod windows_library_integration_tests {
         }
         let service = WindowsPlaybackService::with_modes(player, false, super::RepeatMode::Off);
         service.start_statistics_collector(&permanent_path).unwrap();
-        let runtime_id = service
-            .statistics_runtime_id
-            .lock()
-            .unwrap()
-            .expect("collector registered runtime");
-        temporary_database
-            .register_playback_statistics_runtime(runtime_id, None, None)
-            .unwrap();
-        *service.temporary_catalog.lock().unwrap() = Some(Arc::clone(&temporary_database));
-        service.external_tracks.lock().unwrap().insert(
-            resolved_id,
-            super::ExternalPlaybackTrack {
-                path: audio_path.clone(),
-                summary: temporary_database
-                    .get_track_summary(resolved_id)
-                    .unwrap()
-                    .unwrap(),
-                transient: true,
-            },
-        );
-        let accounting_id =
-            service.accounting_id_for_temporary(resolved_id, Arc::clone(&temporary_database));
+        let resolved_id = open_temporary_folder(&service, &folder, "transient.wav")[0];
+        let temporary_database = service.temporary.database().expect("temporary database");
+        let accounting_id = service.accounting_id_for(resolved_id);
         service
             .player
             .request_load_and_play_accounted(
@@ -17514,6 +16613,42 @@ mod windows_library_integration_tests {
         assert_eq!(service.snapshot().state, "playing");
     }
 
+    /// A tag reader for the temporary library that names every file "Tagged <stem>".
+    fn fixture_tag_reader() -> Arc<crate::temporary_library::TagReader> {
+        Arc::new(|record: &MediaTrackRecord| {
+            let MediaLocator::FileSystem(path) = &record.locator else {
+                return None;
+            };
+            Some(TrackMetadata {
+                title: Some(format!(
+                    "Tagged {}",
+                    path.file_stem().unwrap().to_string_lossy()
+                )),
+                duration_ms: Some(60_000),
+                ..TrackMetadata::default()
+            })
+        })
+    }
+
+    /// Open `selected` of `folder` into the service's temporary library (no library): the queue's track ids.
+    fn open_temporary_folder(
+        service: &WindowsPlaybackService,
+        folder: &std::path::Path,
+        selected: &str,
+    ) -> Vec<TrackId> {
+        let (folder, files, index) =
+            crate::temporary_library::folder_queue_files(&folder.join(selected), true).unwrap();
+        let reader = fixture_tag_reader();
+        let queue = service
+            .temporary
+            .open_folder(&folder, &files, index, &|_| Ok(None), reader.as_ref(), 1)
+            .unwrap();
+        service
+            .temporary
+            .read_pending_tags(&queue.pending_tags, reader.as_ref());
+        queue.entries.iter().map(|entry| entry.track_id).collect()
+    }
+
     fn capturing_playback_service() -> WindowsPlaybackService {
         let player = PlayerHandle::with_backend_factory(|| {
             Ok(Box::new(CapturingAudioBackend {
@@ -17586,8 +16721,13 @@ mod windows_library_integration_tests {
         sync_windows_sources(&mut database).expect("index library");
 
         let service = capturing_playback_service();
-        open_external_audio_path(Some(&database), &service, &folder.join("b.mp3"))
-            .expect("open a file from the file manager");
+        open_external_audio_path(
+            Some(&database),
+            &service,
+            &folder.join("b.mp3"),
+            fixture_tag_reader(),
+        )
+        .expect("open a file from the file manager");
         pause_playback(&service)
             .expect("queue pause")
             .wait(Duration::from_secs(2))
@@ -17595,16 +16735,8 @@ mod windows_library_integration_tests {
         assert_eq!(service.snapshot().state, "paused");
 
         let queue_before = service.queue.lock().unwrap().as_ref().unwrap().snapshot();
-        let mut external_before: Vec<_> = service
-            .external_tracks
-            .lock()
-            .unwrap()
-            .keys()
-            .copied()
-            .collect();
-        external_before.sort();
         assert_eq!(queue_before.entries.len(), 3);
-        assert!(service.external_queue_active.load(Ordering::Acquire));
+        assert!(service.temporary.holds_any(&queue_before.entries));
 
         press_play_for_current_track(&database, &service);
 
@@ -17613,16 +16745,10 @@ mod windows_library_integration_tests {
         assert_eq!(queue_after.entries, queue_before.entries);
         assert_eq!(queue_after.play_order, queue_before.play_order);
         assert_eq!(queue_after.cursor, queue_before.cursor);
-        assert!(service.external_queue_active.load(Ordering::Acquire));
-        let mut external_after: Vec<_> = service
-            .external_tracks
-            .lock()
-            .unwrap()
-            .keys()
-            .copied()
-            .collect();
-        external_after.sort();
-        assert_eq!(external_after, external_before);
+        assert!(queue_after
+            .entries
+            .iter()
+            .all(|entry| service.temporary.contains(entry.track_id)));
     }
 
     /// The same rule for a library list's queue: a playlist queue stays that playlist after Play, while paused and

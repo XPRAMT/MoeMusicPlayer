@@ -59,6 +59,9 @@ struct SharedService {
     queue_revision: AtomicU64,
     /// `PlaybackQueue::order_generation` of the published queue (0 without one).
     queue_order_generation: AtomicU64,
+    /// The files of opened folders that the library does not have (ADR 0062): read by the actor and by the commands
+    /// (lyrics, song information, queue page...) at the same time; it serialises itself.
+    temporary: Arc<crate::temporary_library::TemporaryLibrary>,
 }
 
 /// Cloneable Tauri-facing handle. The actor itself is detached and retained by
@@ -111,8 +114,8 @@ pub(crate) enum PlaybackAction {
     /// The current track's tags were edited: read its summary from the library again.
     RefreshCurrentTrack,
     /// Another app opened an audio file with this one (ADR 0054): play `selected_index` of `entries` (the files of
-    /// its folder) at once as a new queue. The entries that are not in the library are in
-    /// `external_open::registry()`.
+    /// its folder) at once as a new queue. The entries that are not in the library are in the temporary library
+    /// (ADR 0062).
     OpenExternal {
         entries: Vec<PlaybackQueueEntry>,
         selected_index: usize,
@@ -431,6 +434,7 @@ impl AndroidPlaybackService {
             queue: RwLock::new(None),
             queue_revision: AtomicU64::new(0),
             queue_order_generation: AtomicU64::new(0),
+            temporary: Arc::new(crate::temporary_library::TemporaryLibrary::new()),
         });
 
         PROCESS_SERVICE
@@ -469,6 +473,11 @@ impl AndroidPlaybackService {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .at(monotonic_now_nanos())
+    }
+
+    /// The temporary library of opened folders (ADR 0062), the one the actor uses.
+    pub(crate) fn temporary_library(&self) -> Arc<crate::temporary_library::TemporaryLibrary> {
+        Arc::clone(&self.0.temporary)
     }
 
     /// Order generation of the published queue; read it before `queue_snapshot`.
@@ -673,11 +682,20 @@ impl AndroidActor {
         crate::remote_server_key_of(&uri)
     }
 
-    /// The summary of a track: a track of the queue built for a file another app opened (ADR 0054) first, else the
-    /// library's.
+    /// The temporary library of opened folders (ADR 0062).
+    fn temporary(&self) -> &crate::temporary_library::TemporaryLibrary {
+        &self.shared.temporary
+    }
+
+    /// The temporary library's database, once a folder was opened (for the statistics the shuffle reads).
+    fn temporary_database(&self) -> Option<Arc<Database>> {
+        self.shared.temporary.database()
+    }
+
+    /// The summary of a track: the temporary library's for a file of an opened folder (ADR 0062), else the library's.
     fn track_summary_of(&self, track_id: TrackId) -> Result<Option<TrackSummary>, String> {
-        if let Some(external) = crate::external_open::registry().get(track_id) {
-            return Ok(Some(external.summary));
+        if let Some(summary) = self.temporary().summary(track_id)? {
+            return Ok(Some(summary));
         }
         self.database
             .get_track_summary(track_id)
@@ -686,15 +704,15 @@ impl AndroidActor {
 
     /// The URI Media3 loads for a track.
     fn playable_uri_of(&self, track_id: TrackId) -> Result<String, String> {
-        if let Some(external) = crate::external_open::registry().get(track_id) {
+        if let Some(path) = self.temporary().path_of(track_id) {
             #[cfg(unix)]
-            let uri = player_core::file_uri_for_path(&external.path)
+            let uri = player_core::file_uri_for_path(&path)
                 .map(|uri| crate::android_dsd::to_converted_uri(&uri));
             // Only Android runs this for real; the host build of the tests gets a plain `file://` URI.
             #[cfg(not(unix))]
             let uri: Option<String> = Some(format!(
                 "file://{}",
-                external.path.to_string_lossy().replace('\\', "/")
+                path.to_string_lossy().replace('\\', "/")
             ));
             return uri.ok_or_else(|| "音樂檔案路徑無效。".to_owned());
         }
@@ -703,43 +721,14 @@ impl AndroidActor {
     }
 
     fn locators_of(&self, track_id: TrackId) -> Vec<MediaLocator> {
-        if let Some(external) = crate::external_open::registry().get(track_id) {
-            return vec![MediaLocator::FileSystem(external.path)];
+        if let Some(path) = self.temporary().path_of(track_id) {
+            return vec![MediaLocator::FileSystem(path)];
         }
         self.database.track_locators(track_id).unwrap_or_default()
     }
 
-    /// Whether the queue holds a track that is not in the library: its saved session would name tracks the database
-    /// does not know, so the last library session stays as it is.
-    fn queue_has_external_tracks(&self) -> bool {
-        self.queue.as_ref().is_some_and(|queue| {
-            queue
-                .snapshot()
-                .entries
-                .iter()
-                .any(|entry| crate::external_open::registry().contains(entry.track_id))
-        })
-    }
-
-    /// Forget the registered tracks that the queue does not hold any more.
-    fn prune_external_tracks(&self) {
-        let keep: HashSet<TrackId> = self
-            .queue
-            .as_ref()
-            .map(|queue| {
-                queue
-                    .snapshot()
-                    .entries
-                    .iter()
-                    .map(|entry| entry.track_id)
-                    .collect()
-            })
-            .unwrap_or_default();
-        crate::external_open::registry().retain_only(&keep);
-    }
-
-    /// Start the file another app opened, with the files of its folder as the queue (ADR 0054). The file is opened
-    /// before anything changes: a failure leaves the queue and the track that play as they are.
+    /// Start the file another app opened, with the files of its folder as the queue (ADR 0054, ADR 0062). The file is
+    /// opened before anything changes: a failure leaves the queue and the track that play as they are.
     fn open_external(
         &mut self,
         request_id: &str,
@@ -757,17 +746,19 @@ impl AndroidActor {
         )
         .ok_or_else(|| "此資料夾沒有可播放的音訊檔案。".to_owned())?;
         queue.set_repeat_mode(queue_repeat_mode(self.repeat_mode));
-        set_queue_shuffle_with_latest_stats(&self.database, &mut queue, self.shuffle)?;
+        let temporary_database = self.temporary_database();
+        set_queue_shuffle_with_latest_stats(
+            &self.database,
+            temporary_database.as_deref(),
+            &mut queue,
+            self.shuffle,
+        )?;
         let track_id = queue.current();
-        let result = self
-            .track_summary_of(track_id)
-            .and_then(|track| track.ok_or_else(|| "找不到要播放的音樂檔案。".to_owned()))
-            .and_then(|track| {
-                let uri = self.playable_uri_of(track_id)?;
-                self.load_track_and_replace_queue(request_id, track, uri, queue, true)
-            });
-        self.prune_external_tracks();
-        result
+        let track = self
+            .track_summary_of(track_id)?
+            .ok_or_else(|| "找不到要播放的音樂檔案。".to_owned())?;
+        let uri = self.playable_uri_of(track_id)?;
+        self.load_track_and_replace_queue(request_id, track, uri, queue, true)
     }
 
     /// Close the listening segment of the track that is being replaced, as of now: it kept playing while the new file
@@ -948,7 +939,13 @@ impl AndroidActor {
                 if let Some(queue) = self.queue.as_mut() {
                     // Same shared path as Windows: statistics, release/added data and the
                     // current shuffle preference are read when the traversal is generated.
-                    set_queue_shuffle_with_latest_stats(&self.database, queue, enabled)?;
+                    let temporary_database = self.shared.temporary.database();
+                    set_queue_shuffle_with_latest_stats(
+                        &self.database,
+                        temporary_database.as_deref(),
+                        queue,
+                        enabled,
+                    )?;
                     self.publish_queue();
                     self.save_session()?;
                 }
@@ -969,11 +966,7 @@ impl AndroidActor {
             }
             PlaybackAction::RefreshCurrentTrack => {
                 if let Some(track_id) = self.current_track.as_ref().map(|track| track.id) {
-                    if let Some(summary) = self
-                        .database
-                        .get_track_summary(track_id)
-                        .map_err(|error| error.to_string())?
-                    {
+                    if let Some(summary) = self.track_summary_of(track_id)? {
                         self.current_track = Some(summary);
                     }
                 }
@@ -1038,7 +1031,13 @@ impl AndroidActor {
             super::queue_for_track(&self.database, scope, track_id, source.clone())?;
         let mut replacement_queue = replacement_queue;
         replacement_queue.set_repeat_mode(queue_repeat_mode(self.repeat_mode));
-        set_queue_shuffle_with_latest_stats(&self.database, &mut replacement_queue, self.shuffle)?;
+        let temporary_database = self.temporary_database();
+        set_queue_shuffle_with_latest_stats(
+            &self.database,
+            temporary_database.as_deref(),
+            &mut replacement_queue,
+            self.shuffle,
+        )?;
         self.load_track_and_replace_queue(request_id, track, uri, replacement_queue, true)
     }
 
@@ -1159,8 +1158,9 @@ impl AndroidActor {
             return Ok(());
         }
         self.flush_statistics()?;
+        let temporary_database = self.temporary_database();
         if let Some(queue) = self.queue.as_mut() {
-            super::prepare_queue_next_round(&self.database, None, queue)?;
+            super::prepare_queue_next_round(&self.database, temporary_database.as_deref(), queue)?;
         }
         Ok(())
     }
@@ -2059,11 +2059,9 @@ impl AndroidActor {
         let Some(queue) = self.queue.as_ref() else {
             return Ok(());
         };
-        if self.queue_has_external_tracks() {
-            return Ok(());
-        }
         super::persist_playback_checkpoint(
             &self.database,
+            &self.shared.temporary,
             &mut self.persisted_queue_layout.borrow_mut(),
             queue.snapshot(),
             self.logical_position_ms(),
@@ -2086,13 +2084,10 @@ impl AndroidActor {
         {
             return Ok(());
         }
-        if let Some(queue) = self
-            .queue
-            .as_ref()
-            .filter(|_| !self.queue_has_external_tracks())
-        {
+        if let Some(queue) = self.queue.as_ref() {
             super::persist_playback_checkpoint(
                 &self.database,
+                &self.shared.temporary,
                 &mut self.persisted_queue_layout.borrow_mut(),
                 queue.snapshot(),
                 self.logical_position_ms(),
@@ -2119,17 +2114,20 @@ impl AndroidActor {
         if checkpoints.is_empty() {
             return Ok(());
         }
-        // Listening time of a file the library does not have is not kept (there is no track row for it).
-        let recorded: Vec<PlaybackCheckpoint> = checkpoints
+        // Each track's listening time goes to the database that holds it: the temporary library's for a file of an
+        // opened folder that the library does not have (ADR 0062), the library's otherwise.
+        let (temporary, library): (Vec<PlaybackCheckpoint>, Vec<PlaybackCheckpoint>) = checkpoints
             .iter()
-            .filter(|checkpoint| !crate::external_open::registry().contains(checkpoint.track_id))
             .cloned()
-            .collect();
-        if !recorded.is_empty() {
+            .partition(|checkpoint| self.shared.temporary.contains(checkpoint.track_id));
+        if !library.is_empty() {
             self.database
-                .record_playback_checkpoints(self.runtime_id, &recorded)
+                .record_playback_checkpoints(self.runtime_id, &library)
                 .map_err(|error| format!("保存播放時長統計失敗：{error}"))?;
         }
+        self.shared
+            .temporary
+            .record_playback_checkpoints(self.runtime_id, &temporary)?;
         self.meter.acknowledge(&checkpoints);
         self.stats_status = None;
         Ok(())
