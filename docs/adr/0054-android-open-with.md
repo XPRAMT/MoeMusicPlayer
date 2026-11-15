@@ -1,6 +1,6 @@
 ﻿# Android: open audio files from other apps ("Open with")
 
-Status: Accepted and implemented (unit tests only; nothing has run on a device yet)
+Status: Accepted and implemented (unit tests only; nothing has run on a device yet). The registry of the queue's own tracks and "What these tracks do not have" are superseded by [ADR 0062](0062-shared-temporary-library.md) (marked below).
 
 ## Context
 
@@ -32,11 +32,13 @@ The remembered page (ADR 0053) must not cover the opened file: `settings_get_las
 ### The queue
 
 - Order: the other audio files of the folder that the format table accepts for the Android library (hidden files excluded), natural file-name order (`natural_title_cmp`, ties by raw name), the opened file always present and current. This is the order Windows gives the Explorer queue.
-- A file the library already has (`resolve_track_id_for_locator` on its path) is its library track. Any other file is a track that exists only in this queue: a fresh `TrackId` and a `TrackSummary` kept in a process-wide registry (`external_open::registry()`), and nothing is written to SQLite. Windows uses an in-memory second database for this; that was not shared because the Android actor, the queue page, the artwork command and the notification all read one handle and one `TrackId` space, and a registry that a few call sites consult is much smaller than a second catalog behind all of them (the Windows catalog also drags the Windows-only service structure with it). The cost is that these tracks have no database row (below).
+- *(Superseded by ADR 0062: the other files go into the temporary library shared with Windows, kept for every opened folder until exit, with lyrics, song information, favorites and listening statistics.)* A file the library already has (`resolve_track_id_for_locator` on its path) is its library track. Any other file is a track that exists only in this queue: a fresh `TrackId` and a `TrackSummary` kept in a process-wide registry (`external_open::registry()`), and nothing is written to SQLite. Windows uses an in-memory second database for this; that was not shared because the Android actor, the queue page, the artwork command and the notification all read one handle and one `TrackId` space, and a registry that a few call sites consult is much smaller than a second catalog behind all of them (the Windows catalog also drags the Windows-only service structure with it). The cost is that these tracks have no database row (below).
 - The tags of the file that starts are read before it plays (the notification and the page need its title at once); the rest are read by a background thread, and until then the file name stands for the title.
 - `PlaybackAction::OpenExternal` builds the queue in the actor like `SelectTrack` does and applies the same rule as every track change (ADR 0036): the file is loaded and acknowledged first, and a failure leaves the playing queue and track as they are. The registry keeps only the tracks of the queue that plays.
 
 ### What these tracks do not have
+
+*(Superseded by ADR 0062: they now have all of it, as on Windows; only the rule that a queue holding them is not saved as the playback session stays.)*
 
 They are not in the library, so: no lyrics lookup, no song-information panel, no favorites, no listening statistics (the checkpoints are skipped before they reach the database), and the queue holding them is not saved as the playback session (the last library queue stays what a restart restores). A later version can store them if the owner wants lyrics for such files.
 

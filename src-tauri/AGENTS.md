@@ -18,7 +18,7 @@
 
 ## Windows／Android
 
-- Windows 外部檔案開啟先檢查正式資料庫，未收錄曲目才進本次佇列的記憶體 SQLite；外部佇列不取代磁碟中已保存的播放 session。
+- 開啟資料夾的檔案（Windows 檔案總管、Android「開啟方式」）先查正式資料庫，未收錄的進兩平台共用的臨時曲庫（`temporary_library.rs`，ADR 0062）；依 Track ID 找所屬曲庫一律經 `temporary_library(state)` 與 `TemporaryLibrary` 的方法，不在呼叫點判斷平台；含臨時曲目的佇列不寫播放 session（`persist_playback_checkpoint` 內判斷）。
 - Windows 音訊副檔名與實際 decoder capability 分開維護；MP4 影片不可當作音訊來源，M4A 是音訊容器。新增 codec 前同步測 metadata、duration、decode、seek 與打包授權。
 - Android 本機來源（ADR 0014）：資料夾來源 `AndroidFilesystem` 以 `fs_scan` 掃描，播放清單／我的最愛與 Windows 共用 `playlist_source_sync`。新增資料夾時，系統 SAF 資料夾選擇器只用來選位置，回傳實體路徑、不保留 tree grant；音樂來源仍只使用「所有檔案存取權」，不另申請 `READ_MEDIA_AUDIO`、SAF 持續授權或逐檔寫入提示。`fs_scan` 目前不查 MediaStore。舊 `AndroidMediaStore`／`AndroidSaf` 來源不再自動轉換，仍列為不可用且不改動原有資料庫對應；請先以資料夾來源重新加入同一位置並完成同步，再手動移除舊來源。Android 啟動時只清除 app data 根目錄直層名稱符合 `pre-path-migration-<數字>` 的舊快照目錄；不改現用 SQLite 或 `settings.json`，並記錄清理前後匹配目錄數與其中一般檔案長度總和。背景播放由 Media3 `MediaSessionService`／Rust playback actor 維持，不得依賴 Activity 存活。
 - Android 主背景（ADR 0008）：`appearance_pick_main_background` 先複製文件內容再安裝；幻燈片的 `StoredPath::Uri` 經 `next_slideshow_bytes` 和 `MainBackgroundRuntime::*_with` 注入 `listSafImages` 掃描，每張圖以 cache lease 讀取；系統桌布模式回傳空位元組，由原生 `setWallpaperBackdrop` 合成桌布。取得與切換背景的命令為 async，並在 spawn_blocking 中執行，因為 Android plugin 呼叫不可在主執行緒阻塞。
