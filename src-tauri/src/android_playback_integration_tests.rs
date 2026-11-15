@@ -171,6 +171,7 @@ impl ActorFixture {
             queue: RwLock::new(None),
             queue_revision: AtomicU64::new(0),
             queue_order_generation: AtomicU64::new(0),
+            temporary: Arc::new(crate::temporary_library::TemporaryLibrary::new()),
         });
         let runtime_id = uuid::Uuid::new_v4();
         let mut actor = AndroidActor::new(
@@ -1649,61 +1650,71 @@ fn a_choice_of_the_user_ends_the_walk_before_its_next_entry() {
     );
 }
 
-/// `open_external` prunes the process-wide external registry down to its own queue, so the tests that open files
-/// from another app run one at a time: otherwise one test's prune removes the other's tracks mid-test.
-fn external_registry_guard() -> std::sync::MutexGuard<'static, ()> {
-    static GUARD: Mutex<()> = Mutex::new(());
-    GUARD
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// A folder of audio files opened from another app: its files go into the fixture's temporary library (ADR 0062) the
+/// way the command does it, and the returned entries are the folder's queue (tags: "Tagged <stem>").
+fn open_temporary_folder(
+    harness: &ActorFixture,
+    directory: &TemporaryDatabase,
+    names: &[&str],
+) -> Vec<PlaybackQueueEntry> {
+    let folder = directory.directory.join("Opened");
+    fs::create_dir_all(&folder).expect("create opened folder");
+    for name in names {
+        fs::write(folder.join(name), name.as_bytes()).expect("write opened file");
+    }
+    let reader = temporary_tag_reader();
+    let (folder, files, index) =
+        crate::temporary_library::folder_queue_files(&folder.join(names[0]), true)
+            .expect("list the opened folder");
+    let queue = harness
+        .shared
+        .temporary
+        .open_folder(&folder, &files, index, &|_| Ok(None), reader.as_ref(), 1)
+        .expect("open the folder");
+    harness
+        .shared
+        .temporary
+        .read_pending_tags(&queue.pending_tags, reader.as_ref());
+    queue.entries
 }
 
-fn external_entry(
-    name: &str,
-    title: &str,
-) -> (PlaybackQueueEntry, crate::external_open::ExternalTrack) {
-    let id = TrackId::new();
-    let path = PathBuf::from(format!("/storage/emulated/0/Opened/{name}"));
-    let summary = crate::external_open::external_summary(
-        &path,
-        id,
-        TrackMetadata {
-            title: Some(title.to_owned()),
+fn temporary_tag_reader() -> Arc<crate::temporary_library::TagReader> {
+    Arc::new(|record: &MediaTrackRecord| {
+        let MediaLocator::FileSystem(path) = &record.locator else {
+            return None;
+        };
+        Some(TrackMetadata {
+            title: Some(format!(
+                "Tagged {}",
+                path.file_stem().unwrap().to_string_lossy()
+            )),
             duration_ms: Some(8_000),
             ..TrackMetadata::default()
-        },
-        None,
-        None,
-    );
-    (
-        PlaybackQueueEntry {
-            track_id: id,
-            source_position: None,
-        },
-        crate::external_open::ExternalTrack { path, summary },
-    )
+        })
+    })
 }
 
 #[test]
 fn a_file_another_app_opened_plays_at_once_as_the_current_entry_of_its_folders_queue() {
-    let _registry = external_registry_guard();
     let temporary = TemporaryDatabase::new();
     let mut seed_db = temporary.open();
     let fixture = seed_library(&mut seed_db);
     let actor_db = temporary.open();
     drop(seed_db);
-    let (first_entry, first_track) = external_entry("1a.flac", "Opened A");
-    let (second_entry, second_track) = external_entry("3c.flac", "Opened C");
+    let mut harness = ActorFixture::new(actor_db);
+    let opened_entries = open_temporary_folder(&harness, &temporary, &["1a.flac", "3c.flac"]);
     let library_entry = PlaybackQueueEntry {
         track_id: fixture.first,
         source_position: None,
     };
-    let opened = first_entry.track_id;
-    crate::external_open::registry().register([first_track, second_track]);
+    let opened = opened_entries[0].track_id;
 
-    let mut harness = ActorFixture::new(actor_db);
     let actor = harness.take_actor();
-    let entries = vec![first_entry, library_entry, second_entry];
+    let entries = vec![
+        opened_entries[0].clone(),
+        library_entry,
+        opened_entries[1].clone(),
+    ];
     let handle = perform_on_thread(actor, move |actor| {
         actor.handle_action(
             "open-with",
@@ -1731,7 +1742,7 @@ fn a_file_another_app_opened_plays_at_once_as_the_current_entry_of_its_folders_q
         load.metadata
             .as_ref()
             .and_then(|metadata| metadata.title.as_deref()),
-        Some("Opened A")
+        Some("Tagged 1a")
     );
     harness.fake.ack(&load);
     let capabilities = harness.fake.next_command();
@@ -1745,27 +1756,25 @@ fn a_file_another_app_opened_plays_at_once_as_the_current_entry_of_its_folders_q
         actor.current_track.as_ref().map(|track| track.id),
         Some(opened)
     );
-    // The queue is not saved: its tracks are not in the database, and the last library session stays.
+    // The queue is not saved: its temporary tracks are gone after a restart, and the last library session stays.
     assert!(actor.database.load_playback_session().unwrap().is_none());
     // Navigation reaches the library track and the next opened file through the same lookups.
     let next = queue.preview_next(true).expect("next entry").0;
     assert_eq!(next, fixture.first);
-    assert!(crate::external_open::registry().contains(opened));
+    assert!(harness.shared.temporary.contains(opened));
 }
 
 #[test]
-fn a_file_the_service_refuses_leaves_the_playing_queue_and_forgets_the_new_tracks() {
-    let _registry = external_registry_guard();
+fn a_file_the_service_refuses_leaves_the_playing_queue_and_keeps_the_temporary_library() {
     let temporary = TemporaryDatabase::new();
     let mut seed_db = temporary.open();
     let fixture = seed_library(&mut seed_db);
     let actor_db = temporary.open();
     drop(seed_db);
-    let (entry, track) = external_entry("x.flac", "Refused");
-    let refused = entry.track_id;
-    crate::external_open::registry().register([track]);
-
     let mut harness = ActorFixture::new(actor_db);
+    let entry = open_temporary_folder(&harness, &temporary, &["x.flac"]).remove(0);
+    let refused = entry.track_id;
+
     let mut actor = harness.take_actor();
     actor.queue = PlaybackQueue::with_entries(
         vec![PlaybackQueueEntry {
@@ -1796,7 +1805,116 @@ fn a_file_the_service_refuses_leaves_the_playing_queue_and_forgets_the_new_track
         actor.queue.as_ref().map(PlaybackQueue::current),
         Some(fixture.first)
     );
-    assert!(!crate::external_open::registry().contains(refused));
+    // The temporary library keeps every opened folder until the program closes (ADR 0062).
+    assert!(harness.shared.temporary.contains(refused));
+}
+
+/// Listening time of a temporary track goes to the temporary library, the library's tracks to the library (ADR 0062),
+/// as the Windows statistics worker does.
+#[test]
+fn listening_time_goes_to_the_database_that_holds_the_track() {
+    let temporary = TemporaryDatabase::new();
+    let mut seed_db = temporary.open();
+    let fixture = seed_library(&mut seed_db);
+    let actor_db = temporary.open();
+    drop(seed_db);
+    let mut harness = ActorFixture::new(actor_db);
+    let opened = open_temporary_folder(&harness, &temporary, &["a.flac"])[0].track_id;
+    // `AndroidPlaybackService::start` registers the runtime in the library; the fixture does it here.
+    let runtime_id = harness.actor().runtime_id;
+    harness
+        .actor()
+        .database
+        .register_playback_statistics_runtime(runtime_id, None, None)
+        .expect("register the runtime");
+    for (track_id, played_ms) in [(opened, 3_000), (fixture.first, 4_000)] {
+        let meter = &mut harness.actor_mut().meter;
+        meter.totals.insert(
+            track_id,
+            MeterTotal {
+                played_ms,
+                duration_ms: Some(8_000),
+            },
+        );
+        meter.dirty.insert(track_id);
+    }
+    harness
+        .actor_mut()
+        .flush_statistics()
+        .expect("flush the listening time");
+    let temporary_database = harness
+        .shared
+        .temporary
+        .database()
+        .expect("temporary database");
+    assert_eq!(
+        temporary_database
+            .playback_statistics_for(&[opened])
+            .unwrap()[&opened]
+            .played_ms,
+        3_000
+    );
+    let library = &harness.actor().database;
+    assert_eq!(
+        library.playback_statistics_for(&[fixture.first]).unwrap()[&fixture.first].played_ms,
+        4_000
+    );
+    assert_eq!(
+        library.playback_statistics_for(&[opened]).unwrap()[&opened].played_ms,
+        0,
+        "temporary listening time never enters the library"
+    );
+}
+
+/// A row of the library list builds a queue of the library alone, also while an "Open with" queue plays (ADR 0037,
+/// ADR 0062); the temporary library stays.
+#[test]
+fn a_library_row_after_an_open_with_queue_builds_the_library_queue() {
+    let temporary = TemporaryDatabase::new();
+    let mut seed_db = temporary.open();
+    let fixture = seed_library(&mut seed_db);
+    let actor_db = temporary.open();
+    drop(seed_db);
+    let mut harness = ActorFixture::new(actor_db);
+    let entries = open_temporary_folder(&harness, &temporary, &["a.flac", "b.flac"]);
+    let opened = entries[0].track_id;
+    run_acking(&mut harness, move |actor| {
+        actor.handle_action(
+            "open-with",
+            PlaybackAction::OpenExternal {
+                entries,
+                selected_index: 0,
+            },
+        )
+    })
+    .expect("open the file");
+    run_acking(&mut harness, move |actor| {
+        actor.handle_action(
+            "library-row",
+            PlaybackAction::SelectTrack {
+                track_id: fixture.second.to_string(),
+                source: Some(PlaybackQueueSource::Library {
+                    query: None,
+                    query_alternates: Vec::new(),
+                    field_filter: None,
+                    sort: TrackListSort::default(),
+                }),
+                scope: player_db::LibrarySourceScope::All,
+            },
+        )
+    })
+    .expect("play a library row");
+    let queue = harness.actor().queue.as_ref().expect("queue").snapshot();
+    let ids: Vec<TrackId> = queue.entries.iter().map(|entry| entry.track_id).collect();
+    assert_eq!(ids, vec![fixture.first, fixture.second]);
+    assert!(harness.shared.temporary.contains(opened));
+    // A library queue is saved again.
+    assert!(harness
+        .actor()
+        .database
+        .load_playback_session()
+        .unwrap()
+        .is_some());
 }
 
 /// Run `operation` on the actor's thread and answer every command it issues, like the service would.
@@ -1994,23 +2112,23 @@ fn published_reading_time_follows_the_service_and_is_dropped_when_the_actor_sets
 /// goes on with that queue. The service is told to play; nothing is loaded again and the queue stays as it was.
 #[test]
 fn play_after_pause_keeps_the_open_with_queue() {
-    let _registry = external_registry_guard();
     let temporary = TemporaryDatabase::new();
     let mut seed_db = temporary.open();
     let fixture = seed_library(&mut seed_db);
     let actor_db = temporary.open();
     drop(seed_db);
-    let (first_entry, first_track) = external_entry("1a.flac", "Opened A");
-    let (second_entry, second_track) = external_entry("3c.flac", "Opened C");
+    let mut harness = ActorFixture::new(actor_db);
+    let opened_entries = open_temporary_folder(&harness, &temporary, &["1a.flac", "3c.flac"]);
     let library_entry = PlaybackQueueEntry {
         track_id: fixture.first,
         source_position: None,
     };
-    let opened = first_entry.track_id;
-    crate::external_open::registry().register([first_track, second_track]);
-
-    let mut harness = ActorFixture::new(actor_db);
-    let entries = vec![first_entry, library_entry, second_entry];
+    let opened = opened_entries[0].track_id;
+    let entries = vec![
+        opened_entries[0].clone(),
+        library_entry,
+        opened_entries[1].clone(),
+    ];
     run_acking(&mut harness, move |actor| {
         actor.handle_action(
             "open-with",
@@ -2053,5 +2171,5 @@ fn play_after_pause_keeps_the_open_with_queue() {
         harness.actor().current_track.as_ref().map(|track| track.id),
         Some(opened)
     );
-    assert!(crate::external_open::registry().contains(opened));
+    assert!(harness.shared.temporary.contains(opened));
 }
