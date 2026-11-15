@@ -19,9 +19,9 @@ use std::{
 };
 
 use player_core::{
-    display_track_title, MediaLocator, NaturalWalk, PlaybackCheckpoint, PlaybackQueue,
-    PlaybackQueueContext, PlaybackQueueEntry, PlaybackQueueSnapshot, QueueOrderNotifier,
-    QueueRepeatMode, StartFailure, TrackId, TrackListSort, TrackSummary,
+    display_track_title, MediaLocator, NaturalWalk, PlayRequestPlan, PlaybackCheckpoint,
+    PlaybackQueue, PlaybackQueueContext, PlaybackQueueEntry, PlaybackQueueSnapshot,
+    QueueOrderNotifier, QueueRepeatMode, StartFailure, TrackId, TrackListSort, TrackSummary,
 };
 use player_db::{Database, PlaybackSessionCheckpoint};
 use serde::{Deserialize, Serialize};
@@ -1010,21 +1010,25 @@ impl AndroidActor {
         scope: player_db::LibrarySourceScope,
     ) -> Result<PlaybackSnapshot, String> {
         let track_id = TrackId::parse(track_id_text).map_err(|error| error.to_string())?;
-        if source.is_none()
-            && self
-                .current_track
-                .as_ref()
-                .is_some_and(|track| track.id == track_id)
-        {
-            if self.native.track_id.as_deref() == Some(track_id_text)
-                && self.native.media_key.is_some()
-            {
-                return self.native_command(request_id, "play", None, None, None);
+        // The shared rule (ADR 0009, ADR 0036): Play for the current track keeps the queue, whatever made it.
+        match super::plan_play_request(
+            self.current_track.as_ref().map(|track| track.id),
+            self.queue.as_ref(),
+            track_id,
+            source.as_ref(),
+        )? {
+            PlayRequestPlan::ContinueCurrent => {
+                if self.native.track_id.as_deref() == Some(track_id_text)
+                    && self.native.media_key.is_some()
+                {
+                    return self.native_command(request_id, "play", None, None, None);
+                }
+                return self.reload_current_for_explicit_play(request_id, track_id);
             }
-            return self.reload_current_for_explicit_play(request_id, track_id);
-        }
-        if let Some(PlaybackQueueSource::Queue { traversal_position }) = source {
-            return self.select_queue_entry(request_id, track_id, traversal_position);
+            PlayRequestPlan::JumpInQueue { cursor } => {
+                return self.start_entry(request_id, track_id, cursor, true);
+            }
+            PlayRequestPlan::BuildQueue => {}
         }
         let track = self
             .track_summary_of(track_id)?
@@ -1036,42 +1040,6 @@ impl AndroidActor {
         replacement_queue.set_repeat_mode(queue_repeat_mode(self.repeat_mode));
         set_queue_shuffle_with_latest_stats(&self.database, &mut replacement_queue, self.shuffle)?;
         self.load_track_and_replace_queue(request_id, track, uri, replacement_queue, true)
-    }
-
-    fn select_queue_entry(
-        &mut self,
-        request_id: &str,
-        track_id: TrackId,
-        traversal_position: u64,
-    ) -> Result<PlaybackSnapshot, String> {
-        let cursor =
-            usize::try_from(traversal_position).map_err(|_| "播放佇列位置無效。".to_owned())?;
-        let entry_track = self
-            .queue
-            .as_ref()
-            .and_then(|queue| queue.track_at_cursor(cursor))
-            .ok_or_else(|| "播放佇列項目已不存在，請重新整理。".to_owned())?;
-        if entry_track != track_id {
-            return Err("播放佇列項目已變更，請重新整理。".to_owned());
-        }
-        let same_slot = self
-            .queue
-            .as_ref()
-            .is_some_and(|queue| queue.cursor() == cursor)
-            && self
-                .current_track
-                .as_ref()
-                .is_some_and(|track| track.id == track_id);
-        if same_slot {
-            let track_id_text = track_id.to_string();
-            if self.native.track_id.as_deref() == Some(track_id_text.as_str())
-                && self.native.media_key.is_some()
-            {
-                return self.native_command(request_id, "play", None, None, None);
-            }
-            return self.reload_current_for_explicit_play(request_id, track_id);
-        }
-        self.start_entry(request_id, track_id, cursor, true)
     }
 
     fn load_track_and_replace_queue(
