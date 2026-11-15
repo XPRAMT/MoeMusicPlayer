@@ -251,7 +251,6 @@
       context.uniform1fv(uniforms.uAmp, settingUniforms.amp);
       context.uniform1f(uniforms.uOpacity, settingUniforms.opacity);
       context.uniform1f(uniforms.uShape, settingUniforms.shape);
-      context.uniform1f(uniforms.uThick, settingUniforms.thick);
       context.uniform1f(uniforms.uGlow, settingUniforms.glow);
       uniformsDirty = false;
     }

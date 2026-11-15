@@ -55,7 +55,7 @@ const WAVEFORM_DEFAULTS = {
   heightPercent: 18, speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60,
   laneCount: 1, fill: true, fillStyle: 'center', fillDirection: 'down',
   positionPercent: 50, gapPercent: 50, frequencyScale: false, orientation: 'horizontal', flip: false,
-  shape: 'curve', lineWidthPercent: 100, glowPercent: 100,
+  shape: 'curve', glowPercent: 100,
 };
 
 test('front-end defaults equal the shared fixture and the Rust Default', () => {

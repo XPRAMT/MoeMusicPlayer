@@ -19,10 +19,9 @@ export const WAVEFORM_MAX_DPR = 2;
 /** A peak that points up (towards the top of the window) moves the curve to a smaller y from the top; a peak that points down to a larger one. */
 export const WAVEFORM_PEAK_UP = -1;
 export const WAVEFORM_PEAK_DOWN = 1;
-/** `uShape`: the Catmull-Rom curve, 48 separate bars, or 48 steps without gaps. */
+/** `uShape`: the Catmull-Rom curve or 48 steps without gaps. */
 export const WAVEFORM_SHAPE_CURVE = 0;
-export const WAVEFORM_SHAPE_BARS = 1;
-export const WAVEFORM_SHAPE_STEPS = 2;
+export const WAVEFORM_SHAPE_STEPS = 1;
 /** A percentage setting as a factor; a missing or unusable value is 1 (the original look), 0 stays 0. @param {unknown} percent */
 function percentFactor(percent) {
   const value = Number(percent);
@@ -50,10 +49,9 @@ export function createWaveformUniforms() {
     /** Per line slot: the height of a full-scale band as a share of the window height (the line's available space times the height setting). */
     amp: new Float32Array(2),
     opacity: 0,
-    /** 0 = the curve, 1 = bars, 2 = steps. */
+    /** 0 = the curve, 1 = steps. */
     shape: 0,
-    /** The thin line's thickness and glow as factors (1 = the original look). */
-    thick: 1,
+    /** The thin line's glow as a factor (1 = the original look). */
     glow: 1,
   };
 }
@@ -81,9 +79,8 @@ export function createWaveformUniforms() {
  * edge, the bottom edge the left one, so the position is measured from the right edge and an up peak points right.
  * `flip` reverses the frequency axis only.
  *
- * Look: `shape` picks what `level` returns (the curve, bars or steps); `thick` and `glow` are `lineWidthPercent` and
- * `glowPercent` as factors and only change the thin line (no fill). The defaults (curve, 1, 1) give exactly the
- * picture from before these settings.
+ * Look: `shape` picks what `level` returns (the curve or steps); `glow` is `glowPercent` as a factor and only changes
+ * the thin line (no fill). The defaults (curve, 1) give exactly the picture from before these settings.
  * @param {VisualizerWaveformSettings} values
  * @param {ReturnType<typeof createWaveformUniforms>} out
  */
@@ -118,8 +115,7 @@ export function waveformUniforms(values, out) {
   out.vertical = values?.orientation === 'vertical' ? 1 : 0;
   out.flip = values?.flip === true ? 1 : 0;
   out.opacity = (Number(values?.opacityPercent) || 0) / 100;
-  out.shape = values?.shape === 'bars' ? WAVEFORM_SHAPE_BARS : values?.shape === 'steps' ? WAVEFORM_SHAPE_STEPS : WAVEFORM_SHAPE_CURVE;
-  out.thick = percentFactor(values?.lineWidthPercent);
+  out.shape = values?.shape === 'steps' ? WAVEFORM_SHAPE_STEPS : WAVEFORM_SHAPE_CURVE;
   out.glow = percentFactor(values?.glowPercent);
   return out;
 }
@@ -159,8 +155,8 @@ export const WAVEFORM_VERTEX_SHADER = [
 // column. One filled line: the side of the curve chosen by `uDirUp`, out to the window edge. Two filled lines:
 // `edge` fills from each window edge to its line, `center` fills the band between the lines. Every filled edge of a curve
 // is feathered over 26 device pixels. One colour flows along x between the text and the accent colour.
-// `uShape` 1 / 2 replaces the cubic by 48 bars / 48 steps; `uThick` and `uGlow` scale the thin line's core and glow.
-// With `uShape` 0, `uThick` 1 and `uGlow` 1 the picture is the one from before these uniforms.
+// `uShape` 1 replaces the cubic by 48 steps; `uGlow` scales the thin line's glow.
+// With `uShape` 0 and `uGlow` 1 the picture is the one from before these uniforms.
 export const WAVEFORM_FRAGMENT_SHADER = [
   '#version 300 es',
   'precision highp float;',
@@ -169,20 +165,14 @@ export const WAVEFORM_FRAGMENT_SHADER = [
   'uniform float uRow[2], uPos[2], uSign[2], uAmp[2];',
   'uniform float uTwo, uFill, uGrad, uDirUp, uVertical, uFlip, uFlow, uOpacity, uBeat, uDpr;',
   'uniform vec3 uA, uB;',
-  'uniform float uShape, uThick, uGlow;',
+  'uniform float uShape, uGlow;',
   'out vec4 outColor;',
   '// The drawing frame in device pixels: x along the frequency axis (low bands at 0), y across it (0 = the side an up peak points to); res is its size, set first in main.',
   'vec2 res;',
   'float band(int i, int row){ return texelFetch(uBands, ivec2(clamp(i, 0, 47), row), 0).r; }',
   'float level(float x, int row){',
-  '  if (uShape > 0.5) {',
-  '    // Bars and steps: 48 equal cells along the axis, each at its own band value; bars keep only the middle 14 %..86 % of a cell.',
-  '    float c = clamp(x / res.x, 0.0, 0.99999) * 48.0;',
-  '    float v = band(int(floor(c)), row);',
-  '    if (uShape > 1.5) return v;',
-  '    float f = fract(c);',
-  '    return (f > 0.14 && f < 0.86) ? v : 0.0;',
-  '  }',
+  '  // Steps: 48 equal cells along the axis, each at its own band value.',
+  '  if (uShape > 0.5) return band(int(floor(clamp(x / res.x, 0.0, 0.99999) * 48.0)), row);',
   '  float p = clamp(x / res.x, 0.0, 1.0) * 47.0;',
   '  int i = int(floor(p)); float t = p - float(i);',
   '  float p0 = band(i - 1, row), p1 = band(i, row), p2 = band(i + 1, row), p3 = band(i + 2, row);',
@@ -203,11 +193,8 @@ export const WAVEFORM_FRAGMENT_SHADER = [
   '    best = min(best, segDist(vec2(x, y), vec2(px, py), vec2(nx, ny)));',
   '    px = nx; py = ny;',
   '  }',
-  '  // The core keeps its 1.8 dpr soft edge and moves out by 1.3 dpr per uThick (the edges are 1.3 uThick -/+ 0.9); written from the',
-  '  // original edges 0.4 and 2.2 so that uThick 1 gives exactly them, and uGlow 1 the original glow factor 0.35.',
-  '  float core0 = max(0.4 + 1.3 * (uThick - 1.0), 0.0) * uDpr;',
-  '  float core1 = (2.2 + 1.3 * (uThick - 1.0)) * uDpr;',
-  '  return 1.0 - smoothstep(core0, core1, best) + exp(-best / (14.0 * uDpr)) * 0.35 * uGlow;',
+  '  // The core fades out between 0.4 and 2.2 dpr from the curve; uGlow 1 gives the original glow factor 0.35.',
+  '  return 1.0 - smoothstep(0.4 * uDpr, 2.2 * uDpr, best) + exp(-best / (14.0 * uDpr)) * 0.35 * uGlow;',
   '}',
   'void main(){',
   '  vec2 top = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);',
@@ -245,7 +232,7 @@ export const WAVEFORM_FRAGMENT_SHADER = [
 /** The uniform names the component looks up. */
 export const WAVEFORM_UNIFORMS = Object.freeze([
   'uBands', 'uRes', 'uRow', 'uPos', 'uSign', 'uTwo', 'uFill', 'uGrad', 'uDirUp', 'uVertical', 'uFlip',
-  'uAmp', 'uFlow', 'uOpacity', 'uBeat', 'uDpr', 'uA', 'uB', 'uShape', 'uThick', 'uGlow',
+  'uAmp', 'uFlow', 'uOpacity', 'uBeat', 'uDpr', 'uA', 'uB', 'uShape', 'uGlow',
 ]);
 
 /**

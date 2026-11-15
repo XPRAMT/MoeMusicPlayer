@@ -319,8 +319,6 @@
     VISUALIZER_GAP_PERCENT_MAX,
     VISUALIZER_GLOW_PERCENT_MAX,
     VISUALIZER_GLOW_PERCENT_MIN,
-    VISUALIZER_LINE_WIDTH_PERCENT_MAX,
-    VISUALIZER_LINE_WIDTH_PERCENT_MIN,
     VISUALIZER_POSITION_PERCENT_MIN,
     VISUALIZER_PERCENT_MAX,
     VISUALIZER_PERCENT_MIN,
@@ -779,7 +777,7 @@
   // The waveform's choices, one row each (the name on the left, small buttons on the right): [stored value, label].
   const WAVE_ORIENTATION_CHOICES = [['horizontal', tr('水平')], ['vertical', tr('垂直')]] as const;
   const WAVE_LANE_COUNT_CHOICES = [[1, tr('1 條')], [2, tr('2 條（左右聲道）')]] as const;
-  const WAVE_SHAPE_CHOICES = [['curve', tr('曲線')], ['bars', tr('柱狀')], ['steps', tr('階梯')]] as const;
+  const WAVE_SHAPE_CHOICES = [['curve', tr('曲線')], ['steps', tr('階梯')]] as const;
   // 填色 is one row over the two stored fields `fill` and `fillStyle`: 不填 = thin lines, 靠線濃 = dense at the line
   // (two lines: between them), 靠邊濃 = dense at the window edge.
   const WAVE_FILL_CHOICES = [['none', tr('不填')], ['center', tr('靠線濃')], ['edge', tr('靠邊濃')]] as const;
@@ -816,7 +814,6 @@
   const VISUALIZER_SLIDER_BY_KEY = Object.fromEntries(VISUALIZER_SLIDERS.map((slider) => [slider.key, slider])) as { [K in VisualizerSlider['key']]: Extract<VisualizerSlider, { key: K }> };
   // The waveform's own sliders are not in the table: its groups show them with the same slider markup.
   const WAVE_HEIGHT_SLIDER = { key: 'heightPercent', label: tr('波形高度'), hint: tr('頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比'), min: VISUALIZER_HEIGHT_PERCENT_MIN, max: VISUALIZER_HEIGHT_PERCENT_MAX } as const;
-  const WAVE_LINE_WIDTH_SLIDER = { key: 'lineWidthPercent', label: tr('線條粗細'), min: VISUALIZER_LINE_WIDTH_PERCENT_MIN, max: VISUALIZER_LINE_WIDTH_PERCENT_MAX } as const;
   const WAVE_GLOW_SLIDER = { key: 'glowPercent', label: tr('光暈'), min: VISUALIZER_GLOW_PERCENT_MIN, max: VISUALIZER_GLOW_PERCENT_MAX } as const;
   const NOW_PLAYING_SETTINGS_TAB_LABELS = [['appearance', tr('外觀')], ['shuffle', tr('隨機模式')], ['effects', tr('特效')], ['rgb', tr('RGB')]] as const;
   const OUTPUT_SETTINGS_TAB_LABELS = [['sound', tr('聲音')], ['rgb', tr('RGB')]] as const;
@@ -5589,7 +5586,6 @@
                       {/if}
                       {@render visualizerSlider(WAVE_HEIGHT_SLIDER)}
                       {#if !wave.fill}
-                        {@render visualizerSlider(WAVE_LINE_WIDTH_SLIDER)}
                         {@render visualizerSlider(WAVE_GLOW_SLIDER)}
                       {/if}
                     </div>
@@ -5688,7 +5684,7 @@
                   {/if}
                   {#if visualizerSettingsError}<p class="source-error-message" role="alert">{visualizerSettingsError}</p>{/if}
                   <!-- One slider card of the 特效 tab: the generic table loop and the waveform groups use it; `label` replaces the table's name where a style calls the setting differently. -->
-                  {#snippet visualizerSlider(slider: VisualizerSlider | typeof WAVE_HEIGHT_SLIDER | typeof WAVE_LINE_WIDTH_SLIDER | typeof WAVE_GLOW_SLIDER, label: string = slider.label)}
+                  {#snippet visualizerSlider(slider: VisualizerSlider | typeof WAVE_HEIGHT_SLIDER | typeof WAVE_GLOW_SLIDER, label: string = slider.label)}
                     {@const shownValues = visualizerSettings[visualizerSettings.style] as unknown as Record<string, number>}
                     <div class="lyrics-preference-range">
                       <span><strong>{label}</strong><output>{shownValues[slider.key]}{'unit' in slider ? slider.unit : '%'}</output></span>

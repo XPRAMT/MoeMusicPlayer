@@ -36,9 +36,6 @@ export const VISUALIZER_POSITION_PERCENT_MAX = 100;
 /** The distance between the two waveform lanes' rest lines, as a share of the window height. */
 export const VISUALIZER_GAP_PERCENT_MIN = 0;
 export const VISUALIZER_GAP_PERCENT_MAX = 100;
-/** Thickness of the waveform's thin line (100 = the original line). */
-export const VISUALIZER_LINE_WIDTH_PERCENT_MIN = 25;
-export const VISUALIZER_LINE_WIDTH_PERCENT_MAX = 400;
 /** Strength of the glow around the waveform's thin line (100 = the original glow, 0 = none). */
 export const VISUALIZER_GLOW_PERCENT_MIN = 0;
 export const VISUALIZER_GLOW_PERCENT_MAX = 200;
@@ -47,8 +44,8 @@ export const VISUALIZER_FILL_STYLES = Object.freeze(/** @type {const} */ (['cent
 export const VISUALIZER_FILL_DIRECTIONS = Object.freeze(/** @type {const} */ (['up', 'down']));
 /** The waveform's frequency axis: left to right with the peaks up, or top to bottom with the peaks right (ADR 0059). */
 export const VISUALIZER_WAVE_ORIENTATIONS = Object.freeze(/** @type {const} */ (['horizontal', 'vertical']));
-/** What the waveform draws through the 48 bands: a smooth curve, 48 separate bars, or 48 steps (ADR 0059). */
-export const VISUALIZER_WAVE_SHAPES = Object.freeze(/** @type {const} */ (['curve', 'bars', 'steps']));
+/** What the waveform draws through the 48 bands: a smooth curve or 48 steps (ADR 0059). */
+export const VISUALIZER_WAVE_SHAPES = Object.freeze(/** @type {const} */ (['curve', 'steps']));
 /** The most waveform lanes drawn (`laneCount`); two lanes rest at `positionPercent` ∓ `gapPercent` / 2 (ADR 0059). */
 export const VISUALIZER_WAVE_LANE_COUNT = 2;
 export const VISUALIZER_WAVE_LANE_COUNT_MIN = 1;
@@ -63,7 +60,7 @@ export const VISUALIZER_STYLE_KEYS = Object.freeze({
   particles: Object.freeze(['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'spreadMode', 'angleDeg']),
   ring: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent']),
   milkdrop: Object.freeze(['opacityPercent', 'presetMode', 'fixedPreset', 'cycleSeconds', 'blendSeconds']),
-  waveform: Object.freeze(['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'fillDirection', 'positionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'lineWidthPercent', 'glowPercent']),
+  waveform: Object.freeze(['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'fillDirection', 'positionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'glowPercent']),
 });
 
 /** The front-end copy of the Rust defaults (`get_visualizer_settings` when settings.json has no value); they must agree. */
@@ -104,9 +101,8 @@ export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
     orientation: /** @type {'horizontal' | 'vertical'} */ ('horizontal'),
     /** The low bands at the right (vertical: the bottom) instead of the left (the top). */
     flip: false,
-    shape: /** @type {'curve' | 'bars' | 'steps'} */ ('curve'),
-    /** 25..400 and 0..200: the thin line's core and glow, 100 = the original look. */
-    lineWidthPercent: 100,
+    shape: /** @type {'curve' | 'steps'} */ ('curve'),
+    /** 0..200: the thin line's glow, 100 = the original look. */
     glowPercent: 100,
   }),
 });
@@ -253,8 +249,7 @@ export function normalizeVisualizerSettings(value = {}) {
       frequencyScale: typeof waveform?.frequencyScale === 'boolean' ? waveform.frequencyScale : d.waveform.frequencyScale,
       orientation: waveform?.orientation === 'horizontal' || waveform?.orientation === 'vertical' ? waveform.orientation : d.waveform.orientation,
       flip: typeof waveform?.flip === 'boolean' ? waveform.flip : d.waveform.flip,
-      shape: waveform?.shape === 'curve' || waveform?.shape === 'bars' || waveform?.shape === 'steps' ? waveform.shape : d.waveform.shape,
-      lineWidthPercent: clampPercent(waveform?.lineWidthPercent, VISUALIZER_LINE_WIDTH_PERCENT_MIN, VISUALIZER_LINE_WIDTH_PERCENT_MAX, d.waveform.lineWidthPercent),
+      shape: waveform?.shape === 'curve' || waveform?.shape === 'steps' ? waveform.shape : d.waveform.shape,
       glowPercent: clampPercent(waveform?.glowPercent, VISUALIZER_GLOW_PERCENT_MIN, VISUALIZER_GLOW_PERCENT_MAX, d.waveform.glowPercent),
     },
   };

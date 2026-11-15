@@ -1089,10 +1089,8 @@ export interface VisualizerWaveformSettings extends VisualizerRibbonsSettings {
   orientation: 'horizontal' | 'vertical';
   /** The low bands at the right (vertical: the bottom) instead of the left (the top). */
   flip: boolean;
-  /** What is drawn through the 48 bands: the smooth curve, 48 separate bars, or 48 steps without gaps. */
-  shape: 'curve' | 'bars' | 'steps';
-  /** 25..400, the thickness of the thin line (100 = the original line); used only without a fill. */
-  lineWidthPercent: number;
+  /** What is drawn through the 48 bands: the smooth curve or 48 steps without gaps. */
+  shape: 'curve' | 'steps';
   /** 0..200, the strength of the glow around the thin line (100 = the original glow); used only without a fill. */
   glowPercent: number;
 }

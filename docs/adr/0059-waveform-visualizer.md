@@ -32,11 +32,10 @@ The 96 smoothed levels become a 48 x 3 `R8` texture (`waveformTextureBytes`, a f
 | `frequencyScale` | bool | false | a row of frequency labels along the bottom of the window (vertical: a column along the left edge; below) |
 | `orientation` | `horizontal` / `vertical` | `horizontal` | the frequency axis: left to right with the peaks up, or top to bottom with the peaks right (below) |
 | `flip` | bool | false | the low bands at the far end of the frequency axis: right (horizontal) or bottom (vertical) |
-| `shape` | `curve` / `bars` / `steps` | `curve` | what is drawn through the 48 band values (below) |
-| `lineWidthPercent` | 25-400 | 100 | thickness of the thin line; 100 = the original line; only meaningful without `fill` |
+| `shape` | `curve` / `steps` | `curve` | what is drawn through the 48 band values (below) |
 | `glowPercent` | 0-200 | 100 | strength of the glow around the thin line; 100 = the original glow, 0 = none; only meaningful without `fill` |
 
-Rust (`lenient_visualizer`, `VisualizerWaveform`) and the page (`normalizeVisualizerSettings`) follow the same rules and are locked by `tests/fixtures/visualizer-settings-defaults.json` and tests on both sides. Loading is lenient: every number is clamped; `laneCount` accepts only a whole number, clamped to 1..2, and anything else (a fraction, a string, a boolean, null) is the default 1; an unknown `orientation` or `shape` and a non-boolean `flip` are the defaults; `lineWidthPercent` and `glowPercent` are rounded and clamped like every other number (a value that is no number is the default 100). `lineWidthPercent` goes past 255, so Rust stores it as `u16`.
+Rust (`lenient_visualizer`, `VisualizerWaveform`) and the page (`normalizeVisualizerSettings`) follow the same rules and are locked by `tests/fixtures/visualizer-settings-defaults.json` and tests on both sides. Loading is lenient: every number is clamped; `laneCount` accepts only a whole number, clamped to 1..2, and anything else (a fraction, a string, a boolean, null) is the default 1; an unknown `orientation` or `shape` and a non-boolean `flip` are the defaults; `glowPercent` is rounded and clamped like every other number (a value that is no number is the default 100). Two looks were removed after the owner tried them: the `bars` shape and the line-thickness setting `lineWidthPercent`. A stored `"bars"` reads as `curve` (it is an unknown shape now); a stored `lineWidthPercent` is ignored and not written again (no migration).
 
 Why a centre and a gap (not a rest line per lane): the owner wants two lines symmetric about one centre with a chosen spacing, and the two sliders 垂直位置 and 間距 then store exactly what they show; one lane uses the same 垂直位置 value, so there is one position setting for both lane counts and no derived or rounded values. The defaults (centre 50, gap 50) give the earlier default two-line picture (rest lines 25 and 75); one line now rests at 50 by default (it was 75).
 
@@ -68,19 +67,19 @@ A line k is a curve `y_k(x) = rest_k * H + sign_k * level_k(x) * amp_k * H` (pix
 - One line, `fill` on: peaks up whatever the fill side; `fillDirection` only chooses the filled side (`uDirUp`): `down` fills from the curve to the bottom edge, `up` from the curve to the top edge (the peaks then point into the fill). `edge`: the same `0.04 + 0.62 * exp(-distance to the filled-toward window edge / (0.2 H))`; `center`: `0.22 + 0.5 * exp(-depth / (0.22 H))`, `depth` the distance below (above) the curve; both times the feather `smoothstep(0, 26 dpr, depth)`.
 - Colour: along x between the text colour (`--text-rgb`) and the accent (`--accent-rgb`) with `t = 0.5 + 0.5 * sin(x / W * 9.4248 + flow)`, brightness times `1 + beat * 0.6` where `beat` is the shared bass value; premultiplied alpha, blended with `ONE, ONE_MINUS_SRC_ALPHA`. Colour contrast on bright themes is not handled (not asked for).
 
-### Shape, line thickness and glow
+### Shape and glow
 
-Three settings change the look without touching the geometry above (rest lines, amplitudes, peak directions, fills); each is one uniform, uploaded with the other settings uniforms.
+Two settings change the look without touching the geometry above (rest lines, amplitudes, peak directions, fills); each is one uniform, uploaded with the other settings uniforms.
 
-- `shape` (`uShape` 0 / 1 / 2) only changes what `level(x, row)` returns, so every style (thin lines, both fills, one or two lines, both orientations) follows it. `curve`: the Catmull-Rom cubic above. `bars` and `steps` divide the frequency axis into 48 equal cells, cell `floor(clamp(x / W, 0, 0.99999) * 48)` at its own band value: `steps` returns that value over the whole cell; `bars` returns it only over the middle of the cell (`fract` between 0.14 and 0.86) and 0 elsewhere, so the bars are separate. The cells are the 48 equal parts of the axis, while the curve puts band i at `i / 47`; the frequency labels keep the curve's scale, so under bars and steps a label can sit up to half a cell from its band (accepted with the preview).
-- `lineWidthPercent` (`uThick` = percent / 100) moves the core of the thin line: `1 - smoothstep(core0, core1, d)` with `core0 = max(0.4 + 1.3 * (uThick - 1), 0) * dpr` and `core1 = (2.2 + 1.3 * (uThick - 1)) * dpr`, i.e. the edges `1.3 * uThick -/+ 0.9` of the approved preview (a 1.8 dpr soft edge around a half width of 1.3 dpr times the factor), written from the original edges so that 100 % is exactly `smoothstep(0.4 dpr, 2.2 dpr, d)`. `core0 < core1` over the whole range (25 %: 0 and 1.225 dpr), which the shader test checks.
+- `shape` (`uShape` 0 = curve, 1 = steps; the shader tests `uShape > 0.5`) only changes what `level(x, row)` returns, so every style (thin lines, both fills, one or two lines, both orientations) follows it. `curve`: the Catmull-Rom cubic above. `steps` divides the frequency axis into 48 equal cells and returns cell `floor(clamp(x / W, 0, 0.99999) * 48)` at its own band value over the whole cell. The cells are the 48 equal parts of the axis, while the curve puts band i at `i / 47`; the frequency labels keep the curve's scale, so under steps a label can sit up to half a cell from its band (accepted with the preview).
+- The thin line's core is fixed: `1 - smoothstep(0.4 dpr, 2.2 dpr, d)`.
 - `glowPercent` (`uGlow` = percent / 100) scales the glow term: `exp(-d / (14 dpr)) * 0.35 * uGlow`; 0 leaves only the core.
 
 The colour is always the gradient of the rule above. A choice between the gradient, only the accent and only the text colour (`colorMode`) was implemented and removed the same day after the owner saw it on the player: the waveform keeps one colour rule, and a `colorMode` in a stored file is ignored (no migration).
 
-With the defaults (curve, 100, 100) the fragment shader computes the same values as before these settings: rendered in headless Chromium against the previous shader (thin and filled, one and two lines, both orientations, pixel ratio 1 and 2), every pixel was equal.
+With the defaults (curve, glow 100) the fragment shader computes the same values as before these settings, and removing the bars and the line thickness did not change the curve or the steps at a line thickness of 100: rendered in headless Chromium against the previous shader (thin and filled, one and two lines, both orientations, pixel ratio 1 and 2, several glow values), every pixel was equal.
 
-Why one program: the two-line `edge` shape is the one-line `edge` shape applied once to each line from its own window edge, the thin lines are the same function for one or two slots, and the `center` shadings differ only in whether the second curve exists. Only uniforms differ (`uTwo`, `uFill`, `uGrad`, `uDirUp`, the per-slot `uRow/uPos/uSign/uAmp`, and `uShape`, `uThick`, `uGlow` of the next section), uploaded when the settings change.
+Why one program: the two-line `edge` shape is the one-line `edge` shape applied once to each line from its own window edge, the thin lines are the same function for one or two slots, and the `center` shadings differ only in whether the second curve exists. Only uniforms differ (`uTwo`, `uFill`, `uGrad`, `uDirUp`, the per-slot `uRow/uPos/uSign/uAmp`, and `uShape`, `uGlow` of the next section), uploaded when the settings change.
 
 ### Frequency scale (`frequencyScale`)
 
@@ -102,7 +101,7 @@ Each label is centred (`translateX(-50%)`) on the x of its frequency as a percen
 Only for the waveform style, the tab shows four titled groups right under the style cards (the shared `.settings-subsection` with a `.settings-panel-header` `h3`); the other styles keep the shared slider loop below their own cards. The owner approved the layout from an injected preview on the player.
 
 1. 版面: 方向 (水平 / 垂直), 條數 (1 條 / 2 條（左右聲道）), the position slider (垂直位置, vertical: 水平位置, with its hint), 間距 (only with two lines, with its hint), the 翻轉 checkbox (水平: 翻轉（低頻改在右側）, vertical: 翻轉（低頻改在下方）) and the 頻率刻度 checkbox, both without a hint line.
-2. 外形: 形狀 (曲線 / 柱狀 / 階梯), 填色 (不填 / 靠線濃 / 靠邊濃), 填色位置 (上方 / 下方, vertical 右側 / 左側; only with one line and a fill), 波形高度 (with its hint), 線條粗細 and 光暈 (both only with 不填).
+2. 外形: 形狀 (曲線 / 階梯), 填色 (不填 / 靠線濃 / 靠邊濃), 填色位置 (上方 / 下方, vertical 右側 / 左側; only with one line and a fill), 波形高度 (with its hint), 光暈 (only with 不填).
 3. 顏色: 不透明度 and 流動速度, both always shown. 流動速度 is the shared speed setting (`speedPercent`, the 動畫速度 of the other styles): for the waveform it only drives the colour flow, so the group passes that name to the shared slider snippet (`visualizerSlider(slider, label)`); the slider table and the stored key are unchanged.
 4. 聲音反應: 聲音靈敏度, 回落柔和度.
 
