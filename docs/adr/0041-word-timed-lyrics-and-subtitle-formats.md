@@ -115,7 +115,14 @@ App 實際送出的請求仍可用：`fcg_query_lyric_new.fcg?songmid=…&songid
   - 外層 span 的背景是 `linear-gradient(主色 → --text)`，以 `background-clip:text` 裁到字形；漸層位置是註冊過的 `@property --lyric-line-fill`（app.css），keyframes `lyric-line-wipe` 從 0% 推到 100%，同時把 color 設成透明；`box-decoration-break: slice` 讓換行的各片段共用一條背景，所以邊界依閱讀順序跨行移動，座標是「該處之前的字寬占整行字寬的比例」；
   - 時間函數是 `linear(…)`：建行時量一次各字寬（`getClientRects` 加總），算出 D10 的 `karaoke_glide`，二次段每段取 4 點、直線段取端點，寫成 `linear()` 的點；減少動態時改成在每個字起點跳一階；
   - delay＝第一個字起點−目前位置（可為負），duration＝到最後一個字結束；fill mode `forwards`：開始前文字是不透明的 `--text`、蓋住背景；結束後停在 100%（整行主色）。跳轉、暫停、偏移重建時直接從曲線上的位置接著走；
-  - 整段沒有逐幀寫樣式、沒有逐字動畫、span 上沒有 filter、沒有 `will-change`。陰影模式的 drop-shadow 仍在行上；描邊（`-webkit-text-stroke`）照常畫在填色上。
+  - 整段沒有逐幀寫樣式、沒有逐字動畫、span 上沒有 filter、沒有 `will-change`。描邊（`-webkit-text-stroke`）照常畫在填色上。
+- 陰影模式下逐字行的陰影（修訂，使用者核准）：
+  - 問題：`--lyric-line-fill` 動畫讓該行文字每一幀重畫；陰影原本是行（`p.lyric-primary`）自己的兩道 `drop-shadow()`，文字每重畫一次，兩道模糊就重算一次（120 Hz 即每秒 120 次）。NX809J 實測 GPU 使用率約 67%、App 的 GPU 執行緒 CPU 約 48%。
+  - 做法：該行改包在 `.lyric-primary-stack`（`display: grid`，兩個子元素都在第 1 格，所以方框、換行與裁切完全相同，不用 JS 定位或計時器；容器取代原本 `p` 在 `.lyric-line` 的位置，沒有自己的內外距）。陰影模式時先放一份 `aria-hidden` 的純文字副本 `.lyric-primary-shadow`（內容＝各字串接，類別與字型樣式同 `.lyric-primary`），以行內 `filter: url(#…)` 套 SVG 濾鏡；上面的動畫行 `filter: none` 並 `will-change: transform` 自成合成層（少了這個只拿到約一半效果）。其他文字效果不產生副本與濾鏡，也不加 `will-change`。
+  - 不透明度：`--lyric-text-opacity` 與其 transition 改套在容器上，兩個子元素固定為 1；否則半透明時文字會透出底下的陰影，與原本「整組一起半透明」不同。
+  - 濾鏡等同原本兩道 drop-shadow 去掉來源文字：`a1 = blur(SourceAlpha, σ1)`、`s1 = flood(0.6) in a1`、`t1 = merge(s1, SourceGraphic)`、`b2 = blur(t1, σ2)`、`s2 = flood(0.38) in b2`、輸出 `merge(s2, s1)`；`color-interpolation-filters="sRGB"`，顏色是 `flood-color: rgb(var(--text-inverse-rgb))`，範圍 `x=-20% y=-300% width=140% height=700%`。Chromium 的 `drop-shadow()` 模糊值換成標準差是除以 2（3 px → 1.5、8 px → 4；Windows 截圖逐像素比對最大差 4/255）。兩個半徑只有一個來源：`lyrics-window.js` 的 `LYRIC_SHADOW_BLUR_PX`、`LYRIC_GLOW_BLUR_PX`（`DROP_SHADOW_BLUR_TO_SIGMA`＝0.5），`LyricsView` 用它們寫出 `--lyric-shadow-blur`／`--lyric-glow-blur` 與濾鏡的 `stdDeviation`，列內距 `LYRICS_ROW_VERTICAL_PADDING_PX` 也由它算出。濾鏡 id 用 `$props.id()`，每個 `LyricsView` 實例一個。
+  - 結果（臨時預覽，NX809J）：GPU 使用率約 36%、GPU 執行緒 CPU 約 12%。Windows 與 Android 同一份程式，沒有平台分支或功能偵測後備。
+  - 沒有採用：把陰影留在行上並只把 span 提升為合成層（filter 仍隨內容重算）；絕對定位加計時器同步副本（預覽手法，需要 JS 量測）。
 - 譯文行永遠沒有逐字效果；羅馬音行只有在該行帶 `romanization_words`（DTO `romanizationWords`）時才有，規則與原文相同。
 - 播放頁顯示順序為 原文 → 羅馬音 → 譯文。
 - 只在換行、跳轉（時鐘 `jumpId`）、播放／暫停、偏移改變時重新計算並重建 span；暫停時 `animation-play-state: paused`。

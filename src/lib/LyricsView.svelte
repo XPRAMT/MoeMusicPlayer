@@ -56,6 +56,9 @@
     buildLyricsLayout,
     buildTimedLyricTimeline,
     computeLyricsInkLineHeight,
+    DROP_SHADOW_BLUR_TO_SIGMA,
+    LYRIC_GLOW_BLUR_PX,
+    LYRIC_SHADOW_BLUR_PX,
     LYRICS_AUXILIARY_LINE_HEIGHT,
     LYRICS_INK_ASCENT_SAMPLE,
     LYRICS_INK_DESCENT_SAMPLE,
@@ -153,6 +156,10 @@
     onSeek = (positionMs: number) => seekPlayback(positionMs),
     durationMs = null,
   }: Props = $props();
+
+  // One id per mounted LyricsView: several can be mounted at once and each carries its own shadow filter.
+  const instanceId = $props.id();
+  const shadowFilterId = `lyric-shadow-${instanceId}`;
 
   let ownState = $state<LyricsViewState>({
     trackId: null,
@@ -1003,8 +1010,24 @@
   data-active-cue-index={displayTimedIndex}
   data-current-cue-index={activeTimedIndex}
   data-layout-revision={layoutRevision}
-  style={`--lyric-browse-opacity:${browseButtonOpacity(preferences.secondaryOpacityPercent)};--lyric-cue-ms:${cueAnimationDurationMs > 0 ? cueAnimationDurationMs : LYRIC_CUE_LEAD_MS}ms;--lyric-primary-font-size:${preferences.primaryFontSizePx}px;--lyric-auxiliary-font-size:${lyricsAuxiliaryFontSizePx(preferences)}px;--lyric-font-family:${lyricFontFamily};--lyric-primary-weight:${preferences.fontWeight};--lyric-auxiliary-weight:${lyricsAuxiliaryWeight(preferences.fontWeight)};--lyric-primary-line-height:${inkLineHeights.primary};--lyric-auxiliary-line-height:${inkLineHeights.auxiliary}`}
+  style={`--lyric-browse-opacity:${browseButtonOpacity(preferences.secondaryOpacityPercent)};--lyric-cue-ms:${cueAnimationDurationMs > 0 ? cueAnimationDurationMs : LYRIC_CUE_LEAD_MS}ms;--lyric-primary-font-size:${preferences.primaryFontSizePx}px;--lyric-auxiliary-font-size:${lyricsAuxiliaryFontSizePx(preferences)}px;--lyric-font-family:${lyricFontFamily};--lyric-primary-weight:${preferences.fontWeight};--lyric-auxiliary-weight:${lyricsAuxiliaryWeight(preferences.fontWeight)};--lyric-primary-line-height:${inkLineHeights.primary};--lyric-auxiliary-line-height:${inkLineHeights.auxiliary};--lyric-shadow-blur:${LYRIC_SHADOW_BLUR_PX}px;--lyric-glow-blur:${LYRIC_GLOW_BLUR_PX}px`}
 >
+  {#if preferences.textEffect === 'shadow'}
+    <!-- The two drop-shadows of the shadow text effect without the text itself, for the still copy under the karaoke
+         line: s1 = the tight shadow, s2 = the glow of (s1 + text), output = s2 under s1. -->
+    <svg class="lyric-shadow-defs" width="0" height="0" aria-hidden="true" focusable="false">
+      <filter id={shadowFilterId} x="-20%" y="-300%" width="140%" height="700%" color-interpolation-filters="sRGB">
+        <feGaussianBlur in="SourceAlpha" stdDeviation={LYRIC_SHADOW_BLUR_PX * DROP_SHADOW_BLUR_TO_SIGMA} result="a1" />
+        <feFlood class="lyric-shadow-flood" flood-opacity="0.6" />
+        <feComposite in2="a1" operator="in" result="s1" />
+        <feMerge result="t1"><feMergeNode in="s1" /><feMergeNode in="SourceGraphic" /></feMerge>
+        <feGaussianBlur in="t1" stdDeviation={LYRIC_GLOW_BLUR_PX * DROP_SHADOW_BLUR_TO_SIGMA} result="b2" />
+        <feFlood class="lyric-shadow-flood" flood-opacity="0.38" />
+        <feComposite in2="b2" operator="in" result="s2" />
+        <feMerge><feMergeNode in="s2" /><feMergeNode in="s1" /></feMerge>
+      </filter>
+    </svg>
+  {/if}
   {#if !trackId}
     <p class="lyrics-placeholder" role="status">{tr("播放歌曲後會在此顯示歌詞。")}</p>
   {:else if viewState.phase === 'loading' && !viewState.lyrics}
@@ -1082,7 +1105,10 @@
             {#if row.line.text?.trim()}
               {#if currentLineWords?.words && currentLineWords.index === timelineIndex}
                 {#key currentLineWords.key}
-                  <p class="lyric-primary has-words" class:words-paused={!wordsPlaying} data-word-count={currentLineWords.words.length}><span class="lyric-karaoke" use:karaokeLine={{ words: currentLineWords.words, position: currentLineWords.position, offset: currentLineWords.offset }}>{#each wordTexts(currentLineWords.words, null) as text, wordIndex (wordIndex)}<span class="lyric-word">{text}</span>{/each}</span></p>
+                  <div class="lyric-primary-stack">
+                    {#if preferences.textEffect === 'shadow'}<p class="lyric-primary lyric-primary-shadow" aria-hidden="true" style:filter={`url(#${shadowFilterId})`}>{wordTexts(currentLineWords.words, null).join('')}</p>{/if}
+                    <p class="lyric-primary has-words" class:words-paused={!wordsPlaying} data-word-count={currentLineWords.words.length}><span class="lyric-karaoke" use:karaokeLine={{ words: currentLineWords.words, position: currentLineWords.position, offset: currentLineWords.offset }}>{#each wordTexts(currentLineWords.words, null) as text, wordIndex (wordIndex)}<span class="lyric-word">{text}</span>{/each}</span></p>
+                  </div>
                 {/key}
               {:else}<p class="lyric-primary">{row.line.text}</p>{/if}
             {/if}
@@ -1284,11 +1310,8 @@
   /* Shadow geometry shared by text-shadow/filter and row padding: each row's vertical padding equals the
      first (tight) shadow's blur radius, so at line spacing 0 neighbouring tight shadows just touch; the wider
      glow may overlap neighbours. The spacing setting adds on top.
-     Keep LYRICS_ROW_VERTICAL_PADDING_PX (lyrics-window.js) = 2 x --lyric-shadow-blur. */
-  .lyrics-view {
-    --lyric-shadow-blur: 3px;
-    --lyric-glow-blur: 8px;
-  }
+     `--lyric-shadow-blur` / `--lyric-glow-blur` are written on `.lyrics-view` from LYRIC_SHADOW_BLUR_PX /
+     LYRIC_GLOW_BLUR_PX (lyrics-window.js), which also give LYRICS_ROW_VERTICAL_PADDING_PX and the SVG filter. */
 
   .lyric-line {
     display: flex;
@@ -1407,6 +1430,24 @@
       drop-shadow(0 0 var(--lyric-glow-blur) rgba(var(--text-inverse-rgb), 0.38));
   }
 
+  /* The karaoke line repaints its text every frame, and a filter on it would recompute both shadows every frame.
+     So its shadow comes from a still copy of the text under it (`.lyric-primary-shadow`, whose inline filter is the
+     SVG filter above: the same two shadows without the text), and the animated line has no filter and its own
+     compositor layer, so its repaint never invalidates the copy. */
+  .lyrics-view[data-text-effect='shadow'] .lyric-primary.has-words {
+    filter: none;
+    will-change: transform;
+  }
+
+  .lyric-shadow-defs {
+    position: absolute;
+    pointer-events: none;
+  }
+
+  .lyric-shadow-flood {
+    flood-color: rgb(var(--text-inverse-rgb));
+  }
+
   .lyrics-view[data-text-effect='stroke'] .lyric-primary,
   .lyrics-view[data-text-effect='stroke'] .lyric-translation,
   .lyrics-view[data-text-effect='stroke'] .lyric-romanization {
@@ -1448,6 +1489,30 @@
     transition: opacity var(--lyric-cue-ms) ease;
   }
 
+  /* The karaoke line and, in shadow mode, its still shadow copy share one grid cell, so both have the same box and wrap
+     the same way with no script. The stack takes the line's place in the row and carries the line's opacity, so a
+     translucent line fades as one group instead of showing the shadow through the text. */
+  .lyric-primary-stack {
+    display: grid;
+    box-sizing: border-box;
+    min-width: 0;
+    flex: 0 1 auto;
+    grid-template-columns: minmax(0, 1fr);
+    opacity: var(--lyric-text-opacity, 1);
+    transition: opacity var(--lyric-cue-ms) ease;
+  }
+
+  .lyric-primary-stack > .lyric-primary {
+    grid-area: 1 / 1;
+    opacity: 1;
+    transition: none;
+  }
+
+  .lyric-primary-shadow {
+    pointer-events: none;
+    user-select: none;
+  }
+
   /* Word highlight (ADR 0041 D10), karaoke style: ONE accent edge per line. The line's words sit in one inline span
      whose background (accent up to `--lyric-line-fill`, the line's own colour after it, a soft edge of
      `--lyric-line-edge` on each side) is clipped to the glyphs, with the text fill transparent while the animation
@@ -1455,8 +1520,8 @@
      so the edge runs over the rows in reading order. The registered `--lyric-line-fill` (app.css) goes 0% -> 100% in
      one animation whose `linear()` timing function is the karaoke glide (lyrics-word-highlight.js, set by
      `karaokeLine`), fill mode forwards: sung text stays accent until the line changes, text not yet sung keeps the
-     line colour (before the animation starts the opaque text fill covers the background). No filter on the span: the
-     shadow mode's drop-shadow stays on the line, and the outline (`-webkit-text-stroke`) is drawn over the fill.
+     line colour (before the animation starts the opaque text fill covers the background). No filter on the span or on its line:
+     the shadow mode's shadow is drawn by the still copy under the line, and the outline (`-webkit-text-stroke`) is drawn over the fill.
      The word spans inside only serve to measure the words. */
   .lyric-karaoke {
     background-image: linear-gradient(
