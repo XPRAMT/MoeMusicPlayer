@@ -3,6 +3,7 @@
   import { tr } from './i18n.js';
   import { originalForPastedCover, pixelFingerprint, rememberCopiedCover } from './cover-clipboard.js';
   import { formatAudioFormat } from './track-columns.js';
+  import { isAndroidPlatform } from './platform.js';
   // 歌曲詳細資訊面板（ADR 0013 Phase 1）：單曲標籤檢視／暫存編輯，按「儲存」才寫檔。
   import { onDestroy, onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
@@ -27,7 +28,7 @@
 
   // Android: 「在資料夾中開啟」 opens the containing folder (no app can select the file), and the
   // clipboard is read natively (WebView rejects navigator.clipboard.read() for images).
-  const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+  const isAndroid = $derived(isAndroidPlatform());
   let { trackId, onClose, onSaved, onOpenSpectrogram }: {
     trackId: string;
     onClose: () => void;

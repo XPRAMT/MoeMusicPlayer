@@ -18,7 +18,7 @@
   import { formatListOrder } from './list-order.js';
   import {
     DEFAULT_LIBRARY_SORT,
-    DEFAULT_TRACK_COLUMN_PREFERENCES,
+    defaultTrackColumnPreferences,
     DEFAULT_TRACK_ROW_HEIGHT_PX,
     DEFAULT_TRACK_COLUMN_WIDTHS,
     TRACK_COLUMN_DEFINITIONS,
@@ -98,7 +98,7 @@
     quickIndexArtistNames,
     quickIndexAlbumNames,
     fetchPage,
-    columns = DEFAULT_TRACK_COLUMN_PREFERENCES,
+    columns = defaultTrackColumnPreferences(),
     columnWidths = DEFAULT_TRACK_COLUMN_WIDTHS,
     rowHeightPx = DEFAULT_TRACK_ROW_HEIGHT_PX,
     leadingOverlayHeight = 0,

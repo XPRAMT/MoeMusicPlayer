@@ -42,7 +42,8 @@
   import { listen } from '@tauri-apps/api/event';
   import { tr } from './i18n.js';
   import { getErrorText, invokeCommand } from './ipc';
-  import { ensureAndroidFontFaces, isAndroidWebView } from './font-faces.js';
+  import { ensureAndroidFontFaces } from './font-faces.js';
+  import { isAndroidPlatform, runtimePlatform } from './platform.js';
   import PagedVirtualList from './PagedVirtualList.svelte';
   import {
     DEFAULT_INTERFACE_FONT_STACK,
@@ -74,8 +75,8 @@
     target?: FontTarget;
   } = $props();
 
-  const android = isAndroidWebView();
-  const platform = android ? 'android' : typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent ?? '') ? 'windows' : 'other';
+  const android = $derived(isAndroidPlatform());
+  const platform = $derived(runtimePlatform() ?? 'other');
   const groupLabels: Record<FontFamilyEntry['group'], string> = {
     traditional: tr('繁體中文'),
     simplified: tr('簡體中文'),
