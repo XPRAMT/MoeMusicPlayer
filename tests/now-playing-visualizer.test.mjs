@@ -55,7 +55,7 @@ const WAVEFORM_DEFAULTS = {
   heightPercent: 18, speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60,
   laneCount: 1, fill: true, fillStyle: 'center', fillDirection: 'down',
   positionPercent: 50, gapPercent: 50, frequencyScale: false, orientation: 'horizontal', flip: false,
-  shape: 'curve', lineWidthPercent: 100, glowPercent: 100, colorMode: 'gradient',
+  shape: 'curve', lineWidthPercent: 100, glowPercent: 100,
 };
 
 test('front-end defaults equal the shared fixture and the Rust Default', () => {
@@ -506,7 +506,7 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab sh
   // Every style but the waveform shows the table's sliders here, in the table's order (the waveform places them in its groups).
   assert.match(tab, /\{#if visualizerSettings\.style !== 'waveform'\}\s*\{#each VISUALIZER_SLIDERS\.filter\(/);
   assert.match(tab, /\{#each VISUALIZER_SLIDERS\.filter\(\(slider\) => visualizerShownSliderKeys\(visualizerSettings, VISUALIZER_SLIDERS\.map\(\(entry\) => entry\.key\)\)\.includes\(slider\.key\)\) as slider \(slider\.key\)\}/);
-  assert.match(tab, /<output>\{shownValues\[slider\.key\]\}\{'unit' in slider \? slider\.unit : '%'\}<\/output>/);
+  assert.match(tab, /<strong>\{label\}<\/strong><output>\{shownValues\[slider\.key\]\}\{'unit' in slider \? slider\.unit : '%'\}<\/output>/);
   assert.match(tab, /\{#if 'hint' in slider\}<p class="source-muted-note">\{slider\.hint\}<\/p>\{\/if\}/);
   assert.match(tab, /updateVisualizerStyleValues\(\{ \[slider\.key\]: Number\(event\.currentTarget\.value\) \}\)/);
   assert.match(app, /function updateVisualizerStyleValues\([^)]*\): void \{\s*updateVisualizerSettings\(withVisualizerStyleValues\(visualizerSettings, visualizerSettings\.style, patch\), immediate\);/);

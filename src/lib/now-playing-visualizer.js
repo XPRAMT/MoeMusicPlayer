@@ -49,8 +49,6 @@ export const VISUALIZER_FILL_DIRECTIONS = Object.freeze(/** @type {const} */ (['
 export const VISUALIZER_WAVE_ORIENTATIONS = Object.freeze(/** @type {const} */ (['horizontal', 'vertical']));
 /** What the waveform draws through the 48 bands: a smooth curve, 48 separate bars, or 48 steps (ADR 0059). */
 export const VISUALIZER_WAVE_SHAPES = Object.freeze(/** @type {const} */ (['curve', 'bars', 'steps']));
-/** The waveform's colour: the flowing text-to-accent gradient, the accent only, or the text colour only (ADR 0059). */
-export const VISUALIZER_WAVE_COLOR_MODES = Object.freeze(/** @type {const} */ (['gradient', 'accent', 'text']));
 /** The most waveform lanes drawn (`laneCount`); two lanes rest at `positionPercent` ∓ `gapPercent` / 2 (ADR 0059). */
 export const VISUALIZER_WAVE_LANE_COUNT = 2;
 export const VISUALIZER_WAVE_LANE_COUNT_MIN = 1;
@@ -65,7 +63,7 @@ export const VISUALIZER_STYLE_KEYS = Object.freeze({
   particles: Object.freeze(['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'spreadMode', 'angleDeg']),
   ring: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent']),
   milkdrop: Object.freeze(['opacityPercent', 'presetMode', 'fixedPreset', 'cycleSeconds', 'blendSeconds']),
-  waveform: Object.freeze(['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'fillDirection', 'positionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'lineWidthPercent', 'glowPercent', 'colorMode']),
+  waveform: Object.freeze(['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'fillDirection', 'positionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'lineWidthPercent', 'glowPercent']),
 });
 
 /** The front-end copy of the Rust defaults (`get_visualizer_settings` when settings.json has no value); they must agree. */
@@ -110,7 +108,6 @@ export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
     /** 25..400 and 0..200: the thin line's core and glow, 100 = the original look. */
     lineWidthPercent: 100,
     glowPercent: 100,
-    colorMode: /** @type {'gradient' | 'accent' | 'text'} */ ('gradient'),
   }),
 });
 
@@ -259,7 +256,6 @@ export function normalizeVisualizerSettings(value = {}) {
       shape: waveform?.shape === 'curve' || waveform?.shape === 'bars' || waveform?.shape === 'steps' ? waveform.shape : d.waveform.shape,
       lineWidthPercent: clampPercent(waveform?.lineWidthPercent, VISUALIZER_LINE_WIDTH_PERCENT_MIN, VISUALIZER_LINE_WIDTH_PERCENT_MAX, d.waveform.lineWidthPercent),
       glowPercent: clampPercent(waveform?.glowPercent, VISUALIZER_GLOW_PERCENT_MIN, VISUALIZER_GLOW_PERCENT_MAX, d.waveform.glowPercent),
-      colorMode: waveform?.colorMode === 'gradient' || waveform?.colorMode === 'accent' || waveform?.colorMode === 'text' ? waveform.colorMode : d.waveform.colorMode,
     },
   };
 }

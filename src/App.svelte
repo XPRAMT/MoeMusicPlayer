@@ -793,7 +793,6 @@
     horizontal: [['up', tr('上方')], ['down', tr('下方')]],
     vertical: [['up', tr('右側')], ['down', tr('左側')]],
   } as const;
-  const WAVE_COLOR_CHOICES = [['gradient', tr('漸層')], ['accent', tr('主色')], ['text', tr('文字色')]] as const;
   const MILKDROP_MODE_CHOICES = [
     ['cycle', tr('輪播'), tr('依序輪流顯示已安裝的預設')],
     ['fixed', tr('固定'), tr('只顯示你選的那一個預設')],
@@ -5596,11 +5595,9 @@
                     </div>
                     <div class="settings-subsection">
                       <div class="settings-panel-header"><div><h3>{tr("顏色")}</h3></div></div>
-                      {@render visualizerChoiceRow(tr('顏色'), WAVE_COLOR_CHOICES, wave.colorMode, (colorMode) => ({ colorMode }))}
                       {@render visualizerSlider(VISUALIZER_SLIDER_BY_KEY.opacityPercent)}
-                      {#if wave.colorMode === 'gradient'}
-                        {@render visualizerSlider(VISUALIZER_SLIDER_BY_KEY.speedPercent)}
-                      {/if}
+                      <!-- The same speed slider as the other styles (`speedPercent`); for the waveform it is the speed of the colour flow, so it is named 流動速度 here. -->
+                      {@render visualizerSlider(VISUALIZER_SLIDER_BY_KEY.speedPercent, tr('流動速度'))}
                     </div>
                     <div class="settings-subsection">
                       <div class="settings-panel-header"><div><h3>{tr("聲音反應")}</h3></div></div>
@@ -5690,18 +5687,18 @@
                     />
                   {/if}
                   {#if visualizerSettingsError}<p class="source-error-message" role="alert">{visualizerSettingsError}</p>{/if}
-                  <!-- One slider card of the 特效 tab: the generic table loop and the waveform groups use it. -->
-                  {#snippet visualizerSlider(slider: VisualizerSlider | typeof WAVE_HEIGHT_SLIDER | typeof WAVE_LINE_WIDTH_SLIDER | typeof WAVE_GLOW_SLIDER)}
+                  <!-- One slider card of the 特效 tab: the generic table loop and the waveform groups use it; `label` replaces the table's name where a style calls the setting differently. -->
+                  {#snippet visualizerSlider(slider: VisualizerSlider | typeof WAVE_HEIGHT_SLIDER | typeof WAVE_LINE_WIDTH_SLIDER | typeof WAVE_GLOW_SLIDER, label: string = slider.label)}
                     {@const shownValues = visualizerSettings[visualizerSettings.style] as unknown as Record<string, number>}
                     <div class="lyrics-preference-range">
-                      <span><strong>{slider.label}</strong><output>{shownValues[slider.key]}{'unit' in slider ? slider.unit : '%'}</output></span>
+                      <span><strong>{label}</strong><output>{shownValues[slider.key]}{'unit' in slider ? slider.unit : '%'}</output></span>
                       <input
                         type="range"
                         min={slider.min}
                         max={slider.max}
                         step={'step' in slider ? slider.step : 1}
                         value={shownValues[slider.key]}
-                        aria-label={slider.label}
+                        aria-label={label}
                         oninput={(event) => updateVisualizerStyleValues({ [slider.key]: Number(event.currentTarget.value) })}
                         onchange={() => updateVisualizerSettings({}, true)}
                       />

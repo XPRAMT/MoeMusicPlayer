@@ -1174,17 +1174,6 @@ pub enum VisualizerWaveShape {
     Steps,
 }
 
-/// The waveform's colour: the flowing gradient from the text colour to the accent, the accent only, or the text
-/// colour only.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum VisualizerWaveColorMode {
-    #[default]
-    Gradient,
-    Accent,
-    Text,
-}
-
 /// How the `milkdrop` style picks its preset: it cycles through the installed presets, or stays on one.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -1262,7 +1251,7 @@ pub struct VisualizerMilkdrop {
 /// (vertical: the position is measured from the right edge, the fill sides up / down become right / left); `flip` puts
 /// the low bands at the right (vertical: the bottom) instead of the left (the top). `shape` is the shape drawn
 /// through the bands; `line_width_percent` and `glow_percent` scale the thin line's core and glow (100 = the original
-/// look, used only without a fill); `color_mode` picks the gradient or one of its two colours.
+/// look, used only without a fill). The colour is always the flowing gradient from the text colour to the accent.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VisualizerWaveform {
@@ -1283,7 +1272,6 @@ pub struct VisualizerWaveform {
     pub shape: VisualizerWaveShape,
     pub line_width_percent: u16,
     pub glow_percent: u8,
-    pub color_mode: VisualizerWaveColorMode,
 }
 
 /// The real-time visual effect of the Now Playing page (ADR 0056), drawn over the whole window behind every control.
@@ -1470,7 +1458,6 @@ impl Default for VisualizerWaveform {
             shape: VisualizerWaveShape::Curve,
             line_width_percent: 100,
             glow_percent: 100,
-            color_mode: VisualizerWaveColorMode::Gradient,
         }
     }
 }
@@ -1746,8 +1733,6 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
                     value.round().clamp(0.0, f64::from(u16::MAX)) as u16
                 }),
             glow_percent: waveform_number("glowPercent", d_waveform.glow_percent),
-            color_mode: choice(waveform.and_then(|object| object.get("colorMode")))
-                .unwrap_or(d_waveform.color_mode),
         },
     }
     .normalized()
@@ -5510,10 +5495,10 @@ mod tests {
             let parsed: VisualizerWaveShape = serde_json::from_value(value.clone()).unwrap();
             assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
         }
-        for value in fixture["colorModes"].as_array().unwrap() {
-            let parsed: VisualizerWaveColorMode = serde_json::from_value(value.clone()).unwrap();
-            assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
-        }
+        assert!(
+            fixture.get("colorModes").is_none(),
+            "the waveform colour is always the gradient"
+        );
         for value in fixture["fillStyles"].as_array().unwrap() {
             let parsed: VisualizerFillStyle = serde_json::from_value(value.clone()).unwrap();
             assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
@@ -5742,7 +5727,6 @@ mod tests {
             (defaults.line_width_percent, defaults.glow_percent),
             (100, 100)
         );
-        assert_eq!(defaults.color_mode, VisualizerWaveColorMode::Gradient);
         // A file from before the style existed has no waveform object; legacy top-level keys never seed it.
         let old = lenient_visualizer(Some(&serde_json::json!({
             "style": "ring",
@@ -5795,7 +5779,6 @@ mod tests {
                 shape: VisualizerWaveShape::Bars,
                 line_width_percent: 250,
                 glow_percent: 150,
-                color_mode: VisualizerWaveColorMode::Accent,
             }
         );
         // A malformed value is the default.
@@ -5806,17 +5789,12 @@ mod tests {
                 "flip": 1,
                 "shape": "dots",
                 "lineWidthPercent": "thick",
-                "glowPercent": null,
-                "colorMode": 2
+                "glowPercent": null
             }
         })));
         assert_eq!(malformed.waveform.shape, VisualizerWaveShape::Curve);
         assert_eq!(malformed.waveform.line_width_percent, 100);
         assert_eq!(malformed.waveform.glow_percent, 100);
-        assert_eq!(
-            malformed.waveform.color_mode,
-            VisualizerWaveColorMode::Gradient
-        );
         // Every listed value is read; the numbers are clamped to their ranges.
         for (shape, expected) in [
             ("curve", VisualizerWaveShape::Curve),
@@ -5826,16 +5804,6 @@ mod tests {
             let read =
                 lenient_visualizer(Some(&serde_json::json!({ "waveform": { "shape": shape } })));
             assert_eq!(read.waveform.shape, expected);
-        }
-        for (color_mode, expected) in [
-            ("gradient", VisualizerWaveColorMode::Gradient),
-            ("accent", VisualizerWaveColorMode::Accent),
-            ("text", VisualizerWaveColorMode::Text),
-        ] {
-            let read = lenient_visualizer(Some(
-                &serde_json::json!({ "waveform": { "colorMode": color_mode } }),
-            ));
-            assert_eq!(read.waveform.color_mode, expected);
         }
         for (line_width, glow, expected) in [
             (0.0, -5.0, (25, 0)),
@@ -6027,7 +5995,10 @@ mod tests {
         assert_eq!(saved["waveform"]["shape"], "bars");
         assert_eq!(saved["waveform"]["lineWidthPercent"], 250);
         assert_eq!(saved["waveform"]["glowPercent"], 150);
-        assert_eq!(saved["waveform"]["colorMode"], "accent");
+        assert!(
+            saved["waveform"].get("colorMode").is_none(),
+            "a stored colorMode (the removed colour choice) is ignored and not written back"
+        );
         assert!(
             saved["waveform"].get("lanes").is_none(),
             "the old lanes are not written"

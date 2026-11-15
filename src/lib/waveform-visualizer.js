@@ -23,10 +23,6 @@ export const WAVEFORM_PEAK_DOWN = 1;
 export const WAVEFORM_SHAPE_CURVE = 0;
 export const WAVEFORM_SHAPE_BARS = 1;
 export const WAVEFORM_SHAPE_STEPS = 2;
-/** `uColorMode`: the flowing text-to-accent gradient, the accent only (`uB`), or the text colour only (`uA`). */
-export const WAVEFORM_COLOR_GRADIENT = 0;
-export const WAVEFORM_COLOR_ACCENT = 1;
-export const WAVEFORM_COLOR_TEXT = 2;
 /** A percentage setting as a factor; a missing or unusable value is 1 (the original look), 0 stays 0. @param {unknown} percent */
 function percentFactor(percent) {
   const value = Number(percent);
@@ -59,8 +55,6 @@ export function createWaveformUniforms() {
     /** The thin line's thickness and glow as factors (1 = the original look). */
     thick: 1,
     glow: 1,
-    /** 0 = the flowing gradient, 1 = the accent only, 2 = the text colour only. */
-    colorMode: 0,
   };
 }
 
@@ -88,8 +82,8 @@ export function createWaveformUniforms() {
  * `flip` reverses the frequency axis only.
  *
  * Look: `shape` picks what `level` returns (the curve, bars or steps); `thick` and `glow` are `lineWidthPercent` and
- * `glowPercent` as factors and only change the thin line (no fill); `colorMode` picks the gradient or one of its two
- * colours. The defaults (curve, 1, 1, gradient) give exactly the picture from before these settings.
+ * `glowPercent` as factors and only change the thin line (no fill). The defaults (curve, 1, 1) give exactly the
+ * picture from before these settings.
  * @param {VisualizerWaveformSettings} values
  * @param {ReturnType<typeof createWaveformUniforms>} out
  */
@@ -127,7 +121,6 @@ export function waveformUniforms(values, out) {
   out.shape = values?.shape === 'bars' ? WAVEFORM_SHAPE_BARS : values?.shape === 'steps' ? WAVEFORM_SHAPE_STEPS : WAVEFORM_SHAPE_CURVE;
   out.thick = percentFactor(values?.lineWidthPercent);
   out.glow = percentFactor(values?.glowPercent);
-  out.colorMode = values?.colorMode === 'accent' ? WAVEFORM_COLOR_ACCENT : values?.colorMode === 'text' ? WAVEFORM_COLOR_TEXT : WAVEFORM_COLOR_GRADIENT;
   return out;
 }
 
@@ -165,10 +158,9 @@ export const WAVEFORM_VERTEX_SHADER = [
 // fixed grid, so every pixel column measures against the same vertices and a sharp peak is not cut differently per
 // column. One filled line: the side of the curve chosen by `uDirUp`, out to the window edge. Two filled lines:
 // `edge` fills from each window edge to its line, `center` fills the band between the lines. Every filled edge of a curve
-// is feathered over 26 device pixels. One colour flows along x between the text and the accent colour (`uColorMode`
-// 1 / 2: only the accent / the text colour). `uShape` 1 / 2 replaces the cubic by 48 bars / 48 steps; `uThick` and
-// `uGlow` scale the thin line's core and glow. With `uShape` 0, `uThick` 1, `uGlow` 1 and `uColorMode` 0 the picture is the
-// one from before these uniforms.
+// is feathered over 26 device pixels. One colour flows along x between the text and the accent colour.
+// `uShape` 1 / 2 replaces the cubic by 48 bars / 48 steps; `uThick` and `uGlow` scale the thin line's core and glow.
+// With `uShape` 0, `uThick` 1 and `uGlow` 1 the picture is the one from before these uniforms.
 export const WAVEFORM_FRAGMENT_SHADER = [
   '#version 300 es',
   'precision highp float;',
@@ -177,7 +169,7 @@ export const WAVEFORM_FRAGMENT_SHADER = [
   'uniform float uRow[2], uPos[2], uSign[2], uAmp[2];',
   'uniform float uTwo, uFill, uGrad, uDirUp, uVertical, uFlip, uFlow, uOpacity, uBeat, uDpr;',
   'uniform vec3 uA, uB;',
-  'uniform float uShape, uThick, uGlow, uColorMode;',
+  'uniform float uShape, uThick, uGlow;',
   'out vec4 outColor;',
   '// The drawing frame in device pixels: x along the frequency axis (low bands at 0), y across it (0 = the side an up peak points to); res is its size, set first in main.',
   'vec2 res;',
@@ -244,7 +236,7 @@ export const WAVEFORM_FRAGMENT_SHADER = [
   '    strength = uGrad > 0.5 ? f * edgeWeight(uDirUp > 0.5 ? y : res.y - y) : f * (0.22 + 0.5 * exp(-depth / (res.y * 0.22)));',
   '  }',
   '  float t = 0.5 + 0.5 * sin(x / res.x * 9.4248 + uFlow);',
-  '  vec3 col = (uColorMode < 0.5 ? mix(uA, uB, t) : (uColorMode < 1.5 ? uB : uA)) * (1.0 + uBeat * 0.6);',
+  '  vec3 col = mix(uA, uB, t) * (1.0 + uBeat * 0.6);',
   '  float a = clamp(strength, 0.0, 1.0) * uOpacity;',
   '  outColor = vec4(col * a, a);',
   '}',
@@ -253,7 +245,7 @@ export const WAVEFORM_FRAGMENT_SHADER = [
 /** The uniform names the component looks up. */
 export const WAVEFORM_UNIFORMS = Object.freeze([
   'uBands', 'uRes', 'uRow', 'uPos', 'uSign', 'uTwo', 'uFill', 'uGrad', 'uDirUp', 'uVertical', 'uFlip',
-  'uAmp', 'uFlow', 'uOpacity', 'uBeat', 'uDpr', 'uA', 'uB', 'uShape', 'uThick', 'uGlow', 'uColorMode',
+  'uAmp', 'uFlow', 'uOpacity', 'uBeat', 'uDpr', 'uA', 'uB', 'uShape', 'uThick', 'uGlow',
 ]);
 
 /**

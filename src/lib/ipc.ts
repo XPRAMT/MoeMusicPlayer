@@ -1095,8 +1095,6 @@ export interface VisualizerWaveformSettings extends VisualizerRibbonsSettings {
   lineWidthPercent: number;
   /** 0..200, the strength of the glow around the thin line (100 = the original glow); used only without a fill. */
   glowPercent: number;
-  /** `gradient`: the flowing gradient from the text colour to the accent; `accent` / `text`: only that colour. */
-  colorMode: 'gradient' | 'accent' | 'text';
 }
 /** Community MilkDrop presets drawn by Butterchurn (ADR 0058); it uses only these settings. */
 export interface VisualizerMilkdropSettings {

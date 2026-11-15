@@ -1228,7 +1228,6 @@
   "0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心": "0% is the right edge of the window, 100% the left; with 2 lines it is the centre between them",
   "2 條（左右聲道）": "2 lines (left / right channel)",
   "不填": "No fill",
-  "文字色": "Text color",
   "外形": "Shape",
   "光暈": "Glow",
   "曲線": "Curve",
@@ -1242,5 +1241,6 @@
   "靠邊濃": "Dense at the edge",
   "聲音反應": "Sound response",
   "翻轉（低頻改在下方）": "Flip (low frequencies at the bottom)",
-  "翻轉（低頻改在右側）": "Flip (low frequencies on the right)"
+  "翻轉（低頻改在右側）": "Flip (low frequencies on the right)",
+  "流動速度": "Flow speed"
 }

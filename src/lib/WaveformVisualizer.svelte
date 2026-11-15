@@ -253,7 +253,6 @@
       context.uniform1f(uniforms.uShape, settingUniforms.shape);
       context.uniform1f(uniforms.uThick, settingUniforms.thick);
       context.uniform1f(uniforms.uGlow, settingUniforms.glow);
-      context.uniform1f(uniforms.uColorMode, settingUniforms.colorMode);
       uniformsDirty = false;
     }
     if (colorsDirty) {
