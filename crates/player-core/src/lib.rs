@@ -4,6 +4,7 @@ pub mod library;
 pub mod lyric_formats;
 pub mod lyric_roles;
 pub mod lyrics;
+pub mod play_request;
 pub mod playback_queue;
 pub mod playback_statistics;
 pub mod playlist;
@@ -43,6 +44,7 @@ pub use lyrics::{
     LyricWord, LyricsTrackMetadata, ParsedLyrics, TrackLyrics, AUTO_MATCH_MAX_DURATION_DIFF_MS,
     AUTO_MATCH_TITLE_MIN_SIMILARITY, MAX_LYRIC_PAYLOAD_BYTES,
 };
+pub use play_request::{play_request_plan, PlayRequestPlan, PlayRequestSource};
 pub use playback_queue::{
     PlaybackQueue, PlaybackQueueContext, PlaybackQueueEntry, PlaybackQueueSnapshot,
     QueueOrderNotifier, QueueRepeatMode, QueueTrackListeningStats, QueueTrackOrderInfo,

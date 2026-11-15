@@ -1988,3 +1988,70 @@ fn published_reading_time_follows_the_service_and_is_dropped_when_the_actor_sets
     harness.actor().publish_snapshot();
     assert_eq!(reading(&harness), None);
 }
+
+/// The shared play rule (`plan_play_request`, ADR 0009 / ADR 0036), the counterpart of the Windows
+/// `play_after_pause_keeps_the_file_manager_queue`: Play for the current track of an "Open with" queue after a pause
+/// goes on with that queue. The service is told to play; nothing is loaded again and the queue stays as it was.
+#[test]
+fn play_after_pause_keeps_the_open_with_queue() {
+    let _registry = external_registry_guard();
+    let temporary = TemporaryDatabase::new();
+    let mut seed_db = temporary.open();
+    let fixture = seed_library(&mut seed_db);
+    let actor_db = temporary.open();
+    drop(seed_db);
+    let (first_entry, first_track) = external_entry("1a.flac", "Opened A");
+    let (second_entry, second_track) = external_entry("3c.flac", "Opened C");
+    let library_entry = PlaybackQueueEntry {
+        track_id: fixture.first,
+        source_position: None,
+    };
+    let opened = first_entry.track_id;
+    crate::external_open::registry().register([first_track, second_track]);
+
+    let mut harness = ActorFixture::new(actor_db);
+    let entries = vec![first_entry, library_entry, second_entry];
+    run_acking(&mut harness, move |actor| {
+        actor.handle_action(
+            "open-with",
+            PlaybackAction::OpenExternal {
+                entries,
+                selected_index: 0,
+            },
+        )
+    })
+    .expect("open the file");
+    run_acking(&mut harness, |actor| {
+        actor.handle_action("pause", PlaybackAction::Pause)
+    })
+    .expect("pause");
+    let queue_before = harness.actor().queue.as_ref().expect("queue").snapshot();
+
+    let actor = harness.take_actor();
+    let handle = perform_on_thread(actor, move |actor| {
+        actor.handle_action(
+            "play-key",
+            PlaybackAction::SelectTrack {
+                track_id: opened.to_string(),
+                source: None,
+                scope: player_db::LibrarySourceScope::All,
+            },
+        )
+    });
+    let play = harness.fake.next_command();
+    assert_eq!(play.op, "play", "Play resumes the loaded track");
+    harness.fake.ack(&play);
+    let (actor, result) = handle.join().expect("actor thread");
+    assert!(result.is_ok(), "play result: {:?}", result.err());
+    harness.actor = Some(actor);
+
+    let queue_after = harness.actor().queue.as_ref().expect("queue").snapshot();
+    assert_eq!(queue_after.entries, queue_before.entries);
+    assert_eq!(queue_after.play_order, queue_before.play_order);
+    assert_eq!(queue_after.cursor, queue_before.cursor);
+    assert_eq!(
+        harness.actor().current_track.as_ref().map(|track| track.id),
+        Some(opened)
+    );
+    assert!(crate::external_open::registry().contains(opened));
+}

@@ -50,8 +50,10 @@ test('event, snapshot and page reports share one remembered generation', () => {
 test('a rejected start for an entry of an old order is classified, never swallowed', () => {
   assert.equal(classifyStartError('播放佇列項目已變更，請重新整理。'), 'queue-changed');
   assert.equal(QUEUE_CHANGED_ERROR_MARKER, '播放佇列項目已變更');
+  // One shared check makes the message for both platforms (`plan_play_request`), and both call it.
+  assert.ok(read('../src-tauri/src/lib.rs').includes(`"${QUEUE_CHANGED_ERROR_MARKER}，請重新整理。"`));
   for (const file of ['../src-tauri/src/lib.rs', '../src-tauri/src/android_playback.rs']) {
-    assert.ok(read(file).includes(`"${QUEUE_CHANGED_ERROR_MARKER}，請重新整理。"`), file);
+    assert.match(read(file), /plan_play_request\(/, file);
   }
 });
 

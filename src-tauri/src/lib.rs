@@ -18,6 +18,8 @@ use std::{
 #[cfg(target_os = "windows")]
 use player_core::display_track_title;
 #[cfg(target_os = "windows")]
+use player_core::PlayRequestPlan;
+#[cfg(target_os = "windows")]
 use player_core::PlaybackCheckpoint;
 use player_core::{
     FileFingerprint, LibraryRepository, LibraryRoot, ListTracksQuery, MediaLocator,
@@ -2278,8 +2280,8 @@ fn apply_system_media_event(
                 .as_ref()
                 .map(|track| track.id)
                 .ok_or_else(|| "目前沒有可播放的曲目。".to_owned())?;
-            // Resumes the current track: its queue is kept. Only with no queue at all is a new one made, from the whole
-            // library rather than from a list.
+            // Resumes the current track: its queue is kept as it is, whatever made it (the shared play rule,
+            // `plan_play_request`).
             let change = play_track_from_database(
                 database,
                 playback,
@@ -12172,6 +12174,40 @@ fn windows_open_default_apps_settings() -> Result<(), String> {
     }
 }
 
+/// What a play request does with the queue, on Windows and Android alike: a row of the queue is checked against the
+/// queue first, then the shared rule (`player_core::play_request_plan`, ADR 0009 / ADR 0036) decides. Play for the
+/// track that is current keeps any queue, a file-manager or "Open with" queue included.
+fn plan_play_request(
+    current_track: Option<TrackId>,
+    queue: Option<&PlaybackQueue>,
+    track_id: TrackId,
+    source: Option<&PlaybackQueueSource>,
+) -> Result<player_core::PlayRequestPlan, String> {
+    use player_core::PlayRequestSource;
+    let request_source = match source {
+        Some(PlaybackQueueSource::Queue { traversal_position }) => {
+            let queue = queue.ok_or_else(|| "沒有播放佇列。".to_owned())?;
+            let cursor = usize::try_from(*traversal_position)
+                .map_err(|_| "播放佇列位置無效。".to_owned())?;
+            let entry_track = queue
+                .track_at_cursor(cursor)
+                .ok_or_else(|| "播放佇列項目已不存在，請重新整理。".to_owned())?;
+            if entry_track != track_id {
+                return Err("播放佇列項目已變更，請重新整理。".to_owned());
+            }
+            PlayRequestSource::QueueEntry { cursor }
+        }
+        Some(_) => PlayRequestSource::List,
+        None => PlayRequestSource::Play,
+    };
+    Ok(player_core::play_request_plan(
+        request_source,
+        current_track,
+        queue.map(PlaybackQueue::cursor),
+        track_id,
+    ))
+}
+
 /// The queue a click on a list builds: exactly the rows that list's page shows (the same query, filters, source scope
 /// and order, see ADR 0037), with the clicked track current. A clicked track the list no longer shows (it changed
 /// between the page load and the click) still plays: it is put first, ahead of the list.
@@ -13944,112 +13980,78 @@ fn play_track_from_database(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .map(|current| current.id);
-    let existing_queue = service
-        .queue
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (queue_cursor, same_queue_slot) = match &source {
-        Some(PlaybackQueueSource::Queue { traversal_position }) => {
-            let queue = existing_queue
-                .as_ref()
-                .ok_or_else(|| "沒有播放佇列。".to_owned())?;
-            let cursor = usize::try_from(*traversal_position)
-                .map_err(|_| "播放佇列位置無效。".to_owned())?;
-            let entry_track = queue
-                .track_at_cursor(cursor)
-                .ok_or_else(|| "播放佇列項目已不存在，請重新整理。".to_owned())?;
-            if entry_track != track_id {
-                return Err("播放佇列項目已變更，請重新整理。".to_owned());
-            }
-            let same_slot = queue.cursor() == cursor && current_track_id == Some(track_id);
-            (Some(cursor), same_slot)
-        }
-        _ => (None, false),
-    };
-    let explicit_play = source.is_none();
-    let preserve_queue = queue_cursor.is_some()
-        || (!service.external_queue_active.load(Ordering::Acquire)
-            && explicit_play
-            && existing_queue
-                .as_ref()
-                .is_some_and(|queue| queue.current() == track_id));
-    let replacement_queue = if preserve_queue {
-        None
-    } else {
-        let repeat_mode = *service
-            .repeat_mode
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let shuffle = *service
-            .shuffle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temporary_database = service
-            .temporary_catalog
+    // The shared rule decides whether the queue is kept (ADR 0009, ADR 0036); the queue lock is held only to read it,
+    // never while the library is read.
+    let plan = plan_play_request(
+        current_track_id,
+        service
+            .queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let used_merged_search = service.external_queue_active.load(Ordering::Acquire)
-            && matches!(&source, Some(PlaybackQueueSource::Library { .. }) | None);
-        let mut queue = match (
-            &source,
-            service.external_queue_active.load(Ordering::Acquire),
-        ) {
-            (
+            .as_ref(),
+        track_id,
+        source.as_ref(),
+    )?;
+    let (replacement_queue, target_cursor) = match plan {
+        PlayRequestPlan::ContinueCurrent => (None, None),
+        PlayRequestPlan::JumpInQueue { cursor } => (None, Some(cursor)),
+        PlayRequestPlan::BuildQueue => {
+            let repeat_mode = *service
+                .repeat_mode
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let shuffle = *service
+                .shuffle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let temporary_database = service
+                .temporary_catalog
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            // A library row while a file-manager queue is active: the merged page (library and temporary tracks) the
+            // list shows. Every other list reads the library alone.
+            let queue = match &source {
                 Some(PlaybackQueueSource::Library {
                     query,
                     query_alternates,
                     field_filter,
                     sort,
-                }),
-                true,
-            ) => queue_for_merged_library_search(
-                database,
-                temporary_database.as_deref(),
-                scope,
-                track_id,
-                LibraryQueueSearch {
-                    query: query.clone(),
-                    query_alternates: query_alternates.clone(),
-                    field_filter: field_filter.clone(),
-                    sort: *sort,
-                },
-                shuffle,
-            )?,
-            (None, true) => queue_for_merged_library_search(
-                database,
-                temporary_database.as_deref(),
-                scope,
-                track_id,
-                LibraryQueueSearch {
-                    query: None,
-                    query_alternates: Vec::new(),
-                    field_filter: None,
-                    sort: TrackListSort::default(),
-                },
-                shuffle,
-            )?,
-            _ => queue_for_track(database, scope, track_id, source)?,
-        };
-        queue.set_repeat_mode(queue_repeat_mode(repeat_mode));
-        if !used_merged_search {
-            set_queue_shuffle_with_latest_stats(database, &mut queue, shuffle)?;
+                }) if service.external_queue_active.load(Ordering::Acquire) => {
+                    let mut queue = queue_for_merged_library_search(
+                        database,
+                        temporary_database.as_deref(),
+                        scope,
+                        track_id,
+                        LibraryQueueSearch {
+                            query: query.clone(),
+                            query_alternates: query_alternates.clone(),
+                            field_filter: field_filter.clone(),
+                            sort: *sort,
+                        },
+                        shuffle,
+                    )?;
+                    queue.set_repeat_mode(queue_repeat_mode(repeat_mode));
+                    queue
+                }
+                _ => {
+                    let mut queue = queue_for_track(database, scope, track_id, source)?;
+                    queue.set_repeat_mode(queue_repeat_mode(repeat_mode));
+                    set_queue_shuffle_with_latest_stats(database, &mut queue, shuffle)?;
+                    queue
+                }
+            };
+            (Some(queue), None)
         }
-        Some(queue)
     };
-    drop(existing_queue);
     let audio_snapshot = service.player.snapshot();
-    let resume_loaded = (same_queue_slot
+    // The current track goes on from where it is when it is loaded; when it is not (stopped, ended, failed) it is
+    // opened again.
+    let resume_loaded = plan == PlayRequestPlan::ContinueCurrent
         && matches!(
             audio_snapshot.state,
             AudioPlaybackState::Ready | AudioPlaybackState::Paused | AudioPlaybackState::Playing
-        ))
-        || (explicit_play
-            && current_track_id == Some(track_id)
-            && matches!(
-                audio_snapshot.state,
-                AudioPlaybackState::Ready | AudioPlaybackState::Paused
-            ));
+        );
     let ticket = if resume_loaded {
         service
             .player
@@ -14085,7 +14087,7 @@ fn play_track_from_database(
         ticket,
         track,
         replacement_queue,
-        target_cursor: if same_queue_slot { None } else { queue_cursor },
+        target_cursor,
     })
 }
 
@@ -14913,12 +14915,12 @@ mod windows_library_integration_tests {
     use super::{
         apply_system_media_event, build_playback_queue_page, checkpoint_playback_position,
         commit_track_change, first_supported_audio_argument, lyrics_database_from_databases,
-        merged_library_page, navigate_queue, pause_playback, play_track_from_database,
-        playback_audio_error_message, queue_for_track, restore_playback_session,
-        same_folder_audio_files, save_playback_session, set_playback_volume,
-        set_queue_shuffle_with_latest_stats, snapshot_playback_queue, sort_queue_entry_order,
-        spectrum_request, PlaybackQueueSource, PreparedTrackChange, TrackSummary,
-        WindowsPlaybackService,
+        merged_library_page, navigate_queue, open_external_audio_path, pause_playback,
+        plan_play_request, play_track_from_database, playback_audio_error_message, queue_for_track,
+        restore_playback_session, same_folder_audio_files, save_playback_session,
+        set_playback_volume, set_queue_shuffle_with_latest_stats, snapshot_playback_queue,
+        sort_queue_entry_order, spectrum_request, PlaybackQueueSource, PreparedTrackChange,
+        TrackSummary, WindowsPlaybackService,
     };
     use player_audio_windows::{
         system_media::{SystemMediaController, SystemMediaEvent},
@@ -14926,9 +14928,10 @@ mod windows_library_integration_tests {
     };
     use player_core::{
         FileFingerprint, LibraryRepository, ListTracksQuery, MediaLocator, MediaSourceKind,
-        MediaTrackRecord, PlaybackQueue, PlaybackQueueContext, PlaybackQueueEntry, Playlist,
-        PlaylistEntry, QueueRepeatMode, SourceId, SourceScanState, TrackField, TrackFieldFilter,
-        TrackId, TrackIdentity, TrackListSort, TrackMetadata, TrackSortDirection, TrackSortField,
+        MediaTrackRecord, PlayRequestPlan, PlaybackQueue, PlaybackQueueContext, PlaybackQueueEntry,
+        Playlist, PlaylistEntry, QueueRepeatMode, SourceId, SourceScanState, TrackField,
+        TrackFieldFilter, TrackId, TrackIdentity, TrackListSort, TrackMetadata, TrackSortDirection,
+        TrackSortField,
     };
     use player_db::{Database, PlaybackSessionCheckpoint};
     use std::sync::atomic::Ordering;
@@ -17509,6 +17512,253 @@ mod windows_library_integration_tests {
             .wait(Duration::from_secs(2))
             .expect("Ready selection ACK");
         assert_eq!(service.snapshot().state, "playing");
+    }
+
+    fn capturing_playback_service() -> WindowsPlaybackService {
+        let player = PlayerHandle::with_backend_factory(|| {
+            Ok(Box::new(CapturingAudioBackend {
+                loaded_path: Arc::new(Mutex::new(None)),
+                position: Duration::ZERO,
+            }) as Box<dyn AudioBackend>)
+        })
+        .expect("create isolated audio worker");
+        WindowsPlaybackService::new(player)
+    }
+
+    fn press_play_for_current_track(database: &Database, service: &WindowsPlaybackService) {
+        let current = service
+            .current_track
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("a current track")
+            .id;
+        let change = play_track_from_database(
+            database,
+            service,
+            player_db::LibrarySourceScope::All,
+            &current.to_string(),
+            None,
+        )
+        .expect("Play for the current track");
+        assert!(
+            change.replacement_queue.is_none(),
+            "Play for the current track must not build a queue"
+        );
+        assert_eq!(change.target_cursor, None);
+        change
+            .ticket
+            .wait(Duration::from_secs(2))
+            .expect("Play ACK");
+        commit_track_change(
+            database,
+            service,
+            change.track,
+            change.replacement_queue,
+            change.target_cursor,
+        )
+        .expect("commit Play");
+    }
+
+    /// ADR 0009: Play after pausing a folder opened from the file manager goes on with that folder's queue (it is not
+    /// replaced by the library), on both platforms by the same rule.
+    #[test]
+    fn play_after_pause_keeps_the_file_manager_queue() {
+        let temporary = TestDirectory::new();
+        let folder = temporary.0.join("opened-folder");
+        fs::create_dir_all(&folder).expect("create opened folder");
+        for name in ["a.mp3", "b.mp3", "c.mp3"] {
+            write_tagged_mp3(&folder.join(name));
+        }
+        // A library with tracks of its own, which must not enter the queue.
+        let library_folder = temporary.0.join("library");
+        fs::create_dir_all(&library_folder).expect("create library folder");
+        for name in ["x.mp3", "y.mp3"] {
+            write_tagged_mp3(&library_folder.join(name));
+        }
+        let mut database =
+            Database::open(temporary.0.join("library.sqlite3")).expect("open isolated database");
+        add_windows_folder_to_database(
+            &database,
+            library_folder.to_str().expect("library folder path"),
+        )
+        .expect("register library folder");
+        sync_windows_sources(&mut database).expect("index library");
+
+        let service = capturing_playback_service();
+        open_external_audio_path(Some(&database), &service, &folder.join("b.mp3"))
+            .expect("open a file from the file manager");
+        pause_playback(&service)
+            .expect("queue pause")
+            .wait(Duration::from_secs(2))
+            .expect("pause");
+        assert_eq!(service.snapshot().state, "paused");
+
+        let queue_before = service.queue.lock().unwrap().as_ref().unwrap().snapshot();
+        let mut external_before: Vec<_> = service
+            .external_tracks
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .collect();
+        external_before.sort();
+        assert_eq!(queue_before.entries.len(), 3);
+        assert!(service.external_queue_active.load(Ordering::Acquire));
+
+        press_play_for_current_track(&database, &service);
+
+        assert_eq!(service.snapshot().state, "playing");
+        let queue_after = service.queue.lock().unwrap().as_ref().unwrap().snapshot();
+        assert_eq!(queue_after.entries, queue_before.entries);
+        assert_eq!(queue_after.play_order, queue_before.play_order);
+        assert_eq!(queue_after.cursor, queue_before.cursor);
+        assert!(service.external_queue_active.load(Ordering::Acquire));
+        let mut external_after: Vec<_> = service
+            .external_tracks
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .collect();
+        external_after.sort();
+        assert_eq!(external_after, external_before);
+    }
+
+    /// The same rule for a library list's queue: a playlist queue stays that playlist after Play, while paused and
+    /// while playing (Play while playing goes on, it does not open the track again).
+    #[test]
+    fn play_for_the_current_track_keeps_a_library_queue() {
+        let temporary = TestDirectory::new();
+        let source_path = temporary.0.join("source");
+        fs::create_dir_all(&source_path).expect("create source folder");
+        for name in ["one.mp3", "two.mp3", "three.mp3"] {
+            write_tagged_mp3(&source_path.join(name));
+        }
+        let mut database =
+            Database::open(temporary.0.join("library.sqlite3")).expect("open isolated database");
+        add_windows_folder_to_database(&database, source_path.to_str().expect("source path"))
+            .expect("register folder");
+        sync_windows_sources(&mut database).expect("index tracks");
+        let ids = database
+            .list_track_ids(player_db::LibrarySourceScope::All, None)
+            .expect("track ids");
+        assert_eq!(ids.len(), 3);
+        let mut playlist = Playlist::new("two of three");
+        for id in [ids[2], ids[0]] {
+            playlist.entries.push(PlaylistEntry {
+                track_id: Some(id),
+                locator: MediaLocator::FileSystem(
+                    database
+                        .resolve_playable_filesystem_locator(id)
+                        .expect("resolve fixture path"),
+                ),
+                title: None,
+                duration_ms: None,
+            });
+        }
+        database.save_playlist(&playlist).expect("save playlist");
+
+        let service = capturing_playback_service();
+        let change = play_track_from_database(
+            &database,
+            &service,
+            player_db::LibrarySourceScope::All,
+            &ids[0].to_string(),
+            Some(PlaybackQueueSource::Playlist {
+                playlist_id: playlist.id.to_string(),
+                entry_position: 1,
+                sort: Default::default(),
+            }),
+        )
+        .expect("play a playlist row");
+        change.ticket.wait(Duration::from_secs(2)).expect("ACK");
+        commit_track_change(
+            &database,
+            &service,
+            change.track,
+            change.replacement_queue,
+            change.target_cursor,
+        )
+        .expect("commit playlist row");
+        let queue_before = service.queue.lock().unwrap().as_ref().unwrap().snapshot();
+        assert_eq!(queue_before.entries.len(), 2);
+
+        pause_playback(&service)
+            .expect("queue pause")
+            .wait(Duration::from_secs(2))
+            .expect("pause");
+        press_play_for_current_track(&database, &service);
+        assert_eq!(service.snapshot().state, "playing");
+        press_play_for_current_track(&database, &service);
+        assert_eq!(service.snapshot().state, "playing");
+
+        let queue_after = service.queue.lock().unwrap().as_ref().unwrap().snapshot();
+        assert_eq!(queue_after.entries, queue_before.entries);
+        assert_eq!(queue_after.play_order, queue_before.play_order);
+        assert_eq!(queue_after.cursor, queue_before.cursor);
+        assert!(matches!(
+            queue_after.context,
+            PlaybackQueueContext::Playlist { .. }
+        ));
+    }
+
+    /// The shared check both platforms call (`plan_play_request`, used by Windows `play_track_from_database` and
+    /// Android `select_track`): a queue row is checked against the queue, then the shared rule decides.
+    #[test]
+    fn plan_play_request_checks_queue_rows_and_keeps_the_queue_for_play() {
+        let tracks: Vec<TrackId> = (0..3).map(|_| TrackId::new()).collect();
+        let queue = PlaybackQueue::with_entries(
+            tracks
+                .iter()
+                .map(|&track_id| PlaybackQueueEntry {
+                    track_id,
+                    source_position: None,
+                })
+                .collect(),
+            PlaybackQueueContext::Library {
+                query: None,
+                field_filter: None,
+                sort: Default::default(),
+            },
+            1,
+        )
+        .unwrap();
+        let current = Some(tracks[1]);
+        assert_eq!(
+            plan_play_request(current, Some(&queue), tracks[1], None),
+            Ok(PlayRequestPlan::ContinueCurrent)
+        );
+        assert_eq!(
+            plan_play_request(current, None, tracks[1], None),
+            Ok(PlayRequestPlan::ContinueCurrent)
+        );
+        assert_eq!(
+            plan_play_request(current, Some(&queue), tracks[0], None),
+            Ok(PlayRequestPlan::BuildQueue)
+        );
+        let row = |traversal_position| PlaybackQueueSource::Queue { traversal_position };
+        assert_eq!(
+            plan_play_request(current, Some(&queue), tracks[1], Some(&row(1))),
+            Ok(PlayRequestPlan::ContinueCurrent)
+        );
+        assert_eq!(
+            plan_play_request(current, Some(&queue), tracks[2], Some(&row(2))),
+            Ok(PlayRequestPlan::JumpInQueue { cursor: 2 })
+        );
+        assert!(plan_play_request(current, Some(&queue), tracks[0], Some(&row(2))).is_err());
+        assert!(plan_play_request(current, Some(&queue), tracks[0], Some(&row(9))).is_err());
+        assert!(plan_play_request(current, None, tracks[0], Some(&row(0))).is_err());
+        let library = PlaybackQueueSource::Library {
+            query: None,
+            query_alternates: Vec::new(),
+            field_filter: None,
+            sort: Default::default(),
+        };
+        assert_eq!(
+            plan_play_request(current, Some(&queue), tracks[1], Some(&library)),
+            Ok(PlayRequestPlan::BuildQueue)
+        );
     }
 
     #[test]
