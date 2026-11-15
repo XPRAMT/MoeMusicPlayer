@@ -135,6 +135,7 @@ const FORMATS: &[FormatInfo] = &[
             "audio/m4a",
             "audio/aac",
             "audio/mp4a-latm",
+            "audio/3gpp",
         ],
     ),
     info(
@@ -240,27 +241,27 @@ use FormatId::*;
 //                 extension  format    windows android dialog
 const EXTENSIONS: &[ExtensionEntry] = &[
     ext("mp3", Mp3, true, true, true),
-    ext("mp2", Mp3, true, false, false),
+    ext("mp2", Mp3, true, true, true),
     ext("mp1", Mp3, true, false, false),
     ext("aac", Aac, true, true, true),
-    ext("alac", Alac, false, true, true),
+    ext("alac", Alac, true, false, true),
     ext("m4a", Mp4, true, true, true),
-    ext("m4b", Mp4, true, true, false),
-    ext("m4p", Mp4, true, false, false),
-    ext("m4r", Mp4, true, false, false),
-    ext("m4v", Mp4, true, false, false),
-    ext("3gp", Mp4, true, false, false),
+    ext("m4b", Mp4, true, true, true),
+    ext("m4p", Mp4, true, true, true),
+    ext("m4r", Mp4, true, true, true),
+    ext("m4v", Mp4, true, true, true),
+    ext("3gp", Mp4, true, true, true),
     video("mp4", Mp4, true),
     ext("flac", Flac, true, true, true),
     ext("wav", Wav, true, true, true),
-    ext("wave", Wav, false, true, true),
-    ext("aiff", Aiff, true, true, true),
-    ext("aif", Aiff, true, true, true),
-    ext("afc", Aiff, true, false, false),
-    ext("aifc", Aiff, true, false, false),
+    ext("wave", Wav, true, true, true),
+    ext("aiff", Aiff, true, false, true),
+    ext("aif", Aiff, true, false, true),
+    ext("afc", Aiff, true, false, true),
+    ext("aifc", Aiff, true, false, true),
     ext("ogg", Ogg, true, true, true),
     ext("oga", Ogg, true, true, true),
-    ext("opus", Opus, true, true, false),
+    ext("opus", Opus, true, true, true),
     ext("spx", Speex, false, false, false),
     ext("mka", Matroska, true, true, true),
     video("mkv", Matroska, true),
@@ -272,7 +273,7 @@ const EXTENSIONS: &[ExtensionEntry] = &[
     ext("mpp", Mpc, false, false, false),
     ext("dsf", Dsf, true, true, true),
     ext("dff", Dff, false, false, false),
-    ext("ac3", Ac3, false, true, false),
+    ext("ac3", Ac3, false, false, false),
     ext("amr", Amr, false, true, false),
     ext("mid", Midi, false, false, false),
     ext("midi", Midi, false, false, false),
@@ -453,23 +454,25 @@ mod tests {
         }
     }
 
-    /// What both the tag reader and a decoder handle (ADR 0050): no `ape`, `spx`, `mpc` (no decoder on Windows).
+    /// Only what plays on Windows (tested with real files) and the tag reader handles: no `ape`, `spx`, `mpc`; no
+    /// `ac3`, `amr` (no decoder on Windows yet). `mp1` had no test file and stays as it was.
     #[test]
     fn windows_library_set_is_unchanged() {
         let expected = [
-            "aac", "aiff", "aif", "afc", "aifc", "mp3", "mp2", "mp1", "wav", "wv", "opus", "flac",
-            "ogg", "m4a", "m4b", "m4p", "m4r", "m4v", "3gp", "mka", "oga", "dsf",
+            "aac", "aiff", "aif", "afc", "aifc", "alac", "mp3", "mp2", "mp1", "wav", "wave", "wv",
+            "opus", "flac", "ogg", "m4a", "m4b", "m4p", "m4r", "m4v", "3gp", "mka", "oga", "dsf",
         ]
         .map(|extension| format!(".{extension}"));
         assert_eq!(set(windows_library_extensions()), set(expected));
     }
 
-    /// What both the tag reader and Media3 or a converter handle (ADR 0050): no `ape`, `spx`, `dff`, `wma`, `mid`.
+    /// Only what plays on Android (tested on the devices) and the tag reader handles: no `aiff`/`aif`/`afc`/`aifc`
+    /// (Media3 has no AIFF extractor), `alac` (the device ALAC decoder fails), `ac3` (depends on the device's decoder).
     #[test]
     fn android_library_set_is_unchanged() {
         let expected = [
-            "aac", "ac3", "aif", "aiff", "alac", "amr", "dsf", "flac", "m4a", "m4b", "mka", "mp3",
-            "oga", "ogg", "opus", "wav", "wave", "wv",
+            "3gp", "aac", "amr", "dsf", "flac", "m4a", "m4b", "m4p", "m4r", "m4v", "mka", "mp2",
+            "mp3", "oga", "ogg", "opus", "wav", "wave", "wv",
         ];
         assert_eq!(set(android_library_extensions()), set(expected));
     }
@@ -482,12 +485,13 @@ mod tests {
         assert_eq!(set(android_candidate_extensions()), expected);
     }
 
-    /// Previously the literal list in the open-file dialog.
+    /// The Windows library set (without `mp1`, which had no test file) plus the video containers.
     #[test]
     fn open_dialog_set_is_unchanged() {
         let expected = [
-            "mp3", "flac", "m4a", "mp4", "aac", "alac", "ogg", "oga", "wav", "wave", "aif", "aiff",
-            "mka", "mkv", "webm", "dsf", "wv",
+            "mp3", "mp2", "flac", "m4a", "m4b", "m4p", "m4r", "m4v", "3gp", "mp4", "aac", "alac",
+            "ogg", "oga", "opus", "wav", "wave", "aif", "aiff", "afc", "aifc", "mka", "mkv",
+            "webm", "dsf", "wv",
         ];
         assert_eq!(set(open_dialog_extensions()), set(expected));
     }
@@ -574,8 +578,14 @@ mod tests {
             "audio/x-dsf",
             "audio/opus",
             "audio/mpeg",
+            "audio/3gpp",
+            "audio/amr",
         ] {
             assert!(types.contains(&expected), "{expected}");
+        }
+        // Formats Android cannot play are not declared.
+        for refused in ["audio/aiff", "audio/x-aiff", "audio/ac3"] {
+            assert!(!types.contains(&refused), "{refused}");
         }
         for mime in &types {
             let extension = extension_for_mime(mime).expect("a type with an extension");

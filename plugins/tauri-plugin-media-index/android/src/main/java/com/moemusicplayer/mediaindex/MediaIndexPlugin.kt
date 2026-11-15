@@ -1975,8 +1975,8 @@ class MediaIndexPlugin(private val activity: Activity) : Plugin(activity) {
         // Mirrors player-formats::android_candidate_extensions(); the test
         // plugins/tauri-plugin-media-index/tests/kotlin_extension_list.rs fails when the two drift.
         internal val AUDIO_EXTENSIONS = setOf(
-            "aac", "ac3", "aif", "aiff", "alac", "amr", "dsf", "flac", "m4a", "m4b", "mka",
-            "mp3", "mp4", "oga", "ogg", "opus", "wav", "wave", "wv",
+            "3gp", "aac", "amr", "dsf", "flac", "m4a", "m4b", "m4p", "m4r", "m4v", "mka",
+            "mp2", "mp3", "mp4", "oga", "ogg", "opus", "wav", "wave", "wv",
         )
 
         private const val MAX_CONTENT_LEASE_BYTES = 512L * 1024 * 1024

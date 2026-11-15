@@ -119,14 +119,13 @@ internal object ExternalOpenRules {
         "audio/m4a" to "m4a",
         "audio/aac" to "m4a",
         "audio/mp4a-latm" to "m4a",
+        "audio/3gpp" to "m4a",
         "audio/flac" to "flac",
         "audio/x-flac" to "flac",
         "audio/wav" to "wav",
         "audio/x-wav" to "wav",
         "audio/vnd.wave" to "wav",
         "audio/wave" to "wav",
-        "audio/aiff" to "aiff",
-        "audio/x-aiff" to "aiff",
         "audio/ogg" to "ogg",
         "application/ogg" to "ogg",
         "audio/vorbis" to "ogg",
@@ -136,7 +135,6 @@ internal object ExternalOpenRules {
         "audio/x-wavpack" to "wv",
         "audio/x-dsf" to "dsf",
         "audio/dsf" to "dsf",
-        "audio/ac3" to "ac3",
         "audio/amr" to "amr",
     )
 
