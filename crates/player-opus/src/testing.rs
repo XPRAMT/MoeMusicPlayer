@@ -5,6 +5,7 @@ use std::io::Cursor;
 
 use ogg::writing::{PacketWriteEndInfo, PacketWriter};
 
+use crate::ffi::Encoder;
 use crate::OPUS_RATE;
 
 const SERIAL: u32 = 0x4d4f_4531;
@@ -18,15 +19,9 @@ pub fn write_opus(
     gain_q8: i16,
     tags_padding: usize,
 ) -> Vec<u8> {
-    let channels_enum = if channels == 1 {
-        opus::Channels::Mono
-    } else {
-        opus::Channels::Stereo
-    };
-    let mut encoder =
-        opus::Encoder::new(OPUS_RATE, channels_enum, opus::Application::Audio).unwrap();
-    encoder.set_bitrate(opus::Bitrate::Bits(128_000)).unwrap();
-    let pre_skip = encoder.get_lookahead().unwrap() as u16;
+    let mut encoder = Encoder::new(OPUS_RATE, channels).unwrap();
+    encoder.set_bitrate(128_000).unwrap();
+    let pre_skip = encoder.lookahead().unwrap() as u16;
     let mut bytes = Vec::new();
     {
         let mut writer = PacketWriter::new(Cursor::new(&mut bytes));

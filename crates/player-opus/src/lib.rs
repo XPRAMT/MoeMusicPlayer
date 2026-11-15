@@ -5,6 +5,7 @@
 //! the position of every page, decoding resumes about 200 ms before the target and the frames before it are dropped.
 //! Mono and stereo (channel mapping family 0) only.
 
+mod ffi;
 mod pages;
 
 #[cfg(any(test, feature = "testing"))]
@@ -106,6 +107,64 @@ fn parse_head(packet: &[u8]) -> Result<OpusHead, OpusError> {
     })
 }
 
+/// The decoder for Opus packets that another demuxer (Matroska/WebM) reads: interleaved `f32` at 48 kHz, with the
+/// header's output gain applied and its pre-skip dropped. Same libopus build as [`OpusReader`].
+pub struct PacketDecoder {
+    decoder: ffi::Decoder,
+    channels: usize,
+    gain: f32,
+    /// Frames still to drop from the start (the pre-skip).
+    skip: usize,
+    buffer: Vec<f32>,
+}
+
+impl PacketDecoder {
+    /// From an `OpusHead` (Matroska's CodecPrivate), or with no header for a mono/stereo stream without one.
+    pub fn new(head: Option<&[u8]>, channels: u8) -> Result<Self, OpusError> {
+        let head = match head {
+            Some(head) => parse_head(head)?,
+            None if (1..=2).contains(&channels) => OpusHead {
+                channels,
+                pre_skip: 0,
+                input_rate: OPUS_RATE,
+                gain_q8: 0,
+            },
+            None => {
+                return Err(OpusError::Unsupported(format!(
+                    "{channels} 聲道（只支援單聲道與雙聲道）"
+                )))
+            }
+        };
+        Ok(Self {
+            decoder: ffi::Decoder::new(OPUS_RATE, head.channels).map_err(OpusError::Decode)?,
+            channels: usize::from(head.channels),
+            gain: 10_f32.powf(f32::from(head.gain_q8) / 256.0 / 20.0),
+            skip: usize::from(head.pre_skip),
+            buffer: vec![0.0; MAX_PACKET_FRAMES * usize::from(head.channels)],
+        })
+    }
+
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// Decode one packet and append its audio to `out`; returns the frames appended.
+    pub fn decode(&mut self, packet: &[u8], out: &mut Vec<f32>) -> Result<usize, OpusError> {
+        let frames = self
+            .decoder
+            .decode_float(packet, &mut self.buffer)
+            .map_err(OpusError::Decode)?;
+        let dropped = self.skip.min(frames);
+        self.skip -= dropped;
+        out.extend(
+            self.buffer[dropped * self.channels..frames * self.channels]
+                .iter()
+                .map(|sample| sample * self.gain),
+        );
+        Ok(frames - dropped)
+    }
+}
+
 /// Whether the file starts with an Ogg page whose first packet is `OpusHead`.
 pub fn sniff_opus_file(path: &Path) -> bool {
     let Ok(file) = std::fs::File::open(path) else {
@@ -131,7 +190,7 @@ pub fn sniff_opus(mut stream: impl Read) -> bool {
 
 pub struct OpusReader<R: Read + Seek + Send> {
     packets: PacketReader<R>,
-    decoder: opus::Decoder,
+    decoder: ffi::Decoder,
     info: OpusInfo,
     /// First page that carries audio (the headers come before it).
     audio_start: usize,
@@ -177,13 +236,7 @@ impl<R: Read + Seek + Send> OpusReader<R> {
             .find(|granule| *granule >= 0);
         let total_frames =
             total_granule.map(|granule| (granule as u64).saturating_sub(u64::from(head.pre_skip)));
-        let channels_enum = if head.channels == 1 {
-            opus::Channels::Mono
-        } else {
-            opus::Channels::Stereo
-        };
-        let decoder = opus::Decoder::new(OPUS_RATE, channels_enum)
-            .map_err(|error| OpusError::Decode(error.to_string()))?;
+        let decoder = ffi::Decoder::new(OPUS_RATE, head.channels).map_err(OpusError::Decode)?;
         let mut reader = Self {
             packets,
             decoder,
@@ -219,9 +272,7 @@ impl<R: Read + Seek + Send> OpusReader<R> {
 
     fn seek_to_page_index(&mut self, index: usize, start_position: u64) -> Result<(), OpusError> {
         self.packets.seek_to_page(self.pages[index].offset)?;
-        self.decoder
-            .reset_state()
-            .map_err(|error| OpusError::Decode(error.to_string()))?;
+        self.decoder.reset_state().map_err(OpusError::Decode)?;
         self.position = start_position;
         Ok(())
     }
@@ -236,10 +287,10 @@ impl<R: Read + Seek + Send> OpusReader<R> {
             let Some(packet) = self.packets.next_packet()? else {
                 return Ok(0);
             };
-            let frames = match self.decoder.decode_float(&packet, &mut self.buffer, false) {
-                Ok(frames) => frames as u64,
-                Err(error) => return Err(OpusError::Decode(error.to_string())),
-            };
+            let frames = self
+                .decoder
+                .decode_float(&packet, &mut self.buffer)
+                .map_err(OpusError::Decode)? as u64;
             let start = self.position;
             let end = start + frames;
             self.position = end;

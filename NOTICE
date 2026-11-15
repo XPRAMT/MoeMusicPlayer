@@ -38,10 +38,12 @@ Bundled native code (BSD-3-Clause notices)
   its contributors may be used to endorse or promote products derived from this software without specific prior
   written permission. THIS SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND (see COPYING for the complete
   BSD-3-Clause conditions and disclaimer).
-- libopus (built from source by the opusic-sys crate and statically linked, Windows only): Copyright (c) 2001-2023
-  Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding,
-  Erik de Castro Lopo, Microsoft Corporation and Broadcom, under the BSD-3-Clause license
-  (https://opus-codec.org/license/).
+- libopus 1.6.1 (statically linked on Windows and Android; source in crates/player-opus/vendor, full text in
+  crates/player-opus/vendor/COPYING): Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin,
+  Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon, under the
+  BSD-3-Clause license (https://opus-codec.org/license/). THIS SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY
+  KIND (see COPYING for the complete BSD-3-Clause conditions and disclaimer). Opus is subject to the royalty-free
+  patent licenses of Xiph.Org, Microsoft Corporation and Broadcom Corporation listed in COPYING.
 - SQLite (bundled by rusqlite) is in the public domain.
 - Other Rust and Android dependencies (Tauri, rustls, ring, smb-rs, Media3 ...) keep their own MIT, Apache-2.0, BSD,
   ISC or Zlib licenses; Apache-2.0 components (e.g. AndroidX Media3) carry no additional NOTICE requirement beyond

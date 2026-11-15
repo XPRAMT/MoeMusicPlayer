@@ -10,7 +10,7 @@ DSD（ADR 0016、0049，Windows 與 Android）：`crates/player-dsd` 轉成 PCM�
 
 DoP（ADR 0020 P2，Windows 獨佔模式，**尚無 DAC 可實機驗證**）：`dsd.dop`（預設 false；Android 不顯示）；`crates/player-dsd/src/dop.rs`、`exclusive/dop.rs` 的 `DopSource`（DSF 與 WVDSD 共用，條件 `is_dsd_path`）；只有雙聲道 DSD64／128／256；裝置不接受時該曲改走 DSD→PCM 並在 `ExclusiveInfo.dop_fallback` 說明。待實機：DAC 是否鎖定、進出 DoP 爆音、各 DAC 接受的容器。
 
-Opus（ADR 0017，Windows；Android 由 Media3）：`crates/player-opus`（自己的 Ogg 頁面索引與封包讀取器＋libopus，`opusic-sys` 從原始碼靜態連結），48 kHz f32，套用標頭增益、去 pre-skip、依 granule 精確裁尾，seek 預滾 200 ms；只支援單／雙聲道；鏈接串流只播第一段。`player-audio-windows/src/opus.rs` 的 `OpusSource`；`.ogg`／`.oga` 以 `sniff_opus_file` 決定 Opus 或 Vorbis。標籤走 lofty（`crates/player-tags/tests/opus_edit.rs`）。`player-opus` 只在非 Android 目標編譯。Release 實機播放待確認。
+Opus（ADR 0017，Windows 播放；Android 播放由 Media3）：`crates/player-opus`（自己的 Ogg 頁面索引與封包讀取器＋隨附的 libopus 1.6.1 原始碼 `vendor/`，`build.rs` 以 `cc` 編譯、讀上游的 `*_sources.mk`，不用 cmake、不用 SIMD，Windows 與 Android 同一套；FFI 在 `src/ffi.rs`），48 kHz f32，套用標頭增益、去 pre-skip、依 granule 精確裁尾，seek 預滾 200 ms；只支援單／雙聲道；鏈接串流只播第一段。`player-audio-windows/src/opus.rs` 的 `OpusSource`；`.ogg`／`.oga` 以 `sniff_opus_file` 決定 Opus 或 Vorbis。標籤走 lofty（`crates/player-tags/tests/opus_edit.rs`）。`player-opus` 兩平台都編譯：Android 用於頻譜圖（含 Matroska／WebM 的 Opus，`PacketDecoder`）。Release 實機播放待確認。
 
 WavPack（ADR 0025）：`crates/player-wavpack`（libwavpack 5.6.0 解碼端，BSD-3-Clause，`vendor/`）。編解碼短名（使用者定案）`WVLL`＝無損、`WVL`＝有損 hybrid、`WVDSD`＝DSD-in-WavPack，由 `player_wavpack::summarize` 決定；品質排序（`audio_format_order_by`，由高到低）：DSD、WVDSD、WAV、WVLL、FLAC、WVL、Vorbis、Opus、MP4、MP3。WVDSD 走專案的 DSD 轉換器並支援 DoP。WavPack／Monkey's Audio 的標籤、封面與歌詞直接用檔案的 `ApeTag`（`player-tags/src/ape_cover.rs`、`write_ape_edit`）。位元深度一律以官方編碼器的檔案驗證。待確認：Android 手機上的 WavPack 歌詞、Release GUI 實機播放。
 
