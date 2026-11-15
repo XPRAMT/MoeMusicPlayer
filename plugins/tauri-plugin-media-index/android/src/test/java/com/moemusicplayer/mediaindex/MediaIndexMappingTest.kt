@@ -23,6 +23,12 @@ class MediaIndexMappingTest {
         assertEquals(AudioCandidate.UNKNOWN, MediaIndexPlugin.audioCandidate(null, "unknown.bin"))
         assertFalse(MediaIndexPlugin.audioCandidate("image/jpeg", "cover.jpg") == AudioCandidate.YES)
         assertTrue(MediaIndexPlugin.audioCandidate("audio/ogg", null) == AudioCandidate.YES)
+        // By name only what Android plays: MP4 variants yes, AIFF / ALAC / AC-3 not.
+        assertEquals(AudioCandidate.YES, MediaIndexPlugin.audioCandidate(null, "ring.m4r"))
+        assertEquals(AudioCandidate.YES, MediaIndexPlugin.audioCandidate(null, "voice.3gp"))
+        assertEquals(AudioCandidate.UNKNOWN, MediaIndexPlugin.audioCandidate(null, "song.aiff"))
+        assertEquals(AudioCandidate.UNKNOWN, MediaIndexPlugin.audioCandidate(null, "song.alac"))
+        assertEquals(AudioCandidate.UNKNOWN, MediaIndexPlugin.audioCandidate(null, "movie.ac3"))
     }
 
     @Test
