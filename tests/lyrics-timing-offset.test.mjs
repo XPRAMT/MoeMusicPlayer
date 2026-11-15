@@ -161,8 +161,8 @@ test('every lyric surface uses lyricsDisplayOffsetMs (LRC offset + per-track del
   assert.equal(lyricsDisplayOffsetMs(Number.NaN, 0), 0);
   assert.ok(!Object.is(lyricsDisplayOffsetMs(500, 0.5), -0));
   const page = await readFile(new URL('../src/lib/LyricsView.svelte', import.meta.url), 'utf8');
-  // Windows taskbar / floating lyrics are native (ADR 0034): the same offset rule in Rust (shared vectors), the delay
-  // sent by the main window with the track and on every change.
+  // The native lyric windows (Windows taskbar / floating, Android overlay) take the delay from Rust only: it is read
+  // from the library database when their lyrics arrive and pushed on every store, never sent by the page.
   const native = await readFile(new URL('../crates/player-lyrics-native/src/win.rs', import.meta.url), 'utf8');
   const app = await readFile(new URL('../src/App.svelte', import.meta.url), 'utf8');
   assert.match(page, /timedOffsetMs = \$derived\(lyricsDisplayOffsetMs\(viewState\.lyrics\?\.offsetMs, timingOffsetSec\)\)/);
@@ -170,7 +170,14 @@ test('every lyric surface uses lyricsDisplayOffsetMs (LRC offset + per-track del
   assert.doesNotMatch(page, /\+ lyricsTimingDelaySecToOffsetMs\(/, 'no second hand-made sum');
   assert.equal(LYRICS_TIMING_OFFSET_EVENT, 'lyrics-timing-offset-changed');
   assert.match(page, /emit\(LYRICS_TIMING_OFFSET_EVENT, \{ trackId: id, delaySec: stored \}\)/);
-  assert.match(app, /loadLyricsTimingOffsetSec\(trackId\)\.then\(\(delaySec\) => emit\('lyrics-native-delay', \{ trackId, delaySec \}\)\)/);
+  const delayRust = await readFile(new URL('../src-tauri/src/lyrics_timing_offset.rs', import.meta.url), 'utf8');
+  const bridge = await readFile(new URL('../src-tauri/src/native_lyrics.rs', import.meta.url), 'utf8');
+  assert.doesNotMatch(app, /lyrics-native-delay|loadLyricsTimingOffsetSec|lyricsDisplayOffsetMs/, 'the page sends no delay to the native windows');
+  assert.doesNotMatch(bridge, /lyrics-native-delay/);
+  assert.match(bridge, /lyrics_timing_offset::native_lyrics_shown\(/);
+  assert.match(delayRust, /native_delay_stored\(&app, track_id, stored\)/);
+  assert.match(delayRust, /player_lyrics_rules::display_offset_ms\(own, delay_sec\)/);
+  assert.match(delayRust, /player_lyrics_rules::clamp_timing_delay_sec\(delay_sec\)/);
   assert.doesNotMatch(page + app, /localStorage[^\n]*lyricsTimingOffset/);
   // The cue lead is the page's animation lead only.
   assert.doesNotMatch(native, /LYRIC_CUE_LEAD/);

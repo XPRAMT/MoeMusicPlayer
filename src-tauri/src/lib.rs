@@ -8409,6 +8409,13 @@ async fn floating_lyrics_android(
                 // The overlay draws the chosen font from its files (ADR 0042).
                 let state = app.state::<AppState>();
                 fonts::attach_floating_font_faces(&state, &mut payload);
+                // The lyrics go in with their track's delay, the same path as the Windows windows.
+                if let Some(data) = payload.as_object_mut().and_then(|p| p.remove("data")) {
+                    lyrics_timing_offset::android::lyrics(&app, data);
+                    if payload.as_object().is_some_and(|p| p.is_empty()) {
+                        return Ok(serde_json::Value::Null);
+                    }
+                }
             }
             app.media_index()
                 .floating_lyrics(&command, payload)

@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { findActiveLyricIndex } from '../src/lib/lyrics-window.js';
-import { lyricsDisplayOffsetMs } from '../src/lib/lyrics-timing-offset.js';
+import { clampLyricsTimingOffsetSec, lyricsDisplayOffsetMs } from '../src/lib/lyrics-timing-offset.js';
 import { getLyricScrollProgress } from '../src/lib/taskbar-lyrics-settings.js';
 import { smoothGlide, glideAt, karaokeGlide, GLIDE_MIN_SPEED, GLIDE_MAX_SPEED } from '../src/lib/lyrics-glide.js';
 import { karaokeEdgeCentre } from '../src/lib/lyrics-word-highlight.js';
@@ -20,6 +20,9 @@ test('the vectors come from the Rust generator', () => {
 test('shared lyric-rule vectors match the JS rules', () => {
   for (const c of v.active) assert.equal(findActiveLyricIndex(c.starts.map((startMs) => ({ startMs })), c.positionMs, c.offsetMs), c.expected);
   for (const c of v.offsets) assert.equal(lyricsDisplayOffsetMs(c.lyricsOffsetMs, c.delaySec), c.expected);
+  // The per-track delay clamp has one rule (Rust `clamp_timing_delay_sec`); the page's copy for its own display follows it.
+  assert.ok(v.timingDelay.length > 0);
+  for (const c of v.timingDelay) assert.equal(clampLyricsTimingOffsetSec(c.delaySec), c.expected, `delay ${c.delaySec}`);
   for (const c of v.scroll) assert.equal(getLyricScrollProgress(c.elapsedMs, c.durationMs), c.expected);
 });
 

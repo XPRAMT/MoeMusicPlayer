@@ -188,13 +188,13 @@ export function normalizeFloatingLyricsSettings(value) {
 }
 
 /**
- * Lyrics for the Android overlay: timed lines only, sorted, with the lyrics' own offset and the per-track delay folded
- * into one offset (the overlay draws the line at `position + offsetMs`, like `findActiveLyricIndex`).
+ * Lyrics for the Android overlay: timed lines only, sorted, with the lyrics' own offset. The per-track delay is not
+ * the page's: Rust folds it into `offsetMs` before the overlay gets them (`lyrics_timing_offset.rs`, the same delay
+ * path as the Windows lyric windows); the overlay draws the line at `position + offsetMs`, like `findActiveLyricIndex`.
  * @param {{ trackId: string | null, offsetMs?: number | null, lines: { startMs?: number | null, endMs?: number | null, text?: string | null, translation?: string | null }[] } | null} data
- * @param {number} combinedOffsetMs from `lyricsDisplayOffsetMs`
  * @param {number | null} durationMs
  */
-export function buildFloatingLyricsNativeData(data, combinedOffsetMs, durationMs = null) {
+export function buildFloatingLyricsNativeData(data, durationMs = null) {
   if (!data || typeof data.trackId !== 'string') return { trackId: null, offsetMs: 0, durationMs: null, lines: [] };
   const lines = (Array.isArray(data.lines) ? data.lines : [])
     .map((line, index) => ({ line, index }))
@@ -220,7 +220,7 @@ export function buildFloatingLyricsNativeData(data, combinedOffsetMs, durationMs
     });
   return {
     trackId: data.trackId,
-    offsetMs: Number.isFinite(combinedOffsetMs) ? Math.round(combinedOffsetMs) : 0,
+    offsetMs: typeof data.offsetMs === 'number' && Number.isFinite(data.offsetMs) ? Math.round(data.offsetMs) : 0,
     durationMs: typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0 ? Math.round(durationMs) : null,
     lines,
   };
