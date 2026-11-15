@@ -61,6 +61,13 @@ fn rules_match_the_shared_vectors() {
             &c.to_string(),
         );
     }
+    for c in cases(&v, "timingDelay") {
+        close(
+            clamp_timing_delay_sec(f(&c["delaySec"])),
+            f(&c["expected"]),
+            &c.to_string(),
+        );
+    }
     for c in cases(&v, "scroll") {
         close(
             scroll_progress(f(&c["elapsedMs"]), f(&c["durationMs"])),

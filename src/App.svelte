@@ -262,7 +262,7 @@
     normalizeFloatingLyricsSettings,
     normalizeLyricsSettingsTab,
   } from './lib/floating-lyrics-settings.js';
-  import { LYRICS_TIMING_OFFSET_EVENT, loadLyricsTimingOffsetSec, lyricsDisplayOffsetMs, migrateLegacyLyricsTimingOffsets } from './lib/lyrics-timing-offset.js';
+  import { migrateLegacyLyricsTimingOffsets } from './lib/lyrics-timing-offset.js';
   import { loadUiPreferences, saveUiPreferences } from './lib/ui-preferences-store';
   import {
     DEFAULT_SHUFFLE_MODE,
@@ -727,8 +727,6 @@
   // Width in px (Windows: CSS px of the monitor holding the panel; Android: dp in the current orientation).
   let floatingLyricsScreenWidth = $state<number | null>(null);
   let floatingLyricsWidthMaxPx = $derived(floatingLyricsWidthMax(floatingLyricsScreenWidth ?? undefined, floatingLyricsSettings.fontSizePx));
-  /** Bumped when the per-track lyrics delay changes, so the Android overlay gets the new offset. */
-  let lyricsDelayRevision = $state(0);
   // The last lyrics settings tab is kept in settings.json (`uiPreferences.lyricsSettingsTab`).
   let lyricsSettingsTab = $state<'search' | 'general' | 'taskbar' | 'floating'>('general');
   let lyricsSettingsTabChosen = false;
@@ -2477,24 +2475,22 @@
     if (!isTauri() || !data || !isWindowsPlatform || !taskbarLyricsEnabled) return;
     void emit('taskbar-lyrics-data', data).catch(() => {});
   });
-  // Windows native lyrics (ADR 0034): the per-track delay (library database) is read here and sent with the
-  // track (and again when it changes), together with the padlock tooltips in the interface language.
+  // Windows native lyrics (ADR 0034): the accent colour and the padlock tooltips in the interface language, sent with
+  // the track. The per-track delay is not sent from here: Rust reads it from the library database when the lyrics
+  // arrive and pushes every change (`lyrics_timing_offset.rs`, the same path as the Android overlay).
   function sendNativeLyricsExtras(): void {
     if (!isTauri() || !isWindowsPlatform) return;
-    const trackId = taskbarLyricsData?.trackId ?? null;
-    if (trackId) void loadLyricsTimingOffsetSec(trackId).then((delaySec) => emit('lyrics-native-delay', { trackId, delaySec })).catch(() => {});
     void emit('lyrics-accent-color', appliedAccentHex ?? themePreferences.accentHex).catch(() => {});
     void emit('floating-lyrics-tips', { lock: tr('鎖定位置（滑鼠穿透）'), unlock: tr('解除鎖定（可移動）') }).catch(() => {});
   }
   $effect(() => {
     taskbarLyricsData?.trackId;
-    lyricsDelayRevision;
     if (!isTauri() || !isWindowsPlatform || !taskbarLyricsEnabled) return;
     untrack(sendNativeLyricsExtras);
   });
   // Android: the native overlay draws the lines itself from the playback service's position (so it keeps going while
-  // this page is in the background); it gets the lyrics, with the per-track delay folded into one offset, whenever
-  // they change.
+  // this page is in the background); it gets the lyrics whenever they change. Rust folds the per-track delay into their
+  // offset (`lyrics_timing_offset.rs`, the same delay path as the Windows windows) and resends them when it changes.
   let isAndroidPlatform = $derived(capabilities?.platform === 'android');
   // The main interface font (ADR 0042) on <html>: a font that is not installed falls through to the default stack.
   $effect(() => {
@@ -2518,36 +2514,17 @@
   let visibleOutputSettingsTab = $derived(normalizeOutputSettingsTab(outputSettingsTab));
   let visibleLyricsSettingsTab = $derived(normalizeLyricsSettingsTab(lyricsSettingsTab, isWindowsPlatform));
   let floatingLyricsEnabled = $derived(floatingLyricsSettings.enabled);
-  let androidFloatingDelayRequest = 0;
   $effect(() => {
     const data = taskbarLyricsData;
-    lyricsDelayRevision;
     if (!isTauri() || !isAndroidPlatform || !floatingLyricsEnabled) return;
     const trackId = data?.trackId ?? null;
     const durationMs = untrack(() => playback?.currentTrack?.id === trackId ? playback?.currentTrack?.durationMs ?? null : null);
-    // The delay is read from the database; only the newest request is sent.
-    const request = ++androidFloatingDelayRequest;
-    void loadLyricsTimingOffsetSec(trackId)
-      .then((delaySec) => {
-        if (request !== androidFloatingDelayRequest) return;
-        const offset = lyricsDisplayOffsetMs(data?.offsetMs, delaySec);
-        const payload = { data: buildFloatingLyricsNativeData(data, offset, durationMs) };
-        return invokeCommand('floating_lyrics_android', { command: 'floatingLyricsUpdate', payload });
-      })
-      .catch(() => {});
+    const payload = { data: buildFloatingLyricsNativeData(data, durationMs) };
+    void invokeCommand('floating_lyrics_android', { command: 'floatingLyricsUpdate', payload }).catch(() => {});
   });
   // The old browser-storage delays move into the library database once (any window may do it; it is idempotent).
   $effect(() => {
     if (isTauri()) void migrateLegacyLyricsTimingOffsets();
-  });
-  $effect(() => {
-    if (!isTauri()) return;
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen(LYRICS_TIMING_OFFSET_EVENT, () => { lyricsDelayRevision += 1; })
-      .then((stop) => { if (disposed) stop(); else unlisten = stop; })
-      .catch(() => {});
-    return () => { disposed = true; unlisten?.(); };
   });
   // Push the look settings to the overlay (the lock state is the phone's own: see setFloatingLyricsAndroidLocked).
   $effect(() => {

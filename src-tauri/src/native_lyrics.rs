@@ -1,10 +1,12 @@
 //! Bridge between the app and the native lyrics renderer (ADR 0034, Windows): one renderer thread for every taskbar
 //! window and the floating window. The main window stays the single source of the lyrics, the playback samples of the
-//! glide's clock (track, state, duration), the per-track delay, the accent colour and the translated padlock tooltips:
-//! it broadcasts them as events (`taskbar-lyrics-data`, `taskbar-lyrics-playback`, `lyrics-accent-color`,
-//! `lyrics-native-delay`, `floating-lyrics-tips`) and this module listens on the Rust side. The main and secondary
-//! opacity are not events: each window's own settings carry them into its `Look`. When the renderer starts it asks the
-//! main window to send everything once (`taskbar-lyrics-request`, `taskbar-lyrics-playback-request`).
+//! glide's clock (track, state, duration), the accent colour and the translated padlock tooltips: it broadcasts them as
+//! events (`taskbar-lyrics-data`, `taskbar-lyrics-playback`, `lyrics-accent-color`, `floating-lyrics-tips`) and this
+//! module listens on the Rust side. The per-track delay is not the page's: `lyrics_timing_offset` reads it from the
+//! library database when the lyrics arrive and pushes every stored change (the same path as the Android overlay). The
+//! main and secondary opacity are not events: each window's own settings carry them into its `Look`. When the renderer
+//! starts it asks the main window to send everything once (`taskbar-lyrics-request`,
+//! `taskbar-lyrics-playback-request`).
 //!
 //! 「暫停時隱藏」 does not depend on the page: the audio engine's state listener wakes the renderer at each state
 //! change and the renderer reads the engine's state itself (`follow_engine_state`), so a main window whose timers are
@@ -107,13 +109,6 @@ struct PlaybackPayload {
     duration_ms: Option<f64>,
     state: String,
     playing: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DelayPayload {
-    track_id: String,
-    delay_sec: f64,
 }
 
 #[derive(Deserialize)]
@@ -221,9 +216,22 @@ fn lyrics_data(payload: &str) -> Option<Option<LyricsData>> {
 
 fn listen(app: &AppHandle, renderer: NativeLyrics) {
     let r = renderer.clone();
+    let data_app = app.clone();
     app.listen_any("taskbar-lyrics-data", move |event| {
         if let Some(data) = lyrics_data(event.payload()) {
-            r.set_lyrics(data);
+            // The lyrics go in with their track's delay (read from the library database, ADR 0034).
+            let track_id = data.as_ref().map(|d| d.track_id.clone());
+            let r = r.clone();
+            crate::lyrics_timing_offset::native_lyrics_shown(
+                &data_app,
+                track_id.clone(),
+                move |delay_sec| {
+                    if let Some(track_id) = &track_id {
+                        r.set_timing_delay(track_id, delay_sec);
+                    }
+                    r.set_lyrics(data);
+                },
+            );
         }
     });
     let r = renderer.clone();
@@ -250,12 +258,6 @@ fn listen(app: &AppHandle, renderer: NativeLyrics) {
             .and_then(|v| hex(&v))
         {
             r.set_accent(rgb);
-        }
-    });
-    let r = renderer.clone();
-    app.listen_any("lyrics-native-delay", move |event| {
-        if let Ok(d) = serde_json::from_str::<DelayPayload>(event.payload()) {
-            r.set_timing_delay(&d.track_id, d.delay_sec);
         }
     });
     let app_handle = app.clone();

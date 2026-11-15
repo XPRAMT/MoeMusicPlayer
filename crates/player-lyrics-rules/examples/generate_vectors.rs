@@ -243,6 +243,19 @@ pub fn render() -> String {
     })
     .collect();
 
+    // The per-track delay clamp (the database's stored tenths and the page's `clampLyricsTimingOffsetSec`).
+    let timing_delay = [
+        0.0, 0.15, 1.25, -1.25, -0.04, -0.05, 0.05, 9.96, 10.04, 25.0, -25.0, -0.0,
+    ]
+    .iter()
+    .map(|&delay| {
+        J::Obj(vec![
+            ("delaySec", num(delay)),
+            ("expected", num(clamp_timing_delay_sec(delay))),
+        ])
+    })
+    .collect();
+
     let scroll = [
         (0.0, 4000.0),
         (1800.0, 4000.0),
@@ -1302,6 +1315,7 @@ pub fn render() -> String {
         ),
         ("active", J::Arr(active)),
         ("offsets", J::Arr(offsets)),
+        ("timingDelay", J::Arr(timing_delay)),
         ("scroll", J::Arr(scroll)),
         ("finalArrival", J::Arr(final_arrival)),
         ("lineCap", J::Arr(line_cap)),

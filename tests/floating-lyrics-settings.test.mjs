@@ -71,31 +71,31 @@ test('floating lyrics settings repair field by field with their own defaults', (
   assert.equal('displayMode' in normalizeFloatingLyricsSettings({}), false);
 });
 
-test('native overlay data keeps timed lines in order with one combined offset', () => {
+test('native overlay data keeps timed lines in order with the lyrics own offset (Rust adds the delay)', () => {
   const data = {
     trackId: 't1',
-    offsetMs: 100,
+    offsetMs: 100.4,
     lines: [
       { startMs: 2000, text: ' b ', translation: null },
       { startMs: null, text: 'untimed' },
       { startMs: 1000, text: 'a', translation: ' A ' },
     ],
   };
-  assert.deepEqual(buildFloatingLyricsNativeData(data, 350.4, 180000), {
+  assert.deepEqual(buildFloatingLyricsNativeData(data, 180000), {
     trackId: 't1',
-    offsetMs: 350,
+    offsetMs: 100,
     durationMs: 180000,
     lines: [
       { startMs: 1000, text: 'a', translation: 'A' },
       { startMs: 2000, text: 'b', translation: '' },
     ],
   });
-  assert.deepEqual(buildFloatingLyricsNativeData(null, 0), { trackId: null, offsetMs: 0, durationMs: null, lines: [] });
+  assert.deepEqual(buildFloatingLyricsNativeData(null), { trackId: null, offsetMs: 0, durationMs: null, lines: [] });
 });
 
 test('native overlay data carries each line\'s own end, in the same time as its start', () => {
   const data = { trackId: 't1', offsetMs: 0, lines: [{ startMs: 1000, endMs: 2500.6, text: 'a' }, { startMs: 3000, text: 'b' }] };
-  assert.deepEqual(buildFloatingLyricsNativeData(data, 200).lines, [
+  assert.deepEqual(buildFloatingLyricsNativeData(data).lines, [
     { startMs: 1000, endMs: 2501, text: 'a', translation: '' },
     { startMs: 3000, text: 'b', translation: '' },
   ]);
