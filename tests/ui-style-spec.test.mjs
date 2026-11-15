@@ -557,8 +557,8 @@ test('the cache card title row is pulled up so the space above its button equals
   assert.match(css, /--slider-track-height:\s*7px;/);
   assert.match(css, /--slider-track-inset:\s*calc\(\(var\(--slider-box-height\) - var\(--slider-track-height\)\) \/ 2\);/);
   assert.match(css, /\.lyrics-preference-range input\s*\{[^}]*height:\s*var\(--slider-box-height\);/);
-  const row = rules(css).find((rule) => rule.selector === '.lyrics-preference-range > span:has(.soft-button)');
-  assert.ok(row, 'only a title row that holds a button gets the adjustment');
+  const row = rules(css).find((rule) => rule.selector === '.lyrics-preference-range > span:has(.soft-button):not(:only-child)');
+  assert.ok(row, 'only a title row that holds a button and has a control below gets the adjustment');
   assert.match(row.body, /margin-top:\s*calc\(var\(--space-2\) \+ var\(--slider-track-inset\) - var\(--settings-card-padding\) - 1px\);/);
 });
 
