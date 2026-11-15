@@ -164,7 +164,10 @@ impl ActorFixture {
             requests: request_sender.clone(),
             native_commands: Mutex::new(command_receiver),
             native_events: event_sender.clone(),
-            snapshot: RwLock::new(empty_snapshot(false, RepeatMode::Off, 1.0)),
+            snapshot: RwLock::new(PublishedSnapshot {
+                snapshot: empty_snapshot(false, RepeatMode::Off, 1.0),
+                reading: None,
+            }),
             queue: RwLock::new(None),
             queue_revision: AtomicU64::new(0),
             queue_order_generation: AtomicU64::new(0),
@@ -211,7 +214,8 @@ impl ActorFixture {
         if let Some(queue) = self.actor().queue.as_ref() {
             *self.shared.queue.write().expect("queue lock") = Some(queue.snapshot());
         }
-        *self.shared.snapshot.write().expect("snapshot lock") = self.actor().publish_snapshot();
+        // `publish_snapshot` writes the shared snapshot (the actor holds the same `shared`).
+        self.actor().publish_snapshot();
     }
 }
 
@@ -440,6 +444,8 @@ fn playing_snapshot(
         duration_ms: Some(8_000),
         volume: 1.0,
         error: None,
+        position_at_nanos: None,
+        speed: None,
     }
 }
 
@@ -1901,4 +1907,84 @@ fn the_actions_that_change_the_order_announce_it_and_a_plain_next_does_not() {
     assert!(result.is_ok(), "{:?}", result.err());
     assert_eq!(order_of(&harness).0, after_wrap);
     assert_eq!(harness.fake.take_order_notices(), vec![]);
+}
+
+/// The published snapshot keeps the service's reading time so the page gets the position of the moment it reads
+/// (ADR 0028); a position or state this module sets itself drops it, so nothing advances from an old reading.
+#[test]
+fn published_reading_time_follows_the_service_and_is_dropped_when_the_actor_sets_the_state() {
+    let temporary = TemporaryDatabase::new();
+    let mut seed_db = temporary.open();
+    let fixture = seed_library(&mut seed_db);
+    let mut harness = playing_first_entry(&temporary, &fixture, QueueRepeatMode::Off);
+    let ms = 1_000_000_u64;
+    let reading = |harness: &ActorFixture| {
+        harness
+            .shared
+            .snapshot
+            .read()
+            .expect("snapshot lock")
+            .reading
+    };
+
+    let mut native = harness.actor().native.clone();
+    native.position_at_nanos = Some(5_000 * ms);
+    native.speed = Some(1.5);
+    harness
+        .actor_mut()
+        .observe_snapshot(native.clone(), Instant::now());
+    assert_eq!(
+        reading(&harness),
+        Some(PositionReading {
+            reported_ms: 1_000,
+            at_nanos: 5_000 * ms,
+            speed: 1.5,
+        })
+    );
+    let published = harness
+        .shared
+        .snapshot
+        .read()
+        .expect("snapshot lock")
+        .clone();
+    assert_eq!(published.at(Some(5_200 * ms)).position_ms, 1_300);
+
+    let transport = |event_id: &str, action: &str, position: Option<(u64, u64)>| NativeEvent {
+        v: 1,
+        kind: "transport".into(),
+        command_id: None,
+        request_id: None,
+        event_id: Some(event_id.into()),
+        service_generation: Some(native.service_generation),
+        load_instance: Some(native.load_instance),
+        media_key: native.media_key.clone(),
+        action: Some(action.into()),
+        error: None,
+        track_id: native.track_id.clone(),
+        position_ms: position.map(|(position, _)| position),
+        position_at_nanos: position.map(|(_, at)| at),
+        snapshot: None,
+        retained: None,
+    };
+
+    // A system-control seek carries the moment its target became the position.
+    harness.actor_mut().process_transport_event(transport(
+        "901",
+        "seek",
+        Some((4_000, 6_000 * ms)),
+    ));
+    assert_eq!(harness.actor().native.position_ms, 4_000);
+    assert_eq!(harness.actor().native.position_at_nanos, Some(6_000 * ms));
+
+    // Pause and play without a snapshot: the actor sets the state itself, the old reading no longer applies.
+    harness
+        .actor_mut()
+        .process_transport_event(transport("902", "pause", None));
+    harness
+        .actor_mut()
+        .process_transport_event(transport("903", "play", None));
+    assert_eq!(harness.actor().native.state, "playing");
+    assert_eq!(harness.actor().native.position_at_nanos, None);
+    harness.actor().publish_snapshot();
+    assert_eq!(reading(&harness), None);
 }

@@ -54,7 +54,7 @@ struct SharedService {
     requests: SyncSender<ActorRequest>,
     native_commands: Mutex<Receiver<NativeCommand>>,
     native_events: SyncSender<NativeEvent>,
-    snapshot: RwLock<PlaybackSnapshot>,
+    snapshot: RwLock<PublishedSnapshot>,
     queue: RwLock<Option<PlaybackQueueSnapshot>>,
     queue_revision: AtomicU64,
     /// `PlaybackQueue::order_generation` of the published queue (0 without one).
@@ -131,6 +131,21 @@ struct NativePlaybackSnapshot {
     duration_ms: Option<u64>,
     volume: f64,
     error: Option<String>,
+    /// When the service read `position_ms` (`System.nanoTime()`, CLOCK_MONOTONIC); absent in old events and on any
+    /// position this module set itself. Only a position with a reading time is advanced to the moment it is handed to
+    /// the page (ADR 0028).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    position_at_nanos: Option<u64>,
+    /// The player's speed at that reading; absent means 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speed: Option<f64>,
+}
+
+impl NativePlaybackSnapshot {
+    /// This module changed `position_ms` or `state` itself: the service's reading time no longer describes them.
+    fn forget_reading_time(&mut self) {
+        self.position_at_nanos = None;
+    }
 }
 
 impl Default for NativePlaybackSnapshot {
@@ -145,8 +160,90 @@ impl Default for NativePlaybackSnapshot {
             duration_ms: None,
             volume: 1.0,
             error: None,
+            position_at_nanos: None,
+            speed: None,
         }
     }
+}
+
+/// A position as the service read it, kept with the published snapshot so the position can be advanced to the moment
+/// the page reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PositionReading {
+    reported_ms: u64,
+    at_nanos: u64,
+    speed: f64,
+}
+
+/// What `playback_get_snapshot` hands out: the snapshot as last published, plus the reading its position came from.
+#[derive(Clone)]
+struct PublishedSnapshot {
+    snapshot: PlaybackSnapshot,
+    reading: Option<PositionReading>,
+}
+
+impl PublishedSnapshot {
+    /// The snapshot with the position of `now_nanos` (same clock as the reading); without either it is unchanged.
+    fn at(&self, now_nanos: Option<u64>) -> PlaybackSnapshot {
+        let mut snapshot = self.snapshot.clone();
+        if let (Some(reading), Some(now_nanos)) = (self.reading, now_nanos) {
+            snapshot.position_ms = extrapolate_position_ms(
+                reading.reported_ms,
+                reading.at_nanos,
+                now_nanos,
+                reading.speed,
+                snapshot.duration_ms,
+                snapshot.state == "playing",
+            );
+        }
+        snapshot
+    }
+}
+
+/// The position at `now_nanos` of a position `reported_ms` read at `reported_at_nanos` (both CLOCK_MONOTONIC). Only
+/// while `playing` does it advance, by the time since the reading times `speed`; it never goes below the reported
+/// position (a clock that went back or a non-positive speed leave it as reported) and never past `duration_ms`. The
+/// same rule as Windows, whose snapshot reads the engine's position at the moment it is asked.
+fn extrapolate_position_ms(
+    reported_ms: u64,
+    reported_at_nanos: u64,
+    now_nanos: u64,
+    speed: f64,
+    duration_ms: Option<u64>,
+    playing: bool,
+) -> u64 {
+    if !playing || !speed.is_finite() || speed <= 0.0 || now_nanos <= reported_at_nanos {
+        return reported_ms;
+    }
+    let advanced_ms = (now_nanos - reported_at_nanos) as f64 / 1_000_000.0 * speed;
+    let position = reported_ms.saturating_add(advanced_ms.round() as u64);
+    match duration_ms {
+        Some(duration) if position > duration => duration.max(reported_ms),
+        _ => position,
+    }
+}
+
+/// Now on CLOCK_MONOTONIC, the clock of Kotlin's `System.nanoTime()`. `std::time::Instant` uses the same clock on
+/// Android but cannot be compared with a foreign nanosecond value.
+#[cfg(target_os = "android")]
+fn monotonic_now_nanos() -> Option<u64> {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable timespec and CLOCK_MONOTONIC always exists on Android.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } != 0 {
+        return None;
+    }
+    let seconds = u64::try_from(now.tv_sec).ok()?;
+    let nanos = u64::try_from(now.tv_nsec).ok()?;
+    seconds.checked_mul(1_000_000_000)?.checked_add(nanos)
+}
+
+/// Other targets never receive a reading time from the Android service.
+#[cfg(not(target_os = "android"))]
+fn monotonic_now_nanos() -> Option<u64> {
+    None
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -254,6 +351,9 @@ struct NativeEvent {
     error: Option<String>,
     track_id: Option<String>,
     position_ms: Option<u64>,
+    /// When `position_ms` became the player's position (CLOCK_MONOTONIC), on a transport seek.
+    #[serde(default)]
+    position_at_nanos: Option<u64>,
     snapshot: Option<NativePlaybackSnapshot>,
     /// On a failed load: the track that was playing was left alone (the new file could not be opened first), so
     /// nothing of the old state is lost (ADR 0036).
@@ -324,7 +424,10 @@ impl AndroidPlaybackService {
             requests: request_tx,
             native_commands: Mutex::new(native_command_rx),
             native_events: native_event_tx,
-            snapshot: RwLock::new(empty_snapshot(shuffle, repeat_mode, volume)),
+            snapshot: RwLock::new(PublishedSnapshot {
+                snapshot: empty_snapshot(shuffle, repeat_mode, volume),
+                reading: None,
+            }),
             queue: RwLock::new(None),
             queue_revision: AtomicU64::new(0),
             queue_order_generation: AtomicU64::new(0),
@@ -359,12 +462,13 @@ impl AndroidPlaybackService {
         Ok(Self(shared))
     }
 
+    /// The snapshot with the position of this moment, like Windows' `snapshot()` (ADR 0028).
     pub(crate) fn snapshot(&self) -> PlaybackSnapshot {
         self.0
             .snapshot
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .at(monotonic_now_nanos())
     }
 
     /// Order generation of the published queue; read it before `queue_snapshot`.
@@ -1152,6 +1256,7 @@ impl AndroidActor {
         }
         self.native.state = "ended".to_owned();
         self.native.position_ms = self.native.duration_ms.unwrap_or(self.native.position_ms);
+        self.native.forget_reading_time();
         self.meter.seal_segment(&self.native, Instant::now());
         self.checkpoint_position(true)?;
         self.flush_statistics()?;
@@ -1224,6 +1329,7 @@ impl AndroidActor {
         }
         self.native.state = "ended".to_owned();
         self.native.position_ms = duration_ms;
+        self.native.forget_reading_time();
         self.meter.reset_segment(&self.native, Instant::now());
         self.walk_after_end(request_id, play)
     }
@@ -1587,6 +1693,8 @@ impl AndroidActor {
             duration_ms: None,
             volume: self.native.volume,
             error: Some(error.to_owned()),
+            position_at_nanos: None,
+            speed: None,
         };
         self.meter.reset_segment(&self.native, Instant::now());
         if self.queue.is_some() {
@@ -1746,6 +1854,7 @@ impl AndroidActor {
                 self.native.state = "ended".to_owned();
                 self.native.position_ms =
                     self.native.duration_ms.unwrap_or(self.native.position_ms);
+                self.native.forget_reading_time();
                 self.meter.seal_segment(&self.native, Instant::now());
                 let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed).to_string();
                 let _ = self.navigate(&request_id, true, true);
@@ -1770,6 +1879,7 @@ impl AndroidActor {
                 if let Some(position) = event.position_ms {
                     self.meter.seal_segment(&self.native, Instant::now());
                     self.native.position_ms = position;
+                    self.native.position_at_nanos = event.position_at_nanos;
                     self.meter.reset_segment(&self.native, Instant::now());
                     let _ = self.checkpoint_position(true);
                 }
@@ -1779,6 +1889,7 @@ impl AndroidActor {
                     self.observe_snapshot(snapshot, Instant::now());
                 } else {
                     self.native.state = event.action.unwrap_or_default();
+                    self.native.forget_reading_time();
                     self.meter.seal_segment(&self.native, Instant::now());
                 }
                 let _ = self.checkpoint_position(true);
@@ -1789,6 +1900,8 @@ impl AndroidActor {
                     self.observe_snapshot(snapshot, Instant::now());
                 } else {
                     self.native.state = "playing".to_owned();
+                    // The last reading was taken before the pause: advancing from it would skip the paused time.
+                    self.native.forget_reading_time();
                     self.meter.reset_segment(&self.native, Instant::now());
                 }
             }
@@ -1868,12 +1981,24 @@ impl AndroidActor {
                 }),
             queue_order_generation: queue.map_or(0, PlaybackQueue::order_generation),
         };
+        let reading = self.native.track_id.as_ref().and_then(|_| {
+            self.native
+                .position_at_nanos
+                .map(|at_nanos| PositionReading {
+                    reported_ms: self.native.position_ms,
+                    at_nanos,
+                    speed: self.native.speed.unwrap_or(1.0),
+                })
+        });
+        let published = PublishedSnapshot { snapshot, reading };
+        // A command's reply carries the position of this moment too; readers advance it again when they read.
+        let reply = published.at(monotonic_now_nanos());
         *self
             .shared
             .snapshot
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = snapshot.clone();
-        snapshot
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = published;
+        reply
     }
 
     fn publish_snapshot_checked(&mut self, checkpoint: bool) -> Result<PlaybackSnapshot, String> {
@@ -2377,6 +2502,122 @@ mod jni_exports {
 mod tests {
     use super::*;
 
+    const MS: u64 = 1_000_000;
+
+    #[test]
+    fn a_playing_position_advances_by_the_time_since_it_was_read() {
+        assert_eq!(
+            extrapolate_position_ms(1_000, 5_000 * MS, 5_133 * MS, 1.0, Some(9_000), true),
+            1_133
+        );
+        // Sub-millisecond time since the reading rounds to the nearest millisecond.
+        assert_eq!(
+            extrapolate_position_ms(1_000, 0, MS / 2 + 1, 1.0, None, true),
+            1_001
+        );
+        assert_eq!(
+            extrapolate_position_ms(1_000, 0, 200 * MS, 1.0, None, true),
+            1_200
+        );
+    }
+
+    #[test]
+    fn the_advance_follows_the_playback_speed() {
+        assert_eq!(
+            extrapolate_position_ms(1_000, 0, 200 * MS, 1.5, Some(9_000), true),
+            1_300
+        );
+        assert_eq!(
+            extrapolate_position_ms(1_000, 0, 200 * MS, 0.5, Some(9_000), true),
+            1_100
+        );
+        // A speed that makes no sense leaves the position as read.
+        for speed in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                extrapolate_position_ms(1_000, 0, 200 * MS, speed, Some(9_000), true),
+                1_000
+            );
+        }
+    }
+
+    #[test]
+    fn the_advance_stops_at_the_track_length() {
+        assert_eq!(
+            extrapolate_position_ms(8_900, 0, 500 * MS, 1.0, Some(9_000), true),
+            9_000
+        );
+        // A reported position already past the length is not pulled back.
+        assert_eq!(
+            extrapolate_position_ms(9_100, 0, 500 * MS, 1.0, Some(9_000), true),
+            9_100
+        );
+        assert_eq!(
+            extrapolate_position_ms(8_900, 0, 500 * MS, 1.0, None, true),
+            9_400
+        );
+    }
+
+    #[test]
+    fn only_a_playing_position_advances() {
+        assert_eq!(
+            extrapolate_position_ms(1_000, 0, 500 * MS, 1.0, Some(9_000), false),
+            1_000
+        );
+        let snapshot = |state: &str| PublishedSnapshot {
+            snapshot: PlaybackSnapshot {
+                state: state.to_owned(),
+                position_ms: 1_000,
+                duration_ms: Some(9_000),
+                ..empty_snapshot(false, RepeatMode::Off, 1.0)
+            },
+            reading: Some(PositionReading {
+                reported_ms: 1_000,
+                at_nanos: 10 * MS,
+                speed: 1.0,
+            }),
+        };
+        assert_eq!(snapshot("playing").at(Some(260 * MS)).position_ms, 1_250);
+        for state in ["paused", "buffering", "stopped", "ready", "ended", "empty"] {
+            assert_eq!(
+                snapshot(state).at(Some(260 * MS)).position_ms,
+                1_000,
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_reading_time_or_a_clock_the_position_is_as_reported() {
+        let mut published = PublishedSnapshot {
+            snapshot: PlaybackSnapshot {
+                state: "playing".to_owned(),
+                position_ms: 1_000,
+                duration_ms: Some(9_000),
+                ..empty_snapshot(false, RepeatMode::Off, 1.0)
+            },
+            reading: Some(PositionReading {
+                reported_ms: 1_000,
+                at_nanos: 10 * MS,
+                speed: 1.0,
+            }),
+        };
+        assert_eq!(published.at(None).position_ms, 1_000);
+        published.reading = None;
+        assert_eq!(published.at(Some(500 * MS)).position_ms, 1_000);
+    }
+
+    #[test]
+    fn a_clock_before_the_reading_never_moves_the_position_back() {
+        assert_eq!(
+            extrapolate_position_ms(1_000, 500 * MS, 400 * MS, 1.0, Some(9_000), true),
+            1_000
+        );
+        assert_eq!(
+            extrapolate_position_ms(1_000, 500 * MS, 500 * MS, 1.0, Some(9_000), true),
+            1_000
+        );
+    }
+
     #[test]
     fn native_command_contract_uses_camel_case_and_ephemeral_content_uri() {
         let command = NativeCommand {
@@ -2438,7 +2679,7 @@ mod tests {
         let fixtures = [
             r#"{"v":1,"kind":"service_ready","eventId":"1","serviceGeneration":2,"snapshot":{"serviceGeneration":2,"loadInstance":0,"trackId":null,"mediaKey":null,"state":"empty","positionMs":0,"durationMs":null,"volume":1.0,"error":null}}"#,
             r#"{"v":1,"kind":"ack","eventId":"3","commandId":"load-9","requestId":"8","serviceGeneration":2,"snapshot":{"serviceGeneration":2,"loadInstance":1,"trackId":"track-1","mediaKey":"load-9","state":"paused","positionMs":1200,"durationMs":5000,"volume":1.0,"error":null}}"#,
-            r#"{"v":1,"kind":"snapshot","eventId":"4","serviceGeneration":2,"snapshot":{"serviceGeneration":2,"loadInstance":1,"trackId":"track-1","mediaKey":"load-9","state":"playing","positionMs":1450,"durationMs":5000,"volume":1.0,"error":null}}"#,
+            r#"{"v":1,"kind":"snapshot","eventId":"4","serviceGeneration":2,"snapshot":{"serviceGeneration":2,"loadInstance":1,"trackId":"track-1","mediaKey":"load-9","state":"playing","positionMs":1450,"durationMs":5000,"volume":1.0,"error":null,"positionAtNanos":987654321000,"speed":1.25}}"#,
             r#"{"v":1,"kind":"ended","eventId":"5","serviceGeneration":2,"trackId":"track-1","mediaKey":"load-9","loadInstance":1}"#,
         ];
         let ready: NativeEvent =
@@ -2459,6 +2700,22 @@ mod tests {
         let snapshot: NativeEvent =
             serde_json::from_str(fixtures[2]).expect("Kotlin snapshot fixture");
         assert_eq!(snapshot.snapshot.as_ref().unwrap().position_ms, 1450);
+        assert_eq!(
+            snapshot.snapshot.as_ref().unwrap().position_at_nanos,
+            Some(987_654_321_000)
+        );
+        assert_eq!(snapshot.snapshot.as_ref().unwrap().speed, Some(1.25));
+        // An event from before the reading time existed: nothing to advance from.
+        assert_eq!(ack.snapshot.as_ref().unwrap().position_at_nanos, None);
+        assert_eq!(ack.snapshot.as_ref().unwrap().speed, None);
+        let null_time: NativeEvent = serde_json::from_str(fixtures[0]).unwrap();
+        assert_eq!(null_time.snapshot.unwrap().position_at_nanos, None);
+        let seek: NativeEvent = serde_json::from_str(
+            r#"{"v":1,"kind":"transport","eventId":"6","action":"seek","positionMs":3000,"positionAtNanos":42000000,"trackId":"track-1","mediaKey":"load-9","loadInstance":1}"#,
+        )
+        .expect("Kotlin transport seek fixture");
+        assert_eq!(seek.position_ms, Some(3_000));
+        assert_eq!(seek.position_at_nanos, Some(42_000_000));
         let ended: NativeEvent = serde_json::from_str(fixtures[3]).expect("Kotlin ended fixture");
         assert_eq!(ended.load_instance, Some(1));
         assert_eq!(ended.media_key.as_deref(), Some("load-9"));
@@ -2477,6 +2734,8 @@ mod tests {
             duration_ms: Some(5_000),
             volume: 1.0,
             error: None,
+            position_at_nanos: None,
+            speed: None,
         };
         let stale_position = NativePlaybackSnapshot {
             position_ms: 950,
@@ -2508,6 +2767,7 @@ mod tests {
             error: None,
             track_id: Some(track_id),
             position_ms: None,
+            position_at_nanos: None,
             snapshot: None,
             retained: None,
         };
@@ -2531,6 +2791,8 @@ mod tests {
             duration_ms: Some(4000),
             volume: 1.0,
             error: None,
+            position_at_nanos: None,
+            speed: None,
         };
         let load = NativeCommand {
             v: 1,
@@ -2613,6 +2875,8 @@ mod tests {
             duration_ms: Some(10_000),
             volume: 1.0,
             error: None,
+            position_at_nanos: None,
+            speed: None,
         };
         meter.observe(&playing(100), start);
         meter.observe(&playing(349), start + Duration::from_millis(250));
@@ -2638,6 +2902,8 @@ mod tests {
             duration_ms: Some(10_000),
             volume: 1.0,
             error: None,
+            position_at_nanos: None,
+            speed: None,
         };
         meter.observe(&snapshot(first, "playing", 100), start);
         meter.observe(

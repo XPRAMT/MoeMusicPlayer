@@ -3186,6 +3186,7 @@ dependencies = [
  "image",
  "imagesize",
  "jni",
+ "libc",
  "lofty",
  "player-accent",
  "player-audio-windows",
