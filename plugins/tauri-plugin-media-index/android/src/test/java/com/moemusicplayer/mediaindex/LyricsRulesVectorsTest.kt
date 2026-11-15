@@ -187,6 +187,25 @@ class LyricsRulesVectorsTest {
     }
 
     @Test
+    fun theKaraokeSoftEdge() {
+        fun JSONObject.edge(key: String): Double? = if (isNull(key)) null else getDouble(key)
+        assertEquals(WordLyricsRules.KARAOKE_EDGE_EM, WordLyricsRules.karaokeEdgeHalfWidth(1.0), 0.0)
+        for (c in vectors.cases("karaokeEdgeHalfWidth")) {
+            assertEquals(c.toString(), c.getDouble("expected"), WordLyricsRules.karaokeEdgeHalfWidth(c.getDouble("fontPx")), 1e-9)
+        }
+        for (c in vectors.cases("karaokeAccentShare")) {
+            assertEquals(c.toString(), c.getDouble("expected"),
+                WordLyricsRules.karaokeAccentShare(c.getDouble("x"), c.edge("edge"), c.getDouble("halfWidth")), 1e-9)
+        }
+        for (c in vectors.cases("karaokeEdge")) {
+            val glide = WordLyricsRules.karaokeGlide(c.getJSONArray("spans").pairs(), c.getJSONArray("words").pairs())
+            val edge = WordLyricsRules.karaokeEdgeAt(glide, c.getDouble("t"))
+            val expected = c.edge("expected")
+            if (expected == null) assertEquals(c.toString(), null, edge) else assertEquals(c.toString(), expected, edge!!, 1e-9)
+        }
+    }
+
+    @Test
     fun theKaraokeEdgeIsMonotoneAndHitsBothEnds() {
         val spans = listOf(0.0 to 20.0, 20.0 to 30.0, 34.0 to 60.0)
         val words = listOf(1000.0 to 1200.0, 1200.0 to 1200.0, 1300.0 to 1500.0)

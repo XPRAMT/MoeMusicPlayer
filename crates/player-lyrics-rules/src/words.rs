@@ -68,6 +68,48 @@ pub fn centre_mask_opacity(x: f64, area_width: f64, em_px: f64, main: f64, secon
     value
 }
 
+/// Half the width of the karaoke edge's soft band, in em of the line's own font size: the Now Playing value
+/// (`--lyric-line-edge` in LyricsView.svelte, `tests/lyrics-karaoke-edge.test.mjs` checks they are equal).
+pub const KARAOKE_EDGE_EM: f64 = 0.15;
+
+/// Half the width (px) of the karaoke edge's soft band of a line drawn at `font_px`: the accent share falls from 1
+/// to 0 over this much on each side of the edge. 0 for an empty or invalid size (a hard edge).
+pub fn karaoke_edge_half_width(font_px: f64) -> f64 {
+    if font_px.is_finite() && font_px > 0.0 {
+        KARAOKE_EDGE_EM * font_px
+    } else {
+        0.0
+    }
+}
+
+/// The karaoke edge drawn at lyrics time `time` on a line whose glide is `glide` (`glide::karaoke_glide`): none
+/// before the first word starts (the whole line is in the text colour, no accent at all, as Now Playing before its
+/// animation starts), from then on the glide's value; after the last word's end it rests at the last word's right.
+pub fn karaoke_edge_at(glide: &[crate::glide::GlidePiece], time: f64) -> Option<f64> {
+    let first = glide.first()?;
+    (time >= first.t).then(|| crate::glide::glide_value(glide, time))
+}
+
+/// The share of the accent colour (0..1; the rest is the text colour) at `x` on a karaoke line whose edge is at
+/// `edge` (same unit and origin as `x`; `None`: not started, no accent), with the soft band `half_width` on each
+/// side of it: 1 up to `edge - half_width`, linear down to 0 at `edge + half_width`, 0.5 on the edge itself. This
+/// is Now Playing's `linear-gradient(90deg, accent calc(fill - edge), text calc(fill + edge))`, both ends included:
+/// when the edge rests at the line's end, the last `half_width` of the line keeps a share below 1 (0.5 at the very
+/// end), and at the first word's start the first `half_width` already has a share up to 0.5. A `half_width` of 0 is
+/// a hard edge (accent strictly left of it).
+pub fn karaoke_accent_share(x: f64, edge: Option<f64>, half_width: f64) -> f64 {
+    let Some(edge) = edge else {
+        return 0.0;
+    };
+    if half_width > 0.0 {
+        ((edge + half_width - x) / (2.0 * half_width)).clamp(0.0, 1.0)
+    } else if x < edge {
+        1.0
+    } else {
+        0.0
+    }
+}
+
 /// The word being sung at lyrics time `t` (`start <= t < end`; a zero-length word is never sung), as in Now Playing.
 pub fn sung_word(words: &[(f64, f64)], t: f64) -> Option<usize> {
     let i = words.partition_point(|w| w.0 <= t);
@@ -178,5 +220,34 @@ mod tests {
         assert_eq!(r, vec![(0, 0), (0, 3), (3, 2), (5, 2)]);
         assert!(word_utf16_ranges("abc", &["ab"]).is_none());
         assert!(word_utf16_ranges("abc", &[]).is_none());
+    }
+
+    #[test]
+    fn the_karaoke_edge_is_soft_on_both_sides_and_absent_before_the_first_word() {
+        assert_eq!(karaoke_edge_half_width(20.0), 3.0);
+        assert_eq!(karaoke_edge_half_width(0.0), 0.0);
+        assert_eq!(karaoke_edge_half_width(f64::NAN), 0.0);
+        let share = |x: f64, edge: f64| karaoke_accent_share(x, Some(edge), 3.0);
+        assert_eq!(share(96.9, 100.0), 1.0);
+        assert_eq!(share(97.0, 100.0), 1.0);
+        assert!((share(98.5, 100.0) - 0.75).abs() < 1e-12);
+        assert_eq!(share(100.0, 100.0), 0.5);
+        assert!((share(101.5, 100.0) - 0.25).abs() < 1e-12);
+        assert_eq!(share(103.0, 100.0), 0.0);
+        assert_eq!(share(500.0, 100.0), 0.0);
+        // Not started: no accent anywhere. A hard edge without a band.
+        assert_eq!(karaoke_accent_share(0.0, None, 3.0), 0.0);
+        assert_eq!(karaoke_accent_share(99.0, Some(100.0), 0.0), 1.0);
+        assert_eq!(karaoke_accent_share(100.0, Some(100.0), 0.0), 0.0);
+        // The edge exists from the first word's start on and rests at the last word's right.
+        let glide = crate::glide::karaoke_glide(
+            &[(10.0, 30.0), (30.0, 60.0)],
+            &[(1000.0, 1500.0), (1500.0, 2000.0)],
+        );
+        assert_eq!(karaoke_edge_at(&glide, 999.9), None);
+        assert_eq!(karaoke_edge_at(&glide, 1000.0), Some(10.0));
+        assert!((karaoke_edge_at(&glide, 2000.0).unwrap() - 60.0).abs() < 1e-9);
+        assert!((karaoke_edge_at(&glide, 9000.0).unwrap() - 60.0).abs() < 1e-9);
+        assert_eq!(karaoke_edge_at(&[], 0.0), None);
     }
 }

@@ -19,6 +19,8 @@ pub mod shared_cache;
 pub use player_lyrics_rules::{Align, Animation, TextEffect};
 
 #[cfg(windows)]
+mod karaoke_blend;
+#[cfg(windows)]
 mod win;
 #[cfg(windows)]
 pub use win::NativeLyrics;

@@ -32,7 +32,11 @@ internal class FrameParams {
     var mainX = 0f
     var secondX = 0f
 
-    /** Area-local x where the karaoke accent ends and the text colour begins; NaN: no karaoke on this line. */
+    /**
+     * Area-local x of the karaoke edge (accent before it, the text colour after it, cross-faded over the look's
+     * `karaokeEdgeHalfPx` on each side); NaN: no karaoke on this line, or its first word has not started (the whole
+     * line in the text colour, `WordLyricsRules.karaokeEdgeAt`).
+     */
     var karaokeX = Float.NaN
 
     /** Something moves with the clock: the next frame is wanted. */
@@ -225,9 +229,9 @@ internal class LyricsFramePlanner {
         // Word-timed line: karaoke, one smooth accent edge over the line (ADR 0041 D10); not for the placeholder.
         val glide = if (index >= 0 && out.mainLine == index) model.karaoke[index] else null
         if (glide != null && glide.isNotEmpty() && matches) {
-            val edge = WordLyricsRules.glideValue(glide, lyricsMs)
+            val edge = WordLyricsRules.karaokeEdgeAt(glide, lyricsMs)
             val glideMoving = playing && WordLyricsRules.glideMoving(glide, lyricsMs)
-            out.karaokeX = quantise(mainX + edge.toFloat(), glideMoving || slideMoving)
+            out.karaokeX = if (edge == null) Float.NaN else quantise(mainX + edge.toFloat(), glideMoving || slideMoving)
             if (glideMoving) animating = true
             if (playing && lyricsMs < glide[0].t) wake = glide[0].t.toLong()
         }

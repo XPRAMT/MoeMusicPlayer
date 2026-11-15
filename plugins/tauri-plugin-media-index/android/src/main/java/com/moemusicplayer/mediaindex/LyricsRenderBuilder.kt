@@ -141,6 +141,7 @@ internal class RenderBuilder(private val metricsFor: (sizePx: Float, weight: Int
         return RenderLook(
             generation, layout, main, second, accent, i.animation, i.align, i.locked,
             nx, nv, cx, cv, MOVE_BACKGROUND_ARGB, i.backgroundRadiusPx,
+            WordLyricsRules.karaokeEdgeHalfWidth(i.mainPx.toDouble()).toFloat(),
         )
     }
 

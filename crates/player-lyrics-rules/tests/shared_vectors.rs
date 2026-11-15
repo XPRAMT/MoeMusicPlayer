@@ -292,4 +292,26 @@ fn word_rules_match_the_shared_vectors() {
             "{c}"
         );
     }
+    for c in cases(&v, "karaokeEdgeHalfWidth") {
+        close(
+            karaoke_edge_half_width(f(&c["fontPx"])),
+            f(&c["expected"]),
+            &c.to_string(),
+        );
+    }
+    for c in cases(&v, "karaokeAccentShare") {
+        close(
+            karaoke_accent_share(f(&c["x"]), opt(&c["edge"]), f(&c["halfWidth"])),
+            f(&c["expected"]),
+            &c.to_string(),
+        );
+    }
+    for c in cases(&v, "karaokeEdge") {
+        let glide = karaoke_glide(&pairs(&c["spans"]), &pairs(&c["words"]));
+        let edge = karaoke_edge_at(&glide, f(&c["t"]));
+        match opt(&c["expected"]) {
+            Some(expected) => close(edge.expect("an edge"), expected, &c.to_string()),
+            None => assert_eq!(edge, None, "{c}"),
+        }
+    }
 }

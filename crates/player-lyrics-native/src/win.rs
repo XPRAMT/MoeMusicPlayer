@@ -43,6 +43,7 @@ use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
 use windows_numerics::{Matrix3x2, Vector2, Vector3};
 
+use crate::karaoke_blend::{self, KaraokeBlend};
 use crate::pause_hide::{
     commit_needed, committed_after, root_opacity, Activity, FadeTickets, PauseGate, FADE_MS,
 };
@@ -212,6 +213,8 @@ struct Gfx {
     fallback: IDWriteFontFallback,
     compositor: Compositor,
     graphics: CompositionGraphicsDevice,
+    /// The karaoke cross-fade (`karaoke_blend`), compiled when the first karaoke line is shown.
+    blend: std::cell::OnceCell<KaraokeBlend>,
     /// Set by `CompositionGraphicsDevice.RenderingDeviceReplaced`: every drawing surface must be drawn again.
     replaced: Arc<AtomicBool>,
     /// Segoe UI ascent and descent in em: the line box of every row (CSS uses the primary font's metrics).
@@ -328,6 +331,7 @@ fn create_gfx() -> Result<Gfx> {
             fallback,
             compositor,
             graphics,
+            blend: std::cell::OnceCell::new(),
             replaced,
             ascent_em,
             descent_em,
@@ -380,14 +384,20 @@ fn draw_surface(
     })
 }
 
-/// A sprite showing `surface` 1:1 at its pixel size, sampled with linear filtering (the glide moves in sub-pixel
-/// steps, `sampling::OFFSET_STEP_PX`).
-fn sprite(gfx: &Gfx, surface: &Surface) -> Result<SpriteVisual> {
+/// `surface` 1:1 at its pixel size, sampled with linear filtering.
+fn surface_brush(gfx: &Gfx, surface: &Surface) -> Result<CompositionSurfaceBrush> {
     let brush = gfx
         .compositor
         .CreateSurfaceBrushWithSurface(&surface.surface.cast::<ICompositionSurface>()?)?;
     brush.SetStretch(CompositionStretch::None)?;
     brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
+    Ok(brush)
+}
+
+/// A sprite showing `surface` 1:1 at its pixel size, sampled with linear filtering (the glide moves in sub-pixel
+/// steps, `sampling::OFFSET_STEP_PX`).
+fn sprite(gfx: &Gfx, surface: &Surface) -> Result<SpriteVisual> {
+    let brush = surface_brush(gfx, surface)?;
     let visual = gfx.compositor.CreateSpriteVisual()?;
     visual.SetBrush(&brush)?;
     visual.SetSize(Vector2 {
@@ -567,7 +577,7 @@ struct TextStyle {
     /// Line box in em.
     line_height: f32,
     /// The colour the shadow / outline colour is taken from (the text colour; the accent copy of a line keeps the
-    /// white line's effect, so the two surfaces' shadows are identical and a clip between them shows no seam).
+    /// text-colour line's effect, so the shadow and outline do not change where the karaoke edge passes).
     effect_from: [u8; 3],
     /// Weight of the original text; translation rows carry `translation_weight` of it in their row.
     weight: u16,
@@ -979,35 +989,77 @@ fn rasterise_area(gfx: &Gfx, width: u32, height: u32, radius: f32) -> Result<Sur
 
 // ---------------------------------------------------------------- animations
 
-/// The none mode's karaoke (ADR 0041): a word-timed main row is two sprites of the same position, the white line
-/// and its accent copy, with complementary clips: the accent one from the row's left to the karaoke edge
-/// (`rules::karaoke_glide`: one smooth curve per line, hard at the first word's start and the last word's end, the
-/// words guiding it within the speed band), the white one from the edge on. The
-/// edge wipes with the audio clock and is written only when it moved at least 1/8 device px, so a still line commits
-/// nothing and nothing is rasterised per frame.
-struct WordClip {
-    /// `[lit, dim]`.
-    clips: [InsetClip; 2],
+/// The none mode's karaoke (ADR 0041 D10): a word-timed main row is ONE sprite whose brush cross-fades the line's
+/// two cached images, the accent copy and the text-colour one, by the accent share of each pixel
+/// (`karaoke_blend`: `accent x m + text x (1 - m)`, `m` = `rules::karaoke_accent_share`): accent up to the karaoke
+/// edge, the text colour after it, a soft band of `rules::karaoke_edge_half_width` on each side, as in Now Playing.
+/// The edge follows `rules::karaoke_glide` (one smooth curve per line, hard at the first word's start and the last
+/// word's end, the words guiding it within the speed band) on the audio clock; before the first word starts there
+/// is no edge (`rules::karaoke_edge_at`: the whole line in the text colour). Only the share brush's offset is
+/// written, and only when the edge moved at least 1/8 device px, so a still line commits nothing and nothing is
+/// rasterised or created per frame.
+struct WordEdge {
+    share: CompositionLinearGradientBrush,
     /// The edge (surface px) over seconds from the commit.
     glide: Vec<rules::GlidePiece>,
     times: Vec<(f64, f64)>,
     width: f64,
+    /// Half the soft band (surface px).
+    half: f64,
     /// The edge last written (NaN before the first write).
     shown: f64,
 }
 
-impl WordClip {
+impl WordEdge {
     fn sample(&mut self, t: f64) -> Result<bool> {
-        let x = rules::glide_value(&self.glide, t).clamp(0.0, self.width);
+        let edge = rules::karaoke_edge_at(&self.glide, t).map(|x| x.clamp(0.0, self.width));
+        let x = drawn_edge(edge, self.half);
         if (x - self.shown).abs() < 0.125 {
             return Ok(false);
         }
-        let [lit, dim] = &self.clips;
-        lit.SetRightInset((self.width - x) as f32)?;
-        dim.SetLeftInset(x as f32)?;
+        karaoke_blend::set_share_edge(&self.share, x)?;
         self.shown = x;
         Ok(true)
     }
+}
+
+/// Where the share brush is put for the rule's edge (surface px): without an edge (the line has not started) left
+/// of the surface by the whole band, so the share is 0 on every pixel of it.
+fn drawn_edge(edge: Option<f64>, half: f64) -> f64 {
+    edge.unwrap_or(-half - 1.0)
+}
+
+/// A karaoke line's sprite and the brush that carries its edge.
+struct KaraokeLine {
+    visual: SpriteVisual,
+    share: CompositionLinearGradientBrush,
+}
+
+/// One sprite showing `accent` left of the edge and `text` right of it, cross-faded over `half` px on each side
+/// (`karaoke_blend`); the two surfaces are the same line in the two colours, pixel for pixel the same size.
+fn karaoke_line(gfx: &Gfx, accent: &Surface, text: &Surface, half: f64) -> Result<KaraokeLine> {
+    let blend = match gfx.blend.get() {
+        Some(blend) => blend,
+        None => {
+            let _ = gfx.blend.set(KaraokeBlend::new(&gfx.compositor)?);
+            gfx.blend
+                .get()
+                .ok_or_else(|| windows::core::Error::from(E_FAIL))?
+        }
+    };
+    let share = karaoke_blend::share_brush(&gfx.compositor, half)?;
+    let brush = blend.brush(
+        &surface_brush(gfx, accent)?.cast()?,
+        &surface_brush(gfx, text)?.cast()?,
+        &share.cast()?,
+    )?;
+    let visual = gfx.compositor.CreateSpriteVisual()?;
+    visual.SetBrush(&brush)?;
+    visual.SetSize(Vector2 {
+        X: text.width as f32,
+        Y: text.height as f32,
+    })?;
+    Ok(KaraokeLine { visual, share })
 }
 
 /// The UTF-16 range `(start, len)` without the spaces at its two ends (the line's spaces take no time and show no
@@ -1388,7 +1440,7 @@ struct Win {
     /// The properties sampled every frame and the instant their plan's time 0 stands for.
     live: Vec<Live>,
     /// The none mode's sung-word clips, sampled every frame with `live`.
-    words: Vec<WordClip>,
+    words: Vec<WordEdge>,
     plan_at: Instant,
     /// Line widths of the continuous strip: (font, translation font, line count), main and translation widths,
     /// the last glyph's centre. Cleared with the raster cache (new lyrics or look).
@@ -3061,10 +3113,10 @@ fn refresh(gfx: &Gfx, win: &mut Win, ctx: &Context) -> Result<bool> {
             font as f64 * clip_room,
             Mask::Edge,
         )?;
-        // Word-timed main row (ADR 0041): karaoke, sung words and the sung part of the current word in the theme
-        // accent. The line is rasterised twice (white and accent, same layout and the same shadow / outline colour)
-        // and shown as two sprites of the same position with complementary clips (`WordClip`), so the shadow has no
-        // seam, kerning and CJK spacing are the line's own, and nothing is drawn per frame.
+        // Word-timed main row (ADR 0041 D10): karaoke, the sung part of the line in the theme accent. The line is
+        // rasterised twice (text colour and accent, same layout and the same shadow / outline colour) and shown as
+        // one sprite that cross-fades the two at the karaoke edge (`WordEdge`, `karaoke_line`), so the shadow is
+        // drawn once, kerning and CJK spacing are the line's own, and nothing is drawn per frame.
         // Translations keep the whole-line display. A line without word times but with its own end time is swept as
         // one word spanning the line (`karaoke_words`).
         let karaoke = line.karaoke_words();
@@ -3095,28 +3147,34 @@ fn refresh(gfx: &Gfx, win: &mut Win, ctx: &Context) -> Result<bool> {
                 )?),
                 None => None,
             };
-            // `[white]`, or `[accent (lit), white (dim)]` for a karaoke row.
-            let mut visuals: Vec<Visual> = Vec::new();
-            if let Some(accent) = &accent {
-                visuals.push(sprite(gfx, &accent.surface)?.cast()?);
-            }
-            visuals.push(sprite(gfx, &raster.surface)?.cast()?);
-            for visual in &visuals {
-                content.Children()?.InsertAtTop(visual)?;
-                live(
-                    win,
-                    ctx,
-                    visual.clone(),
-                    sampling::Kind::OffsetX,
-                    Curve::Linear {
-                        keys: planned.scroll.clone(),
-                        add: base - raster.margin as f64,
-                        factor: -overflow,
-                    },
-                    (y - raster.margin as f64).round(),
-                )?;
-            }
-            if let (Some(spans), Some(_)) = (words, &accent) {
+            // The row's sprite: the line image, or for a karaoke row the cross-fade of its two images.
+            let karaoke_row = match &accent {
+                Some(accent) => Some(karaoke_line(
+                    gfx,
+                    &accent.surface,
+                    &raster.surface,
+                    rules::karaoke_edge_half_width(font as f64),
+                )?),
+                None => None,
+            };
+            let visual: Visual = match &karaoke_row {
+                Some(row) => row.visual.cast()?,
+                None => sprite(gfx, &raster.surface)?.cast()?,
+            };
+            content.Children()?.InsertAtTop(&visual)?;
+            live(
+                win,
+                ctx,
+                visual,
+                sampling::Kind::OffsetX,
+                Curve::Linear {
+                    keys: planned.scroll.clone(),
+                    add: base - raster.margin as f64,
+                    factor: -overflow,
+                },
+                (y - raster.margin as f64).round(),
+            )?;
+            if let (Some(spans), Some(row)) = (words, karaoke_row) {
                 let at = position + offset;
                 let margin = raster.margin as f64;
                 let times: Vec<(f64, f64)> = karaoke
@@ -3126,22 +3184,16 @@ fn refresh(gfx: &Gfx, win: &mut Win, ctx: &Context) -> Result<bool> {
                     .iter()
                     .map(|&(s, e)| ((s - at) / 1000.0, (e - at) / 1000.0))
                     .collect();
-                let clips = [
-                    gfx.compositor.CreateInsetClip()?,
-                    gfx.compositor.CreateInsetClip()?,
-                ];
-                for (visual, clip) in visuals.iter().zip(&clips) {
-                    visual.SetClip(clip)?;
-                }
                 let spans: Vec<(f64, f64)> = spans
                     .iter()
                     .map(|&(l, r)| (l as f64 + margin, r as f64 + margin))
                     .collect();
-                let mut word = WordClip {
-                    clips,
+                let mut word = WordEdge {
+                    share: row.share,
                     glide: rules::karaoke_glide(&spans, &times),
                     times,
                     width: raster.surface.width as f64,
+                    half: rules::karaoke_edge_half_width(font as f64),
                     shown: f64::NAN,
                 };
                 word.sample(ctx.frame.saturating_duration_since(ctx.now).as_secs_f64())?;
@@ -3519,3 +3571,7 @@ fn chrome(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "karaoke_probe.rs"]
+mod karaoke_probe;

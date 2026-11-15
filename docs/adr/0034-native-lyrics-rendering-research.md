@@ -339,7 +339,7 @@ D3D11／D2D／DWrite 與點陣化、規則、計畫（`plan.rs`）都不變：
 ## 逐字歌詞（ADR 0041 D10）
 
 - 連續模式的逐字歌詞：捲動條位移由每行的兩個節點（行起點、最後一個字的結束；`StripInput.word_knots`，`rules::word_strip_knots`／`knot_cubic`；原先以字起點為節點的做法已取代）計算，仍是每幀由音訊時鐘取樣、1/8 px 才提交；淡出改用靜態置中遮罩（`Mask::Centre`，`rules::centre_mask_stops`），掛在同一個 `FadeHost` 的 `CompositionMaskBrush`，所有格的透明度係數為 1。現在連續模式的行級歌詞也用同一個置中遮罩；邊緣淡出（`Mask::Edge`）只在動畫「無」使用。
-- 「無」模式的逐字行：白色與主色兩張快取表面（`TextStyle.effect_from` 讓兩張的陰影顏色相同，並進入點陣快取的鍵），兩個 sprite 加互補 `InsetClip`（`WordClip`），邊界由 `rules::karaoke_glide` 的曲線（`smooth_glide`）依音訊時鐘計算，與 `Live` 一起每幀取樣、移動至少 1/8 裝置像素才提交；唱字期間 `moving_until` 延到最後一個字結束。下一行（含主色副本）在閒置時預先點陣化。
+- 「無」模式的逐字行：白色與主色兩張快取表面（`TextStyle.effect_from` 讓兩張的陰影顏色相同，並進入點陣快取的鍵），一個 sprite 以 `CompositionEffectBrush` 逐像素交叉淡化兩張表面（柔邊，`karaoke_blend.rs`、`WordEdge`；做法與理由見 ADR 0041 D10），邊界由 `rules::karaoke_glide` 的曲線（`smooth_glide`）依音訊時鐘計算，與 `Live` 一起每幀取樣、移動至少 1/8 裝置像素才提交；唱字期間 `moving_until` 延到最後一個字結束。下一行（含主色副本）在閒置時預先點陣化。
 - 主色由 `lyrics-accent-color` 事件送達（`NativeLyrics::set_accent`），改變時清除點陣快取。
 - `MOE_LYRICS_FRAME_LOG` 每個取樣幀多記一欄「是否提交」。量測結果見 ADR 0041 5.3。
 
