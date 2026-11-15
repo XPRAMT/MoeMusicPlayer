@@ -6,7 +6,7 @@
   import NowPlayingLayoutSwitch from '../src/lib/NowPlayingLayoutSwitch.svelte';
   import {
     DEFAULT_LIBRARY_SORT,
-    DEFAULT_TRACK_COLUMN_PREFERENCES,
+    defaultTrackColumnPreferences,
     normalizeTrackColumnPreferences,
     toggleLibrarySort,
   } from '../src/lib/track-columns.js';
@@ -67,7 +67,7 @@
     }
   }
 
-  let columns = $state(DEFAULT_TRACK_COLUMN_PREFERENCES.map((column) => ({ ...column })));
+  let columns = $state(defaultTrackColumnPreferences().map((column) => ({ ...column })));
   let librarySort = $state<LibraryListSort>({ ...DEFAULT_LIBRARY_SORT });
   let layout = $state<NowPlayingLayout>('a');
   let plays = $state<Array<{ kind: 'library' | 'playlist'; id: string }>>([]);

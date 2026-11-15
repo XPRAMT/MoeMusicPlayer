@@ -42,7 +42,7 @@
   import { autoOnlineSearchAllowed, ensureLyricsSearchSettingsLoaded, lyricsSearchState } from './lyrics-search-state.svelte';
   import { frozenRowWidth } from './lyrics-layout-freeze.js';
   import { APP_FONT_STACK_CSS, fontFamilyCss } from './font-picker.js';
-  import { isAndroidWebView } from './font-faces.js';
+  import { isAndroidPlatform } from './platform.js';
   import { effectiveCandidateFilter, filterLyricsCandidates, getCandidatePresentation } from './lyrics-candidate-preview.js';
   import {
     DEFAULT_LYRICS_PREFERENCES,
@@ -305,7 +305,7 @@
 
   let preferences = $derived(normalizeLyricsPreferences(lyricsPreferences));
   // The playing page's own font (ADR 0042); unset: the interface font. A missing font falls through to the stack.
-  const lyricFontFamily = $derived(fontFamilyCss(preferences.fontFamily, APP_FONT_STACK_CSS, { android: isAndroidWebView() }));
+  const lyricFontFamily = $derived(fontFamilyCss(preferences.fontFamily, APP_FONT_STACK_CSS, { android: isAndroidPlatform() }));
 
   $effect(() => {
     if (viewState.phase === 'loading' || viewState.phase === 'idle') return;

@@ -3,20 +3,16 @@
 // listed font files in the asset protocol's scope. A face's file is fetched only when text uses it.
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { androidFontFaceSources } from './font-picker.js';
+import { isAndroidPlatform } from './platform.js';
 
 const registered = new Set();
-
-/** Whether this runs in the Android app's WebView. */
-export function isAndroidWebView() {
-  return typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent ?? '');
-}
 
 /**
  * Register `font`'s faces once (Android only; a no-op elsewhere, where CSS reaches installed families by name).
  * @param {import('./ipc').FontFamilyEntry | null | undefined} font
  */
 export function ensureAndroidFontFaces(font) {
-  if (!font || !isAndroidWebView() || registered.has(font.family)) return;
+  if (!font || !isAndroidPlatform() || registered.has(font.family)) return;
   if (typeof FontFace === 'undefined' || typeof document === 'undefined' || !document.fonts) return;
   registered.add(font.family);
   for (const face of androidFontFaceSources(font, convertFileSrc)) {

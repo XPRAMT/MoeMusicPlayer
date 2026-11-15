@@ -8,7 +8,7 @@
   import { formatDuration } from './format';
   import { formatListOrder } from './list-order.js';
   import {
-    DEFAULT_TRACK_COLUMN_PREFERENCES,
+    defaultTrackColumnPreferences,
     DEFAULT_TRACK_ROW_HEIGHT_PX,
     DEFAULT_TRACK_COLUMN_WIDTHS,
     TRACK_COLUMN_DEFINITIONS,
@@ -57,7 +57,7 @@
   let {
     resetKey,
     cursorChangeKey,
-    columns = DEFAULT_TRACK_COLUMN_PREFERENCES,
+    columns = defaultTrackColumnPreferences(),
     columnWidths = DEFAULT_TRACK_COLUMN_WIDTHS,
     rowHeightPx = DEFAULT_TRACK_ROW_HEIGHT_PX,
     groupingEnabled = true,

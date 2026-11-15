@@ -4,7 +4,7 @@
   import PlaylistEntryList from '../src/lib/PlaylistEntryList.svelte';
   import PlaybackQueueList from '../src/lib/PlaybackQueueList.svelte';
   import {
-    DEFAULT_TRACK_COLUMN_PREFERENCES,
+    defaultTrackColumnPreferences,
     normalizeTrackColumnPreferences,
   } from '../src/lib/track-columns.js';
   import type {
@@ -71,7 +71,7 @@
   let playOrder: Uint32Array | null = null;
   const queueRequestLog: Array<{ offset: number; limit: number; revision: number }> = [];
   const queueReorderLog: Array<{ from: number; to: number }> = [];
-  let columns = $state(DEFAULT_TRACK_COLUMN_PREFERENCES.map((column) => ({ ...column })));
+  let columns = $state(defaultTrackColumnPreferences().map((column) => ({ ...column })));
   let queuePlays = $state<Array<{ trackId: string; traversalPosition: number }>>([]);
   const playlists: PlaylistSummary[] = [
     { id: 'playlist-hanser', name: 'Hanser 精選', entryCount: 2 },

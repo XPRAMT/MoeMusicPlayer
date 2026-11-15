@@ -5,7 +5,7 @@ import test from 'node:test';
 import {
   DEFAULT_LIBRARY_SORT,
   DEFAULT_PLAYLIST_SORT,
-  DEFAULT_TRACK_COLUMN_PREFERENCES,
+  defaultTrackColumnPreferences,
   DEFAULT_TRACK_ROW_HEIGHT_PX,
   DEFAULT_TRACK_COLUMN_WIDTHS,
   TRACK_COLUMN_DEFINITIONS,
@@ -108,7 +108,7 @@ test('numeric list columns are centered while text columns keep their left align
 test('audio format column is fixed at 163 CSS pixels', () => {
   const column = TRACK_COLUMN_DEFINITIONS.find(({ id }) => id === 'audioFormat');
   assert.deepEqual({ min: column?.min, minPx: column?.minPx }, { min: '163px', minPx: 163 });
-  assert.equal(trackListGridTemplate(DEFAULT_TRACK_COLUMN_PREFERENCES).split(' ')[7], '163px');
+  assert.equal(trackListGridTemplate(defaultTrackColumnPreferences()).split(' ')[7], '163px');
 });
 
 test('list headers use only the shared bottom boundary and sort buttons fill their cells', async () => {
@@ -149,17 +149,17 @@ test('list headers use only the shared bottom boundary and sort buttons fill the
 });
 
 test('default list columns are shared and keep the index as the only fixed column', () => {
-  assert.deepEqual(DEFAULT_TRACK_COLUMN_PREFERENCES.map(({ id }) => id), [
+  assert.deepEqual(defaultTrackColumnPreferences().map(({ id }) => id), [
     'title', 'artist', 'album', 'year', 'createdAt', 'modifiedAt', 'duration', 'audioFormat', 'playCount', 'source',
   ]);
   // On Windows the created column is on and the modified one is off (Android is the other way round).
   assert.deepEqual(
-    DEFAULT_TRACK_COLUMN_PREFERENCES.filter(({ id }) => id === 'createdAt' || id === 'modifiedAt').map(({ id, visible }) => [id, visible]),
+    defaultTrackColumnPreferences().filter(({ id }) => id === 'createdAt' || id === 'modifiedAt').map(({ id, visible }) => [id, visible]),
     [['createdAt', true], ['modifiedAt', false]],
   );
-  assert.equal(trackListColumnCount(DEFAULT_TRACK_COLUMN_PREFERENCES), 9);
-  assert.equal(trackListGridTemplate(DEFAULT_TRACK_COLUMN_PREFERENCES).split(' ').length, 9);
-  assert.equal(trackListGridTemplate(DEFAULT_TRACK_COLUMN_PREFERENCES, DEFAULT_TRACK_COLUMN_WIDTHS).split(' ')[1], '184px');
+  assert.equal(trackListColumnCount(defaultTrackColumnPreferences()), 9);
+  assert.equal(trackListGridTemplate(defaultTrackColumnPreferences()).split(' ').length, 9);
+  assert.equal(trackListGridTemplate(defaultTrackColumnPreferences(), DEFAULT_TRACK_COLUMN_WIDTHS).split(' ')[1], '184px');
 });
 
 test('flexible column widths clamp and feed the shared grid template', () => {
@@ -168,7 +168,7 @@ test('flexible column widths clamp and feed the shared grid template', () => {
   const wide = setTrackColumnWidth(widths, 'title', 1200);
   assert.equal(wide.title, 800);
   assert.deepEqual(normalizeTrackColumnWidths(null), DEFAULT_TRACK_COLUMN_WIDTHS);
-  assert.match(trackListGridTemplate(DEFAULT_TRACK_COLUMN_PREFERENCES, wide), /^26px 800px /);
+  assert.match(trackListGridTemplate(defaultTrackColumnPreferences(), wide), /^26px 800px /);
 });
 
 test('date, duration, and play count columns use the requested fixed fullwidth-character widths', () => {
@@ -180,7 +180,7 @@ test('date, duration, and play count columns use the requested fixed fullwidth-c
 });
 
 test('settings columns can move directly to the long-press drag destination', () => {
-  const moved = moveTrackColumnTo(DEFAULT_TRACK_COLUMN_PREFERENCES, 'year', 6);
+  const moved = moveTrackColumnTo(defaultTrackColumnPreferences(), 'year', 6);
   assert.deepEqual(moved.map(({ id }) => id), [
     'title', 'artist', 'album', 'createdAt', 'modifiedAt', 'duration', 'year', 'audioFormat', 'playCount', 'source',
   ]);
@@ -261,7 +261,7 @@ test('playlist sort includes the original entry position and toggles direction',
 });
 
 test('column order can move the first and last information columns without moving the index', () => {
-  const movedFirst = moveTrackColumn(DEFAULT_TRACK_COLUMN_PREFERENCES, 'title', 'down');
+  const movedFirst = moveTrackColumn(defaultTrackColumnPreferences(), 'title', 'down');
   assert.deepEqual(movedFirst.map(({ id }) => id), [
     'artist', 'title', 'album', 'year', 'createdAt', 'modifiedAt', 'duration', 'audioFormat', 'playCount', 'source',
   ]);
@@ -276,7 +276,7 @@ test('column order can move the first and last information columns without movin
 });
 
 test('visibility omits any information column from rows, skeletons, header count and grid template', () => {
-  let preferences = DEFAULT_TRACK_COLUMN_PREFERENCES.map((column) => ({ ...column }));
+  let preferences = defaultTrackColumnPreferences().map((column) => ({ ...column }));
   for (const id of ['title', 'artist', 'album', 'year', 'createdAt', 'audioFormat', 'duration', 'playCount']) {
     preferences = setTrackColumnVisibility(preferences, id, false);
     const visible = visibleTrackColumns(preferences);
@@ -288,12 +288,12 @@ test('visibility omits any information column from rows, skeletons, header count
 });
 
 test('malformed stored column settings safely fall back to defaults', () => {
-  assert.deepEqual(normalizeTrackColumnPreferences(null), DEFAULT_TRACK_COLUMN_PREFERENCES);
-  assert.deepEqual(normalizeTrackColumnPreferences([{ id: 'title', visible: true }]), DEFAULT_TRACK_COLUMN_PREFERENCES);
+  assert.deepEqual(normalizeTrackColumnPreferences(null), defaultTrackColumnPreferences());
+  assert.deepEqual(normalizeTrackColumnPreferences([{ id: 'title', visible: true }]), defaultTrackColumnPreferences());
   assert.deepEqual(normalizeTrackColumnPreferences([
-    ...DEFAULT_TRACK_COLUMN_PREFERENCES,
+    ...defaultTrackColumnPreferences(),
     { id: 'artist', visible: false },
-  ]), DEFAULT_TRACK_COLUMN_PREFERENCES);
+  ]), defaultTrackColumnPreferences());
 });
 
 test('release date column keeps available YYYY / YYYY-MM / YYYY-MM-DD precision', () => {
@@ -561,7 +561,7 @@ test('the source column sizes itself to its widest text and cannot be resized', 
   assert.equal(widths.source, DEFAULT_TRACK_COLUMN_WIDTHS.source);
   // A stored width is ignored, in the template and in the minimum width.
   assert.equal(normalizeTrackColumnWidths({ title: 200, artist: 150, album: 260, source: 999 }).source, DEFAULT_TRACK_COLUMN_WIDTHS.source);
-  const columns = DEFAULT_TRACK_COLUMN_PREFERENCES.map((column) => ({ ...column, visible: true }));
+  const columns = defaultTrackColumnPreferences().map((column) => ({ ...column, visible: true }));
   const template = trackListGridTemplate(columns, { ...DEFAULT_TRACK_COLUMN_WIDTHS, source: 999 }, 84);
   assert.equal(template.split(' ').at(-1), '84px');
   assert.doesNotMatch(template, /999px/);
@@ -635,7 +635,7 @@ test('audio format column fits the widest format text, counting the Hi-Res badge
 });
 
 test('audio format column width feeds the grid template and min width; unmeasured keeps the old 163 px', () => {
-  const columns = DEFAULT_TRACK_COLUMN_PREFERENCES.map((column) => ({ ...column, visible: true }));
+  const columns = defaultTrackColumnPreferences().map((column) => ({ ...column, visible: true }));
   const index = visibleTrackColumns(columns).findIndex(({ id }) => id === 'audioFormat') + 1;
   assert.equal(trackListGridTemplate(columns, DEFAULT_TRACK_COLUMN_WIDTHS, 84).split(' ')[index], '163px');
   assert.equal(trackListGridTemplate(columns, DEFAULT_TRACK_COLUMN_WIDTHS, 84, 201.2).split(' ')[index], '202px');

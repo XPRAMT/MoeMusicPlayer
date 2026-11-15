@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import {
-  computeNumericColumnWidthPx, DEFAULT_TRACK_COLUMN_PREFERENCES, DEFAULT_TRACK_COLUMN_WIDTHS, formatCreatedAt, formatPlayCount,
+  computeNumericColumnWidthPx, defaultTrackColumnPreferences, DEFAULT_TRACK_COLUMN_WIDTHS, formatCreatedAt, formatPlayCount,
   formatReleaseDate, NUMERIC_COLUMN_SAMPLE_PATTERNS, numericColumnSample, SOURCE_CELL_PADDING_PX, SOURCE_HEADER_INDICATOR_PX,
   trackListGridTemplate, trackListMinWidthPx, visibleTrackColumns, widestDigit,
 } from '../src/lib/track-columns.js';
@@ -47,7 +47,7 @@ test('every numeric column of the track lists and the artist index gets a width;
 });
 
 test('measured numeric widths replace the fixed em widths in the grid and the minimum width', () => {
-  const columns = DEFAULT_TRACK_COLUMN_PREFERENCES.map((column) => ({ ...column, visible: true }));
+  const columns = defaultTrackColumnPreferences().map((column) => ({ ...column, visible: true }));
   const index = visibleTrackColumns(columns).findIndex(({ id }) => id === 'duration') + 1;
   assert.equal(trackListGridTemplate(columns, DEFAULT_TRACK_COLUMN_WIDTHS).split(' ')[index], '4em');
   assert.equal(trackListGridTemplate(columns, DEFAULT_TRACK_COLUMN_WIDTHS, 84, 170, { duration: 47.2 }).split(' ')[index], '48px');

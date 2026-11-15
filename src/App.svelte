@@ -113,7 +113,7 @@
   import FavoritePopover from './lib/FavoritePopover.svelte';
   import {
     DEFAULT_LIBRARY_SORT,
-    DEFAULT_TRACK_COLUMN_PREFERENCES,
+    defaultTrackColumnPreferences,
     DEFAULT_TRACK_ROW_HEIGHT_PX,
     DEFAULT_TRACK_COLUMN_WIDTHS,
     TRACK_COLUMN_DEFINITIONS,
@@ -248,6 +248,7 @@
   import { invalidateEllipsisFonts } from './lib/ellipsis-fit.js';
   import { DEFAULT_INTERFACE_FONT_STACK, fontFamilyCss, normalizeFontFamily } from './lib/font-picker.js';
   import { ensureAndroidFontFaces } from './lib/font-faces.js';
+  import { setRuntimePlatform } from './lib/platform.js';
   import type { FloatingLyricsAndroidStatus, FloatingLyricsSettings } from './lib/ipc';
   import {
     DEFAULT_FLOATING_LYRICS_SETTINGS,
@@ -666,7 +667,7 @@
   let shortcutSettings = $state<ShortcutSettings>(defaultShortcutSettings());
   let capturingShortcut = $state<ShortcutAction | null>(null);
   let trackColumnPreferences = $state<TrackListColumnPreference[]>(
-    normalizeTrackColumnPreferences(DEFAULT_TRACK_COLUMN_PREFERENCES),
+    normalizeTrackColumnPreferences(defaultTrackColumnPreferences()),
   );
   let trackColumnWidths = $state<TrackColumnWidths>({ ...DEFAULT_TRACK_COLUMN_WIDTHS });
   let trackRowHeightPx = $state(DEFAULT_TRACK_ROW_HEIGHT_PX);
@@ -3712,6 +3713,9 @@
     runtimeError = null;
     try {
       capabilities = await invokeCommand('get_runtime_capabilities', {});
+      setRuntimePlatform(capabilities.platform);
+      // The column defaults depend on the platform, known only now: redo them unless the saved columns already arrived.
+      if (trackColumnSettingsState === 'loading') trackColumnPreferences = normalizeTrackColumnPreferences(defaultTrackColumnPreferences());
       if (isReady(capabilities.library)) void loadPlaylists();
       if (isReady(capabilities.library)) void loadLibrarySourceScope();
       if (isReady(capabilities.sourceSync)) void loadSources();
@@ -3729,6 +3733,7 @@
     nextCapabilityRefreshAt = now + 3000;
     try {
       capabilities = await invokeCommand('get_runtime_capabilities', {});
+      setRuntimePlatform(capabilities.platform);
     } catch {
       // Playback polling remains authoritative for playback errors.
     } finally {

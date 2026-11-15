@@ -1,6 +1,7 @@
 import { tr } from './i18n.js';
 import { displayUnknown } from './unknown-label.js';
 import { formatBitrateKbps } from './track-details-format.js';
+import { isAndroidPlatform } from './platform.js';
 /** @typedef {'title' | 'artist' | 'album' | 'year' | 'createdAt' | 'modifiedAt' | 'audioFormat' | 'duration' | 'playCount' | 'source'} TrackColumnId */
 /** @typedef {{ id: TrackColumnId, visible: boolean }} TrackColumnPreference */
 /** @typedef {{ title: number, artist: number, album: number, source: number }} TrackColumnWidths */
@@ -39,24 +40,29 @@ export function isNumericListColumn(id) {
 }
 
 /**
- * Whether this runs in the Android app (its WebView says so). Android's storage records no creation time, so there the
- * "added" column (新增時間) is off by default and the modified time is on; on Windows it is the other way round. The
- * backend (`settings.rs`, `default_created_column_visible`) makes the same choice for the saved settings.
+ * Android's storage records no creation time, so there the "added" column (新增時間) is off by default and the modified
+ * time is on; on Windows it is the other way round. The backend (`settings.rs`, `default_created_column_visible`) makes
+ * the same choice for the saved settings. The platform is the backend-reported one (`platform.js`), read when called:
+ * before the capabilities arrive it answers as on Windows.
+ * @param {TrackColumnId} id
  */
-function isAndroidWebView() {
-  return typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent ?? '');
-}
-
-/** @param {TrackColumnId} id */
 function defaultColumnVisible(id) {
   if (id === 'source') return false;
-  if (id === 'createdAt') return !isAndroidWebView();
-  if (id === 'modifiedAt') return isAndroidWebView();
+  if (id === 'createdAt') return !isAndroidPlatform();
+  if (id === 'modifiedAt') return isAndroidPlatform();
   return true;
 }
 
-/** @type {TrackColumnPreference[]} */
-export const DEFAULT_TRACK_COLUMN_PREFERENCES = ['title', 'artist', 'album', 'year', 'createdAt', 'modifiedAt', 'duration', 'audioFormat', 'playCount', 'source'].map((id) => ({ id: /** @type {TrackColumnId} */ (id), visible: defaultColumnVisible(/** @type {TrackColumnId} */ (id)) }));
+const DEFAULT_TRACK_COLUMN_ORDER = /** @type {TrackColumnId[]} */ (['title', 'artist', 'album', 'year', 'createdAt', 'modifiedAt', 'duration', 'audioFormat', 'playCount', 'source']);
+
+/**
+ * The default columns for the current platform (a fresh array each call; computed when called, not at import, because
+ * the platform is only known once App has read the capabilities).
+ * @returns {TrackColumnPreference[]}
+ */
+export function defaultTrackColumnPreferences() {
+  return DEFAULT_TRACK_COLUMN_ORDER.map((id) => ({ id, visible: defaultColumnVisible(id) }));
+}
 
 /** @type {TrackColumnWidths} */
 export const DEFAULT_TRACK_COLUMN_WIDTHS = Object.freeze({
@@ -351,13 +357,13 @@ const LOSSLESS_CODECS = new Set([
  */
 export function normalizeTrackColumnPreferences(value) {
   if (!Array.isArray(value)) {
-    return DEFAULT_TRACK_COLUMN_PREFERENCES.map((column) => ({ ...column }));
+    return defaultTrackColumnPreferences();
   }
 
   const seen = new Set();
   for (const item of value) {
     if (!item || typeof item !== 'object' || (item.id !== 'createdAt' && !COLUMN_IDS.has(item.id)) || typeof item.visible !== 'boolean' || seen.has(item.id)) {
-      return DEFAULT_TRACK_COLUMN_PREFERENCES.map((column) => ({ ...column }));
+      return defaultTrackColumnPreferences();
     }
     seen.add(item.id);
   }
@@ -379,7 +385,7 @@ export function normalizeTrackColumnPreferences(value) {
   // The source column is the newest: preferences saved without it get it, hidden, at the end.
   if (!seen.has('source')) migrated.push({ id: 'source', visible: false });
   if (migrated.length !== TRACK_COLUMN_DEFINITIONS.length) {
-    return DEFAULT_TRACK_COLUMN_PREFERENCES.map((column) => ({ ...column }));
+    return defaultTrackColumnPreferences();
   }
   return migrated;
 }
