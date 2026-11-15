@@ -25,14 +25,11 @@ pub use player_core::windows_locator_key;
 #[cfg(windows)]
 pub use windows::{
     is_supported_audio_file, is_video_mp4, read_standalone_audio_metadata,
-    supported_audio_extensions, WindowsMediaIndex,
+    supported_audio_extensions, WindowsMediaIndex, WINDOWS_FOLDER_SCAN,
 };
 
 #[cfg(windows)]
 pub use artwork::{find_artwork, ArtworkLookup};
 
 #[cfg(windows)]
-pub use lyrics::{
-    find_all_lyrics, find_all_lyrics_of_kinds, find_lyrics, find_lyrics_of_kinds, FoundLyrics,
-    LyricsLookup,
-};
+pub use lyrics::{find_all_lyrics, find_lyrics, FoundLyrics, LyricsLookup, WindowsLyricFiles};

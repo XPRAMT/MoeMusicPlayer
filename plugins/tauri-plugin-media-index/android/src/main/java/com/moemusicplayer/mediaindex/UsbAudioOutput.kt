@@ -82,7 +82,9 @@ internal class UsbAudioOutput private constructor(
      * permanent when Rust says the descriptors refuse the format, else transient (retried by the shared rule).
      */
     private fun attach(): Boolean {
-        val answer = UsbExclusiveNative.nativeAttach(ring, config.sampleRate, source.bits, source.dsd, source.nativeDsd)
+        val answer = UsbExclusiveNative.nativeAttach(
+            ring, config.sampleRate, source.bits, source.dsd, source.nativeDsd, source.convertedFrom,
+        )
             ?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
         if (answer?.optBoolean("ok") == true) return true
         val reason = answer?.optString("reason")?.takeIf { it.isNotBlank() } ?: "USB 音訊裝置無法開始播放"
@@ -355,7 +357,7 @@ internal class UsbAudioOutputProvider(
         val manager = usb
         val device = manager?.let { UsbExclusiveEngine.findDevice(it, wanted) }
         val permitted = device != null && manager.hasPermission(device)
-        val source = UsbExclusiveEngine.source
+        val source = UsbExclusiveRules.outputSource(UsbExclusiveEngine.source, OutputRateConversion.current, rate)
         val facts = UsbExclusiveRules.Facts(
             enabled = UsbExclusiveEngine.enabled,
             chosenKind = wanted?.kind,
@@ -384,7 +386,9 @@ internal class UsbAudioOutputProvider(
                 if (source.nativeDsd) {
                     UsbExclusiveNative.nativeSupportsDsd(raw, rate)
                 } else {
-                    UsbExclusiveNative.nativeSupports(raw, rate, channels, source.bits, source.dsd)
+                    // A converted stream is float from the converter: the 24-bit containers (unknown depth) apply.
+                    val bits = if (source.convertedFrom > 0) 0 else source.bits
+                    UsbExclusiveNative.nativeSupports(raw, rate, channels, bits, source.dsd)
                 }
             } catch (error: Throwable) {
                 permanent = false
@@ -400,6 +404,43 @@ internal class UsbAudioOutputProvider(
         Log.i(TAG, UsbExclusiveRules.decisionLog(where, decision.facts, decision.choice))
         // Said only when the user expects the USB output (exclusive mode, a USB device to play on).
         UsbExclusiveRules.fallbackOf(decision.choice)?.let(UsbExclusiveEngine::setFallback)
+    }
+
+    /**
+     * Playback thread (the output stage's configure, ADR 0065). The rate the USB exclusive output plays a track of
+     * [rate] Hz at, when it plays the track at all: the first of the shared rate order the device's descriptors (and
+     * the clock ranges read in this process) take. Null when the track does not play on the USB output (shared mode,
+     * another device, no permission, an earlier fallback, not PCM, native DSD) or the device takes none of the rates.
+     */
+    fun exclusiveRate(encoding: Int, rate: Int, channels: Int): Int? {
+        val wanted = preference()
+        val manager = usb ?: return null
+        val device = UsbExclusiveEngine.findDevice(manager, wanted) ?: return null
+        val source = UsbExclusiveEngine.source
+        if (source.nativeDsd) return null
+        val facts = UsbExclusiveRules.Facts(
+            enabled = UsbExclusiveEngine.enabled,
+            chosenKind = wanted?.kind,
+            deviceAttached = true,
+            permitted = manager.hasPermission(device),
+            encoding = encoding,
+            trackFallback = UsbExclusiveEngine.trackFallback,
+            unsupported = null,
+            rate = rate,
+            channels = channels,
+            source = source,
+            device = device.deviceName,
+        )
+        if (UsbExclusiveRules.choose(facts) != UsbExclusiveRules.Choice.Usb) return null
+        val raw = UsbExclusiveEngine.descriptorsOf(manager, device) ?: return null
+        val chosen = try {
+            UsbExclusiveNative.nativeChooseRate(raw, rate, channels, source.bits, source.dsd)
+        } catch (error: Throwable) {
+            Log.w(TAG, "USB exclusive: no rate choice for $rate Hz: $error")
+            0
+        }
+        if (chosen != rate) Log.i(TAG, "USB exclusive: the device does not take $rate Hz, converted to ${chosen.takeIf { it > 0 } ?: "none"}")
+        return chosen.takeIf { it > 0 }
     }
 
     /**
@@ -494,7 +535,8 @@ internal class UsbAudioOutputProvider(
             Log.w(TAG, "USB exclusive: openUsb → AudioTrack (無法開啟 USB 音訊裝置): ${device.deviceName}")
             return null
         }
-        val output = UsbAudioOutput.open(device.deviceName, config, channels, UsbExclusiveEngine.source, reopen) { released ->
+        val source = UsbExclusiveRules.outputSource(UsbExclusiveEngine.source, OutputRateConversion.current, config.sampleRate)
+        val output = UsbAudioOutput.open(device.deviceName, config, channels, source, reopen) { released ->
             if (live === released) live = null
         }
         if (output == null) {
@@ -508,8 +550,8 @@ internal class UsbAudioOutputProvider(
         Log.i(
             TAG,
             "USB exclusive: openUsb → USB: ${device.deviceName} rate=${config.sampleRate} channels=$channels " +
-                "encoding=${config.encoding} sourceBits=${UsbExclusiveEngine.source.bits} " +
-                "dsd=${UsbExclusiveEngine.source.dsd} nativeDsd=${UsbExclusiveEngine.source.nativeDsd}",
+                "encoding=${config.encoding} sourceBits=${source.bits} " +
+                "dsd=${source.dsd} nativeDsd=${source.nativeDsd} convertedFrom=${source.convertedFrom}",
         )
         UsbExclusiveEngine.current = output
         return output

@@ -35,7 +35,7 @@ internal object UsbExclusiveNative {
      * `{ ok, rate, channels, alt, subslotBytes, bits }` or `{ ok: false, reason, permanent }`: `permanent` when the
      * descriptors refuse the format (Rust classifies it; Kotlin never matches the reason's text).
      */
-    @JvmStatic external fun nativeAttach(ring: Long, rate: Int, sourceBits: Int, dsd: Boolean, nativeDsd: Boolean): String?
+    @JvmStatic external fun nativeAttach(ring: Long, rate: Int, sourceBits: Int, dsd: Boolean, nativeDsd: Boolean, sourceRate: Int): String?
     /** Null when it worked, else the reason. The same for the next three. */
     @JvmStatic external fun nativePlay(ring: Long): String?
     @JvmStatic external fun nativePause(ring: Long): String?
@@ -48,6 +48,11 @@ internal object UsbExclusiveNative {
     @JvmStatic external fun nativeSupports(rawDescriptors: ByteArray, rate: Int, channels: Int, sourceBits: Int, dsd: Boolean): String?
     /** Null when the device of [rawDescriptors] has the RAW_DATA alt for native DSD at [rate] frames per second, else why not. */
     @JvmStatic external fun nativeSupportsDsd(rawDescriptors: ByteArray, rate: Int): String?
+    /**
+     * The rate the device plays a track of [rate] Hz at (ADR 0065): the first of the shared rate order its descriptors
+     * and the clock ranges read in this process take; 0 when none.
+     */
+    @JvmStatic external fun nativeChooseRate(rawDescriptors: ByteArray, rate: Int, channels: Int, sourceBits: Int, dsd: Boolean): Int
 }
 
 /**

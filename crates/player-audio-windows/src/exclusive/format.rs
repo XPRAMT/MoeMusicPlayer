@@ -1,5 +1,5 @@
 //! Exclusive-mode formats (ADR 0020): the sample containers an endpoint can take, the order they are tried in, the
-//! negotiation over the shared rate order (`player_output_rules::rates`, ADR 0063), and the `f32` to integer
+//! negotiation over the shared rate order (`player_output_rules::rates`, ADR 0065), and the `f32` to integer
 //! encoding. All pure, so it is tested without a device.
 
 /// How one sample sits in the buffer the endpoint reads.
@@ -65,7 +65,7 @@ pub(crate) trait FormatProbe {
     fn supports(&mut self, format: &StreamFormat) -> bool;
 }
 
-/// The rates to try for a track, best first: the one rule shared with Android (`player_output_rules::rates`, ADR 0063).
+/// The rates to try for a track, best first: the one rule shared with Android (`player_output_rules::rates`, ADR 0065).
 use player_output_rules::rates::candidate_rates;
 
 /// The outcome of negotiating a track with an endpoint.

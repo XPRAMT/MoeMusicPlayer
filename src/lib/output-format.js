@@ -220,7 +220,8 @@ export function codecStepName(codec) {
 
 /**
  * The Android playing row: the AudioTrack rate → the mixer rate（系統） → the Bluetooth codec rate（codec）．N 聲道, e.g.
- * 「96 kHz → 48 kHz（系統） → 96 kHz（LDAC）．2 聲道」.
+ * 「96 kHz → 48 kHz（系統） → 96 kHz（LDAC）．2 聲道」. A track the app converts for the output (ADR 0065) starts at its
+ * own rate with the converter's step, as on Windows: 「176.4 kHz → 96 kHz（FFT） → 96 kHz（系統） → …」.
  * - An unreadable mixer rate leaves the 系統 step out (never a guessed number).
  * - A Bluetooth route ends with the codec step, also at the same rate, because it names the codec; before the stack
  *   has reported the codec (or without the permission) the step is 「（藍牙）」 with no rate.
@@ -233,13 +234,16 @@ export function describeAndroidPath(output, route = { bluetooth: false, codec: n
   if (!output) return null;
   /** @type {PathStep[]} */
   const steps = [];
+  const converted = output.sourceSampleRate && output.sourceSampleRate !== output.sampleRate;
+  if (converted) steps.push({ rateHz: output.sampleRate, name: 'FFT' });
   const mixer = output.mixerSampleRate;
   if (mixer && mixer > 0) steps.push({ rateHz: mixer, name: tr('系統') });
   if (route.bluetooth) {
     const codec = route.codec;
     steps.push(codec ? { rateHz: codec.sampleRate || null, name: codecStepName(codec) } : { rateHz: null, name: tr('藍牙') });
   }
-  return formatOutputPath(formatSampleRate(output.sampleRate), steps, output.channelCount, [output.offload && tr('硬體解碼')]);
+  const first = formatSampleRate(converted ? /** @type {number} */ (output.sourceSampleRate) : output.sampleRate);
+  return formatOutputPath(first, steps, output.channelCount, [output.offload && tr('硬體解碼')]);
 }
 
 /**
@@ -252,6 +256,8 @@ function androidExclusiveReason(reason) {
     case 'unknownBits': return tr('無法得知來源的位元深度');
     case 'dsd': return tr('DSD 已轉成 PCM');
     case 'truncated': return tr('USB 音訊裝置的格式位元數少於來源');
+    // The conversion is said by the shared exclusive line (「裝置不接受 …，已轉換為 …」), as on Windows.
+    case 'resampled': return null;
     default: return null;
   }
 }
@@ -298,9 +304,9 @@ export function translateDsdReason(reason) {
 }
 
 /**
- * The Android USB exclusive output (ADR 0047) in the Windows exclusive line's format (no conversion: the device runs
- * at the file's rate): 「44.1 kHz → 44.1 kHz（獨佔）．2 聲道．16bit．位元完美」; what kept it from being bit-perfect is
- * the notice. Native DSD (ADR 0049) is the DSD rate, then the frame rate on the bus: 「DSD64 → 88.2 kHz（DSD 直通）．
+ * The Android USB exclusive output (ADR 0047) in the Windows exclusive line's format: 「44.1 kHz → 44.1 kHz（獨佔）．
+ * 2 聲道．16bit．位元完美」; what kept it from being bit-perfect is the notice. A track the device does not take at its
+ * own rate is converted (ADR 0065) and shown as on Windows: 「176.4 kHz → 96 kHz（FFT） → 96 kHz（獨佔）…」. Native DSD (ADR 0049) is the DSD rate, then the frame rate on the bus: 「DSD64 → 88.2 kHz（DSD 直通）．
  * 2 聲道」, with no bit depth, no 「位元完美」 and no volume reason (the volume does not apply).
  * @param {import('./ipc').AndroidUsbExclusiveEngine | null | undefined} engine
  * @param {string | null} [dsdFallbackReason] why a DSD track plays as PCM although native passthrough is on
@@ -332,7 +338,7 @@ function describePcmExclusive(engine) {
     .filter((text) => text !== null);
   return describeExclusive({
     mode: 'highQuality',
-    sourceRateHz: engine.rate,
+    sourceRateHz: engine.sourceRate ?? engine.rate,
     outputRateHz: engine.rate,
     deviceRateHz: engine.rate,
     conversion: 'none',
@@ -344,7 +350,7 @@ function describePcmExclusive(engine) {
       bits: engine.bits,
       channels: engine.channels,
       sourceChannels: engine.channels,
-      bitPerfect: reasons.length === 0,
+      bitPerfect: reasons.length === 0 && !engine.sourceRate,
       volumeApplied: reasons.includes('volume'),
       underruns: engine.underruns,
       otherReasons,

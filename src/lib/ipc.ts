@@ -335,6 +335,8 @@ export interface AndroidOutputDeviceInfo {
 export interface AndroidAudioTrackOutput {
   encoding: number;
   sampleRate: number;
+  /** The track's own rate when the output stage converts it to `sampleRate` (ADR 0065); null: not converted. */
+  sourceSampleRate?: number | null;
   channelCount: number;
   offload: boolean;
   /** The Android mixer's rate for the stream's route (`AudioTrack.getNativeOutputSampleRate`); null when unknown. */
@@ -353,11 +355,13 @@ export interface AndroidUsbExclusiveEngine {
   subslotBytes: number | null;
   bits: number | null;
   sourceBits: number | null;
+  /** The track's own rate when the output stage converted it to `rate` (ADR 0065); null: not converted. */
+  sourceRate?: number | null;
   dsd: boolean;
   /** The raw DSD slots of the file go to the device as they are (ADR 0049). */
   dsdNative?: boolean;
   /** Why the bus does not carry the file's samples bit for bit (empty: bit-perfect). */
-  notBitPerfect: Array<'volume' | 'float32' | 'unknownBits' | 'dsd' | 'truncated'>;
+  notBitPerfect: Array<'volume' | 'float32' | 'unknownBits' | 'dsd' | 'truncated' | 'resampled'>;
   bitPerfect: boolean;
   gain: number;
   underruns: number;

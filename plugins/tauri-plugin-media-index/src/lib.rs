@@ -1,6 +1,6 @@
 use player_core::{
-    LibraryRoot, MediaIndex as CoreMediaIndex, MediaTrackRecord, SourceScan, TrackMetadata,
-    TrackMetadataError,
+    LibraryRoot, MediaIndex as CoreMediaIndex, MediaTrackRecord, MetadataReader, SourceScan,
+    TrackMetadata, TrackMetadataError,
 };
 use std::path::{Path, PathBuf};
 use tauri::{Manager, Runtime, plugin::Builder, plugin::TauriPlugin};
@@ -175,7 +175,14 @@ impl<R: Runtime> MediaIndex<R> {
     }
     /// Enumerate a configured source. Only `SourceScanState::Complete` authorizes reconciliation.
     pub fn scan(&self, root: &LibraryRoot) -> SourceScan {
-        self.platform.scan(root, &[])
+        self.platform
+            .scan(
+                root,
+                &[],
+                &mut |_| {},
+                &player_core::SyncCancellation::default(),
+            )
+            .scan
     }
 
     /// Read metadata from a content URI when source-indexed metadata is insufficient.
@@ -201,6 +208,7 @@ impl<R: Runtime> MediaIndex<R> {
         operation(&mut Adapter {
             index: self,
             excluded,
+            sidecars: Vec::new(),
         })
     }
 
@@ -459,11 +467,27 @@ impl<R: Runtime> MediaIndex<R> {
 struct Adapter<'a, R: Runtime> {
     index: &'a MediaIndex<R>,
     excluded: &'a [std::path::PathBuf],
+    /// The lyric sidecars of the last folder walk, until the sync takes them.
+    sidecars: Vec<player_core::LyricSidecar>,
 }
 
 impl<R: Runtime> CoreMediaIndex for Adapter<'_, R> {
     fn scan(&mut self, root: &LibraryRoot) -> SourceScan {
-        self.index.platform.scan(root, self.excluded)
+        self.scan_with_progress(root, &mut |_| {}, &player_core::SyncCancellation::default())
+    }
+
+    fn scan_with_progress(
+        &mut self,
+        root: &LibraryRoot,
+        progress: &mut dyn FnMut(player_core::MediaScanProgress),
+        cancellation: &player_core::SyncCancellation,
+    ) -> SourceScan {
+        let result = self
+            .index
+            .platform
+            .scan(root, self.excluded, progress, cancellation);
+        self.sidecars = result.sidecars;
+        result.scan
     }
 
     fn read_metadata(
@@ -473,19 +497,27 @@ impl<R: Runtime> CoreMediaIndex for Adapter<'_, R> {
         self.index.read_metadata(track)
     }
 
+    /// Reading one file keeps no state in the index, so the sync reads several at once (as on Windows).
+    fn parallel_metadata_reader(&self) -> Option<&dyn MetadataReader> {
+        Some(self.index)
+    }
+
     fn scans_lyric_sidecars(&self) -> bool {
         cfg!(target_os = "android")
     }
 
     fn take_lyric_sidecars(&mut self) -> Vec<player_core::LyricSidecar> {
-        #[cfg(target_os = "android")]
-        {
-            fs_scan::take_sidecars()
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            Vec::new()
-        }
+        std::mem::take(&mut self.sidecars)
+    }
+}
+
+/// Parsing a file keeps no state in the index, so tracks can be parsed on several threads at once.
+impl<R: Runtime> MetadataReader for MediaIndex<R> {
+    fn read(
+        &self,
+        track: &MediaTrackRecord,
+    ) -> std::result::Result<TrackMetadata, TrackMetadataError> {
+        self.read_metadata(track)
     }
 }
 

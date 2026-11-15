@@ -173,8 +173,9 @@ class PlaybackService : MediaSessionService() {
             ): androidx.media3.exoplayer.audio.AudioSink =
                 // Every audio effect (the DSD gain, then the visual effect's tap) wraps the whole sink: every played
                 // buffer passes its input, whatever the encoding and the output; Media3 skips the processor chain for
-                // 24/32-bit and float PCM (ADR 0016, ADR 0056).
-                OutputEffectsAudioSink(androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                // 24/32-bit and float PCM (ADR 0016, ADR 0056). Innermost, at the same output stage, the rate
+                // conversion for an output that does not take the track's rate (ADR 0065).
+                OutputEffectsAudioSink(OutputRateConversionSink(androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     // Native DSD (ADR 0049): the raw slots of a DSD track must not meet the float converter.
@@ -190,7 +191,7 @@ class PlaybackService : MediaSessionService() {
                             },
                         ) { outputRouter?.currentPreference() }.also { usbOutputProvider = it },
                     )
-                    .build())
+                    .build(), ::outputConversionRate))
         }.setEnableAudioFloatOutput(true)
             // For the formats Media3 still decodes with MediaCodec (MP3, AAC, Vorbis, Opus…), a decoder that fails to
             // initialise falls back to the next one the device offers.
@@ -1495,6 +1496,24 @@ class PlaybackService : MediaSessionService() {
             readUsbDevices(),
         ) is UsbExclusiveRules.Route.Exclusive
         return Triple(address, usbExclusive, UsbExclusiveEngine.source.nativeDsd)
+    }
+
+    /**
+     * Playback thread (the output stage's configure, ADR 0065): the rate the output plays a track of [format] at, by the
+     * shared rate order. The USB exclusive output: the first rate its descriptors take. A Bluetooth route with the rate
+     * follow on and its output list known: the first listed rate (a listed rate plays as it is). Anything else: null,
+     * the track plays at its own rate as before (without root or Shizuku Android tells no app which rates its mixer
+     * outputs run at, ADR 0048).
+     */
+    private fun outputConversionRate(format: androidx.media3.common.Format): Int? {
+        val rate = format.sampleRate
+        usbOutputProvider?.exclusiveRate(format.pcmEncoding, rate, format.channelCount)?.let { return it }
+        val rates = bluetoothRate?.conversionRates() ?: return null
+        val route = bluetoothFollowRoute() ?: return null
+        if (route.second || route.third) return null
+        return OutputRateRules.chooseRateFrom(rate, rates).also { chosen ->
+            if (chosen != null && chosen != rate) Log.i(BT_TAG, "bluetooth rate: $rate Hz is not listed (${rates.sorted()}), converted to $chosen Hz")
+        }
     }
 
     /**

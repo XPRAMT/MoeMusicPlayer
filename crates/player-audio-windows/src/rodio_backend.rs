@@ -2384,6 +2384,61 @@ mod tests {
         }
     }
 
+    /// 32-bit FLAC (ADR 0043) goes through rodio with the workspace's patched Symphonia FLAC decoder, the same one the
+    /// Android converter (`player-flac`) uses: every sample matches the MD5-verified decode, scaled by 2^31 (full scale
+    /// ±1.0), and a seek lands on the right sample.
+    #[test]
+    fn a_32_bit_flac_plays_through_rodio_with_the_verified_samples() {
+        use rodio::Source;
+        use symphonia::core::audio::SampleBuffer;
+        use symphonia::core::codecs::{Decoder as _, DecoderOptions};
+        use symphonia::core::formats::{FormatOptions, FormatReader};
+        use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../player-flac/tests/fixtures/s32_stereo_48000.flac");
+        let stream = MediaSourceStream::new(
+            Box::new(File::open(&path).unwrap()),
+            MediaSourceStreamOptions::default(),
+        );
+        let mut demuxer =
+            symphonia::default::formats::FlacReader::try_new(stream, &FormatOptions::default())
+                .unwrap();
+        let params = demuxer.default_track().unwrap().codec_params.clone();
+        assert_eq!(params.bits_per_sample, Some(32));
+        let mut decoder = symphonia::default::codecs::FlacDecoder::try_new(
+            &params,
+            &DecoderOptions { verify: true },
+        )
+        .unwrap();
+        let mut verified = Vec::new();
+        while let Ok(packet) = demuxer.next_packet() {
+            let decoded = decoder.decode(&packet).unwrap();
+            let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
+            buffer.copy_interleaved_ref(decoded);
+            verified.extend_from_slice(buffer.samples());
+        }
+        assert_eq!(decoder.finalize().verify_ok, Some(true));
+        assert_eq!(verified.len(), 9_600 * 2);
+
+        let Ok(AudioDecoder::Rodio(rodio_decoder)) = open_decoder(&path) else {
+            panic!("32-bit FLAC must open through rodio");
+        };
+        let played: Vec<f32> = rodio_decoder.collect();
+        assert_eq!(played, verified);
+        assert!(played.iter().all(|sample| (-1.0..=1.0).contains(sample)));
+        assert!(played.iter().any(|sample| sample.abs() > 0.9));
+
+        let Ok(AudioDecoder::Rodio(mut rodio_decoder)) = open_decoder(&path) else {
+            panic!("32-bit FLAC must open through rodio");
+        };
+        rodio_decoder
+            .try_seek(std::time::Duration::from_millis(100))
+            .unwrap();
+        let after: Vec<f32> = rodio_decoder.take(2_000).collect();
+        assert_eq!(after[..], verified[4_800 * 2..4_800 * 2 + 2_000]);
+    }
+
     #[test]
     fn a_corrupt_dsf_reports_a_decode_error_not_a_panic() {
         let path = std::env::temp_dir().join(format!("moe-bad-{}.dsf", std::process::id()));

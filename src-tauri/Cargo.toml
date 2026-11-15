@@ -68,6 +68,8 @@ windows = { version = "=0.62.2", features = [
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"
+# The shared rubato FFT converter at the Media3 output stage (ADR 0065).
+player-resample = { path = "../crates/player-resample" }
 libc = "0.2"
 
 [dev-dependencies]

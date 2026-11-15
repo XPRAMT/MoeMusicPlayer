@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 
 use player_core::{
@@ -13,6 +13,17 @@ use player_core::{
     TrackMetadataError,
 };
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+/// What the shared folder walk (`player_core::folder_scan`) takes from Windows: its identity key, its hidden-file
+/// convention (names are never hidden: Windows marks hidden files with an attribute, which the scan does not read) and
+/// the formats its library decodes.
+pub const WINDOWS_FOLDER_SCAN: player_core::folder_scan::FolderScanPlatform =
+    player_core::folder_scan::FolderScanPlatform {
+        path_key: windows_locator_key,
+        is_hidden: player_core::folder_scan::nothing_is_hidden,
+        skips_subfolder: player_core::folder_scan::no_subfolder_is_skipped,
+        is_library_audio: is_supported_audio_file,
+    };
+
 /// Windows media index provider. Until SystemIndex can prove full root coverage and freshness,
 /// this provider uses a complete filesystem walk. A zero-result Windows Search query is never
 /// treated as a complete empty library.
@@ -240,22 +251,7 @@ impl MediaIndex for WindowsMediaIndex {
         cancellation: &SyncCancellation,
     ) -> SourceScan {
         self.sidecars.clear();
-        let mut lyric_files: std::collections::HashMap<(PathBuf, String), PathBuf> =
-            std::collections::HashMap::new();
         let mut scan = empty_scan(root.id);
-        if cancellation.is_cancelled() {
-            scan.state = SourceScanState::Incomplete {
-                reason: "filesystem scan cancelled before traversal started".to_owned(),
-            };
-            return scan;
-        }
-        if !root.enabled {
-            scan.state = SourceScanState::Unavailable {
-                reason: "library root is disabled".to_owned(),
-            };
-            return scan;
-        }
-
         if !matches!(
             root.kind,
             MediaSourceKind::WindowsFilesystem | MediaSourceKind::WindowsSystemIndex
@@ -286,261 +282,24 @@ impl MediaIndex for WindowsMediaIndex {
             }
         };
 
-        match fs::metadata(&root_path) {
-            Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => {
-                scan.state = SourceScanState::Unavailable {
-                    reason: "library root is not a directory".to_owned(),
-                };
-                return scan;
-            }
-            Err(error) => {
-                scan.state = SourceScanState::Unavailable {
-                    reason: format!("library root is unavailable: {error}"),
-                };
-                return scan;
-            }
-        }
-
-        let canonical_root = match fs::canonicalize(&root_path) {
-            Ok(path) => path,
-            Err(error) => {
-                scan.state = SourceScanState::Unavailable {
-                    reason: format!("could not canonicalize library root: {error}"),
-                };
-                return scan;
-            }
-        };
-
-        if self.is_excluded(&canonical_root) {
-            scan.state = SourceScanState::Complete;
-            return scan;
-        }
-
         if root.kind == MediaSourceKind::WindowsSystemIndex {
-            use std::io::Write as _;
-            let diagnostic = crate::system_index::diagnostic(&canonical_root);
-            let _ = writeln!(std::io::stderr(), "{diagnostic}");
-        }
-
-        let mut directories = vec![canonical_root.clone()];
-        let mut opened_root = false;
-        let mut complete = true;
-        let mut processed_entries = 0_u64;
-        while let Some(directory) = directories.pop() {
-            if cancellation.is_cancelled() {
-                scan.state = SourceScanState::Incomplete {
-                    reason: "filesystem scan cancelled before traversal completed".to_owned(),
-                };
-                scan.errors.push(MediaSourceError {
-                    kind: Default::default(),
-                    source_item_id: None,
-                    message: "filesystem scan cancelled".to_owned(),
-                });
-                return scan;
-            }
-            let entries = match fs::read_dir(&directory) {
-                Ok(entries) => {
-                    if directory == canonical_root {
-                        opened_root = true;
-                    }
-                    entries
-                }
-                Err(error) if directory == canonical_root && !opened_root => {
-                    scan.state = SourceScanState::Unavailable {
-                        reason: format!("could not enumerate library root: {error}"),
-                    };
-                    scan.tracks.clear();
-                    return scan;
-                }
-                Err(error) => {
-                    complete = false;
-                    scan.errors.push(MediaSourceError {
-                        kind: Default::default(),
-                        source_item_id: Some(windows_locator_key(&directory)),
-                        message: format!("could not enumerate a subdirectory: {error}"),
-                    });
-                    continue;
-                }
-            };
-
-            for entry in entries {
-                processed_entries = processed_entries.saturating_add(1);
-                progress(MediaScanProgress {
-                    processed: processed_entries,
-                    total: None,
-                    unit: MediaScanProgressUnit::FilesystemEntries,
-                });
-                if cancellation.is_cancelled() {
-                    scan.state = SourceScanState::Incomplete {
-                        reason: "filesystem scan cancelled before traversal completed".to_owned(),
-                    };
-                    scan.errors.push(MediaSourceError {
-                        kind: Default::default(),
-                        source_item_id: None,
-                        message: "filesystem scan cancelled".to_owned(),
-                    });
-                    return scan;
-                }
-
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        complete = false;
-                        scan.errors.push(MediaSourceError {
-                            kind: Default::default(),
-                            source_item_id: Some(windows_locator_key(&directory)),
-                            message: format!("could not read a directory entry: {error}"),
-                        });
-                        continue;
-                    }
-                };
-
-                let entry_path = entry.path();
-                let entry_type = match entry.file_type() {
-                    Ok(entry_type) => entry_type,
-                    Err(error) => {
-                        complete = false;
-                        scan.errors.push(MediaSourceError {
-                            kind: Default::default(),
-                            source_item_id: Some(windows_locator_key(&entry_path)),
-                            message: format!("could not inspect a filesystem entry: {error}"),
-                        });
-                        continue;
-                    }
-                };
-
-                // Do not follow links or reparse points: they can lead outside the configured root
-                // or create cycles. Their targets can be added as their own configured roots.
-                if entry_type.is_symlink() {
-                    continue;
-                }
-                if entry_type.is_dir() {
-                    if self.is_excluded(&entry_path) {
-                        continue;
-                    }
-                    directories.push(entry_path);
-                    continue;
-                }
-                let sidecar_rank = entry_path
-                    .file_name()
-                    .and_then(|name| player_core::lyric_sidecar_rank(&name.to_string_lossy()));
-                if entry_type.is_file() && sidecar_rank.is_some() && !self.is_excluded(&entry_path)
-                {
-                    if let (Some(parent), Some(stem)) =
-                        (entry_path.parent(), entry_path.file_stem())
-                    {
-                        // One sidecar per song: `.lrc` over `.ass` over `.srt` (ADR 0041).
-                        let key = (parent.to_path_buf(), stem.to_string_lossy().to_lowercase());
-                        let better =
-                            lyric_files
-                                .get(&key)
-                                .is_none_or(|kept: &std::path::PathBuf| {
-                                    kept.file_name().and_then(|name| {
-                                        player_core::lyric_sidecar_rank(&name.to_string_lossy())
-                                    }) > sidecar_rank
-                                });
-                        if better {
-                            lyric_files.insert(key, entry_path.clone());
-                        }
-                    }
-                    continue;
-                }
-                if !entry_type.is_file() || !is_supported_audio_file(&entry_path) {
-                    continue;
-                }
-                if self.is_excluded(&entry_path) {
-                    continue;
-                }
-
-                let metadata = match entry.metadata() {
-                    Ok(metadata) => metadata,
-                    Err(error) => {
-                        complete = false;
-                        scan.errors.push(MediaSourceError {
-                            kind: Default::default(),
-                            source_item_id: Some(windows_locator_key(&entry_path)),
-                            message: format!("could not inspect audio file: {error}"),
-                        });
-                        continue;
-                    }
-                };
-                let modified_at_utc_ms = match metadata.modified() {
-                    Ok(modified) => match system_time_to_utc_ms(modified) {
-                        Some(value) => Some(value),
-                        None => {
-                            complete = false;
-                            scan.errors.push(MediaSourceError {
-                                kind: Default::default(),
-                                source_item_id: Some(windows_locator_key(&entry_path)),
-                                message: "file modification time is outside the supported UTC epoch range".to_owned(),
-                            });
-                            None
-                        }
-                    },
-                    Err(error) => {
-                        complete = false;
-                        scan.errors.push(MediaSourceError {
-                            kind: Default::default(),
-                            source_item_id: Some(windows_locator_key(&entry_path)),
-                            message: format!("could not read file modification time: {error}"),
-                        });
-                        None
-                    }
-                };
-                let created_at_utc_ms = metadata.created().ok().and_then(system_time_to_utc_ms);
-
-                let identity_key = windows_locator_key(&entry_path);
-                scan.tracks.push(MediaTrackRecord {
-                    identity: TrackIdentity {
-                        source_id: root.id,
-                        source_item_id: identity_key.clone(),
-                        locator_key: Some(identity_key),
-                    },
-                    locator: MediaLocator::FileSystem(entry_path),
-                    fingerprint: FileFingerprint {
-                        size_bytes: metadata.len(),
-                        modified_at_utc_ms,
-                        created_at_utc_ms,
-                    },
-                    metadata: None,
-                });
+            if let Ok(canonical_root) = fs::canonicalize(&root_path) {
+                use std::io::Write as _;
+                let diagnostic = crate::system_index::diagnostic(&canonical_root);
+                let _ = writeln!(std::io::stderr(), "{diagnostic}");
             }
         }
 
-        // The lyrics beside the songs: a sidecar with the song's name in the song's folder (only its name is kept).
-        if !lyric_files.is_empty() {
-            for track in &scan.tracks {
-                let MediaLocator::FileSystem(path) = &track.locator else {
-                    continue;
-                };
-                let (Some(parent), Some(stem)) = (path.parent(), path.file_stem()) else {
-                    continue;
-                };
-                let Some(lyric_path) =
-                    lyric_files.get(&(parent.to_path_buf(), stem.to_string_lossy().to_lowercase()))
-                else {
-                    continue;
-                };
-                self.sidecars.push(player_core::LyricSidecar {
-                    track_item_id: track.identity.source_item_id.clone(),
-                    name: lyric_path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                });
-            }
-        }
-
-        scan.state = if complete {
-            SourceScanState::Complete
-        } else {
-            SourceScanState::Incomplete {
-                reason: "one or more filesystem entries could not be enumerated or fingerprinted"
-                    .to_owned(),
-            }
-        };
-        scan
+        let result = player_core::folder_scan::scan_folder(
+            root,
+            &root_path,
+            &self.excluded_folders,
+            &WINDOWS_FOLDER_SCAN,
+            progress,
+            cancellation,
+        );
+        self.sidecars = result.sidecars;
+        result.scan
     }
 
     fn read_metadata(
@@ -592,12 +351,7 @@ pub fn supported_audio_extensions() -> Vec<String> {
 }
 
 fn system_time_to_utc_ms(time: SystemTime) -> Option<i64> {
-    match time.duration_since(UNIX_EPOCH) {
-        Ok(duration) => i64::try_from(duration.as_millis()).ok(),
-        Err(error) => i64::try_from(error.duration().as_millis())
-            .ok()
-            .and_then(i64::checked_neg),
-    }
+    player_core::folder_scan::system_time_utc_ms(time)
 }
 
 pub(crate) fn to_extended_path(path: &Path) -> io::Result<PathBuf> {
@@ -1717,6 +1471,42 @@ mod tests {
             &scan.tracks[0].locator,
             MediaLocator::FileSystem(path) if path.file_name().is_some_and(|name| name == "keep.mp3")
         ));
+    }
+
+    #[test]
+    fn windows_scan_keeps_dot_names_and_skips_nomedia_folders() {
+        let base = temp_path("scan-hidden-nomedia");
+        let private = base.join("private");
+        fs::create_dir_all(base.join(".dotted")).expect("dotted folder");
+        fs::create_dir_all(&private).expect("private folder");
+        write_tagged_mp3(&base.join(".dot.mp3"), "Dot");
+        write_tagged_mp3(&base.join(".dotted").join("inside.mp3"), "Inside");
+        fs::write(private.join(".nomedia"), b"").expect("nomedia");
+        write_tagged_mp3(&private.join("private.mp3"), "Private");
+
+        let root = LibraryRoot {
+            id: player_core::SourceId::new(),
+            kind: MediaSourceKind::WindowsFilesystem,
+            display_name: "hidden test".to_owned(),
+            locator: MediaLocator::FileSystem(base.clone()),
+            enabled: true,
+        };
+        let scan = WindowsMediaIndex::new().scan(&root);
+        fs::remove_dir_all(&base).expect("cleanup");
+
+        assert!(matches!(scan.state, SourceScanState::Complete));
+        let mut names: Vec<String> = scan
+            .tracks
+            .iter()
+            .map(|track| match &track.locator {
+                MediaLocator::FileSystem(path) => {
+                    path.file_name().unwrap().to_string_lossy().into_owned()
+                }
+                other => panic!("unexpected locator {other:?}"),
+            })
+            .collect();
+        names.sort();
+        assert_eq!(names, [".dot.mp3", "inside.mp3"]);
     }
 
     #[test]

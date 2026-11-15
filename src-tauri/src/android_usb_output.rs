@@ -24,6 +24,18 @@ pub(crate) fn source_of(bits: i32, dsd: bool, native_dsd: bool) -> Source {
             .filter(|bits| (8..=32).contains(bits)),
         dsd: dsd || native_dsd,
         native_dsd,
+        converted_from: None,
+    }
+}
+
+/// [`source_of`] for a stream the Media3 output stage converted from `source_rate` to `rate` (ADR 0065); 0 or the
+/// stream's own rate: not converted.
+pub(crate) fn converted_source(source: Source, source_rate: i32, rate: u32) -> Source {
+    Source {
+        converted_from: u32::try_from(source_rate)
+            .ok()
+            .filter(|&from| from > 0 && from != rate),
+        ..source
     }
 }
 
@@ -427,12 +439,18 @@ mod jni_exports {
         source_bits: jint,
         dsd: jboolean,
         native_dsd: jboolean,
+        source_rate: jint,
     ) -> jstring {
+        let rate = rate.max(0) as u32;
         let answer = match ring_of(handle) {
             Some(ring) => engine::attach(
                 ring,
-                rate.max(0) as u32,
-                source_of(source_bits, dsd != JNI_FALSE, native_dsd != JNI_FALSE),
+                rate,
+                super::converted_source(
+                    source_of(source_bits, dsd != JNI_FALSE, native_dsd != JNI_FALSE),
+                    source_rate,
+                    rate,
+                ),
             ),
             None => Err(player_usb_audio::AttachError::transient("沒有輸出緩衝")),
         };
@@ -541,6 +559,28 @@ mod jni_exports {
         )
     }
 
+    /// The rate the device of `raw` descriptors plays a track of `rate` Hz at (ADR 0065): the first rate of the shared
+    /// order (`player_output_rules::rates`) the descriptors and the clock ranges read earlier take; 0 when none.
+    #[no_mangle]
+    pub extern "system" fn Java_com_moemusicplayer_mediaindex_UsbExclusiveNative_nativeChooseRate(
+        env: JNIEnv,
+        _class: JClass,
+        raw: JByteArray,
+        rate: jint,
+        channels: jint,
+        source_bits: jint,
+        dsd: jboolean,
+    ) -> jint {
+        let raw = env.convert_byte_array(&raw).unwrap_or_default();
+        super::choose_rate(
+            &raw,
+            rate,
+            channels,
+            source_of(source_bits, dsd != JNI_FALSE, false),
+        )
+        .map_or(0, |chosen| chosen as jint)
+    }
+
     /// Whether the device of `raw` descriptors can take native DSD at `rate` frames per second (DSD bit rate / 32): a
     /// Java null when it can, else the reason (ADR 0049).
     #[no_mangle]
@@ -569,6 +609,32 @@ pub(crate) fn supports(raw: &[u8], rate: i32, channels: i32, source: Source) -> 
         .map_err(|reason| reason.to_string())
 }
 
+/// The rate the device of `raw` descriptors plays a track of `rate` Hz at (ADR 0065), with the clock ranges read in
+/// this process; `None` when it takes none of the shared order's rates (or the channel count at all).
+pub(crate) fn choose_rate(raw: &[u8], rate: i32, channels: i32, source: Source) -> Option<u32> {
+    let config = player_usb_audio::descriptors::parse_configuration(raw);
+    let ranges = player_usb_audio::format::known_ranges(config.vendor_id, config.product_id);
+    choose_rate_with(&config, rate, channels, source, ranges.as_deref())
+}
+
+/// [`choose_rate`] with the clock ranges given: the track's own rate is checked as the track is, any other rate as the
+/// converter's output ([`Source::converted_from`]).
+pub(crate) fn choose_rate_with(
+    config: &player_usb_audio::descriptors::Configuration,
+    rate: i32,
+    channels: i32,
+    source: Source,
+    ranges: Option<&[(u32, u32, u32)]>,
+) -> Option<u32> {
+    let (Ok(native), Ok(channels)) = (u32::try_from(rate), u8::try_from(channels)) else {
+        return None;
+    };
+    player_output_rules::rates::choose_rate(native, |candidate| {
+        let source = converted_source(source, rate, candidate);
+        player_usb_audio::format::choose(config, candidate, channels, source, ranges).is_ok()
+    })
+}
+
 /// Whether the device of `raw` descriptors has the RAW_DATA alt for native DSD at `rate` frames per second, and, when
 /// its clock ranges are known from an earlier claim, lists the rate. Otherwise the rate is checked when the device is
 /// configured (and a refusal there makes the track fall back).
@@ -595,7 +661,8 @@ mod tests {
             Source {
                 bits: Some(16),
                 dsd: false,
-                native_dsd: false
+                native_dsd: false,
+                converted_from: None,
             }
         );
         assert_eq!(source_of(24, false, false).bits, Some(24));
@@ -664,6 +731,53 @@ mod tests {
             .flat_map(|line| line.split_whitespace().skip(1))
             .map(|byte| u8::from_str_radix(byte, 16).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn the_rate_follows_the_shared_order_over_what_the_device_takes() {
+        let config = player_usb_audio::descriptors::parse_configuration(&sony());
+        let source = source_of(16, false, false);
+        // Without clock ranges every rate passes: the track's own rate.
+        assert_eq!(
+            choose_rate_with(&config, 176_400, 2, source, None),
+            Some(176_400)
+        );
+        // A clock up to 96 kHz: 176.4 kHz is converted to 96 kHz, 44.1 kHz stays.
+        let ranges = [
+            (44_100, 44_100, 0),
+            (48_000, 48_000, 0),
+            (88_200, 88_200, 0),
+            (96_000, 96_000, 0),
+        ];
+        assert_eq!(
+            choose_rate_with(&config, 176_400, 2, source, Some(&ranges)),
+            Some(96_000)
+        );
+        assert_eq!(
+            choose_rate_with(&config, 44_100, 2, source, Some(&ranges)),
+            Some(44_100)
+        );
+        // 48 kHz family only: 44.1 kHz goes to 48 kHz.
+        let ranges = [(48_000, 48_000, 0), (96_000, 96_000, 0)];
+        assert_eq!(
+            choose_rate_with(&config, 44_100, 2, source, Some(&ranges)),
+            Some(48_000)
+        );
+        // A channel count the device has no alt for: no rate helps.
+        assert_eq!(
+            choose_rate_with(&config, 44_100, 6, source, Some(&ranges)),
+            None
+        );
+        assert_eq!(choose_rate_with(&config, -1, 2, source, None), None);
+        assert_eq!(
+            converted_source(source, 176_400, 96_000).converted_from,
+            Some(176_400)
+        );
+        assert_eq!(
+            converted_source(source, 96_000, 96_000).converted_from,
+            None
+        );
+        assert_eq!(converted_source(source, 0, 96_000).converted_from, None);
     }
 
     #[test]

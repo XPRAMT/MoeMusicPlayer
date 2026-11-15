@@ -49,8 +49,7 @@ impl FolderFile {
         let metadata = std::fs::metadata(&path).ok();
         let utc_ms = |time: std::io::Result<std::time::SystemTime>| {
             time.ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+                .and_then(player_core::folder_scan::system_time_utc_ms)
         };
         Self {
             name: path
@@ -139,32 +138,41 @@ pub(crate) fn diff_folder(
     FolderDiff { changes, removed }
 }
 
-/// Whether a folder entry belongs in the queue: an audio file the library of this platform would scan (the format
-/// table, `player-formats`), not hidden.
-pub(crate) fn is_queue_file_name(name: &str) -> bool {
-    if name.starts_with('.') {
-        return false;
-    }
+/// The listing rules of this platform's library folder walk (`player_core::folder_scan`): the folder queue lists what
+/// a library walk of the same folder would list, so the rules are not written twice.
+pub(crate) fn folder_scan_platform() -> &'static player_core::folder_scan::FolderScanPlatform {
     #[cfg(target_os = "android")]
     {
-        player_formats::is_android_library_audio(Path::new(name))
+        &tauri_plugin_media_index::fs_scan::ANDROID_FOLDER_SCAN
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(windows)]
     {
-        player_formats::is_windows_library_audio(Path::new(name))
+        &player_platform_windows::WINDOWS_FOLDER_SCAN
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
+    {
+        const OTHER: player_core::folder_scan::FolderScanPlatform =
+            player_core::folder_scan::FolderScanPlatform {
+                path_key: |path| path.to_string_lossy().into_owned(),
+                is_hidden: player_core::folder_scan::dot_names_are_hidden,
+                skips_subfolder: player_core::folder_scan::no_subfolder_is_skipped,
+                is_library_audio: player_formats::is_windows_library_audio,
+            };
+        &OTHER
     }
 }
 
-/// The queue's files in order: the audio files among `siblings` plus `selected` itself (whatever its extension: the
-/// user chose it), natural file-name order, ties by the raw name. Returns the files and the index of `selected`.
-pub(crate) fn queue_paths(selected: &Path, siblings: Vec<PathBuf>) -> (Vec<PathBuf>, usize) {
+/// The queue's files in order: among `siblings`, the audio files `platform` lists (the library walk's rule: a library
+/// format, not hidden by the platform's convention), plus `selected` itself (whatever its name: the user chose it),
+/// natural file-name order, ties by the raw name. Returns the files and the index of `selected`.
+pub(crate) fn queue_paths(
+    selected: &Path,
+    siblings: Vec<PathBuf>,
+    platform: &player_core::folder_scan::FolderScanPlatform,
+) -> (Vec<PathBuf>, usize) {
     let mut paths: Vec<PathBuf> = siblings
         .into_iter()
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(is_queue_file_name)
-        })
+        .filter(|path| platform.lists_audio_file(path))
         .collect();
     if !paths.iter().any(|path| path == selected) {
         paths.push(selected.to_path_buf());
@@ -184,7 +192,9 @@ pub(crate) fn queue_paths(selected: &Path, siblings: Vec<PathBuf>) -> (Vec<PathB
 }
 
 /// The files of the folder of `selected` in queue order and the index of `selected` (canonical paths). With
-/// `list_siblings` false (a private copy of a file another app sent, alone in its folder) the queue is that file.
+/// `list_siblings` false (a private copy of a file another app sent, alone in its folder) the queue is that file. A
+/// folder the library walk does not list (`.nomedia` in it or a parent, a hidden folder name, Android's `Android/`
+/// tree; `FolderScanPlatform::lists_folder`) lists no other file either: the queue is the chosen file.
 pub(crate) fn folder_queue_files(
     selected: &Path,
     list_siblings: bool,
@@ -198,7 +208,8 @@ pub(crate) fn folder_queue_files(
         .parent()
         .ok_or_else(|| "無法判斷音樂檔案所在資料夾。".to_owned())?
         .to_path_buf();
-    let siblings = if list_siblings {
+    let platform = folder_scan_platform();
+    let siblings = if list_siblings && platform.lists_folder(&folder) {
         std::fs::read_dir(&folder)
             .map(|entries| {
                 entries
@@ -211,7 +222,7 @@ pub(crate) fn folder_queue_files(
     } else {
         Vec::new()
     };
-    let (paths, index) = queue_paths(&selected, siblings);
+    let (paths, index) = queue_paths(&selected, siblings, platform);
     Ok((
         folder,
         paths.into_iter().map(FolderFile::read).collect(),
@@ -745,11 +756,33 @@ mod tests {
         assert_eq!(diff_folder(&known, &[]).removed.len(), 4);
     }
 
+    fn text_key(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    /// The library walk's listing rules with Windows' hidden-file convention (no name is hidden).
+    const WINDOWS_RULES: player_core::folder_scan::FolderScanPlatform =
+        player_core::folder_scan::FolderScanPlatform {
+            path_key: text_key,
+            is_hidden: player_core::folder_scan::nothing_is_hidden,
+            skips_subfolder: player_core::folder_scan::no_subfolder_is_skipped,
+            is_library_audio: player_formats::is_windows_library_audio,
+        };
+
+    /// The library walk's listing rules with Android's hidden-file convention (a name starting with `.`).
+    const ANDROID_RULES: player_core::folder_scan::FolderScanPlatform =
+        player_core::folder_scan::FolderScanPlatform {
+            path_key: text_key,
+            is_hidden: player_core::folder_scan::dot_names_are_hidden,
+            skips_subfolder: player_core::folder_scan::is_storage_volume_app_data,
+            is_library_audio: player_formats::is_android_library_audio,
+        };
+
     #[test]
     fn the_queue_is_the_folders_audio_files_in_natural_name_order() {
         let base = PathBuf::from("/storage/emulated/0/Music");
         let selected = base.join("10 b.flac");
-        let siblings = [
+        let siblings: Vec<PathBuf> = [
             "2 a.flac",
             "10 b.flac",
             "1 c.MP3",
@@ -762,26 +795,99 @@ mod tests {
         .iter()
         .map(|name| base.join(name))
         .collect();
-        let (queue, index) = queue_paths(&selected, siblings);
-        let names: Vec<_> = queue
-            .iter()
-            .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
-            .collect();
-        assert_eq!(names, ["1 c.MP3", "2 a.flac", "10 b.flac", "11 d.wv"]);
+        let names = |queue: &[PathBuf]| -> Vec<String> {
+            queue
+                .iter()
+                .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+                .collect()
+        };
+        // Android hides a name starting with `.`, like its library walk.
+        let (queue, index) = queue_paths(&selected, siblings.clone(), &ANDROID_RULES);
+        assert_eq!(
+            names(&queue),
+            ["1 c.MP3", "2 a.flac", "10 b.flac", "11 d.wv"]
+        );
         assert_eq!(queue[index], selected);
+        // Windows does not, like its library walk.
+        let (queue, index) = queue_paths(&selected, siblings, &WINDOWS_RULES);
+        assert_eq!(
+            names(&queue),
+            [
+                ".hidden.flac",
+                "1 c.MP3",
+                "2 a.flac",
+                "10 b.flac",
+                "11 d.wv"
+            ]
+        );
+        assert_eq!(queue[index], selected);
+    }
+
+    #[test]
+    fn the_queue_lists_what_the_library_walk_of_the_folder_lists() {
+        let folder = Folder::new("walk-parity");
+        let selected = folder.write("b.flac", b"b");
+        folder.write("a.flac", b"a");
+        folder.write(".c.flac", b"c");
+        let library = player_core::folder_scan::scan_folder(
+            &LibraryRoot {
+                id: player_core::SourceId::new(),
+                kind: MediaSourceKind::Other,
+                display_name: "test".to_owned(),
+                locator: MediaLocator::FileSystem(folder.0.clone()),
+                enabled: true,
+            },
+            &folder.0,
+            &[],
+            folder_scan_platform(),
+            &mut |_| {},
+            &player_core::SyncCancellation::default(),
+        );
+        let mut walked: Vec<PathBuf> = library
+            .scan
+            .tracks
+            .iter()
+            .map(|track| match &track.locator {
+                MediaLocator::FileSystem(path) => path.clone(),
+                other => panic!("unexpected locator {other:?}"),
+            })
+            .collect();
+        walked.sort();
+        let (_, files, _) = folder_queue_files(&selected, true).unwrap();
+        let mut queued: Vec<PathBuf> = files.into_iter().map(|file| file.path).collect();
+        queued.sort();
+        assert_eq!(queued, walked);
+        #[cfg(windows)]
+        assert_eq!(queued.len(), 3, "Windows lists a name starting with `.`");
+    }
+
+    #[test]
+    fn a_folder_the_library_walk_skips_for_nomedia_queues_only_the_chosen_file() {
+        let folder = Folder::new("nomedia");
+        std::fs::create_dir_all(folder.0.join("Private/Deeper")).unwrap();
+        std::fs::write(folder.0.join("Private/.nomedia"), b"").unwrap();
+        let chosen = folder.write("Private/Deeper/b.flac", b"b");
+        folder.write("Private/Deeper/a.flac", b"a");
+        let (_, files, index) = folder_queue_files(&chosen, true).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[index].path, std::fs::canonicalize(&chosen).unwrap());
+        // Without the marker the folder lists both.
+        std::fs::remove_file(folder.0.join("Private/.nomedia")).unwrap();
+        assert_eq!(folder_queue_files(&chosen, true).unwrap().1.len(), 2);
     }
 
     #[test]
     fn the_opened_file_is_in_the_queue_even_when_the_folder_listing_lacks_it() {
         let selected = PathBuf::from("/data/user/0/app/cache/external-open/a.flac");
         assert_eq!(
-            queue_paths(&selected, Vec::new()),
+            queue_paths(&selected, Vec::new(), &ANDROID_RULES),
             (vec![selected.clone()], 0)
         );
         let odd = PathBuf::from("/m/Song");
         let (queue, index) = queue_paths(
             &odd,
             vec![odd.clone(), PathBuf::from("/m/a.flac"), odd.clone()],
+            &WINDOWS_RULES,
         );
         assert_eq!(queue, vec![PathBuf::from("/m/a.flac"), odd]);
         assert_eq!(index, 1);
@@ -793,10 +899,12 @@ mod tests {
         let (first, _) = queue_paths(
             &selected,
             vec![PathBuf::from("/m/b.flac"), PathBuf::from("/m/B.flac")],
+            &WINDOWS_RULES,
         );
         let (second, _) = queue_paths(
             &selected,
             vec![PathBuf::from("/m/B.flac"), PathBuf::from("/m/b.flac")],
+            &WINDOWS_RULES,
         );
         assert_eq!(first, second);
     }

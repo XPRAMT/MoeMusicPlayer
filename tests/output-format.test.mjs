@@ -134,6 +134,11 @@ test('a track exclusive mode could not take says it plays in shared mode and why
 test('Android Bluetooth ends with the codec step', () => {
   // G8142: the mixer runs at the track's rate, LDAC in its adaptive mode.
   assert.equal(describeAndroidPath(track(96_000, 96_000), bt({ ...ldac, ldacAdaptive: true })), '96 kHz → 96 kHz（系統） → 96 kHz（LDAC 自適應）．2 聲道');
+  // A rate the Bluetooth outputs do not list: the app converts it first (ADR 0065), shown as on Windows.
+  assert.equal(
+    describeAndroidPath({ ...track(96_000, 96_000), sourceSampleRate: 176_400 }, bt({ ...ldac, ldacAdaptive: true })),
+    '176.4 kHz → 96 kHz（FFT） → 96 kHz（系統） → 96 kHz（LDAC 自適應）．2 聲道',
+  );
   // No root / Shizuku: the mode was not read, so no mode is named.
   assert.equal(describeAndroidPath(track(96_000, 48_000), bt(ldac)), '96 kHz → 48 kHz（系統） → 96 kHz（LDAC）．2 聲道');
   assert.equal(describeAndroidPath(track(96_000, 48_000), bt({ ...ldac, ldacKbps: 990 })), '96 kHz → 48 kHz（系統） → 96 kHz（LDAC 990 kbps）．2 聲道');
@@ -194,6 +199,11 @@ test('the Android USB exclusive output uses the Windows exclusive line and says 
     describeAndroidExclusive(/** @type {any} */ ({ ...engine, notBitPerfect: ['truncated'] }))?.notice,
     'USB 音訊裝置的格式位元數少於來源（不是位元完美）',
   );
+  // A rate the device does not take: converted with the shared FFT converter, said as on Windows (ADR 0065).
+  assert.deepEqual(describeAndroidExclusive(/** @type {any} */ ({ ...engine, rate: 96_000, bits: 24, sourceRate: 176_400, notBitPerfect: ['resampled'] })), {
+    text: '176.4 kHz → 96 kHz（FFT） → 96 kHz（獨佔）．2 聲道．24bit',
+    notice: '裝置不接受 176.4 kHz，已轉換為 96 kHz（不是位元完美）',
+  });
   assert.equal(describeAndroidExclusive(null), null);
   assert.equal(describeAndroidExclusive(/** @type {any} */ ({ ...engine, rate: null })), null);
 });

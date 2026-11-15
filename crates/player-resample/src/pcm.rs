@@ -1,4 +1,4 @@
-//! [`Converter`] over byte buffers of Android PCM (ADR 0063): the Media3 output stage hands the sink's input bytes in
+//! [`Converter`] over byte buffers of Android PCM (ADR 0065): the Media3 output stage hands the sink's input bytes in
 //! and gets native-order `f32` bytes at the target rate back. Pure, so it runs on every host.
 
 use crate::{ConstructionError, Converter};

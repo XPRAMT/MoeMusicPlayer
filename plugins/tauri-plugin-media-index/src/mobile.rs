@@ -2,7 +2,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use player_core::{
     LibraryRoot, MediaLocator, MediaSourceError, MediaSourceKind, MediaTrackRecord, SourceScan,
-    SourceScanState, TrackMetadata, TrackMetadataError,
+    SourceScanState, TrackMetadata, TrackMetadataError, folder_scan::FolderScan,
 };
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -34,30 +34,34 @@ impl<R: Runtime> PlatformMediaIndex<R> {
         Ok(Self(Arc::new(handle)))
     }
 
-    pub(crate) fn scan(&self, root: &LibraryRoot, excluded: &[PathBuf]) -> SourceScan {
+    /// Walk a folder source (the shared folder walk, `fs_scan::scan_directory`) when All files access is granted.
+    pub(crate) fn scan(
+        &self,
+        root: &LibraryRoot,
+        excluded: &[PathBuf],
+        progress: &mut dyn FnMut(player_core::MediaScanProgress),
+        cancellation: &player_core::SyncCancellation,
+    ) -> FolderScan {
+        let unavailable = |reason: &str| FolderScan {
+            scan: unavailable_scan(root, reason),
+            sidecars: Vec::new(),
+        };
         match (&root.kind, &root.locator) {
             (MediaSourceKind::AndroidFilesystem, MediaLocator::FileSystem(_)) => {
                 match self.all_files_access_status() {
-                    Ok(status) if status.granted => crate::fs_scan::scan_directory(
-                        root,
-                        excluded,
-                        &mut |_| {},
-                        &player_core::SyncCancellation::default(),
-                    ),
-                    Ok(_) => unavailable_scan(root, "All files access is not granted"),
-                    Err(error) => unavailable_scan(
-                        root,
-                        &format!("could not check All files access: {error}"),
-                    ),
+                    Ok(status) if status.granted => {
+                        crate::fs_scan::scan_directory(root, excluded, progress, cancellation)
+                    }
+                    Ok(_) => unavailable("All files access is not granted"),
+                    Err(error) => {
+                        unavailable(&format!("could not check All files access: {error}"))
+                    }
                 }
             }
-            (MediaSourceKind::AndroidMediaStore | MediaSourceKind::AndroidSaf, _) => {
-                unavailable_scan(
-                    root,
-                    "legacy MediaStore/SAF source must be migrated to a folder path first (ADR 0014)",
-                )
-            }
-            _ => unavailable_scan(root, "source kind is not supported by Android"),
+            (MediaSourceKind::AndroidMediaStore | MediaSourceKind::AndroidSaf, _) => unavailable(
+                "legacy MediaStore/SAF source must be migrated to a folder path first (ADR 0014)",
+            ),
+            _ => unavailable("source kind is not supported by Android"),
         }
     }
 

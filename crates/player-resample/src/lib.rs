@@ -1,4 +1,4 @@
-﻿//! The one sample-rate converter of both platforms (user decision: always rubato FFT, no option; ADR 0063).
+﻿//! The one sample-rate converter of both platforms (user decision: always rubato FFT, no option; ADR 0065).
 //!
 //! [`Converter`] turns interleaved `f32` frames at one rate into the same channels at another with rubato's
 //! synchronous FFT resampler, with the parameters Windows has always used:

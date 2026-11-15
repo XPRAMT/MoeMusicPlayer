@@ -7,13 +7,14 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use player_core::{
     FileFingerprint, LibraryRoot, MediaLocator, MediaScanProgress, MediaScanProgressUnit,
     MediaSourceError, MediaTrackRecord, SourceId, SourceScan, SourceScanState, SyncCancellation,
-    TrackIdentity, unix_path_key,
+    TrackIdentity,
+    folder_scan::{self, FolderScan, FolderScanPlatform},
+    unix_path_key,
 };
 
 /// Whether Android's library scanner accepts the path. The set lives in `player-formats` (`.mp4` stays excluded
@@ -22,28 +23,15 @@ pub fn is_supported_audio_path(path: &Path) -> bool {
     player_formats::is_android_library_audio(path)
 }
 
-/// `/storage/emulated/<user>` or `/storage/<volume>`: its `Android/` app-data tree is skipped.
-fn is_storage_volume_root(path: &Path) -> bool {
-    let mut components = path.components().skip(1);
-    match (
-        components.next().and_then(|item| item.as_os_str().to_str()),
-        components.next().and_then(|item| item.as_os_str().to_str()),
-        components.next().and_then(|item| item.as_os_str().to_str()),
-        components.next(),
-    ) {
-        (Some("storage"), Some("emulated"), Some(user), None) => {
-            user.chars().all(|value| value.is_ascii_digit())
-        }
-        (Some("storage"), Some(volume), None, None) => volume != "emulated" && volume != "self",
-        _ => false,
-    }
-}
-
-fn utc_ms(time: SystemTime) -> Option<i64> {
-    time.duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
-}
+/// What the shared folder walk (`player_core::folder_scan`) takes from Android: its identity key, its hidden-file
+/// convention (a name starting with `.`), the `Android/` app-data tree of a storage volume it never lists, and the
+/// formats its library decodes.
+pub const ANDROID_FOLDER_SCAN: FolderScanPlatform = FolderScanPlatform {
+    path_key: unix_path_key,
+    is_hidden: folder_scan::dot_names_are_hidden,
+    skips_subfolder: folder_scan::is_storage_volume_app_data,
+    is_library_audio: is_supported_audio_path,
+};
 
 fn record(
     source_id: SourceId,
@@ -61,218 +49,50 @@ fn record(
         locator: MediaLocator::FileSystem(path),
         fingerprint: FileFingerprint {
             size_bytes: metadata.len(),
-            modified_at_utc_ms: metadata.modified().ok().and_then(utc_ms),
-            created_at_utc_ms: metadata.created().ok().and_then(utc_ms),
+            modified_at_utc_ms: metadata
+                .modified()
+                .ok()
+                .and_then(folder_scan::system_time_utc_ms),
+            created_at_utc_ms: metadata
+                .created()
+                .ok()
+                .and_then(folder_scan::system_time_utc_ms),
         },
         metadata: None,
     }
 }
 
-fn unavailable(source_id: SourceId, reason: impl Into<String>) -> SourceScan {
-    SourceScan {
-        source_id,
-        state: SourceScanState::Unavailable {
-            reason: reason.into(),
-        },
-        tracks: Vec::new(),
-        errors: Vec::new(),
-    }
-}
-
-/// The `.lrc` files the last [`scan_directory`] saw beside audio files, waiting for the sync to take them (syncs run one at a
-/// time, and the sync takes them right after the scan).
-static LAST_SIDECARS: std::sync::Mutex<Vec<player_core::LyricSidecar>> =
-    std::sync::Mutex::new(Vec::new());
-
-/// Hand over (and forget) the sidecars of the last scan.
-pub fn take_sidecars() -> Vec<player_core::LyricSidecar> {
-    std::mem::take(
-        &mut *LAST_SIDECARS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    )
-}
-
-/// Pair every `.lrc` with the audio file of the same name in the same folder (case-insensitive).
-fn pair_sidecars(
-    tracks: &[MediaTrackRecord],
-    lyric_files: &std::collections::HashMap<(PathBuf, String), PathBuf>,
-) -> Vec<player_core::LyricSidecar> {
-    let mut found = Vec::new();
-    for track in tracks {
-        let MediaLocator::FileSystem(path) = &track.locator else {
-            continue;
-        };
-        let (Some(parent), Some(stem)) = (path.parent(), path.file_stem()) else {
-            continue;
-        };
-        let Some(lyric_path) =
-            lyric_files.get(&(parent.to_path_buf(), stem.to_string_lossy().to_lowercase()))
-        else {
-            continue;
-        };
-        found.push(player_core::LyricSidecar {
-            track_item_id: track.identity.source_item_id.clone(),
-            name: lyric_path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        });
-    }
-    found
-}
-
-/// Walk a folder source. Hidden entries, symlinks, `.nomedia` folders (MediaStore parity), and a
-/// storage volume's `Android/` tree are skipped. An unreadable root is `Unavailable` and any
-/// unreadable subfolder makes the scan `Incomplete`, so neither ever deletes library mappings.
-/// Folders in `excluded` (canonical real paths, 「排除資料夾」) and everything below them are
-/// skipped like the Windows scanner, so their tracks leave the library on a complete scan.
+/// Walk a folder source with the shared folder walk (`player_core::folder_scan::scan_folder`): `.nomedia` folders,
+/// hidden entries, links and a storage volume's `Android/` tree are skipped, and so are the folders in `excluded`
+/// (canonical real paths, 「排除資料夾」) and everything below them. Returns the scan and the lyric sidecars beside its
+/// audio files.
 pub fn scan_directory(
     root: &LibraryRoot,
     excluded: &[PathBuf],
     progress: &mut dyn FnMut(MediaScanProgress),
     cancellation: &SyncCancellation,
-) -> SourceScan {
+) -> FolderScan {
     let MediaLocator::FileSystem(configured) = &root.locator else {
-        return unavailable(root.id, "Android folder source has no filesystem path");
-    };
-    if !root.enabled {
-        return unavailable(root.id, "library root is disabled");
-    }
-    let canonical_root = match fs::canonicalize(configured) {
-        Ok(path) if path.is_dir() => path,
-        Ok(_) => return unavailable(root.id, "library root is not a directory"),
-        Err(error) => return unavailable(root.id, format!("library root is unavailable: {error}")),
-    };
-    let mut scan = SourceScan {
-        source_id: root.id,
-        state: SourceScanState::Complete,
-        tracks: Vec::new(),
-        errors: Vec::new(),
-    };
-    let mut directories = vec![canonical_root.clone()];
-    let mut complete = true;
-    let mut processed = 0_u64;
-    let mut lyric_files: std::collections::HashMap<(PathBuf, String), PathBuf> =
-        std::collections::HashMap::new();
-    LAST_SIDECARS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
-    while let Some(directory) = directories.pop() {
-        if cancellation.is_cancelled() {
-            scan.state = SourceScanState::Incomplete {
-                reason: "filesystem scan cancelled before traversal completed".to_owned(),
-            };
-            return scan;
-        }
-        let entries = match fs::read_dir(&directory) {
-            Ok(entries) => entries,
-            Err(error) if directory == canonical_root => {
-                return unavailable(
-                    root.id,
-                    format!("could not enumerate library root: {error}"),
-                );
-            }
-            Err(error) => {
-                complete = false;
-                scan.errors.push(MediaSourceError {
-                    kind: Default::default(),
-                    source_item_id: Some(unix_path_key(&directory)),
-                    message: format!("could not enumerate a subdirectory: {error}"),
-                });
-                continue;
-            }
+        return FolderScan {
+            scan: SourceScan {
+                source_id: root.id,
+                state: SourceScanState::Unavailable {
+                    reason: "Android folder source has no filesystem path".to_owned(),
+                },
+                tracks: Vec::new(),
+                errors: Vec::new(),
+            },
+            sidecars: Vec::new(),
         };
-        if directory != canonical_root && directory.join(".nomedia").exists() {
-            continue;
-        }
-        let skip_android_tree = is_storage_volume_root(&directory);
-        for entry in entries {
-            processed = processed.saturating_add(1);
-            progress(MediaScanProgress {
-                processed,
-                total: None,
-                unit: MediaScanProgressUnit::FilesystemEntries,
-            });
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    complete = false;
-                    scan.errors.push(MediaSourceError {
-                        kind: Default::default(),
-                        source_item_id: Some(unix_path_key(&directory)),
-                        message: format!("could not read a directory entry: {error}"),
-                    });
-                    continue;
-                }
-            };
-            let name = entry.file_name();
-            if name.to_str().is_some_and(|name| name.starts_with('.')) {
-                continue;
-            }
-            let path = entry.path();
-            let Ok(file_type) = entry.file_type() else {
-                complete = false;
-                continue;
-            };
-            if file_type.is_symlink() {
-                continue;
-            }
-            if file_type.is_dir() {
-                if !(skip_android_tree && name == "Android") && !is_excluded(&path, excluded) {
-                    directories.push(path);
-                }
-                continue;
-            }
-            let sidecar_rank = player_core::lyric_sidecar_rank(&name.to_string_lossy());
-            if file_type.is_file() && sidecar_rank.is_some() {
-                if let (Some(parent), Some(stem)) = (path.parent(), path.file_stem()) {
-                    // One sidecar per song: `.lrc` over `.ass` over `.srt` (ADR 0041).
-                    let key = (parent.to_path_buf(), stem.to_string_lossy().to_lowercase());
-                    let better = lyric_files.get(&key).is_none_or(|kept: &PathBuf| {
-                        kept.file_name().and_then(|kept| {
-                            player_core::lyric_sidecar_rank(&kept.to_string_lossy())
-                        }) > sidecar_rank
-                    });
-                    if better {
-                        lyric_files.insert(key, path.clone());
-                    }
-                }
-                continue;
-            }
-            if !file_type.is_file() || !is_supported_audio_path(&path) {
-                continue;
-            }
-            match entry.metadata() {
-                Ok(metadata) => {
-                    let item_id = unix_path_key(&path);
-                    scan.tracks.push(record(root.id, item_id, path, &metadata));
-                }
-                Err(error) => {
-                    complete = false;
-                    scan.errors.push(MediaSourceError {
-                        kind: Default::default(),
-                        source_item_id: Some(unix_path_key(&path)),
-                        message: format!("could not inspect audio file: {error}"),
-                    });
-                }
-            }
-        }
-    }
-    if !complete {
-        scan.state = SourceScanState::Incomplete {
-            reason: "one or more filesystem entries could not be enumerated or fingerprinted"
-                .to_owned(),
-        };
-    }
-    if !lyric_files.is_empty() {
-        *LAST_SIDECARS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            pair_sidecars(&scan.tracks, &lyric_files);
-    }
-    scan
+    };
+    folder_scan::scan_folder(
+        root,
+        configured,
+        excluded,
+        &ANDROID_FOLDER_SCAN,
+        progress,
+        cancellation,
+    )
 }
 
 /// Inspect the unique audio files referenced by a playlist. One missing song is reported by its
@@ -342,11 +162,6 @@ pub fn scan_paths_with_progress(
 }
 
 /// Sibling file with the same stem and a different extension (e.g. `song.lrc` for `song.flac`).
-/// True when `path` is an excluded folder or lies under one (component-wise prefix).
-pub fn is_excluded(path: &Path, excluded: &[PathBuf]) -> bool {
-    excluded.iter().any(|folder| path.starts_with(folder))
-}
-
 pub fn sibling_with_extension(path: &Path, extension: &str) -> Option<PathBuf> {
     let candidate = path.with_extension(extension);
     candidate.is_file().then_some(candidate)
@@ -390,13 +205,16 @@ mod tests {
         fs::create_dir_all(dir.join(".thumbnails")).unwrap();
         fs::create_dir_all(dir.join("Private")).unwrap();
         fs::write(dir.join("Album/Disc 1/春.flac"), b"x").unwrap();
+        fs::write(dir.join("Album/Disc 1/春.lrc"), b"x").unwrap();
         fs::write(dir.join("Album/cover.jpg"), b"x").unwrap();
         fs::write(dir.join("clip.mp4"), b"x").unwrap();
+        fs::write(dir.join(".hidden.mp3"), b"x").unwrap();
         fs::write(dir.join(".thumbnails/a.mp3"), b"x").unwrap();
         fs::write(dir.join("Private/.nomedia"), b"").unwrap();
         fs::write(dir.join("Private/b.mp3"), b"x").unwrap();
         let root = root_for(&dir);
-        let scan = scan_directory(&root, &[], &mut |_| {}, &SyncCancellation::default());
+        let result = scan_directory(&root, &[], &mut |_| {}, &SyncCancellation::default());
+        let scan = &result.scan;
         assert_eq!(scan.state, SourceScanState::Complete);
         assert_eq!(scan.tracks.len(), 1);
         let track = &scan.tracks[0];
@@ -406,6 +224,13 @@ mod tests {
         assert_eq!(
             track.identity.locator_key.as_deref(),
             Some(unix_path_key(&expected).as_str())
+        );
+        assert_eq!(
+            result.sidecars,
+            vec![player_core::LyricSidecar {
+                track_item_id: unix_path_key(&expected),
+                name: "春.lrc".to_owned(),
+            }]
         );
         assert_eq!(
             folder_artwork(&expected),
@@ -427,7 +252,7 @@ mod tests {
         fs::write(dir.join("SkipNot/d.mp3"), b"x").unwrap();
         let root = root_for(&dir);
         let excluded = vec![dir.join("Skip")];
-        let scan = scan_directory(&root, &excluded, &mut |_| {}, &SyncCancellation::default());
+        let scan = scan_directory(&root, &excluded, &mut |_| {}, &SyncCancellation::default()).scan;
         assert_eq!(scan.state, SourceScanState::Complete);
         let mut names = scan
             .tracks
@@ -436,31 +261,29 @@ mod tests {
                 MediaLocator::FileSystem(path) => {
                     path.file_name().unwrap().to_string_lossy().into_owned()
                 }
-                MediaLocator::ContentUri(uri) => uri.clone(),
+                other => panic!("unexpected locator {other:?}"),
             })
             .collect::<Vec<_>>();
         names.sort();
         assert_eq!(names, vec!["a.mp3".to_owned(), "d.mp3".to_owned()]);
-        assert!(is_excluded(&dir.join("Skip/Deeper"), &excluded));
-        assert!(!is_excluded(&dir.join("SkipNot"), &excluded));
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn missing_root_is_unavailable_and_never_complete() {
         let root = root_for(Path::new("/definitely/not/here"));
-        let scan = scan_directory(&root, &[], &mut |_| {}, &SyncCancellation::default());
+        let scan = scan_directory(&root, &[], &mut |_| {}, &SyncCancellation::default()).scan;
         assert!(matches!(scan.state, SourceScanState::Unavailable { .. }));
     }
 
     #[test]
-    fn storage_volume_roots_are_recognized() {
-        assert!(is_storage_volume_root(Path::new("/storage/emulated/0")));
-        assert!(is_storage_volume_root(Path::new("/storage/1A2B-3C4D")));
-        assert!(!is_storage_volume_root(Path::new(
-            "/storage/emulated/0/Music"
-        )));
-        assert!(!is_storage_volume_root(Path::new("/storage/emulated")));
+    fn the_android_platform_skips_a_volumes_app_data_tree_and_dot_names() {
+        let volume = Path::new("/storage/emulated/0");
+        assert!(!ANDROID_FOLDER_SCAN.walks_subfolder(volume, std::ffi::OsStr::new("Android")));
+        assert!(ANDROID_FOLDER_SCAN.walks_subfolder(volume, std::ffi::OsStr::new("Music")));
+        assert!(!ANDROID_FOLDER_SCAN.lists_audio_file(Path::new("/m/.a.flac")));
+        assert!(ANDROID_FOLDER_SCAN.lists_audio_file(Path::new("/m/a.flac")));
+        assert!(!ANDROID_FOLDER_SCAN.lists_audio_file(Path::new("/m/clip.mp4")));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! Which streaming alt plays a track, and whether what reaches the bus is the file's samples (ADR 0047).
 //!
-//! No resampling and no channel mixing: the track's rate and channel count must be the device's. The alt follows the
+//! No channel mixing: the stream's channel count must be the device's. The stream's rate must be the device's too; when
+//! the device refuses the track's own rate, the Media3 output stage converts the track first (ADR 0065: the shared rate
+//! order, the shared rubato FFT converter) and the stream is marked [`Source::converted_from`]. The alt follows the
 //! source's bit depth (taken from the track, because Media3 hands the output float PCM whatever the file was): 16-bit
 //! prefers the 2-byte alt, 24-bit the 3-byte packed one and else 4 bytes with 24 valid bits, 32-bit the 4-byte 32-bit
 //! one; a smaller source in a larger container is padded with zero low bits, which keeps it exact.
@@ -18,6 +20,9 @@ pub struct Source {
     /// The DSD file's raw slots go to the device as they are, on its RAW_DATA alt (ADR 0049). The load chose this
     /// (Kotlin `DsdPassthrough`); the data Media3 hands the output is then the slots, not audio.
     pub native_dsd: bool,
+    /// The track's own rate when the output stage converted it to the stream's rate (ADR 0065): the stream is the
+    /// converter's float output, so it gets the 24-bit containers and is never bit-perfect.
+    pub converted_from: Option<u32>,
 }
 
 const C2_16: Container = Container { bytes: 2, bits: 16 };
@@ -30,7 +35,7 @@ const C4_32: Container = Container { bytes: 4, bits: 32 };
 /// The containers to try for a source, best first.
 pub fn container_preference(source: Source) -> &'static [Container] {
     match source.bits {
-        _ if source.dsd => &[C3_24, C4_24, C4_32],
+        _ if source.dsd || source.converted_from.is_some() => &[C3_24, C4_24, C4_32],
         Some(16) => &[C2_16, C3_24, C4_24, C4_32, C3_16, C4_16],
         Some(32) => &[C4_32, C4_24, C3_24],
         // 24-bit, and an unknown depth (a lossy decoder's float output) is given 24 bits.
@@ -166,6 +171,8 @@ pub enum NotBitPerfect {
     Dsd,
     /// The container has fewer valid bits than the source.
     Truncated,
+    /// The device does not take the track's rate: the output stage converted it (ADR 0065).
+    Resampled,
 }
 
 /// Whether the bus carries the file's samples bit for bit, and if not, why.
@@ -180,9 +187,12 @@ pub fn bit_perfect(
     if source.native_dsd {
         return reasons;
     }
+    if source.converted_from.is_some() {
+        reasons.push(NotBitPerfect::Resampled);
+    }
     if source.dsd {
         reasons.push(NotBitPerfect::Dsd);
-    } else {
+    } else if source.converted_from.is_none() {
         match source.bits {
             None => reasons.push(NotBitPerfect::UnknownBits),
             Some(bits) if bits > container.bits => reasons.push(NotBitPerfect::Truncated),
@@ -310,6 +320,25 @@ mod tests {
     }
 
     #[test]
+    fn a_converted_stream_gets_the_24_bit_alts_and_is_never_bit_perfect() {
+        let converted = |bits| Source {
+            bits,
+            converted_from: Some(176_400),
+            ..Source::default()
+        };
+        // A 16-bit track converted to float: no 2-byte alt (the conversion has more than 16 bits).
+        assert_eq!(alt_of(converted(Some(16))), (4, C3_24));
+        assert_eq!(
+            bit_perfect(converted(Some(16)), InputEncoding::F32, C3_24, 1.0),
+            vec![NotBitPerfect::Resampled]
+        );
+        assert_eq!(
+            bit_perfect(converted(None), InputEncoding::F32, C3_24, 0.5),
+            vec![NotBitPerfect::Resampled, NotBitPerfect::Volume]
+        );
+    }
+
+    #[test]
     fn native_dsd_picks_alt_7_when_the_clock_lists_the_rate() {
         let ranges = [
             (32_000, 32_000, 0),
@@ -354,6 +383,7 @@ mod tests {
             bits: None,
             dsd: true,
             native_dsd: true,
+            converted_from: None,
         };
         assert!(bit_perfect(native, InputEncoding::S16, C4_32, 1.0).is_empty());
         assert!(
