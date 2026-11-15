@@ -148,10 +148,14 @@ fn karaoke_soft_edge_is_a_true_cross_fade() {
             let visual = placed(line.visual.cast().unwrap());
             for edge in [
                 None,
+                // Where the band's centre rests at the first word's start and from the last word's end on
+                // (`word_edge_at`: half the band past the line's ends), and inside the line.
+                Some(white.margin as f64 - half),
                 Some(white.margin as f64),
                 Some(width * 0.37 + 0.375),
                 Some(width / 2.0),
                 Some(width - white.margin as f64),
+                Some(width - white.margin as f64 + half),
             ] {
                 karaoke_blend::set_share_edge(&line.share, drawn_edge(edge, half)).unwrap();
                 let (bw, bh, b_px) = capture(&gfx, &visual).unwrap();
@@ -256,4 +260,34 @@ fn karaoke_soft_edge_draws_inside_the_fade_host() {
     }
     println!("inside the fade host: worst error {worst}/255");
     assert!(worst <= 2, "off by {worst}/255 inside the fade host");
+}
+
+/// The band comes in and goes out completely (ADR 0041 D10): at the first word's start no pixel of the line's words
+/// has accent, from the last word's end on all of them have; before the start the brush is left of the surface.
+/// Pure: the offset `WordEdge` writes, without a compositor.
+#[test]
+fn karaoke_band_enters_and_leaves_the_line_completely() {
+    let (margin, half) = (6.0, rules::karaoke_edge_half_width(40.0));
+    let spans = [(margin, margin + 80.0), (margin + 90.0, margin + 200.0)];
+    let glide = rules::karaoke_glide(&spans, &[(0.0, 0.5), (0.5, 1.0)]);
+    let share = |t: f64, x: f64| {
+        let at = word_edge_at(&glide, t, half);
+        rules::karaoke_accent_share(x, Some(at), half)
+    };
+    for x in [
+        margin,
+        margin + 0.5,
+        margin + 40.0,
+        margin + 199.5,
+        margin + 200.0,
+    ] {
+        assert_eq!(share(-0.1, x), 0.0, "before the start at {x}");
+        assert_eq!(share(0.0, x), 0.0, "at the first word's start at {x}");
+        assert_eq!(share(1.0, x), 1.0, "at the last word's end at {x}");
+        assert_eq!(share(30.0, x), 1.0, "after the last word at {x}");
+    }
+    assert_eq!(word_edge_at(&glide, 0.0, half), margin - half);
+    assert!((word_edge_at(&glide, 1.0, half) - (margin + 200.0 + half)).abs() < 1e-9);
+    // Without a band (a hard edge) the glide's own edge.
+    assert_eq!(word_edge_at(&glide, 0.0, 0.0), margin);
 }

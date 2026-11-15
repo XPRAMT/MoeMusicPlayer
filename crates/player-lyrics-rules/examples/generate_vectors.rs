@@ -1242,6 +1242,59 @@ pub fn render() -> String {
     })
     .collect();
 
+    // The band's centre for the glide's edge: the run stretched by half the band past both ends; a hard edge, an
+    // empty or tiny run and values that are not finite.
+    let mut karaoke_centre = Vec::new();
+    for (left, width, half_width) in [
+        (10.0f64, 50.0f64, 3.0f64),
+        (0.0, 300.0, 4.5),
+        (12.5, 1e-6, 3.0),
+        (10.0, 0.0, 3.0),
+        (10.0, -5.0, 3.0),
+        (10.0, 50.0, 0.0),
+    ] {
+        for at in [-0.5, 0.0, 0.25, 0.5, 0.999, 1.0, 1.5] {
+            let edge = left + at * width.max(0.0);
+            karaoke_centre.push(J::Obj(vec![
+                ("edge", num(edge)),
+                ("left", num(left)),
+                ("width", num(width)),
+                ("halfWidth", num(half_width)),
+                (
+                    "expected",
+                    num(karaoke_edge_centre(edge, left, width, half_width)),
+                ),
+            ]));
+        }
+    }
+    // The centre over time on the `karaokeEdge` line: none before the first word, half the band left of the first
+    // word's left at its start, half the band right of the last word's right from the last word's end on.
+    let karaoke_centre_time: Vec<J> = [
+        (0.0, 3.0),
+        (999.0, 3.0),
+        (1000.0, 3.0),
+        (1250.0, 3.0),
+        (2300.0, 3.0),
+        (3000.0, 3.0),
+        (60000.0, 3.0),
+        (1000.0, 0.0),
+        (3000.0, 0.0),
+    ]
+    .iter()
+    .map(|&(t, half_width)| {
+        J::Obj(vec![
+            ("spans", pairs(&edge_spans)),
+            ("words", pairs(&edge_words)),
+            ("t", num(t)),
+            ("halfWidth", num(half_width)),
+            (
+                "expected",
+                opt(karaoke_centre_at(&edge_glide, t, half_width)),
+            ),
+        ])
+    })
+    .collect();
+
     let vectors = J::Obj(vec![
         (
             "note",
@@ -1268,6 +1321,8 @@ pub fn render() -> String {
         ("karaokeEdgeHalfWidth", J::Arr(karaoke_edge_width)),
         ("karaokeAccentShare", J::Arr(karaoke_share)),
         ("karaokeEdge", J::Arr(karaoke_edge)),
+        ("karaokeEdgeCentre", J::Arr(karaoke_centre)),
+        ("karaokeCentre", J::Arr(karaoke_centre_time)),
         ("placementRatio", J::Arr(placement_ratio)),
         ("placementPx", J::Arr(placement_px)),
         ("placementClamp", J::Arr(placement_clamp)),

@@ -30,6 +30,30 @@ internal object WordLyricsRules {
         if (glide.isEmpty() || time < glide[0].t) null else glideValue(glide, time)
 
     /**
+     * `karaoke_edge_centre`: where the soft band's centre is drawn for the glide's edge `edge` on a line whose edge
+     * travels from `left` over `width` (first word's left to last word's right): the run stretched evenly so the centre
+     * goes from `left - halfWidth` to `left + width + halfWidth` (the run's share clamped to 0..1), so the band comes in
+     * and goes out completely. A `halfWidth` of 0, a `width` not above 0 or anything not finite returns `edge`.
+     */
+    fun karaokeEdgeCentre(edge: Double, left: Double, width: Double, halfWidth: Double): Double {
+        if (!(halfWidth > 0 && halfWidth.isFinite() && width > 0 && width.isFinite()) || !(edge.isFinite() && left.isFinite())) {
+            return edge
+        }
+        val share = ((edge - left) / width).coerceIn(0.0, 1.0)
+        return left - halfWidth + share * (width + 2.0 * halfWidth)
+    }
+
+    /**
+     * `karaoke_centre_at`: the soft band's centre at lyrics time `time` ([karaokeEdgeAt] mapped by [karaokeEdgeCentre]
+     * over the glide's own run, its first value to its rest value); null before the first word starts.
+     */
+    fun karaokeCentreAt(glide: List<GlidePiece>, time: Double, halfWidth: Double): Double? {
+        val edge = karaokeEdgeAt(glide, time) ?: return null
+        val first = glide.first()
+        return karaokeEdgeCentre(edge, first.v, glide.last().v - first.v, halfWidth)
+    }
+
+    /**
      * `karaoke_accent_share`: the share of the accent colour (0..1, the rest is the text colour) at `x` on a line whose
      * edge is at `edge` (null: not started, no accent): 1 up to `edge - halfWidth`, linear down to 0 at
      * `edge + halfWidth`, 0.5 on the edge; a `halfWidth` of 0 is a hard edge. What the text shader of

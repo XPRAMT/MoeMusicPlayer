@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  KARAOKE_WINDOW_PAD_EM, currentWordIndex, karaokeEdgePx, karaokeLineAnimation, karaokeRowFrames, karaokeWindowAlpha,
+  KARAOKE_WINDOW_PAD_EM, currentWordIndex, karaokeEdgeCentre, karaokeEdgePx, karaokeLineAnimation, karaokeLineCentres,
+  karaokeRowFrames, karaokeWindowAlpha,
   karaokeWindowBoxes, karaokeWindowKeyframes, karaokeWindowShift, karaokeWordsOf,
 } from '../src/lib/lyrics-word-highlight.js';
 import { lyricsForDisplay } from '../src/lib/lyrics-traditional.js';
@@ -121,9 +122,14 @@ function qAt(/** @type {{ q: number, offset: number }[]} */ frames, /** @type {n
   return frames[frames.length - 1].q;
 }
 
-/** Checks a line's rows: every row's keyframes follow `clamp(F * total - rowStart, -e, w + e)` exactly, also between the curve's points. */
+/** Checks a line's rows: every row's keyframes follow `clamp(x - rowStart, -e, w + e)` exactly, also between the curve's
+ *  points, `x` being the band's centre (`F * total` stretched half the band past both ends of the curve's run). */
 function checkRows(/** @type {[number, number][]} */ points, /** @type {number[]} */ rowWidths, /** @type {number} */ edge) {
   const total = rowWidths.reduce((sum, w) => sum + w, 0);
+  const left = points[0][0] * total;
+  const run = points[points.length - 1][0] * total - left;
+  const centre = (/** @type {number} */ f) => karaokeEdgeCentre(f * total, left, run, edge);
+  const xs = karaokeLineCentres(points, total, edge);
   let rowStart = 0;
   rowWidths.forEach((w, row) => {
     const frames = karaokeRowFrames(points, total, rowStart, w, edge);
@@ -131,34 +137,72 @@ function checkRows(/** @type {[number, number][]} */ points, /** @type {number[]
       assert.ok(frame.q >= -edge - 1e-9 && frame.q <= w + edge + 1e-9, `row ${row}: q stays in [-e, w + e]`);
       assert.ok(frame.offset >= 0 && frame.offset <= 1 && (i === 0 || frame.offset >= frames[i - 1].offset), `row ${row}: offsets never decrease`);
     });
-    // Every curve point is a keyframe, and a keyframe sits where F crosses each clamp bound.
-    for (const [f, at] of points) {
-      assert.ok(frames.some((frame) => frame.offset === at && Math.abs(frame.q - Math.min(w + edge, Math.max(-edge, f * total - rowStart))) < 1e-9));
-    }
-    for (const bound of [(rowStart - edge) / total, (rowStart + w + edge) / total]) {
+    // Every curve point is a keyframe, and a keyframe sits where the centre crosses each clamp bound.
+    points.forEach(([, at], k) => {
+      assert.ok(frames.some((frame) => frame.offset === at && Math.abs(frame.q - Math.min(w + edge, Math.max(-edge, xs[k] - rowStart))) < 1e-9));
+    });
+    for (const bound of [rowStart - edge, rowStart + w + edge]) {
       for (let k = 1; k < points.length; k += 1) {
-        const [f0, at0] = points[k - 1];
-        const [f1, at1] = points[k];
-        if (!(f0 < bound && bound < f1)) continue;
-        const at = at0 + ((at1 - at0) * (bound - f0)) / (f1 - f0);
-        const expected = Math.abs(bound - (rowStart - edge) / total) < 1e-12 ? -edge : w + edge;
+        const [x0, x1] = [xs[k - 1], xs[k]];
+        const [at0, at1] = [points[k - 1][1], points[k][1]];
+        if (!(x0 < bound && bound < x1)) continue;
+        const at = at0 + ((at1 - at0) * (bound - x0)) / (x1 - x0);
+        const expected = bound === rowStart - edge ? -edge : w + edge;
         assert.ok(frames.some((frame) => Math.abs(frame.offset - at) < 1e-12 && Math.abs(frame.q - expected) < 1e-9), `row ${row}: keyframe at the clamp bound ${bound}`);
       }
     }
-    // Between the keyframes the interpolated q is the clamped edge of the interpolated curve: no rounded corner.
+    // Between the keyframes the interpolated q is the clamped centre of the interpolated curve: no rounded corner.
     for (let p = 0; p <= 1.0000001; p += 0.001) {
       // At a step (reduced motion: two points at one progress) both values are right.
       if (points.filter(([, at]) => Math.abs(at - p) < 1e-9).length > 1) continue;
       const f = easingAt(points, Math.min(1, p));
-      const expected = Math.min(w + edge, Math.max(-edge, f * total - rowStart));
+      const expected = Math.min(w + edge, Math.max(-edge, centre(f) - rowStart));
       assert.ok(Math.abs(qAt(frames, Math.min(1, p)) - expected) < 1e-6, `row ${row} at ${p}`);
     }
     // The two ends: not reached yet -> -e (all text colour), passed -> w + e (all accent).
-    if (rowStart - edge > 0) assert.equal(frames[0].q, -edge, `row ${row} starts at -e`);
-    if (rowStart + w + edge < total) assert.equal(frames[frames.length - 1].q, w + edge, `row ${row} ends at w + e`);
+    if (rowStart - edge > xs[0]) assert.equal(frames[0].q, -edge, `row ${row} starts at -e`);
+    if (rowStart + w + edge < xs[xs.length - 1]) assert.equal(frames[frames.length - 1].q, w + edge, `row ${row} ends at w + e`);
     rowStart += w;
   });
 }
+
+/** The accent share of a row at `x` (px from the row's left) when the band's centre is at `q`: the shared rule. */
+const shareAt = (/** @type {number} */ x, /** @type {number} */ q, /** @type {number} */ edge) =>
+  edge > 0 ? Math.min(1, Math.max(0, (q + edge - x) / (2 * edge))) : x < q ? 1 : 0;
+
+test('the band comes in and goes out completely: no accent at the first word start, all accent at the end, on every row', () => {
+  const sweep = karaokeLineAnimation(words, widths, 1000, 0);
+  assert.ok(sweep);
+  const straight = /** @type {[number, number][]} */ ([[0, 0], [1, 1]]);
+  for (const points of [sweep.points, straight]) {
+    for (const rowWidths of [[80], [50, 30], [40, 25, 15]]) {
+      const total = rowWidths.reduce((sum, w) => sum + w, 0);
+      let rowStart = 0;
+      rowWidths.forEach((w, row) => {
+        const frames = karaokeRowFrames(points, total, rowStart, w, 3);
+        const first = frames[0].q;
+        const last = frames[frames.length - 1].q;
+        for (let x = 0; x <= w; x += 0.25) {
+          // The first word starts at the line's left here (no leading space), so the start has no accent anywhere.
+          assert.equal(shareAt(x, first, 3), 0, `row ${row} of ${rowWidths} at the start, x ${x}`);
+          assert.equal(shareAt(x, last, 3), 1, `row ${row} of ${rowWidths} at the end, x ${x}`);
+        }
+        rowStart += w;
+      });
+    }
+  }
+  // Reduced motion (no band): the curve as it is.
+  assert.deepEqual(karaokeLineCentres([[0.25, 0], [1, 1]], 80, 0), [20, 80]);
+});
+
+test('the band centre follows the shared rule', () => {
+  assert.equal(karaokeEdgeCentre(10, 10, 50, 3), 7);
+  assert.equal(karaokeEdgeCentre(60, 10, 50, 3), 63);
+  assert.equal(karaokeEdgeCentre(35, 10, 50, 3), 35);
+  assert.equal(karaokeEdgeCentre(20, 10, 50, 0), 20);
+  assert.equal(karaokeEdgeCentre(10, 10, 0, 3), 10);
+  assert.deepEqual(karaokeLineCentres([[0, 0], [0.5, 0.5], [1, 1]], 80, 3), [-3, 40, 83]);
+});
 
 test('row keyframes: one, two and three rows follow the clamped edge, with keyframes at the clamp bounds', () => {
   const sweep = karaokeLineAnimation(words, widths, 1100, 0);
@@ -170,15 +214,17 @@ test('row keyframes: one, two and three rows follow the clamped edge, with keyfr
     checkRows(points, [40, 25, 15], 3);
     checkRows(points, [40, 25, 15], 0);
   }
-  // One row: the curve itself, in px; it starts at the first word's left and rests on the row's right end (not past it).
-  assert.deepEqual(karaokeRowFrames(straight, 80, 0, 80, 3), [{ q: 0, offset: 0 }, { q: 80, offset: 1 }]);
-  // Two rows of a straight curve: the first stops at w + e when F passes (50 + 3) / 80, the second waits at -e until (50 - 3) / 80.
-  assert.deepEqual(karaokeRowFrames(straight, 80, 0, 50, 3), [{ q: 0, offset: 0 }, { q: 53, offset: 53 / 80 }, { q: 53, offset: 1 }]);
-  assert.deepEqual(karaokeRowFrames(straight, 80, 50, 30, 3), [{ q: -3, offset: 0 }, { q: -3, offset: 47 / 80 }, { q: 30, offset: 1 }]);
+  // One row: the band's centre runs from half the band left of the line to half the band right of it (the curve's run
+  // 0..80 stretched to -3..83).
+  assert.deepEqual(karaokeRowFrames(straight, 80, 0, 80, 3), [{ q: -3, offset: 0 }, { q: 83, offset: 1 }]);
+  // Two rows of a straight curve (centre x = -3 + 86 p): the first stops at w + e when x passes 53, the second waits at
+  // -e until x passes 47.
+  assert.deepEqual(karaokeRowFrames(straight, 80, 0, 50, 3), [{ q: -3, offset: 0 }, { q: 53, offset: 56 / 86 }, { q: 53, offset: 1 }]);
+  assert.deepEqual(karaokeRowFrames(straight, 80, 50, 30, 3), [{ q: -3, offset: 0 }, { q: -3, offset: 50 / 86 }, { q: 33, offset: 1 }]);
   // Three rows: the middle one has both bounds.
   const middle = karaokeRowFrames(straight, 80, 40, 25, 3);
   assert.deepEqual(middle.map((frame) => frame.q), [-3, -3, 28, 28]);
-  assert.ok(Math.abs(middle[1].offset - 37 / 80) < 1e-12 && Math.abs(middle[2].offset - 68 / 80) < 1e-12);
+  assert.ok(Math.abs(middle[1].offset - 40 / 86) < 1e-12 && Math.abs(middle[2].offset - 71 / 86) < 1e-12);
   assert.deepEqual(karaokeRowFrames(straight, 0, 0, 0, 3), []);
 });
 

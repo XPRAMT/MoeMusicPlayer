@@ -9,6 +9,7 @@ import { findActiveLyricIndex } from '../src/lib/lyrics-window.js';
 import { lyricsDisplayOffsetMs } from '../src/lib/lyrics-timing-offset.js';
 import { getLyricScrollProgress } from '../src/lib/taskbar-lyrics-settings.js';
 import { smoothGlide, glideAt, karaokeGlide, GLIDE_MIN_SPEED, GLIDE_MAX_SPEED } from '../src/lib/lyrics-glide.js';
+import { karaokeEdgeCentre } from '../src/lib/lyrics-word-highlight.js';
 
 const v = JSON.parse(readFileSync(new URL('./fixtures/lyrics-rules-vectors.json', import.meta.url), 'utf8'));
 
@@ -38,6 +39,22 @@ test('the smoothed glide (ADR 0041 D10) matches the shared vectors', () => {
     const pieces = karaokeGlide(c.spans, c.words);
     samePieces(pieces, c.pieces, 'karaoke');
     for (const s of c.samples) close(glideAt(pieces, s.t)[0], s.expected[0], `karaoke ${s.t}`);
+  }
+});
+
+test('the karaoke band centre (ADR 0041 D10) matches the shared vectors', () => {
+  for (const c of v.karaokeEdgeCentre) close(karaokeEdgeCentre(c.edge, c.left, c.width, c.halfWidth), c.expected, JSON.stringify(c));
+  // Over time, the band centre of a karaoke glide (the run from the glide's first value to its rest value).
+  for (const c of v.karaokeCentre) {
+    const pieces = karaokeGlide(c.spans, c.words);
+    const started = c.t >= pieces[0][0];
+    if (c.expected === null) {
+      assert.equal(started, false, JSON.stringify(c));
+      continue;
+    }
+    const left = pieces[0][1];
+    const centre = karaokeEdgeCentre(glideAt(pieces, c.t)[0], left, pieces[pieces.length - 1][1] - left, c.halfWidth);
+    close(centre, c.expected, JSON.stringify(c));
   }
 });
 

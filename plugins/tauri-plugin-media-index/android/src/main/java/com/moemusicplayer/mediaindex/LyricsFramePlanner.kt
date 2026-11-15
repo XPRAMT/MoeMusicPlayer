@@ -33,9 +33,10 @@ internal class FrameParams {
     var secondX = 0f
 
     /**
-     * Area-local x of the karaoke edge (accent before it, the text colour after it, cross-faded over the look's
-     * `karaokeEdgeHalfPx` on each side); NaN: no karaoke on this line, or its first word has not started (the whole
-     * line in the text colour, `WordLyricsRules.karaokeEdgeAt`).
+     * Area-local x of the karaoke edge's centre (accent before it, the text colour after it, cross-faded over the look's
+     * `karaokeEdgeHalfPx` on each side; `WordLyricsRules.karaokeCentreAt`: half the band left of the line at the first
+     * word's start, half the band right of it from the last word's end on); NaN: no karaoke on this line, or its first
+     * word has not started (the whole line in the text colour).
      */
     var karaokeX = Float.NaN
 
@@ -229,9 +230,19 @@ internal class LyricsFramePlanner {
         // Word-timed line: karaoke, one smooth accent edge over the line (ADR 0041 D10); not for the placeholder.
         val glide = if (index >= 0 && out.mainLine == index) model.karaoke[index] else null
         if (glide != null && glide.isNotEmpty() && matches) {
-            val edge = WordLyricsRules.karaokeEdgeAt(glide, lyricsMs)
+            // The band's centre: half the band past both ends of the line, so it comes in and goes out completely.
+            val edge = WordLyricsRules.karaokeCentreAt(glide, lyricsMs, look.karaokeEdgeHalfPx.toDouble())
             val glideMoving = playing && WordLyricsRules.glideMoving(glide, lyricsMs)
-            out.karaokeX = if (edge == null) Float.NaN else quantise(mainX + edge.toFloat(), glideMoving || slideMoving)
+            val moving = glideMoving || slideMoving
+            out.karaokeX = when {
+                edge == null -> Float.NaN
+                // At either end the band lies wholly outside the line: round away from it, measured from where the
+                // text is drawn (`mainX` as quantised), so rounding never brings the band back over the first or the
+                // last pixel.
+                lyricsMs >= glide[glide.size - 1].t -> quantiseOut(out.mainX + edge.toFloat(), moving, true)
+                lyricsMs <= glide[0].t -> quantiseOut(out.mainX + edge.toFloat(), moving, false)
+                else -> quantise(mainX + edge.toFloat(), moving)
+            }
             if (glideMoving) animating = true
             if (playing && lyricsMs < glide[0].t) wake = glide[0].t.toLong()
         }
@@ -246,5 +257,11 @@ internal class LyricsFramePlanner {
     companion object {
         /** A moving position is rounded to 1/8 px (sub-pixel motion); a resting one to a whole pixel (a crisp still line). */
         fun quantise(x: Float, moving: Boolean): Float = if (moving) Math.round(x * 8f) / 8f else Math.round(x).toFloat()
+
+        /** [quantise] rounded up (`up`) or down instead of to the nearest step. */
+        fun quantiseOut(x: Float, moving: Boolean, up: Boolean): Float {
+            val step = if (moving) 8f else 1f
+            return (if (up) Math.ceil((x * step).toDouble()) else Math.floor((x * step).toDouble())).toFloat() / step
+        }
     }
 }

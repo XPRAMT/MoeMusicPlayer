@@ -197,6 +197,16 @@ class LyricsRulesVectorsTest {
             assertEquals(c.toString(), c.getDouble("expected"),
                 WordLyricsRules.karaokeAccentShare(c.getDouble("x"), c.edge("edge"), c.getDouble("halfWidth")), 1e-9)
         }
+        for (c in vectors.cases("karaokeEdgeCentre")) {
+            assertEquals(c.toString(), c.getDouble("expected"),
+                WordLyricsRules.karaokeEdgeCentre(c.getDouble("edge"), c.getDouble("left"), c.getDouble("width"), c.getDouble("halfWidth")), 1e-9)
+        }
+        for (c in vectors.cases("karaokeCentre")) {
+            val glide = WordLyricsRules.karaokeGlide(c.getJSONArray("spans").pairs(), c.getJSONArray("words").pairs())
+            val centre = WordLyricsRules.karaokeCentreAt(glide, c.getDouble("t"), c.getDouble("halfWidth"))
+            val expected = c.edge("expected")
+            if (expected == null) assertEquals(c.toString(), null, centre) else assertEquals(c.toString(), expected, centre!!, 1e-9)
+        }
         for (c in vectors.cases("karaokeEdge")) {
             val glide = WordLyricsRules.karaokeGlide(c.getJSONArray("spans").pairs(), c.getJSONArray("words").pairs())
             val edge = WordLyricsRules.karaokeEdgeAt(glide, c.getDouble("t"))
