@@ -1277,16 +1277,21 @@ class PlaybackService : MediaSessionService() {
             ready = current.playbackState == Player.STATE_READY,
             hasItem = current.currentMediaItem != null,
         )
+        // The reading time is taken right where the position is read, not when the event is sent.
+        val positionMs = current.currentPosition.coerceAtLeast(0L)
+        val positionAtNanos = System.nanoTime()
         return PlaybackEventEnvelope.snapshot(
             serviceGeneration = serviceGeneration,
             loadInstance = loadInstance,
             trackId = current.currentMediaItem?.mediaId,
             mediaKey = current.currentMediaItem?.localConfiguration?.tag?.toString(),
             state = state,
-            positionMs = current.currentPosition.coerceAtLeast(0L),
+            positionMs = positionMs,
             durationMs = current.duration.takeIf { it >= 0L },
             volume = current.volume.toDouble(),
             error = current.playerError?.let { remoteLinkLostMessage(it) ?: it.message },
+            positionAtNanos = positionAtNanos,
+            speed = current.playbackParameters.speed.toDouble(),
         )
     }
 
@@ -1406,7 +1411,11 @@ class PlaybackService : MediaSessionService() {
             put("kind", "transport")
             put("eventId", nextEventId())
             put("action", action)
-            if (positionMs != null) put("positionMs", positionMs.coerceAtLeast(0L))
+            if (positionMs != null) {
+                put("positionMs", positionMs.coerceAtLeast(0L))
+                // The seek target is the player's position from this moment on.
+                put("positionAtNanos", System.nanoTime())
+            }
             put("trackId", exoPlayer?.currentMediaItem?.mediaId ?: JSONObject.NULL)
             put("mediaKey", exoPlayer?.currentMediaItem?.localConfiguration?.tag?.toString() ?: JSONObject.NULL)
             put("loadInstance", loadInstance)

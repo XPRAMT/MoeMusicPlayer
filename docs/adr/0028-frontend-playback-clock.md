@@ -19,6 +19,21 @@ playback-state events, so the poll did two jobs at once: animating the position 
   time × rate (1 while playing, 0 otherwise), clamped to 0..duration. Corrections: deviation < 30 ms ignored;
   30–250 ms absorbed by a rate change over 750 ms (rate stays above 0, so never backwards); anything larger, a new
   track, a play/pause change or a new duration jumps and bumps `jumpId`.
+- A snapshot's position is the position at the moment the snapshot is read, on every platform; the clock treats it
+  as "now". Windows reads the engine on every `snapshot()`. Android's `PlaybackService` reports
+  `player.currentPosition` only every 250 ms (`SNAPSHOT_SAMPLE_INTERVAL_MS`), so a plain copy was old when the page
+  read it: measured on the NX809J it was 133 ms old on average (p95 245 ms, at most 264 ms) while the IPC round trip
+  had a median of 1.1 ms, and the lyrics and the bar ran about 130 ms late. So every Android position report (the
+  periodic snapshot, command ACK snapshots, a transport seek) carries `positionAtNanos`, `System.nanoTime()`
+  (CLOCK_MONOTONIC) taken where `currentPosition` is read, and `speed`; Rust (`android_playback.rs`) keeps the reading
+  next to the published snapshot (`PublishedSnapshot`) and `snapshot()` (what `playback_get_snapshot` returns), as
+  well as a command's reply, advances it to the moment it is handed out: while the state is `playing`, position =
+  reported + (now − read time) × speed, clamped to the track length and never below the reported position
+  (`extrapolate_position_ms`; now from `libc::clock_gettime(CLOCK_MONOTONIC)`, the same clock as Kotlin's). Paused,
+  buffering, stopped, ready and ended states, events without a reading time, and any position the actor sets itself
+  (end of track, pause/play without a snapshot) are not advanced. The session checkpoint and the listening meter keep
+  the reported position: they are not shown live, and the meter measures time between readings itself. The page
+  clock is unchanged. The output device's own latency is not compensated.
 - Stalls never move the clock back. When a remote stream waits for data the backend still reports "playing" while its
   position stands still; plain extrapolation ran ~500 ms ahead, the next sample jumped it back, and the bar and the
   lyrics showed a sawtooth with the poll period. The clock keeps the previous sample (`lastSample`, a class instance

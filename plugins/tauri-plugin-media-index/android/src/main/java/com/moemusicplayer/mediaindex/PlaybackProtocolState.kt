@@ -90,6 +90,8 @@ internal object PlaybackEventEnvelope {
         durationMs: Long?,
         volume: Double,
         error: String?,
+        positionAtNanos: Long? = null,
+        speed: Double = 1.0,
     ): JSONObject = JSONObject().apply {
         put("serviceGeneration", serviceGeneration)
         put("loadInstance", loadInstance)
@@ -97,6 +99,10 @@ internal object PlaybackEventEnvelope {
         put("mediaKey", mediaKey ?: JSONObject.NULL)
         put("state", state)
         put("positionMs", positionMs)
+        // When `positionMs` was read (`System.nanoTime()`, CLOCK_MONOTONIC) and at what speed the player runs: Rust
+        // adds the time since then while playing, so the page gets the position of the moment it asks (ADR 0028).
+        put("positionAtNanos", positionAtNanos ?: JSONObject.NULL)
+        put("speed", speed)
         put("durationMs", durationMs ?: JSONObject.NULL)
         put("volume", volume)
         put("error", error ?: JSONObject.NULL)

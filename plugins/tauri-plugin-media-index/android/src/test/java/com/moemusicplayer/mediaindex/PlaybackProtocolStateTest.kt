@@ -50,6 +50,8 @@ class PlaybackProtocolStateTest {
             durationMs = 9000L,
             volume = 0.75,
             error = null,
+            positionAtNanos = 123_456_789_000L,
+            speed = 1.25,
         )
         val ack = PlaybackEventEnvelope.sequence(
             JSONObject()
@@ -79,6 +81,18 @@ class PlaybackProtocolStateTest {
         assertTrue(decodedSnapshot.get("loadInstance") is Number)
         assertTrue(decodedSnapshot.get("serviceGeneration") is Number)
         assertTrue(decodedSnapshot.isNull("error"))
+        assertEquals(123_456_789_000L, decodedSnapshot.getLong("positionAtNanos"))
+        assertEquals(1.25, decodedSnapshot.getDouble("speed"), 0.0)
+    }
+
+    @Test
+    fun aSnapshotWithoutAReadingTimeSaysSo() {
+        val snapshot = PlaybackEventEnvelope.snapshot(
+            serviceGeneration = 1L, loadInstance = 0L, trackId = null, mediaKey = null, state = "empty",
+            positionMs = 0L, durationMs = null, volume = 1.0, error = null,
+        )
+        assertTrue(JSONObject(snapshot.toString()).isNull("positionAtNanos"))
+        assertEquals(1.0, snapshot.getDouble("speed"), 0.0)
     }
 
     @Test

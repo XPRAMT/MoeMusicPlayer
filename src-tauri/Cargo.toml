@@ -68,6 +68,7 @@ windows = { version = "=0.62.2", features = [
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"
+libc = "0.2"
 
 [dev-dependencies]
 zeroize = "1"
