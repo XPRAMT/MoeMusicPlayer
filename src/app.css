@@ -5,6 +5,12 @@
   --album-card-title-gap: var(--space-4);
   --album-card-info-gap: var(--space-2);
   --album-card-line-height: 1.4;
+  /* Narrow navigation panel and the player dock, bottom to top: the click-outside scrim < the panel < the dock.
+     The dock always paints above the open panel, so its buttons and progress bar work while the panel is open;
+     a click anywhere else lands on the scrim and closes the panel (tests/nav-panel-dock-stacking.test.mjs). */
+  --z-nav-panel-scrim: 44;
+  --z-nav-panel: 45;
+  --z-player-dock: 46;
   /* The main interface font (ADR 0042): `--app-font-family` is set on <html> when one is chosen. */
   --app-default-font: 'Segoe UI', 'Microsoft JhengHei', sans-serif;
   --app-font-stack: var(--app-font-family, var(--app-default-font));
@@ -441,8 +447,7 @@ input:focus-visible {
 }
 
 .app-shell.has-main-backdrop .sidebar,
-.app-shell.has-main-backdrop .workspace,
-.app-shell.has-main-backdrop .player-dock {
+.app-shell.has-main-backdrop .workspace {
   position: relative;
   z-index: 1;
 }
@@ -1050,7 +1055,7 @@ input:focus-visible {
 
 .nav-panel-scrim {
   position: fixed;
-  z-index: 44;
+  z-index: var(--z-nav-panel-scrim);
   inset: 0;
   padding: 0;
   border: 0;
@@ -3849,7 +3854,8 @@ select optgroup {
 
 .player-dock {
   position: relative;
-  z-index: 5;
+  /* One level in every state: above the main backdrop (0), the Now Playing overlay (20) and the narrow nav panel. */
+  z-index: var(--z-player-dock);
   display: grid;
   min-width: 0;
   overflow: visible;
@@ -3877,7 +3883,6 @@ select optgroup {
 }
 
 .app-shell.has-now-playing-backdrop .player-dock {
-  z-index: 21;
   background: transparent;
 }
 
@@ -4968,7 +4973,7 @@ button.sg-button:disabled {
     --sidebar-brand-inset: 16px;
     --sidebar-pad-x: 14px;
     position: fixed;
-    z-index: 45;
+    z-index: var(--z-nav-panel);
     /* Flush under the title bar and against the left edge; ends exactly at the top of the edge-timeline
        band (the .app-shell row between the content and the dock; zero high for the other styles). */
     --nav-panel-dock-overhang: var(--dock-timeline-band);
