@@ -121,6 +121,8 @@ test('karaoke: one accent edge per line, sung text stays lit (forwards), no filt
   assert.doesNotMatch(rule, /animation-fill-mode:\s*(both|backwards)/, 'text not yet sung stays the line colour');
   assert.doesNotMatch(rule, /filter|will-change/);
   assert.match(source, /<span class="lyric-karaoke" use:karaokeLine=/);
+  // The line that holds the span has no filter either (its shadow is the still copy, lyrics-shadow-geometry.test.mjs).
+  assert.match(source, /\.lyric-primary\.has-words \{\s*filter: none;/);
   assert.doesNotMatch(source, /class="lyric-word" style=/, 'words are not animated one by one');
   const reduced = source.match(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.lyric-karaoke\s*\{[^}]*\}/)?.[0] ?? '';
   assert.match(reduced, /--lyric-line-edge:\s*0em/);

@@ -6,8 +6,17 @@
 
 export const PLAIN_LYRIC_OVERSCAN = 6;
 export const LYRICS_ROW_GAP_PX = 2;
-/** 2 x --lyric-shadow-blur (3px) in LyricsView.svelte: row padding equals the first shadow radius. */
-export const LYRICS_ROW_VERTICAL_PADDING_PX = 6;
+/**
+ * The two shadows of the shadow text effect, as CSS blur radii in px: the tight one and the wider glow. The only
+ * source of both numbers: LyricsView writes them as `--lyric-shadow-blur` / `--lyric-glow-blur` and derives the
+ * standard deviations of its SVG shadow filter from them.
+ */
+export const LYRIC_SHADOW_BLUR_PX = 3;
+export const LYRIC_GLOW_BLUR_PX = 8;
+/** Chromium draws `drop-shadow(0 0 Bpx)` as a Gaussian blur of standard deviation B / 2. */
+export const DROP_SHADOW_BLUR_TO_SIGMA = 0.5;
+/** Row padding equals the first shadow radius on each side. */
+export const LYRICS_ROW_VERTICAL_PADDING_PX = 2 * LYRIC_SHADOW_BLUR_PX;
 export const LYRICS_ROW_BORDER_PX = 0;
 /** Fallback line-height ratios; LyricsView measures the real ink fit per font (see computeLyricsInkLineHeight). */
 export const LYRICS_PRIMARY_LINE_HEIGHT = 1.35;
