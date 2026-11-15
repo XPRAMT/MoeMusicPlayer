@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { currentWordIndex, karaokeLineAnimation, karaokeWordsOf } from '../src/lib/lyrics-word-highlight.js';
+import {
+  KARAOKE_WINDOW_PAD_EM, currentWordIndex, karaokeEdgePx, karaokeLineAnimation, karaokeRowFrames, karaokeWindowAlpha,
+  karaokeWindowBoxes, karaokeWindowKeyframes, karaokeWindowShift, karaokeWordsOf,
+} from '../src/lib/lyrics-word-highlight.js';
 import { lyricsForDisplay } from '../src/lib/lyrics-traditional.js';
 
 const words = [
@@ -12,9 +15,8 @@ const words = [
 
 const widths = [30, 0, 50];
 
-/** The edge share (0..1) the easing gives at input share `p` (piecewise linear between its points). */
-function easingAt(/** @type {string} */ easing, /** @type {number} */ p) {
-  const points = easing.slice(7, -1).split(', ').map((x) => x.split(' ').map(parseFloat)).map(([v, at]) => [v, at / 100]);
+/** The edge share (0..1) the curve gives at progress `p` (piecewise linear between its points). */
+function easingAt(/** @type {[number, number][]} */ points, /** @type {number} */ p) {
   let value = points[0][0];
   for (let i = 0; i + 1 < points.length; i += 1) {
     const [v0, p0] = points[i];
@@ -33,16 +35,16 @@ test('a line with its own end but no word times sweeps as one word from its star
   assert.ok(a);
   assert.equal(a.delayMs, -500);
   assert.equal(a.durationMs, 2000);
-  assert.equal(easingAt(a.easing, 0), 0);
-  assert.equal(easingAt(a.easing, 1), 1);
-  assert.ok(Math.abs(easingAt(a.easing, 0.5) - 0.5) < 1e-3);
+  assert.equal(easingAt(a.points, 0), 0);
+  assert.equal(easingAt(a.points, 1), 1);
+  assert.ok(Math.abs(easingAt(a.points, 0.5) - 0.5) < 1e-3);
   // The offset moves the start and the end alike.
   const shifted = karaokeLineAnimation(sweep, [110], 2500, 300);
   assert.equal(shifted.delayMs, -800);
   assert.equal(shifted.durationMs, 2000);
   // Reduced motion: the whole line lights at its start, like a one-word line.
   const reduced = karaokeLineAnimation(sweep, [110], 2500, 0, true);
-  assert.equal(easingAt(reduced.easing, 0.001), 1);
+  assert.equal(easingAt(reduced.points, 0.001), 1);
 });
 
 test('a line without word times and without an end is not swept; word-timed lines keep their words', () => {
@@ -59,15 +61,17 @@ test('one edge per line: from the first word start to the last word end, along t
   assert.ok(a);
   assert.equal(a.delayMs, -100);
   assert.equal(a.durationMs, 1000);
-  assert.match(a.easing, /^linear\(0 0%, .*, 1 100%\)$/);
+  assert.deepEqual(a.points[0], [0, 0]);
+  assert.deepEqual(a.points.at(-1), [1, 1]);
+  a.points.forEach(([, at], i) => assert.ok(at >= 0 && at <= 1 && (i === 0 || at >= a.points[i - 1][1]), 'progress never decreases'));
   // Monotone, never leaves 0..1, and the whole line is lit at the end.
   let last = -1;
   for (let p = 0; p <= 1; p += 0.01) {
-    const v = easingAt(a.easing, p);
+    const v = easingAt(a.points, p);
     assert.ok(v >= last - 1e-9 && v >= 0 && v <= 1, `${p}`);
     last = v;
   }
-  assert.equal(easingAt(a.easing, 1), 1);
+  assert.equal(easingAt(a.points, 1), 1);
   assert.equal(karaokeLineAnimation([], [], 0, 0), null);
   assert.equal(karaokeLineAnimation(words, [0, 0, 0], 0, 0), null);
 });
@@ -82,9 +86,9 @@ test('reduced motion: no sweep, each word lights wholly at its start', () => {
   const a = karaokeLineAnimation(words, widths, 0, 0, true);
   assert.ok(a);
   // Word 0 (30 of 80) lights at once at its start; word 2 at 1500 ms (input 50%).
-  assert.equal(easingAt(a.easing, 0.001), 0.375);
-  assert.equal(easingAt(a.easing, 0.49), 0.375);
-  assert.equal(easingAt(a.easing, 0.5001), 1);
+  assert.equal(easingAt(a.points, 0.001), 0.375);
+  assert.equal(easingAt(a.points, 0.49), 0.375);
+  assert.equal(easingAt(a.points, 0.5001), 1);
 });
 
 test('only the word being sung is current; gaps, zero-length words and the line ends have none', () => {
@@ -107,27 +111,224 @@ test('the Traditional choice swaps the word texts and keeps their timing', () =>
   assert.equal(lyricsForDisplay(lyrics, false).lines[0].words[0].t, '头');
 });
 
-test('karaoke: one accent edge per line, sung text stays lit (forwards), no filter, hard edge under reduced motion', () => {
+/** Linear interpolation of a row's keyframes at `offset` (what the compositor does between them). */
+function qAt(/** @type {{ q: number, offset: number }[]} */ frames, /** @type {number} */ offset) {
+  for (let i = 0; i + 1 < frames.length; i += 1) {
+    const a = frames[i];
+    const b = frames[i + 1];
+    if (offset >= a.offset && offset <= b.offset && b.offset > a.offset) return a.q + ((b.q - a.q) * (offset - a.offset)) / (b.offset - a.offset);
+  }
+  return frames[frames.length - 1].q;
+}
+
+/** Checks a line's rows: every row's keyframes follow `clamp(F * total - rowStart, -e, w + e)` exactly, also between the curve's points. */
+function checkRows(/** @type {[number, number][]} */ points, /** @type {number[]} */ rowWidths, /** @type {number} */ edge) {
+  const total = rowWidths.reduce((sum, w) => sum + w, 0);
+  let rowStart = 0;
+  rowWidths.forEach((w, row) => {
+    const frames = karaokeRowFrames(points, total, rowStart, w, edge);
+    frames.forEach((frame, i) => {
+      assert.ok(frame.q >= -edge - 1e-9 && frame.q <= w + edge + 1e-9, `row ${row}: q stays in [-e, w + e]`);
+      assert.ok(frame.offset >= 0 && frame.offset <= 1 && (i === 0 || frame.offset >= frames[i - 1].offset), `row ${row}: offsets never decrease`);
+    });
+    // Every curve point is a keyframe, and a keyframe sits where F crosses each clamp bound.
+    for (const [f, at] of points) {
+      assert.ok(frames.some((frame) => frame.offset === at && Math.abs(frame.q - Math.min(w + edge, Math.max(-edge, f * total - rowStart))) < 1e-9));
+    }
+    for (const bound of [(rowStart - edge) / total, (rowStart + w + edge) / total]) {
+      for (let k = 1; k < points.length; k += 1) {
+        const [f0, at0] = points[k - 1];
+        const [f1, at1] = points[k];
+        if (!(f0 < bound && bound < f1)) continue;
+        const at = at0 + ((at1 - at0) * (bound - f0)) / (f1 - f0);
+        const expected = Math.abs(bound - (rowStart - edge) / total) < 1e-12 ? -edge : w + edge;
+        assert.ok(frames.some((frame) => Math.abs(frame.offset - at) < 1e-12 && Math.abs(frame.q - expected) < 1e-9), `row ${row}: keyframe at the clamp bound ${bound}`);
+      }
+    }
+    // Between the keyframes the interpolated q is the clamped edge of the interpolated curve: no rounded corner.
+    for (let p = 0; p <= 1.0000001; p += 0.001) {
+      // At a step (reduced motion: two points at one progress) both values are right.
+      if (points.filter(([, at]) => Math.abs(at - p) < 1e-9).length > 1) continue;
+      const f = easingAt(points, Math.min(1, p));
+      const expected = Math.min(w + edge, Math.max(-edge, f * total - rowStart));
+      assert.ok(Math.abs(qAt(frames, Math.min(1, p)) - expected) < 1e-6, `row ${row} at ${p}`);
+    }
+    // The two ends: not reached yet -> -e (all text colour), passed -> w + e (all accent).
+    if (rowStart - edge > 0) assert.equal(frames[0].q, -edge, `row ${row} starts at -e`);
+    if (rowStart + w + edge < total) assert.equal(frames[frames.length - 1].q, w + edge, `row ${row} ends at w + e`);
+    rowStart += w;
+  });
+}
+
+test('row keyframes: one, two and three rows follow the clamped edge, with keyframes at the clamp bounds', () => {
+  const sweep = karaokeLineAnimation(words, widths, 1100, 0);
+  assert.ok(sweep);
+  const straight = /** @type {[number, number][]} */ ([[0, 0], [1, 1]]);
+  for (const points of [sweep.points, straight]) {
+    checkRows(points, [80], 3);
+    checkRows(points, [50, 30], 3);
+    checkRows(points, [40, 25, 15], 3);
+    checkRows(points, [40, 25, 15], 0);
+  }
+  // One row: the curve itself, in px; it starts at the first word's left and rests on the row's right end (not past it).
+  assert.deepEqual(karaokeRowFrames(straight, 80, 0, 80, 3), [{ q: 0, offset: 0 }, { q: 80, offset: 1 }]);
+  // Two rows of a straight curve: the first stops at w + e when F passes (50 + 3) / 80, the second waits at -e until (50 - 3) / 80.
+  assert.deepEqual(karaokeRowFrames(straight, 80, 0, 50, 3), [{ q: 0, offset: 0 }, { q: 53, offset: 53 / 80 }, { q: 53, offset: 1 }]);
+  assert.deepEqual(karaokeRowFrames(straight, 80, 50, 30, 3), [{ q: -3, offset: 0 }, { q: -3, offset: 47 / 80 }, { q: 30, offset: 1 }]);
+  // Three rows: the middle one has both bounds.
+  const middle = karaokeRowFrames(straight, 80, 40, 25, 3);
+  assert.deepEqual(middle.map((frame) => frame.q), [-3, -3, 28, 28]);
+  assert.ok(Math.abs(middle[1].offset - 37 / 80) < 1e-12 && Math.abs(middle[2].offset - 68 / 80) < 1e-12);
+  assert.deepEqual(karaokeRowFrames(straight, 0, 0, 0, 3), []);
+});
+
+test('row keyframes under reduced motion keep the steps (two keyframes at one offset)', () => {
+  const stepped = karaokeLineAnimation(words, widths, 0, 0, true);
+  assert.ok(stepped);
+  const frames = karaokeRowFrames(stepped.points, 80, 0, 80, 0);
+  const jump = frames.findIndex((frame, i) => i > 0 && frame.offset === frames[i - 1].offset && frame.q > frames[i - 1].q);
+  assert.ok(jump > 0, 'a word lights at once');
+  checkRows(stepped.points, [30, 50], 0);
+});
+
+test('windows: the text-colour window starts at the edge, the accent window ends at it, and each copy moves the opposite way', () => {
+  assert.equal(karaokeWindowShift('base', 12, 80), 12);
+  assert.equal(karaokeWindowShift('accent', 12, 80), 12 - 80);
+  const frames = karaokeRowFrames([[0, 0], [1, 1]], 80, 50, 30, 3);
+  for (const layer of /** @type {const} */ (['base', 'accent'])) {
+    const keyframes = karaokeWindowKeyframes(layer, frames, 30);
+    assert.equal(keyframes.window.length, frames.length);
+    keyframes.window.forEach((frame, i) => {
+      const x = Number(/^translateX\((-?[\d.]+)px\)$/.exec(frame.transform)?.[1]);
+      const opposite = Number(/^translateX\((-?[\d.]+)px\)$/.exec(keyframes.copy[i].transform)?.[1]);
+      assert.ok(Math.abs(x - karaokeWindowShift(layer, frames[i].q, 30)) < 1e-3);
+      assert.equal(x + opposite, 0, 'the copy cancels the window exactly');
+      assert.equal(frame.offset, keyframes.copy[i].offset, 'same keyframe times');
+      assert.equal(frame.offset, frames[i].offset);
+    });
+  }
+});
+
+test('window boxes: a row plus the band and the pad; rows meet halfway; the ends reach the pad past the line', () => {
+  const rows = [
+    { left: 20, top: 2, bottom: 30, width: 200 },
+    { left: 60, top: 34, bottom: 62, width: 120 },
+    { left: 90, top: 66, bottom: 94, width: 60 },
+  ];
+  const boxes = karaokeWindowBoxes(rows, 96, 3, 10);
+  assert.deepEqual(boxes.map((box) => [box.rowStart, box.rowWidth]), [[0, 200], [200, 120], [320, 60]]);
+  assert.deepEqual(boxes.map((box) => [box.top, box.top + box.height]), [[-10, 32], [32, 64], [64, 106]]);
+  boxes.forEach((box, i) => {
+    assert.equal(box.width, rows[i].width + 2 * 3 + 10);
+    assert.equal(box.baseLeft, rows[i].left - 3);
+    assert.equal(box.accentLeft, rows[i].left - 3 - 10);
+  });
+  // What the two windows let through over the row adds up to 1 everywhere, for every edge position.
+  for (const q of [-3, 0, 17.5, 60, 63]) {
+    for (let x = 0; x <= 60; x += 0.5) {
+      const sum = karaokeWindowAlpha('base', x, q, 60, 3, 10) + karaokeWindowAlpha('accent', x, q, 60, 3, 10);
+      assert.ok(Math.abs(sum - 1) < 1e-9, `q ${q}, x ${x}`);
+    }
+  }
+  // The ends: at -e the row is all text colour, at w + e all accent.
+  assert.equal(karaokeWindowAlpha('accent', 0, -3, 60, 3, 10), 0);
+  assert.equal(karaokeWindowAlpha('base', 0, -3, 60, 3, 10), 1);
+  assert.equal(karaokeWindowAlpha('accent', 60, 63, 60, 3, 10), 1);
+  assert.equal(karaokeWindowAlpha('base', 60, 63, 60, 3, 10), 0);
+  // Hard edge (reduced motion): accent strictly left of the edge.
+  assert.equal(karaokeWindowAlpha('accent', 9.9, 10, 60, 0, 10), 1);
+  assert.equal(karaokeWindowAlpha('accent', 10.1, 10, 60, 0, 10), 0);
+  assert.equal(karaokeEdgePx('0.15em', 20), 3);
+  assert.equal(karaokeEdgePx(' 0em ', 20), 0);
+  assert.equal(karaokeEdgePx('2px', 20), 2);
+  assert.equal(karaokeEdgePx('', 20), 0);
+});
+
+/** The declarations of the first rule whose selector is exactly `selector` in LyricsView.svelte's style. */
+function rule(/** @type {string} */ source, /** @type {string} */ selector) {
+  const at = source.indexOf(`\n  ${selector} {\n`);
+  assert.ok(at >= 0, `rule ${selector}`);
+  return source.slice(at, source.indexOf('\n  }', at));
+}
+
+test('karaoke: still copies in moving windows, compositor only, no per-frame script', () => {
   const source = readFileSync(new URL('../src/lib/LyricsView.svelte', import.meta.url), 'utf8');
-  const wipe = source.match(/@keyframes -global-lyric-line-wipe\s*\{[\s\S]*?\n {2}\}/)?.[0] ?? '';
-  assert.match(wipe, /--lyric-line-fill:\s*0%/);
-  assert.match(wipe, /--lyric-line-fill:\s*100%/);
-  assert.match(wipe, /color:\s*transparent/);
-  const rule = source.match(/\.lyric-karaoke\s*\{[^}]*\}/)?.[0] ?? '';
-  assert.match(rule, /background-clip:\s*text/);
-  assert.match(rule, /box-decoration-break:\s*slice/, 'one background strip over wrapped rows');
-  assert.match(rule, /var\(--accent\)/);
-  assert.match(rule, /animation-fill-mode:\s*forwards/, 'sung text keeps the fill until the line ends');
-  assert.doesNotMatch(rule, /animation-fill-mode:\s*(both|backwards)/, 'text not yet sung stays the line colour');
-  assert.doesNotMatch(rule, /filter|will-change/);
-  assert.match(source, /<span class="lyric-karaoke" use:karaokeLine=/);
-  // The line that holds the span has no filter either (its shadow is the still copy, lyrics-shadow-geometry.test.mjs).
-  assert.match(source, /\.lyric-primary\.has-words \{\s*filter: none;/);
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+  // The old way is gone: no animated custom property, no gradient repainted every frame, no CSS keyframes for it.
+  assert.doesNotMatch(source + css, /lyric-line-fill|lyric-line-wipe|LYRIC_LINE_ANIMATION/);
+  assert.doesNotMatch(css, /@property --lyric-line/);
+
+  // The line and its still shadow copy hold the same word spans (same glyph positions), from one snippet.
+  assert.match(source, /\{#snippet karaokeWordSpans\(words: \{ t: string \}\[\]\)\}\{#each wordTexts\(words, null\) as text, wordIndex \(wordIndex\)\}<span class="lyric-word">\{text\}<\/span>\{\/each\}\{\/snippet\}/);
+  assert.match(source, /<p class="lyric-primary has-words" data-word-count=\{currentLineWords\.words\.length\}><span class="lyric-karaoke" use:karaokeLine=\{\{ words: currentLineWords\.words, position: currentLineWords\.position, offset: currentLineWords\.offset, playing: currentLineWords\.playing \}\}>\{@render karaokeWordSpans\(currentLineWords\.words\)\}<\/span><\/p>/);
+  // The romanization uses the very same action and snippet: one implementation.
+  assert.match(source, /<p class="lyric-romanization has-words"><span class="lyric-karaoke" use:karaokeLine=\{\{ words: currentLineWords\.romanizationWords, position: currentLineWords\.position, offset: currentLineWords\.offset, playing: currentLineWords\.playing \}\}>\{@render karaokeWordSpans\(currentLineWords\.romanizationWords\)\}<\/span><\/p>/);
+  assert.equal(source.match(/function karaokeLine\(/g)?.length, 1);
   assert.doesNotMatch(source, /class="lyric-word" style=/, 'words are not animated one by one');
+
+  // The action: copies are clones of the line's span (word spans kept), geometry from the pure functions.
+  const action = source.slice(source.indexOf('  function karaokeLine('), source.indexOf('  // Rows are keyed by their line index only'));
+  assert.match(action, /node\.cloneNode\(true\)/);
+  assert.match(action, /copy\.className = 'lyric-karaoke-copy';/);
+  assert.match(action, /karaokeEdgePx\(textStyle\.getPropertyValue\('--lyric-line-edge'\), fontPx\)/, 'the band comes from --lyric-line-edge');
+  assert.match(action, /root\.style\.setProperty\('--lyric-karaoke-band', `\$\{2 \* edge\}px`\)/, 'the mask is 2 x the half width');
+  assert.match(action, /KARAOKE_WINDOW_PAD_EM \* fontPx/);
+  assert.match(action, /karaokeWindowBoxes\(/);
+  assert.match(action, /karaokeRowFrames\(animation\.points, total, box\.rowStart, box\.rowWidth, edge\)/);
+  assert.match(action, /karaokeWindowKeyframes\(layer, frames, box\.rowWidth\)/);
+  assert.match(action, /moving\.push\(\[windowElement, keyframes\.window\], \[copyBox, keyframes\.copy\]\)/);
+  // Same timing for every animation; sung text stays lit (fill forwards / both); paused when not playing.
+  assert.match(action, /const timing: KeyframeAnimationOptions = \{ delay: animation\.delayMs, duration: animation\.durationMs, easing: 'linear' \};/);
+  assert.match(action, /root\.animate\(\[\{ opacity: 1 \}, \{ opacity: 1 \}\], \{ \.\.\.timing, fill: 'forwards' \}\)/, 'layers show from the first word start on');
+  assert.match(action, /node\.animate\(\[\{ opacity: 0 \}, \{ opacity: 0 \}\], \{ \.\.\.timing, fill: 'forwards' \}\)/, 'before it the plain text shows: no accent');
+  assert.match(action, /target\.animate\(keyframes, \{ \.\.\.timing, fill: 'both' \}\)/);
+  assert.match(action, /created\.currentTime = reached;\s*if \(!params\.playing\) created\.pause\(\);/);
+  // Nothing per frame: no frame callbacks, timers or scroll work; rebuilt only by the ResizeObserver, and only when the rows changed.
+  assert.doesNotMatch(action, /requestAnimationFrame|setInterval|setTimeout|onfinish|addEventListener/);
+  assert.match(action, /if \(layers && next === signature\) return;/);
+  assert.match(action, /new ResizeObserver\(build\)/);
+  assert.match(action, /observer\?\.disconnect\(\);\s*for \(const animation of animations\) animation\.cancel\(\);/);
+  // Only transform and opacity are animated (compositor properties).
+  assert.equal(action.match(/\.animate\(/g)?.length, 3);
+
+  // Styles. The copies are painted like the old gradient line: transparent fill, plain background clipped to the glyphs.
+  const copy = rule(source, ':global(.lyric-karaoke-copy)');
+  assert.match(copy, /color: transparent;/);
+  assert.match(copy, /background-image: linear-gradient\(var\(--lyric-karaoke-ink, var\(--text\)\), var\(--lyric-karaoke-ink, var\(--text\)\)\);/);
+  assert.match(copy, /background-clip: text;/);
+  assert.match(copy, /box-decoration-break: slice;/);
+  const accent = rule(source, ':global(.lyric-karaoke-accent)');
+  assert.match(accent, /mix-blend-mode: plus-lighter;/);
+  assert.match(accent, /--lyric-karaoke-ink: var\(--accent\);/);
+  const group = rule(source, ':global(.lyric-karaoke-group)');
+  assert.match(group, /isolation: isolate;/, 'plus-lighter adds to the text-colour layer only');
+  assert.match(group, /text-shadow: none;/);
+  assert.match(group, /overflow: clip;/, 'travelling windows add no scrollable overflow');
+  assert.match(group, new RegExp(`overflow-clip-margin: ${KARAOKE_WINDOW_PAD_EM}em;`), 'same margin as the windows pad');
+  const windowRule = rule(source, ':global(.lyric-karaoke-window)');
+  assert.match(windowRule, /overflow: hidden;/);
+  assert.match(windowRule, /will-change: transform;/);
+  assert.match(rule(source, ':global(.lyric-karaoke-still)'), /will-change: transform;/);
+  assert.match(rule(source, ':global(.lyric-karaoke-base > .lyric-karaoke-window)'), /\n {4}mask-image: linear-gradient\(to right, transparent 0, #000 var\(--lyric-karaoke-band\)\);/);
+  assert.match(rule(source, ':global(.lyric-karaoke-accent > .lyric-karaoke-window)'), /\n {4}mask-image: linear-gradient\(to left, transparent 0, #000 var\(--lyric-karaoke-band\)\);/);
+  const layers = rule(source, ':global(.lyric-karaoke-layers)');
+  assert.match(layers, /position: absolute;\s*inset: 0;/);
+  assert.match(layers, /opacity: 0;/);
+  const under = rule(source, ':global(.lyric-karaoke-under)');
+  assert.match(under, /color: transparent;/);
+  assert.match(action, /if \(lineStyle\.textShadow && lineStyle\.textShadow !== 'none'\) \{\s*root\.append\(textCopy\('lyric-karaoke-box lyric-karaoke-under'/, 'a text-shadow moves to a still copy under the windows');
+  // The line's own span is plain text now; it only carries the band's value.
+  const span = rule(source, '.lyric-karaoke');
+  assert.match(span, /--lyric-line-edge: 0\.15em;/);
+  assert.doesNotMatch(span, /animation|background|filter|will-change/);
+  // The line keeps its clip box and holds the layers; no filter on it (its shadow is the still copy, lyrics-shadow-geometry.test.mjs).
+  const holder = rule(source, '.has-words');
+  assert.match(holder, /position: relative;/);
+  assert.match(holder, /isolation: isolate;/);
+  assert.match(rule(source, '.lyric-primary'), /overflow: hidden;/);
+  assert.match(source, /\.lyric-primary\.has-words \{\s*filter: none;/);
   const reduced = source.match(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.lyric-karaoke\s*\{[^}]*\}/)?.[0] ?? '';
   assert.match(reduced, /--lyric-line-edge:\s*0em/);
-  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
-  assert.match(css, /@property --lyric-line-fill\s*\{[^}]*syntax:\s*'<percentage>'/);
 });
 
 test('romanization rows get word spans only with romanizationWords; translations never; romanization shows before translation', () => {
