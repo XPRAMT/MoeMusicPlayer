@@ -71,8 +71,9 @@ class PlaybackService : MediaSessionService() {
     private lateinit var pollThread: HandlerThread
     private lateinit var pollHandler: Handler
     private var exoPlayer: ExoPlayer? = null
-    /** Diagnostics only (`setprop log.tag.MoePosProbe DEBUG`, read at service start): the sink's own position. */
+    /** The output sink's own position, the source of the reported position ([PlaybackPositionRules]). */
     private val sinkPositionRecord = SinkPositionRecord()
+    /** Diagnostics only (`setprop log.tag.MoePosProbe DEBUG`, read at service start). */
     private var positionProbe: PositionProbe? = null
     /** The chosen output device and what the AudioTrack really uses (ADR 0044). */
     @Volatile private var outputRouter: AudioOutputRouter? = null
@@ -222,6 +223,8 @@ class PlaybackService : MediaSessionService() {
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
             else registerReceiver(receiver, filter)
         }
+        // First of the listeners: a snapshot another listener reports for the same event already sees the new segment.
+        player.addListener(sinkSegmentListener(player))
         player.addListener(object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 // The player stopped wanting to play (a pause of the user, also while buffering): the USB exclusive
@@ -393,6 +396,50 @@ class PlaybackService : MediaSessionService() {
 
         override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) = publishClock(true)
     }
+    /**
+     * Opens a new segment of [sinkPositionRecord] at every change of the position's course that the sink may not see
+     * at once (ADR 0028): a seek or other discontinuity, another media item, and the start of playing (the sink is not
+     * asked while paused, so its last position is of the time before). The player message runs on the playback thread
+     * after the command that caused the event, so the positions written after it are of the new course.
+     */
+    private fun sinkSegmentListener(player: ExoPlayer) = object : Player.Listener {
+        private fun newSegment() {
+            val number = sinkPositionRecord.requestNewSegment()
+            player.createMessage { _, _ -> sinkPositionRecord.startSegment(number) }.send()
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) = newSegment()
+
+        override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) = newSegment()
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) newSegment()
+        }
+    }
+    private val sinkPositionScratch = LongArray(SinkPositionRecord.FIELDS)
+
+    /** Main thread. The position reported to Rust and its time, from the sink when it can be trusted. */
+    private fun reportedPosition(player: Player): PlaybackPositionRules.Reported {
+        val nowNanos = System.nanoTime()
+        sinkPositionRecord.read(sinkPositionScratch)
+        return PlaybackPositionRules.choose(
+            sinkUs = sinkPositionScratch[0],
+            sinkAtNanos = sinkPositionScratch[1],
+            offsetUs = sinkPositionScratch[2],
+            recordSegment = sinkPositionScratch[3],
+            currentSegment = sinkPositionRecord.requestedSegment,
+            currentPositionMs = player.currentPosition,
+            playing = player.isPlaying,
+            speed = player.playbackParameters.speed,
+            durationMs = player.duration.takeIf { it >= 0L },
+            nowNanos = nowNanos,
+        )
+    }
+
     private var clockPolling = false
     private val clockPoll = object : Runnable {
         override fun run() {
@@ -1287,9 +1334,11 @@ class PlaybackService : MediaSessionService() {
             ready = current.playbackState == Player.STATE_READY,
             hasItem = current.currentMediaItem != null,
         )
-        // The reading time is taken right where the position is read, not when the event is sent.
-        val positionMs = current.currentPosition.coerceAtLeast(0L)
-        val positionAtNanos = System.nanoTime()
+        // The time goes with the position where it was measured (the sink's record, or the reading of
+        // `currentPosition`), not when the event is sent.
+        val position = reportedPosition(current)
+        val positionMs = position.positionMs
+        val positionAtNanos = position.atNanos
         return PlaybackEventEnvelope.snapshot(
             serviceGeneration = serviceGeneration,
             loadInstance = loadInstance,

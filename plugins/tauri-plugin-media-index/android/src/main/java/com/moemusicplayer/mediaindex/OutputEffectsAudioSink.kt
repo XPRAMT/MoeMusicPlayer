@@ -26,7 +26,7 @@ class OutputEffectsAudioSink(
     private val gain: DsdOutputGain = DsdOutputGain(),
     private val tap: VisualizerPcmTap = VisualizerPcmTap(),
     private val nativeDsd: () -> Boolean = { UsbExclusiveEngine.source.nativeDsd },
-    /** Diagnostics only ([PositionProbe]): what the sink answers is recorded, never changed. */
+    /** The reported position's source ([PlaybackPositionRules]): what the sink answers is recorded, never changed. */
     private val positionRecord: SinkPositionRecord = SinkPositionRecord(),
 ) : ForwardingAudioSink(sink) {
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
@@ -46,7 +46,7 @@ class OutputEffectsAudioSink(
 
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         val positionUs = super.getCurrentPositionUs(sourceEnded)
-        if (positionRecord.enabled) positionRecord.recordPosition(positionUs, System.nanoTime())
+        positionRecord.recordPosition(positionUs, System.nanoTime())
         return positionUs
     }
 
