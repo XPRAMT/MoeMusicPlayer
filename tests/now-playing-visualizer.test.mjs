@@ -431,11 +431,16 @@ test('stacking: the canvas is fixed over the whole window, behind every now-play
   assert.match(app, /class="now-playing-overlay"[^>]*?inert=\{!isNowPlayingOpen\}\s*>\s*\{#if visualizerSettings\.style === 'milkdrop'\}\s*<MilkdropVisualizer\s+open=\{isNowPlayingOpen\}[\s\S]*?\{:else\}\s*<NowPlayingVisualizer\s+cover=\{coverStageElement\}\s+open=\{isNowPlayingOpen\}/,
     'the canvas is the first child of the overlay');
   // The overlay is the stacking context above the cover backdrop and below the dock and the title bar.
-  const zIndex = (selector) => Number(css.match(new RegExp(`\\n${selector.replace(/[.-]/g, (c) => `\\${c}`)} \\{[^}]*?z-index: (\\d+);`))?.[1]);
+  // A z-index may name a :root custom property (the dock's shared stacking level); resolve it to its number.
+  const zIndexValue = (value) => {
+    const name = value?.match(/^var\((--[\w-]+)\)$/)?.[1];
+    return Number(name ? css.match(new RegExp(`\\n  ${name}: (\\d+);`))?.[1] : value);
+  };
+  const zIndex = (selector) => zIndexValue(css.match(new RegExp(`\\n${selector.replace(/[.-]/g, (c) => `\\${c}`)} \\{[^}]*?z-index: ([^;]+);`))?.[1]);
   const overlay = zIndex('.now-playing-overlay');
   assert.ok(overlay > 0);
   assert.ok(zIndex('.now-playing-backdrop') < overlay, 'cover backdrop under the overlay');
-  assert.ok(overlay < zIndex('.app-shell.has-now-playing-backdrop .player-dock'), 'dock above the overlay');
+  assert.ok(overlay < zIndex('.player-dock'), 'dock above the overlay');
   assert.ok(overlay < zIndex('.window-titlebar'), 'title bar above the overlay');
   // The overlay must stay a positioned stacking context and must not become the fixed canvas's containing block.
   const overlayRule = css.match(/\n\.now-playing-overlay \{([^}]*)\}/)?.[1] ?? '';
