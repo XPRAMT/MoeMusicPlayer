@@ -457,8 +457,8 @@ impl AndroidPlaybackService {
                 );
                 actor.desired_volume = volume;
                 actor.resume_on_restore = resume.initial;
-                actor.resume_reported.set(resume.initial);
-                actor.resume_sink = resume.sink;
+                actor.playing_reported.set(resume.initial);
+                actor.playing_listener = resume.on_playing;
                 actor.run();
             })
             .map_err(|error| format!("無法啟動 Android 播放 worker：{error}"))?;
@@ -566,11 +566,12 @@ fn finish_stale_statistics_runtimes(database: &Database) {
     }
 }
 
-/// Persisted "was playing" flag (settings.json `resumePlayback`): the value from the last run and a sink that
-/// records changes while playing, so a killed process can still resume on the next launch.
+/// Whether the last run ended while playing (settings.json `resumePlayback`, read once through
+/// `resume_record::take_startup_resume`), and a follower told when playing starts or stops (the OpenRGB lighting).
+/// The record itself is written by the shared `resume_record` (ADR 0064), as on Windows.
 pub(crate) struct ResumeHook {
     pub(crate) initial: bool,
-    pub(crate) sink: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    pub(crate) on_playing: Option<Arc<dyn Fn(bool) + Send + Sync>>,
 }
 
 struct AndroidActor {
@@ -603,8 +604,8 @@ struct AndroidActor {
     /// the service is new (first start, or restarted by Android), because the service itself starts at 100 %.
     desired_volume: f64,
     resume_on_restore: bool,
-    resume_reported: std::cell::Cell<bool>,
-    resume_sink: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    playing_reported: std::cell::Cell<bool>,
+    playing_listener: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     /// How many starts of a track failed so far, and why the last one did (`PlaybackSnapshot::start_failure`).
     start_failures: (u64, Option<StartFailure>),
     /// The load instance whose track a seek to its end has already ended (ADR 0036): the service's own `ended`
@@ -649,8 +650,8 @@ impl AndroidActor {
             last_capabilities: None,
             desired_volume: 1.0,
             resume_on_restore: false,
-            resume_reported: std::cell::Cell::new(false),
-            resume_sink: None,
+            playing_reported: std::cell::Cell::new(false),
+            playing_listener: None,
             start_failures: (0, None),
             ended_by_seek: None,
         }
@@ -1241,6 +1242,7 @@ impl AndroidActor {
         if self.choosing_request_waits() {
             return;
         }
+        crate::resume_record::queue_ended();
         let command = self.new_command(
             request_id,
             "queue_ended",
@@ -1900,12 +1902,14 @@ impl AndroidActor {
         self.publish_snapshot();
     }
 
-    /// Record playing/paused in settings.json whenever it changes (not on every snapshot).
+    /// The shared resume record follows the service's state (it writes settings.json only when playing / not playing
+    /// changes, ADR 0064); the playing follower hears each change once.
     fn report_resume_state(&self) {
+        crate::resume_record::engine(crate::resume_record::android_activity(&self.native.state));
         let playing = counts_as_playing(&self.native.state);
-        if self.resume_reported.replace(playing) != playing {
-            if let Some(sink) = self.resume_sink.as_ref() {
-                sink(playing);
+        if self.playing_reported.replace(playing) != playing {
+            if let Some(listener) = self.playing_listener.as_ref() {
+                listener(playing);
             }
         }
     }
@@ -2133,7 +2137,16 @@ impl AndroidActor {
         Ok(())
     }
 
+    /// Startup restore; a resume that was asked for but did not start leaves the record at "not playing" (ADR 0064).
     fn restore_session(&mut self) {
+        self.restore_saved_session();
+        crate::resume_record::engine(crate::resume_record::restore_outcome(
+            self.resume_on_restore,
+            counts_as_playing(&self.native.state),
+        ));
+    }
+
+    fn restore_saved_session(&mut self) {
         let Ok(Some(checkpoint)) = self.database.load_playback_session() else {
             return;
         };

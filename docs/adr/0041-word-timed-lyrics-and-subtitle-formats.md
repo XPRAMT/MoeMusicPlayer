@@ -20,7 +20,20 @@
 - 手動選擇照舊固定。本機手動選擇只存來源參照，每次重讀。
 - 「不再搜尋」（使用者核准的意義）只關掉第 3 步：這首歌不再自動線上搜尋。資料庫存的仍是原本的空白手動列（`cleared:` 候選，`lyrics_service.rs` 的 `save_cleared_sentinel`），沒有遷移；每次載入照第 1、2 步讀檔案當下的內嵌與旁檔，有就照常顯示（狀態 `ready`），都沒有才回 `cleared`：不顯示、不自動搜尋，播放頁收起歌詞欄（`lyricsRemoved`）。移除後命令直接回傳這次載入的結果，所以檔案自己有歌詞時畫面照常顯示它們。手動搜尋照常可用，手動選擇取代這個狀態。理由：使用者移除的是線上找到的歌詞，檔案後來加入的內嵌歌詞或旁檔應該照常出現（檔案是真相）。
 - 歌詞選擇清單的本機候選也依這個順序排：內嵌在前，旁檔在後。
-- 所有平台同一個順序，每次都讀檔案當下內容（ADR 0040）：Windows `find_lyrics`／`find_all_lyrics`、Android `android_find_all_lyrics`、遠端 `remote_lyric_texts`；資料庫只提供旁檔的位置（`track_lyric_sidecars`）。設定 `lyricsLocalSearch`＝`{sidecar}`（預設開）只管自動查詢的旁檔：內嵌歌詞永遠讀（便宜），旁檔關閉時自動查詢不讀旁檔檔案。手動動作（候選清單、選取本機候選、讀取指向本機的手動選擇）一律讀所有種類，不看這個開關（開關一律只管自動，見 D11）。
+- 所有平台同一份規則，每次都讀檔案當下內容（ADR 0040）：`player_core::find_local_lyrics`（`local_lyrics.rs`），平台只注入檔案存取（`LyricFiles`）；資料庫只提供旁檔的位置（`track_lyric_sidecars`）。細節見下方「D1a 共用查找規則」。設定 `lyricsLocalSearch`＝`{sidecar}`（預設開）只管自動查詢的旁檔：內嵌歌詞永遠讀（便宜），旁檔關閉時自動查詢不讀旁檔檔案。手動動作（候選清單、選取本機候選、讀取指向本機的手動選擇）一律讀所有種類，不看這個開關（開關一律只管自動，見 D11）。
+
+### D1a 共用查找規則（Windows 與 Android 合併）
+
+原本 Windows（`player-platform-windows` 的 `find_lyrics_of_kinds`）與 Android（`lyrics_service.rs` 的 `android_find_all_lyrics`、`remote_media.rs` 的 `remote_lyric_texts`）各有一份，行為有差：旁檔名稱 Windows 靠檔案系統不分大小寫、Android 精確比對（同一個資料夾在兩平台可能找到不同旁檔）；超過上限 Windows 只在沒找到時回報、Android 找到了也回報；Android 本機旁檔會跟隨符號連結、非 UTF-8 以替代字元顯示、遠端記下的旁檔不檢查來源。使用者定案合併成一份：`player_core::find_local_lyrics`，平台只以 `LyricFiles` 注入「怎麼開檔」（標籤讀取器、開本機音訊檔、列資料夾、開旁檔、舊 `content://`、遠端提供者）。
+
+- 旁檔名稱：列出資料夾，主檔名以 Unicode 小寫比對、副檔名不分大小寫（與同步 `fs_scan`／`WindowsMediaIndex`／`RemoteMediaIndex` 的比對相同），所以同一個資料夾在不分大小寫（NTFS）與分大小寫（ext4／f2fs／FUSE）的檔案系統找到同一個旁檔。排序：副檔名順位 → 主檔名與歌曲大小寫完全相同者 → 檔名（程式碼點順序）。邊界：同資料夾同時有 `a.lrc` 與 `A.LRC`（只可能出現在分大小寫的檔案系統）時，與歌曲同大小寫的勝；兩者都不同大小寫時取檔名排序在前者。資料夾列不出時退回試四個 `<主檔名>.<副檔名>` 與同步記下的檔案（精確檔名）。代價：每次查找列一次資料夾，取代原本四次 stat。
+- 遠端：不列資料夾（列表不經磁碟快取，伺服器關閉時就沒有），只問四個 `<主檔名>.<副檔名>` 與同步記下的檔案（同來源、同資料夾；精確比對，分大小寫的 WebDAV 上 `Song.LRC` 不等於 `song.lrc`），兩平台相同。
+- 大小上限：超過 2 MiB 的文字不讀；只有什麼都沒找到時才回報（「本機歌詞檔超過 2 MiB 限制。」），因為那時它是沒有歌詞的原因；找到了就沒有要告訴使用者的事。遠端旁檔以一次 `open_cached` 的長度判斷，不再為了判斷超過上限而再開一次。
+- 遠端中斷：同一次查找中第一個網路錯誤（`is_remote_network_error`）後不再向任何伺服器發請求；本機檔案先讀，不受影響。查找一律在背景工作（`spawn_blocking`）執行，不在非同步執行緒或資料庫鎖內（ADR 0026）。
+- 檔案安全：音訊檔與旁檔都只開一般檔案、不跟隨連結（Windows 拒絕所有 reparse point，含雲端預留位置；其他平台拒絕符號連結），旁檔的正規化路徑必須在歌曲的資料夾內。這是同一條規則在兩種檔案系統上的實作，不是平台規則。
+- 旁檔內容必須是 UTF-8（去 BOM）；不是就視同沒有，往下一個候選或線上找（原本 Android 以替代字元顯示亂碼，會擋掉線上搜尋）。
+- 定位順序：同一種類內本機檔案先於遠端；舊 Android `content://` 只在曲目沒有任何本機檔能開時才讀（它會把整首複製到快取）。
+- 臨時曲庫（ADR 0062）的曲目經同一條 `lyrics_database_for_track` → `read_local_lyrics` 路徑，規則相同。
 
 旁檔之間取 `.lrc` > `.qrc` > `.ass` > `.srt`，理由：
 - `.lrc` 是歌詞專用格式，最可能就是使用者為這首歌準備的；
@@ -281,7 +294,8 @@ ADR 0034 的繪製器是 Windows.UI.Composition，以音訊時鐘每幀提交，
   - `lyric_formats` 單元測試：SRT、ASS、偵測、Unusable、旁檔排序；
   - `lyrics` 單元測試：yrc 逐字、空白、零長字、ytlrc 與 tlyric 合併、舊 JSON 相容、簡繁對齊；
   - 忽略測試 `tests/lyrics_samples.rs`：以 `MOE_LYRICS_SAMPLES` 讀網易回應，只檢查結構性質，樣本不提交。
-- `player-platform-windows`：內嵌優先、旁檔排序、壞掉的內嵌字幕改用旁檔、遠端順序。
+- `player-core` `local_lyrics`：共用查找規則以假的檔案存取測試（兩平台都跑）：查找順序與種類開關、旁檔順位與壞檔略過、大小寫（分／不分大小寫的檔案系統結果相同、同名不同大小寫的順序）、列不出資料夾的退路、大小上限只在沒找到時回報、非 UTF-8、`content://` 只在沒有本機檔時讀、遠端順序與記下的檔案、連不上的伺服器只問一次且不影響本機檔、`std_files` 拒絕連結與資料夾外的檔案。
+- `player-platform-windows`（Windows 檔案存取）：內嵌優先、旁檔排序、壞掉的內嵌字幕改用旁檔、遠端順序。
 - `src-tauri`：
   - 服務層的內嵌字幕與 Unusable 改用旁檔；
   - yrc 取代 LRC；

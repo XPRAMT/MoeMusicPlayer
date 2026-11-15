@@ -525,6 +525,7 @@ impl Runtime<'_> {
                 subslot_bytes: format.map(|f| f.subslot_bytes),
                 bits: format.map(|f| f.bits),
                 source_bits: source.bits,
+                source_rate: source.converted_from,
                 dsd: source.dsd,
                 dsd_native: source.native_dsd,
                 not_bit_perfect,

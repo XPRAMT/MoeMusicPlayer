@@ -95,6 +95,8 @@ pub struct EngineStatus {
     pub bits: Option<u8>,
     /// The track's own bit depth, when the library knows it.
     pub source_bits: Option<u8>,
+    /// The track's own rate when the output stage converted it to `rate` (ADR 0065); `None`: not converted.
+    pub source_rate: Option<u32>,
     pub dsd: bool,
     /// The raw DSD slots of the file go to the device as they are (ADR 0049): no PCM, no gain, no volume.
     pub dsd_native: bool,

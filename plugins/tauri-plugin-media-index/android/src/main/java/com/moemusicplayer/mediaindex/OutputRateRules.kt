@@ -1,7 +1,7 @@
 package com.moemusicplayer.mediaindex
 
 /**
- * Mirror of `player_output_rules::rates` (ADR 0063): the one rule for "the output takes these sample rates → play the
+ * Mirror of `player_output_rules::rates` (ADR 0065): the one rule for "the output takes these sample rates → play the
  * track at which rate", shared with Windows exclusive and the Android USB exclusive output. The track's own rate first;
  * when the output refuses it, integer multiples in the same family (44.1 kHz or 48 kHz), then every standard rate above
  * it (closest first), then the lower ones (closest first). Checked against `tests/fixtures/output-rate-vectors.json`,

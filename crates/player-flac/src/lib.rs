@@ -2,10 +2,12 @@
 //!
 //! Some Android devices expose only a vendor FLAC `MediaCodec` that cannot decode 24-bit files, so on Android the
 //! player decodes FLAC itself and hands Media3 a float WAV stream (`wav::FlacWavStream`), the way DSD and WavPack
-//! are served. The decoder is Symphonia's pure-Rust FLAC decoder (MPL-2.0, used unmodified).
+//! are served. The decoder is Symphonia's pure-Rust FLAC decoder (MPL-2.0), through the workspace's patched copy
+//! `vendor/symphonia-bundle-flac` that adds 32-bit FLAC; Windows (rodio) and the spectrogram use the same copy.
 //!
 //! Output is interleaved `f32` in ±1.0: Symphonia left-aligns every sample in an `i32`, which is divided by `2^31`,
-//! so 8- to 24-bit samples are exact. Seeking is sample accurate: the demuxer finds the frame that holds the wanted
+//! so 8- to 24-bit samples are exact and 32-bit samples keep the float's 24 bits of precision (full scale stays
+//! ±1.0; nothing clips). Seeking is sample accurate: the demuxer finds the frame that holds the wanted
 //! sample (through the SEEKTABLE when there is one, else a binary search over frame headers), and the samples of that
 //! frame before the wanted one are dropped.
 

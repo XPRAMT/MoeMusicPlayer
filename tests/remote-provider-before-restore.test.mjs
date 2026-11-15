@@ -10,7 +10,7 @@ test('the remote provider is installed before the saved session is restored', as
   const install = lib.indexOf('player_core::set_remote_content(Arc::new(remote_connections::RemoteFiles {');
   assert.ok(install > 0, 'the app installs the remote provider');
   assert.equal(lib.indexOf('player_core::set_remote_content(Arc::new(remote_connections::RemoteFiles {', install + 1), -1, 'installed once');
-  const windowsRestore = lib.indexOf('restore_session_and_resume(database, &service, &settings);');
+  const windowsRestore = lib.indexOf('restore_session_and_resume(database, &service);');
   assert.ok(windowsRestore > 0);
   assert.ok(install < windowsRestore, 'Windows: the provider comes before the restore of the saved session');
   const androidStart = lib.indexOf('android_playback::AndroidPlaybackService::start(');

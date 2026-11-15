@@ -306,6 +306,11 @@ internal class AudioOutputRouter(
                         JSONObject().apply {
                             put("encoding", it.encoding)
                             put("sampleRate", it.sampleRate)
+                            // The track's own rate when the output stage converts it to this AudioTrack (ADR 0065).
+                            put(
+                                "sourceSampleRate",
+                                OutputRateConversion.current?.takeIf { plan -> plan.to == it.sampleRate }?.from ?: JSONObject.NULL,
+                            )
                             put("channelCount", AudioOutputRules.channelCountOfMask(it.channelConfig))
                             put("offload", it.offload)
                             put("mixerSampleRate", mixerRate.rate ?: JSONObject.NULL)

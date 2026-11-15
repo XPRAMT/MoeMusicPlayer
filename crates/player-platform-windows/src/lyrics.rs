@@ -1,17 +1,18 @@
-//! On-demand local lyric lookup for enabled Windows filesystem mappings.
+//! The Windows file access of the shared local-lyrics rule (`player_core::find_local_lyrics`, ADR 0040, 0041).
 //!
-//! Nothing here comes from the library database except where a sidecar is (ADR 0040): the lyrics in a track's tags and the
-//! sidecar beside it are read from the files every time, so an edit shows without a sync.
+//! Only how a file is reached is here: extended-length paths, and no reparse point is followed (a symlink, a junction or
+//! a cloud placeholder is not opened). What is read, in which order, and how sidecars are matched is the shared rule.
 
 use std::{
+    ffi::OsString,
     fs::{self, File, OpenOptions},
-    io::Read,
+    io::{self, Read},
     path::Path,
 };
 
 use player_core::{
-    parse_any_lyrics, LocalLyricsKinds, LyricProvider, LyricSidecarLookup, LyricsContent,
-    MediaLocator, ParsedLyrics, MAX_LYRIC_PAYLOAD_BYTES,
+    find_local_lyrics, FoundLocalLyrics, LocalLyrics, LocalLyricsKinds, LyricFiles,
+    LyricSidecarLookup, MediaLocator, RemoteStream,
 };
 
 use crate::windows::to_extended_path;
@@ -19,12 +20,49 @@ use crate::windows::to_extended_path;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FoundLyrics {
-    pub provider: LyricProvider,
-    pub lyrics: ParsedLyrics,
+/// The local lyrics files of a track as Windows reaches them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WindowsLyricFiles;
+
+impl LyricFiles for WindowsLyricFiles {
+    fn tag_lyric_texts(&self, reader: Box<dyn RemoteStream>, name: &Path) -> Vec<String> {
+        // The reader every platform and every remote source uses (DSF and APE-family tags included).
+        player_tags::embedded::read_embedded_lyric_texts(reader, name)
+    }
+
+    fn open_audio(&self, path: &Path) -> io::Result<Box<dyn RemoteStream>> {
+        let native = to_extended_path(path)?;
+        Ok(Box::new(
+            open_regular_file_without_following_reparse_points(&native)?,
+        ))
+    }
+
+    fn folder_file_names(&self, folder: &Path) -> io::Result<Vec<OsString>> {
+        fs::read_dir(to_extended_path(folder)?)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    }
+
+    fn open_sidecar(&self, audio: &Path, candidate: &Path) -> io::Result<(u64, Box<dyn Read>)> {
+        let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+        let audio_parent = audio.parent().ok_or_else(invalid)?;
+        let canonical_parent = fs::canonicalize(to_extended_path(audio_parent)?)?;
+        let native_candidate = to_extended_path(candidate)?;
+        let file = open_regular_file_without_following_reparse_points(&native_candidate)?;
+        // Sidecars must stay beside their audio file. Symlinks and reparse points are rejected above; the canonical
+        // parent is checked again to catch a redirection between the two operations.
+        if fs::canonicalize(&native_candidate)?.parent() != Some(canonical_parent.as_path()) {
+            return Err(invalid());
+        }
+        let len = file.metadata()?.len();
+        Ok((len, Box::new(file)))
+    }
 }
 
+/// One local lyric source of a track.
+pub type FoundLyrics = FoundLocalLyrics;
+
+/// The playback lookup's answer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LyricsLookup {
     Found(FoundLyrics),
@@ -32,352 +70,57 @@ pub enum LyricsLookup {
     Oversized,
 }
 
-/// The playback lookup for a track (ADR 0041): the lyrics embedded in its tags first, then the sidecar beside it. `sidecar`
-/// is what the library knows of the sidecar (`Database::track_lyric_sidecar`); every lookup tries `.lrc`, `.qrc`, `.ass`,
-/// `.srt` beside the file and the file it names, whatever it says. An enabled content URI is ignored
-/// by this Windows-only filesystem adapter.
+/// The playback lookup of a track through the shared rule: the first local lyrics in the playback order. A content URI
+/// is never read on Windows.
 pub fn find_lyrics(locators: &[MediaLocator], sidecar: &LyricSidecarLookup) -> LyricsLookup {
-    find_lyrics_of_kinds(locators, sidecar, LocalLyricsKinds::ALL)
-}
-
-/// [`find_lyrics`] reading only the kinds in `kinds`: a kind that is off is not read at all (no tag read, no sidecar file).
-pub fn find_lyrics_of_kinds(
-    locators: &[MediaLocator],
-    sidecar: &LyricSidecarLookup,
-    kinds: LocalLyricsKinds,
-) -> LyricsLookup {
-    let mut reader = Reader::default();
-    if let Some(lyrics) = kinds.embedded.then(|| reader.embedded(locators)).flatten() {
-        return LyricsLookup::Found(FoundLyrics {
-            provider: LyricProvider::Embedded,
-            lyrics,
-        });
-    }
-    if let Some(lyrics) = kinds
-        .sidecar
-        .then(|| reader.sidecar(locators, sidecar))
-        .flatten()
-    {
-        return LyricsLookup::Found(FoundLyrics {
-            provider: LyricProvider::Sidecar,
-            lyrics,
-        });
-    }
-    if reader.oversized {
-        LyricsLookup::Oversized
-    } else {
-        LyricsLookup::Missing
+    let LocalLyrics { found, oversized } = find_local_lyrics(
+        &WindowsLyricFiles,
+        locators,
+        sidecar,
+        LocalLyricsKinds::ALL,
+        true,
+    );
+    match found.into_iter().next() {
+        Some(found) => LyricsLookup::Found(found),
+        None if oversized => LyricsLookup::Oversized,
+        None => LyricsLookup::Missing,
     }
 }
 
-/// Embedded and sidecar lyrics for the same track, when both exist, in the playback order (embedded first, as
-/// [`find_lyrics`] uses it): the local items of the candidate list.
+/// Embedded and sidecar lyrics of a track through the shared rule, in the playback order.
 pub fn find_all_lyrics(
     locators: &[MediaLocator],
     sidecar: &LyricSidecarLookup,
 ) -> Vec<FoundLyrics> {
-    find_all_lyrics_of_kinds(locators, sidecar, LocalLyricsKinds::ALL)
+    find_local_lyrics(
+        &WindowsLyricFiles,
+        locators,
+        sidecar,
+        LocalLyricsKinds::ALL,
+        false,
+    )
+    .found
 }
 
-/// [`find_all_lyrics`] reading only the kinds in `kinds`.
-pub fn find_all_lyrics_of_kinds(
-    locators: &[MediaLocator],
-    sidecar: &LyricSidecarLookup,
-    kinds: LocalLyricsKinds,
-) -> Vec<FoundLyrics> {
-    let mut reader = Reader::default();
-    let mut found = Vec::new();
-    if let Some(lyrics) = kinds.embedded.then(|| reader.embedded(locators)).flatten() {
-        found.push(FoundLyrics {
-            provider: LyricProvider::Embedded,
-            lyrics,
-        });
-    }
-    if let Some(lyrics) = kinds
-        .sidecar
-        .then(|| reader.sidecar(locators, sidecar))
-        .flatten()
-    {
-        found.push(FoundLyrics {
-            provider: LyricProvider::Sidecar,
-            lyrics,
-        });
-    }
-    found
-}
-
-/// Where an extension stands in `LYRIC_SIDECAR_EXTENSIONS` (an unknown one last).
-fn sidecar_rank(extension: Option<&str>) -> usize {
-    extension
-        .and_then(|extension| {
-            player_core::LYRIC_SIDECAR_EXTENSIONS
-                .iter()
-                .position(|known| known.eq_ignore_ascii_case(extension))
-        })
-        .unwrap_or(usize::MAX)
-}
-
-/// One lookup: whether something was too large, and whether the server of a remote track could not be reached (then
-/// nothing else on it is tried).
-#[derive(Default)]
-struct Reader {
-    oversized: bool,
-    unreachable: bool,
-}
-
-impl Reader {
-    fn embedded(&mut self, locators: &[MediaLocator]) -> Option<ParsedLyrics> {
-        for path in filesystem_paths(locators) {
-            if let Some(lyrics) = embedded_lyrics(path, &mut self.oversized) {
-                return Some(lyrics);
-            }
-        }
-        for (source_id, path) in remote_tracks(locators) {
-            match remote_embedded_lyric_texts(source_id, path) {
-                Ok(texts) => {
-                    if let Some(lyrics) = lyrics_in_texts(&texts, &mut self.oversized) {
-                        return Some(lyrics);
-                    }
-                }
-                Err(error) if player_core::is_remote_network_error(&error) => {
-                    self.unreachable = true;
-                    return None;
-                }
-                Err(_) => {}
-            }
-        }
-        None
-    }
-
-    fn sidecar(
-        &mut self,
-        locators: &[MediaLocator],
-        sidecar: &LyricSidecarLookup,
-    ) -> Option<ParsedLyrics> {
-        // The file is the truth (ADR 0040): the sidecars beside the song are looked for every time, whatever the sync
-        // recorded (one added after the last sync, or a better one than the recorded one, shows at once); the
-        // recorded file joins them (its name may differ in case). Candidates go in the order of
-        // `LYRIC_SIDECAR_EXTENSIONS`; only the song that plays is looked at, and a remote server that cannot be
-        // reached ends the lookup at its first network error.
-        let recorded = sidecar.sidecar_locator();
-        for path in filesystem_paths(locators) {
-            let recorded_here = match &recorded {
-                Some(MediaLocator::FileSystem(file)) if file.parent() == path.parent() => {
-                    Some(file.clone())
-                }
-                _ => None,
-            };
-            let mut ranked: Vec<(usize, std::path::PathBuf)> =
-                player_core::LYRIC_SIDECAR_EXTENSIONS
-                    .iter()
-                    .enumerate()
-                    .map(|(rank, extension)| (rank, path.with_extension(extension)))
-                    .collect();
-            if let Some(file) = recorded_here {
-                let rank = sidecar_rank(file.extension().and_then(|e| e.to_str()));
-                if !ranked.iter().any(|(r, p)| {
-                    *r == rank && p.as_os_str().eq_ignore_ascii_case(file.as_os_str())
-                }) {
-                    ranked.push((rank, file));
-                }
-            }
-            ranked.sort_by_key(|(rank, _)| *rank);
-            for (_, candidate) in ranked {
-                if let Some(lyrics) = sidecar_file_lyrics(path, &candidate, &mut self.oversized) {
-                    return Some(lyrics);
-                }
-            }
-        }
-        for (source_id, path) in remote_tracks(locators) {
-            let mut ranked: Vec<(usize, String)> = player_core::LYRIC_SIDECAR_EXTENSIONS
-                .iter()
-                .enumerate()
-                .map(|(rank, extension)| {
-                    (rank, player_core::remote_with_extension(path, extension))
-                })
-                .collect();
-            if let Some(MediaLocator::Remote {
-                source_id: recorded_source,
-                path: file,
-            }) = &recorded
-            {
-                if *recorded_source == source_id {
-                    let rank = sidecar_rank(file.rsplit_once('.').map(|(_, e)| e));
-                    if !ranked
-                        .iter()
-                        .any(|(r, p)| *r == rank && p.eq_ignore_ascii_case(file))
-                    {
-                        ranked.push((rank, file.clone()));
-                    }
-                }
-            }
-            ranked.sort_by_key(|(rank, _)| *rank);
-            for (_, candidate) in ranked {
-                if self.unreachable {
-                    return None;
-                }
-                if let Some(lyrics) = self.remote_sidecar_file(source_id, &candidate) {
-                    return Some(lyrics);
-                }
-            }
-        }
-        None
-    }
-
-    /// A sidecar on a server, read through the disk cache (so a song that plays without its server has it too).
-    fn remote_sidecar_file(
-        &mut self,
-        source_id: player_core::SourceId,
-        path: &str,
-    ) -> Option<ParsedLyrics> {
-        match player_core::read_remote_sidecar_checked(
-            source_id,
-            path,
-            MAX_LYRIC_PAYLOAD_BYTES as u64,
-        ) {
-            Ok(Some(bytes)) => parse_lyric_text(&bytes),
-            Ok(None) => {
-                // A present but oversized sidecar is reported like a local one.
-                if player_core::remote_content()
-                    .and_then(|content| content.open(source_id, path).ok())
-                    .is_some_and(|handle| handle.len > MAX_LYRIC_PAYLOAD_BYTES as u64)
-                {
-                    self.oversized = true;
-                }
-                None
-            }
-            Err(error) => {
-                self.unreachable |= player_core::is_remote_network_error(&error);
-                None
-            }
-        }
-    }
-}
-
-fn filesystem_paths(locators: &[MediaLocator]) -> Vec<&std::path::PathBuf> {
-    locators
-        .iter()
-        .filter_map(|locator| match locator {
-            MediaLocator::FileSystem(path) => Some(path),
-            // Remote tracks are read separately, through the remote content provider.
-            MediaLocator::ContentUri(_) | MediaLocator::Remote { .. } => None,
-        })
-        .collect()
-}
-
-/// The remote tracks among `locators`: the source and the path under its root.
-fn remote_tracks(locators: &[MediaLocator]) -> Vec<(player_core::SourceId, &str)> {
-    locators
-        .iter()
-        .filter_map(|locator| match locator {
-            MediaLocator::Remote { source_id, path } => Some((*source_id, path.as_str())),
-            _ => None,
-        })
-        .collect()
-}
-
-/// A lyric text read by its content (ADR 0041); a UTF-8 BOM is dropped, broken subtitles are none.
-fn parse_lyric_text(bytes: &[u8]) -> Option<ParsedLyrics> {
-    let text = std::str::from_utf8(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)).ok()?;
-    parse_any_lyrics(text).ok().and_then(LyricsContent::usable)
-}
-
-/// The lyric texts in a remote track's tags, raw: the ones a cover lookup of the same file just saw when there are any
-/// (the tags are read over the network once per song), else read from the file now.
-fn remote_embedded_lyric_texts(
-    source_id: player_core::SourceId,
-    path: &str,
-) -> std::io::Result<Vec<String>> {
-    let content = player_core::remote_content()
-        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
-    let handle = content.open(source_id, path)?;
-    if let Some(texts) = player_core::remembered_remote_tag_lyrics(source_id, path, handle.len) {
-        return Ok(texts);
-    }
-    let len = handle.len;
-    let texts = player_tags::embedded::read_embedded_lyric_texts(handle.reader, Path::new(path));
-    player_core::remember_remote_tag_lyrics(source_id, path, len, texts.clone());
-    Ok(texts)
-}
-
-/// A sidecar file beside `audio_path`, read only when it really is in the audio file's folder and is a regular file.
-fn sidecar_file_lyrics(
-    audio_path: &Path,
-    candidate: &Path,
-    oversized: &mut bool,
-) -> Option<ParsedLyrics> {
-    let audio_parent = audio_path.parent()?;
-    let native_parent = to_extended_path(audio_parent).ok()?;
-    let canonical_parent = fs::canonicalize(&native_parent).ok()?;
-    let native_candidate = to_extended_path(candidate).ok()?;
-    let mut file = open_regular_file_without_following_reparse_points(&native_candidate)?;
-
-    // Sidecars must stay beside their audio file. Reject symlinks and reparse points above, then
-    // recheck the canonical parent to catch unexpected redirection between the two operations.
-    if fs::canonicalize(&native_candidate).ok()?.parent() != Some(canonical_parent.as_path()) {
-        return None;
-    }
-    let metadata = file.metadata().ok()?;
-    if metadata.len() == 0 {
-        return None;
-    }
-    if metadata.len() > MAX_LYRIC_PAYLOAD_BYTES as u64 {
-        *oversized = true;
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.by_ref()
-        .take(MAX_LYRIC_PAYLOAD_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > MAX_LYRIC_PAYLOAD_BYTES {
-        *oversized = true;
-        return None;
-    }
-    parse_lyric_text(&bytes)
-}
-
-fn embedded_lyrics(path: &Path, oversized: &mut bool) -> Option<ParsedLyrics> {
-    let native_path = to_extended_path(path).ok()?;
-    let file = open_regular_file_without_following_reparse_points(&native_path)?;
-    // The reader every platform and every remote source uses (DSF and APE-family tags included).
-    let texts = player_tags::embedded::read_embedded_lyric_texts(file, path);
-    lyrics_in_texts(&texts, oversized)
-}
-
-/// The first text that holds usable lyrics; a text over the lyric limit is skipped and reported.
-fn lyrics_in_texts(texts: &[String], oversized: &mut bool) -> Option<ParsedLyrics> {
-    for raw in texts {
-        if raw.len() > MAX_LYRIC_PAYLOAD_BYTES {
-            *oversized = true;
-            continue;
-        }
-        if let Some(lyrics) = parse_lyric_text(raw.as_bytes()) {
-            return Some(lyrics);
-        }
-    }
-    None
-}
-
-fn open_regular_file_without_following_reparse_points(path: &Path) -> Option<File> {
-    let initial_metadata = fs::symlink_metadata(path).ok()?;
+fn open_regular_file_without_following_reparse_points(path: &Path) -> io::Result<File> {
+    let not_regular = || io::Error::from(io::ErrorKind::InvalidInput);
+    let initial_metadata = fs::symlink_metadata(path)?;
     if !initial_metadata.is_file()
         || initial_metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     {
-        return None;
+        return Err(not_regular());
     }
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .ok()?;
-    let opened_metadata = file.metadata().ok()?;
+        .open(path)?;
+    let opened_metadata = file.metadata()?;
     if !opened_metadata.is_file()
         || opened_metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     {
-        return None;
+        return Err(not_regular());
     }
-    Some(file)
+    Ok(file)
 }
 
 trait WindowsFileMetadataExt {
@@ -727,29 +470,29 @@ edited
         let locators = only_path(audio);
         let search = &LyricSidecarLookup::NotScanned;
         let kinds = |embedded, sidecar| LocalLyricsKinds { embedded, sidecar };
-        let providers = |kinds| -> Vec<LyricProvider> {
-            super::find_all_lyrics_of_kinds(&locators, search, kinds)
-                .into_iter()
-                .map(|item| item.provider)
-                .collect()
+        let lookup = |kinds, first_only| {
+            player_core::find_local_lyrics(
+                &super::WindowsLyricFiles,
+                &locators,
+                search,
+                kinds,
+                first_only,
+            )
+            .found
+            .into_iter()
+            .map(|item| item.provider)
+            .collect::<Vec<_>>()
         };
         assert_eq!(
-            providers(kinds(true, true)),
+            lookup(kinds(true, true), false),
             [LyricProvider::Embedded, LyricProvider::Sidecar]
         );
-        assert_eq!(providers(kinds(false, true)), [LyricProvider::Sidecar]);
-        assert_eq!(providers(kinds(true, false)), [LyricProvider::Embedded]);
-        assert!(providers(LocalLyricsKinds::NONE).is_empty());
-        let first = |kinds| super::find_lyrics_of_kinds(&locators, search, kinds);
-        match first(kinds(false, true)) {
-            LyricsLookup::Found(found) => assert_eq!(found.provider, LyricProvider::Sidecar),
-            other => panic!("expected the sidecar, got {other:?}"),
-        }
-        match first(kinds(true, false)) {
-            LyricsLookup::Found(found) => assert_eq!(found.provider, LyricProvider::Embedded),
-            other => panic!("expected the embedded lyrics, got {other:?}"),
-        }
-        assert_eq!(first(LocalLyricsKinds::NONE), LyricsLookup::Missing);
+        assert_eq!(lookup(kinds(false, true), false), [LyricProvider::Sidecar]);
+        assert_eq!(lookup(kinds(true, false), false), [LyricProvider::Embedded]);
+        assert!(lookup(LocalLyricsKinds::NONE, false).is_empty());
+        assert_eq!(lookup(kinds(false, true), true), [LyricProvider::Sidecar]);
+        assert_eq!(lookup(kinds(true, false), true), [LyricProvider::Embedded]);
+        assert!(lookup(LocalLyricsKinds::NONE, true).is_empty());
     }
 
     /// What the song-details panel writes into a `.wv` is what the lyrics lookup reads back.

@@ -1,7 +1,7 @@
 //! In-app sample-rate conversion of a Rodio source to the output's rate.
 //!
 //! [`Resampled`] wraps a decoded Rodio source and converts it to the output stream's rate with the shared converter
-//! (`player-resample`, the one Android runs at its output stage too; ADR 0063: rubato FFT, 2048-frame chunks, one
+//! (`player-resample`, the one Android runs at its output stage too; ADR 0065: rubato FFT, 2048-frame chunks, one
 //! sub-chunk, Blackman-Harris², delay trimmed, tail flushed to the exact length), so Rodio's mixer sees matching rates
 //! and never applies its own linear/drop converter.
 //!

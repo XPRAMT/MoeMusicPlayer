@@ -108,6 +108,8 @@ mod android_output;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod android_playback;
+#[cfg(target_os = "android")]
+mod android_resample;
 mod android_root;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(test, allow(dead_code))]
@@ -134,6 +136,7 @@ mod remote_favorites;
 mod remote_media;
 mod remote_playlist_sync;
 mod remote_sources;
+mod resume_record;
 mod temporary_library;
 #[cfg(target_os = "windows")]
 mod windows_data_directory;
@@ -12194,6 +12197,7 @@ fn release_output_at_queue_end(service: &WindowsPlaybackService, loads_seen: u64
         && !service.player.load_in_flight()
     {
         let _ = service.player.release_output();
+        resume_record::queue_ended();
     }
 }
 
@@ -12248,6 +12252,7 @@ fn begin_ended_walk(
     if walk.is_none() {
         // No queue: nothing follows, so the device is let go now (ADR 0020).
         let _ = service.player.release_output();
+        resume_record::queue_ended();
     }
     walk
 }
@@ -12691,9 +12696,8 @@ pub(crate) fn install_downloaded_update(
         .playback
         .as_ref()
         .is_some_and(|playback| playback.player.snapshot().state == AudioPlaybackState::Playing);
-    if was_playing {
-        set_resume_playback(&state.settings, true);
-    }
+    // The record already says whether audio plays (ADR 0064); the pause below is the update's, not the user's.
+    resume_record::seal(Duration::from_secs(2));
     let result = database_lifecycle::finish_update_shutdown(
         &state.shutdown,
         &state.database_work,
@@ -12753,7 +12757,7 @@ pub(crate) fn install_downloaded_update(
     });
     if let Err(error) = result {
         database_lifecycle::abort_update_shutdown(&state.shutdown, &state.database_work);
-        set_resume_playback(&state.settings, false);
+        resume_record::unseal();
         if was_playing {
             if let Some(playback) = state.playback.as_ref() {
                 let _ = playback.player.request_play();
@@ -12781,6 +12785,8 @@ fn schedule_database_shutdown(app: AppHandle, request: database_lifecycle::Shutd
             &state.database_work,
             DATABASE_DRAIN_TIMEOUT,
             || {
+                // The record already says whether audio plays (ADR 0064); nothing the closing does changes it.
+                resume_record::seal(Duration::from_secs(2));
                 // The last 播放音量 of a drag that ended right before closing still reaches settings.json.
                 state.volume_persister.flush();
                 if let Some(system_media) = state.system_media.as_ref() {
@@ -12789,9 +12795,6 @@ fn schedule_database_shutdown(app: AppHandle, request: database_lifecycle::Shutd
                 if let (Some(database), Some(playback)) =
                     (state.database.as_ref(), state.playback.as_ref())
                 {
-                    if playback.player.snapshot().state == AudioPlaybackState::Playing {
-                        set_resume_playback(&state.settings, true);
-                    }
                     if let Err(error) = checkpoint_playback_position(database, playback, true) {
                         eprintln!("無法在關閉時保存播放狀態：{error}");
                     }
@@ -12843,69 +12846,39 @@ fn schedule_database_shutdown(app: AppHandle, request: database_lifecycle::Shutd
     });
 }
 
-/// Record in settings.json whether audio was playing when the run ended (normal close or update restart); the next
-/// launch consumes it to resume playback.
+/// Plays the restored session when the last run ended while playing (`resumePlayback`, ADR 0064); a resume that could
+/// not start leaves the record at "not playing", the state the player is in.
 #[cfg(target_os = "windows")]
-fn set_resume_playback(settings: &SettingsStore, resume: bool) {
-    if let Err(error) = settings.update(|settings| {
-        settings.resume_playback = resume;
-        Ok(())
-    }) {
-        eprintln!("無法記錄關閉時的播放狀態：{error}");
+fn resume_restored_session(service: &WindowsPlaybackService, wanted: bool) {
+    if wanted && service.snapshot().state == "ready" {
+        if let Err(error) = service
+            .player
+            .request_play()
+            .and_then(|ticket| ticket.wait(Duration::from_secs(2)))
+        {
+            eprintln!(
+                "無法接續上次的播放：{}",
+                playback_audio_error_message(&error)
+            );
+        }
     }
-}
-
-/// Reset the flag and report whether it was set.
-#[cfg(target_os = "windows")]
-fn take_resume_playback(settings: &SettingsStore) -> bool {
-    let was_set = settings
-        .snapshot()
-        .map(|snapshot| snapshot.resume_playback)
-        .unwrap_or(false);
-    if was_set {
-        set_resume_playback(settings, false);
-    }
-    was_set
-}
-
-/// Resume playback of the restored session when the last run ended while playing.
-#[cfg(target_os = "windows")]
-fn resume_playback_if_marked(settings: &SettingsStore, service: &WindowsPlaybackService) {
-    if !take_resume_playback(settings) {
-        return;
-    }
-    if service.snapshot().state != "ready" {
-        return;
-    }
-    if let Err(error) = service
-        .player
-        .request_play()
-        .and_then(|ticket| ticket.wait(Duration::from_secs(2)))
-    {
-        eprintln!(
-            "無法接續上次的播放：{}",
-            playback_audio_error_message(&error)
-        );
-    }
+    let playing_now = service.player.snapshot().state == AudioPlaybackState::Playing;
+    resume_record::engine(resume_record::restore_outcome(wanted, playing_now));
 }
 
 /// Startup restore of the saved session, then resume it when the last run ended while playing.
 /// A spectrum-only start defers this to the moment it becomes a normal session.
 #[cfg(target_os = "windows")]
-fn restore_session_and_resume(
-    database: &Database,
-    service: &WindowsPlaybackService,
-    settings: &SettingsStore,
-) {
+fn restore_session_and_resume(database: &Database, service: &WindowsPlaybackService) {
+    let wanted = resume_record::take_startup_resume();
     if let Err(error) = restore_playback_session(database, service) {
         *service
             .restore_warning
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.clone());
         eprintln!("無法完整還原播放狀態，已保留檢查點：{error}");
-    } else {
-        resume_playback_if_marked(settings, service);
     }
+    resume_restored_session(service, wanted);
 }
 
 /// The startup restore a spectrum-only launch skipped, run once it becomes a normal session.
@@ -12916,7 +12889,7 @@ fn restore_deferred_session(app: &AppHandle) {
         return;
     };
     if let (Some(database), Some(service)) = (state.database.as_ref(), state.playback.as_ref()) {
-        restore_session_and_resume(database, service, &state.settings);
+        restore_session_and_resume(database, service);
     }
 }
 
@@ -12936,7 +12909,10 @@ fn persist_playback_checkpoint(
     position_ms: u64,
     full: bool,
 ) -> Result<(), player_db::DatabaseError> {
-    if temporary.holds_any(&queue.entries) {
+    let holds_temporary = temporary.holds_any(&queue.entries);
+    // The resume record follows whether the current queue can come back after a restart (ADR 0064).
+    resume_record::queue(holds_temporary);
+    if holds_temporary {
         return Ok(());
     }
     if !full
@@ -13681,6 +13657,8 @@ pub fn run() {
             if let Ok(snapshot) = settings.snapshot() {
                 publish_shuffle_mode(snapshot.shuffle_mode);
             }
+            // Before the playback engine starts: it follows every play / pause from here on (ADR 0064).
+            resume_record::install(Arc::clone(&settings));
             if let Some(database) = database.as_ref() {
                 if let Err(error) = database.clear_legacy_theme_preferences() {
                     eprintln!("無法清除已遷移的 SQLite 外觀偏好：{error}");
@@ -13802,6 +13780,10 @@ pub fn run() {
                     engine_state::add(Arc::new(|state| {
                         openrgb::set_playing(state == AudioPlaybackState::Playing)
                     }));
+                    // Play / pause go to settings.json as they change, so a killed process resumes too (ADR 0064).
+                    engine_state::add(Arc::new(|state| {
+                        resume_record::engine(resume_record::windows_activity(state))
+                    }));
                     let service = WindowsPlaybackService::with_modes(
                         player,
                         initial_settings.shuffle,
@@ -13812,7 +13794,7 @@ pub fn run() {
                         // Spectrum-only start: no restore, so no output stream is opened and
                         // the saved session (and resume mark) stays for the next normal start.
                         if !spectrum_launch::SPECTRUM_LAUNCH.is_spectrum_only() {
-                            restore_session_and_resume(database, &service, &settings);
+                            restore_session_and_resume(database, &service);
                         }
                         if let Err(error) = service.start_statistics_collector(&database_path) {
                             *service
@@ -13848,19 +13830,8 @@ pub fn run() {
                     initial_settings.repeat_mode,
                     initial_settings.playback_volume,
                     android_playback::ResumeHook {
-                        initial: initial_settings.resume_playback,
-                        sink: Some({
-                            let settings = Arc::clone(&settings);
-                            Arc::new(move |playing| {
-                                openrgb::set_playing(playing);
-                                if let Err(error) = settings.update(|settings| {
-                                    settings.resume_playback = playing;
-                                    Ok(())
-                                }) {
-                                    eprintln!("無法記錄播放狀態：{error}");
-                                }
-                            })
-                        }),
+                        initial: resume_record::take_startup_resume(),
+                        on_playing: Some(Arc::new(openrgb::set_playing)),
                     },
                 ) {
                     Ok(service) => {
@@ -16892,6 +16863,137 @@ mod windows_library_integration_tests {
             plan_play_request(current, Some(&queue), tracks[1], Some(&library)),
             Ok(PlayRequestPlan::BuildQueue)
         );
+    }
+
+    /// A restart must not change the user's state (ADR 0064): the record follows play / pause as they happen, so a
+    /// player killed while playing (no shutdown path runs) plays again at the next start, and one killed while paused
+    /// stays paused.
+    #[test]
+    fn a_killed_player_resumes_when_it_was_playing_and_stays_paused_when_it_was_paused() {
+        for killed_while_playing in [true, false] {
+            let temporary = TestDirectory::new();
+            let source_path = temporary.0.join("music");
+            fs::create_dir_all(&source_path).expect("create source folder");
+            write_tagged_mp3(&source_path.join("a.mp3"));
+            let mut database =
+                Database::open(temporary.0.join("library.sqlite3")).expect("open app database");
+            add_windows_folder_to_database(&database, source_path.to_str().unwrap())
+                .expect("add folder");
+            sync_windows_sources(&mut database).expect("sync source");
+            let track_id = database
+                .list_tracks_page(
+                    player_db::LibrarySourceScope::All,
+                    ListTracksQuery {
+                        query: None,
+                        field_filter: None,
+                        offset: 0,
+                        limit: 10,
+                        sort: Default::default(),
+                    },
+                )
+                .expect("read track page")
+                .items[0]
+                .id;
+            let settings_path = temporary.0.join("settings.json");
+            // The engine's state listener feeds a record that writes settings.json, as the running app does.
+            let start_player = |recorded: bool| {
+                let settings = Arc::new(
+                    crate::SettingsStore::open(&settings_path, crate::AppSettings::default())
+                        .expect("settings"),
+                );
+                let sink_settings = Arc::clone(&settings);
+                let record = Arc::new(crate::resume_record::ResumeRecord::new(
+                    recorded,
+                    Arc::new(move |value| {
+                        sink_settings
+                            .update(|settings| {
+                                settings.resume_playback = value;
+                                Ok(())
+                            })
+                            .expect("write resumePlayback");
+                    }),
+                ));
+                let player = PlayerHandle::with_backend_factory(|| {
+                    Ok(Box::new(CapturingAudioBackend {
+                        loaded_path: Arc::new(Mutex::new(None)),
+                        position: Duration::ZERO,
+                    }) as Box<dyn AudioBackend>)
+                })
+                .expect("create test audio worker");
+                player.set_state_listener(Some(Arc::new(move |state| {
+                    record.engine(crate::resume_record::windows_activity(state))
+                })));
+                WindowsPlaybackService::new(player)
+            };
+            let wait_for = |service: &WindowsPlaybackService, state: &str| {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while service.snapshot().state != state {
+                    assert!(Instant::now() < deadline, "player did not reach {state}");
+                    thread::sleep(Duration::from_millis(5));
+                }
+            };
+
+            let service = start_player(false);
+            let PreparedTrackChange {
+                ticket,
+                track,
+                replacement_queue,
+                target_cursor,
+            } = play_track_from_database(
+                &database,
+                &service,
+                player_db::LibrarySourceScope::All,
+                &track_id.to_string(),
+                None,
+            )
+            .expect("start playback");
+            ticket.wait(Duration::from_secs(2)).expect("load ACK");
+            commit_track_change(&database, &service, track, replacement_queue, target_cursor)
+                .expect("commit queue");
+            wait_for(&service, "playing");
+            if !killed_while_playing {
+                pause_playback(&service)
+                    .expect("pause")
+                    .wait(Duration::from_secs(2))
+                    .expect("pause ACK");
+                checkpoint_playback_position(&database, &service, true).expect("checkpoint");
+                wait_for(&service, "paused");
+            }
+            // Killed: no code of the old process runs any more, not even the engine's last state changes.
+            service.player.set_state_listener(None);
+            drop(service);
+
+            let recorded =
+                crate::SettingsStore::open(&settings_path, crate::AppSettings::default())
+                    .unwrap()
+                    .snapshot()
+                    .unwrap()
+                    .resume_playback;
+            assert_eq!(recorded, killed_while_playing, "the record on disk");
+            let restored = start_player(recorded);
+            restore_playback_session(&database, &restored).expect("restore session");
+            crate::resume_restored_session(&restored, recorded);
+            if killed_while_playing {
+                wait_for(&restored, "playing");
+            } else {
+                thread::sleep(Duration::from_millis(50));
+                assert_eq!(restored.snapshot().state, "ready", "stays paused");
+            }
+            assert_eq!(
+                restored.snapshot().current_track.map(|track| track.id),
+                Some(track_id)
+            );
+            restored.player.set_state_listener(None);
+            let after = crate::SettingsStore::open(&settings_path, crate::AppSettings::default())
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .resume_playback;
+            assert_eq!(
+                after, killed_while_playing,
+                "starting again changes nothing"
+            );
+        }
     }
 
     #[test]

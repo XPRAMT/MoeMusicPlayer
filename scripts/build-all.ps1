@@ -254,8 +254,11 @@ namespace MoeBuild {
 function Restart-Windows {
     $exe = Join-Path $repoRoot 'release/moemusicplayer.exe'
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing executable: $exe" }
-    # Force-stop avoids the normal close path marking the current track for auto-resume.
-    # No playback arguments, settings/DB edits, or auto-play command are used.
+    # A restart must not change the user's state (ADR 0064): the player records play / pause in settings.json as they
+    # change, so after a force-stop the new build plays on when the old one was playing and stays paused when it was
+    # paused. Force-stop needs nothing from the old process (a normal close can be refused while library work runs);
+    # the position comes back from the last session checkpoint. Nothing is paused first, and no playback arguments,
+    # settings/DB edits, or play command are used.
     Get-Process -Name moemusicplayer -ErrorAction SilentlyContinue | ForEach-Object {
         $null = $_.Handle
         Stop-Process -Id $_.Id -Force -ErrorAction Stop

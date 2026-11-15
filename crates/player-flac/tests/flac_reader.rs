@@ -51,6 +51,15 @@ const FIXTURES: &[(&str, u32, u16, u32, u64)] = &[
     ("s24_stereo_96000.flac", 96_000, 2, 24, 24_000),
     ("s24_mono_48000.flac", 48_000, 1, 24, 14_400),
     ("s16_6ch_48000.flac", 48_000, 6, 16, 9_600),
+    // 32-bit (RFC 9639; the reference encoder 1.4+ writes them): mid-side, left-side and independent frames with a
+    // 33-bit side subframe, LPC and fixed predictors, near full scale and at both extremes.
+    ("s32_stereo_48000.flac", 48_000, 2, 32, 9_600),
+    ("s32_mono_44100.flac", 44_100, 1, 32, 4_410),
+    // 24-bit content in 32 bits: every subframe has 8 wasted bits, also in the 33-bit side subframe.
+    ("s32_wasted_stereo_48000.flac", 48_000, 2, 32, 4_800),
+    // Written frame by frame (verbatim and constant subframes, 576-sample blocks) so that every stereo layout,
+    // right-side included, carries a 33-bit side; the reference decoder verifies it (`flac -t`).
+    ("s32_all_stereo_modes_48000.flac", 48_000, 2, 32, 4_608),
 ];
 
 #[test]
@@ -100,7 +109,40 @@ fn samples_keep_their_full_bit_depth() {
                 "{name}: only 16-bit values"
             );
         }
+        if bits == 32 && !name.contains("wasted") {
+            // Small 32-bit samples keep bits a 24-bit decode would have lost (float has 24 bits of precision, so
+            // samples near full scale are rounded to the nearest float). The "wasted" fixture is 24-bit content.
+            assert!(
+                samples
+                    .iter()
+                    .any(|sample| (f64::from(*sample) * 8_388_608.0).fract() != 0.0),
+                "{name}: only 24-bit values"
+            );
+        }
     }
+}
+
+/// 32-bit samples are scaled by 2^31 like every other depth: full scale is ±1.0, never more (no clipping, no gain),
+/// and the polarity of the 33-bit side channel survives decorrelation.
+#[test]
+fn thirty_two_bit_extremes_decode_to_full_scale() {
+    let samples =
+        read_all(&mut FlacReader::open_path(&fixture("s32_all_stereo_modes_48000.flac")).unwrap());
+    assert!(samples.iter().all(|sample| (-1.0..=1.0).contains(sample)));
+    // Block 3 is constant: left i32::MAX, right i32::MIN.
+    let frame = 3 * 576 + 10;
+    assert_eq!(samples[frame * 2], 1.0);
+    assert_eq!(samples[frame * 2 + 1], -1.0);
+    // Block 0 (right-side) and 2 (left-side) hold opposite-polarity channels near full scale.
+    for frame in [100_usize, 2 * 576 + 100] {
+        let (left, right) = (samples[frame * 2], samples[frame * 2 + 1]);
+        assert!(left.abs() > 0.1, "frame {frame}: {left}");
+        assert_eq!(left, -right, "frame {frame}");
+    }
+    let peak = samples
+        .iter()
+        .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+    assert_eq!(peak, 1.0);
 }
 
 #[test]

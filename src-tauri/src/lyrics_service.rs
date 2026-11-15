@@ -41,8 +41,7 @@ const MAX_REQUEST_ID_BYTES: usize = 128;
 const MAX_PROVIDER_SEARCH_DURATION: Duration = Duration::from_secs(20);
 const QQ_MISSING_RETRY_DELAY: Duration = Duration::from_millis(500);
 
-#[cfg(target_os = "windows")]
-use player_platform_windows::{find_all_lyrics_of_kinds, find_lyrics_of_kinds, LyricsLookup};
+use player_core::FoundLocalLyrics;
 
 const LOCAL_SIDECAR_CANDIDATE_ID: &str = "local:sidecar";
 const LOCAL_EMBEDDED_CANDIDATE_ID: &str = "local:embedded";
@@ -1704,12 +1703,6 @@ enum LocalLyricsLookup {
     Oversized,
 }
 
-/// One local lyric source of a track as its file holds it now.
-struct FoundLocalLyrics {
-    provider: LyricProvider,
-    lyrics: ParsedLyrics,
-}
-
 /// Where the track's files are and what the library knows of its sidecar: all that is taken from the database (ADR 0040).
 fn local_lyric_files(
     database: &Database,
@@ -1724,40 +1717,11 @@ fn local_lyric_files(
     Ok((locators, sidecar))
 }
 
-/// The local lyrics of a track, read from its files now (ADR 0040, 0041): the lyrics in its tags, then the sidecar the
-/// sync found beside it (only `NotScanned` looks for one). `first_only` stops at the first (the playback order). The
-/// second value says a lyric text was skipped for being larger than the limit. `kinds` are the kinds the user lets the
-/// lookup read (Settings → lyrics → local): a kind that is off is not read at all. Blocking file (or server) I/O.
-#[cfg(target_os = "windows")]
-fn read_local_lyrics(
-    _app: Option<&AppHandle>,
-    locators: &[player_core::MediaLocator],
-    sidecar: &LyricSidecarLookup,
-    first_only: bool,
-    kinds: LocalLyricsKinds,
-) -> (Vec<FoundLocalLyrics>, bool) {
-    let found = |item: player_platform_windows::FoundLyrics| FoundLocalLyrics {
-        provider: item.provider,
-        lyrics: item.lyrics,
-    };
-    if first_only {
-        match find_lyrics_of_kinds(locators, sidecar, kinds) {
-            LyricsLookup::Found(item) => (vec![found(item)], false),
-            LyricsLookup::Missing => (Vec::new(), false),
-            LyricsLookup::Oversized => (Vec::new(), true),
-        }
-    } else {
-        (
-            find_all_lyrics_of_kinds(locators, sidecar, kinds)
-                .into_iter()
-                .map(found)
-                .collect(),
-            false,
-        )
-    }
-}
-
-#[cfg(target_os = "android")]
+/// The local lyrics of a track, read from its files now through the one shared rule (`player_core::find_local_lyrics`,
+/// ADR 0040, 0041): the lyrics in its tags, then the sidecar beside it. `first_only` stops at the first (the playback
+/// order). The second value says nothing was found and a lyric text was skipped for being larger than the limit. `kinds`
+/// are the kinds the user lets the lookup read (Settings → lyrics → local): a kind that is off is not read at all. Only
+/// how files are reached differs by platform (`LocalFiles`). Blocking file (or server) I/O: run it on a blocking worker.
 fn read_local_lyrics(
     app: Option<&AppHandle>,
     locators: &[player_core::MediaLocator],
@@ -1765,18 +1729,87 @@ fn read_local_lyrics(
     first_only: bool,
     kinds: LocalLyricsKinds,
 ) -> (Vec<FoundLocalLyrics>, bool) {
-    android_find_all_lyrics(app, locators, first_only, sidecar, kinds)
+    let files = local_files::new(app);
+    let result = player_core::find_local_lyrics(&files, locators, sidecar, kinds, first_only);
+    (result.found, result.oversized)
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
-fn read_local_lyrics(
-    _app: Option<&AppHandle>,
-    _locators: &[player_core::MediaLocator],
-    _sidecar: &LyricSidecarLookup,
-    _first_only: bool,
-    _kinds: LocalLyricsKinds,
-) -> (Vec<FoundLocalLyrics>, bool) {
-    (Vec::new(), false)
+/// How this platform reaches a track's lyric files for the shared rule: extended paths, no reparse point followed.
+#[cfg(target_os = "windows")]
+mod local_files {
+    pub(super) type LocalFiles = player_platform_windows::WindowsLyricFiles;
+
+    pub(super) fn new(_app: Option<&tauri::AppHandle>) -> LocalFiles {
+        player_platform_windows::WindowsLyricFiles
+    }
+}
+
+/// How this platform reaches a track's lyric files for the shared rule: `std::fs` without following links
+/// (`player_core::local_lyrics::std_files`), and on Android the legacy `content://` tracks, copied to a cache lease that
+/// lives as long as the lookup.
+#[cfg(not(target_os = "windows"))]
+mod local_files {
+    #[cfg(target_os = "android")]
+    use std::path::PathBuf;
+    use std::{
+        ffi::OsString,
+        io::{self, Read},
+        path::Path,
+    };
+
+    use player_core::{local_lyrics::std_files, LyricFiles, RemoteStream};
+    use tauri::AppHandle;
+
+    pub(super) struct LocalFiles {
+        #[cfg(target_os = "android")]
+        app: Option<AppHandle>,
+        #[cfg(target_os = "android")]
+        leases: std::cell::RefCell<Vec<tauri_plugin_media_index::ContentCacheLease>>,
+    }
+
+    pub(super) fn new(app: Option<&AppHandle>) -> LocalFiles {
+        #[cfg(not(target_os = "android"))]
+        let _ = app;
+        LocalFiles {
+            #[cfg(target_os = "android")]
+            app: app.cloned(),
+            #[cfg(target_os = "android")]
+            leases: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    impl LyricFiles for LocalFiles {
+        fn tag_lyric_texts(&self, reader: Box<dyn RemoteStream>, name: &Path) -> Vec<String> {
+            player_tags::embedded::read_embedded_lyric_texts(reader, name)
+        }
+
+        fn open_audio(&self, path: &Path) -> io::Result<Box<dyn RemoteStream>> {
+            Ok(Box::new(std_files::open_regular_file(path)?))
+        }
+
+        #[cfg(target_os = "android")]
+        fn open_content_uri(&self, uri: &str) -> io::Result<(Box<dyn RemoteStream>, PathBuf)> {
+            use tauri_plugin_media_index::MediaIndexExt;
+            let app = self.app.as_ref().ok_or(io::ErrorKind::Unsupported)?;
+            let lease = app
+                .media_index()
+                .cache_content_uri(uri, 512 * 1024 * 1024)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            let path = lease.path().to_path_buf();
+            let file = std::fs::File::open(&path)?;
+            self.leases.borrow_mut().push(lease);
+            Ok((Box::new(file), path))
+        }
+
+        fn folder_file_names(&self, folder: &Path) -> io::Result<Vec<OsString>> {
+            std_files::folder_file_names(folder)
+        }
+
+        fn open_sidecar(&self, audio: &Path, candidate: &Path) -> io::Result<(u64, Box<dyn Read>)> {
+            let (len, file) = std_files::open_sidecar(audio, candidate)?;
+            Ok((len, Box::new(file)))
+        }
+    }
 }
 
 /// [`read_local_lyrics`] for a track of the library, on a blocking worker.
@@ -1966,15 +1999,6 @@ async fn manual_lyrics_dto(
     }
 }
 
-/// A local lyric text (embedded or sidecar) read by its content (ADR 0041): LRC, yrc, SRT, ASS or
-/// plain text. A broken subtitle is `None`, like no lyrics, so the next source is tried.
-#[cfg(target_os = "android")]
-fn parse_local_lyric_text(raw: &str) -> Option<ParsedLyrics> {
-    player_core::parse_any_lyrics(raw)
-        .ok()
-        .and_then(player_core::LyricsContent::usable)
-}
-
 fn select_local_lyric_candidate(
     database: &Database,
     track_id: TrackId,
@@ -2003,153 +2027,6 @@ fn select_local_lyric_candidate(
         ))
         .map_err(|error| error.to_string())?;
     Ok(track_lyrics_dto(track.id, &track, provider, true, &lyrics))
-}
-
-/// Android counterpart of Windows `find_all_lyrics`, in the same order (ADR 0041): the lyrics
-/// embedded in the track's tags first, then the sidecar beside a real-path or remote track, as
-/// `sidecar` says (the file the sync found, none, or a search when never scanned). `first_only`
-/// stops after the first hit (playback lookup). A legacy content:// locator is read for embedded
-/// tags only when `app` is given.
-#[cfg(target_os = "android")]
-fn android_find_all_lyrics(
-    app: Option<&AppHandle>,
-    locators: &[player_core::MediaLocator],
-    first_only: bool,
-    sidecar: &LyricSidecarLookup,
-    kinds: LocalLyricsKinds,
-) -> (Vec<FoundLocalLyrics>, bool) {
-    use player_core::MAX_LYRIC_PAYLOAD_BYTES;
-    use tauri_plugin_media_index::MediaIndexExt;
-
-    let audio_path = locators.iter().find_map(|locator| match locator {
-        player_core::MediaLocator::FileSystem(path) if path.is_file() => Some(path.clone()),
-        _ => None,
-    });
-    let audio_uri = locators.iter().find_map(|locator| match locator {
-        player_core::MediaLocator::ContentUri(uri) => Some(uri.clone()),
-        player_core::MediaLocator::FileSystem(_) | player_core::MediaLocator::Remote { .. } => None,
-    });
-    let mut found = Vec::new();
-    let mut oversized = false;
-    let first = |texts: &[String]| texts.iter().find_map(|text| parse_local_lyric_text(text));
-
-    // A remote track (ADR 0026): its embedded lyrics, then the sidecar beside it, both read through the remote reader.
-    if let Some((source_id, remote_path)) = locators.iter().find_map(|locator| match locator {
-        player_core::MediaLocator::Remote { source_id, path } => Some((*source_id, path.clone())),
-        _ => None,
-    }) {
-        let (sidecars, embedded, remote_oversized) =
-            crate::remote_media::remote_lyric_texts(source_id, &remote_path, sidecar, kinds);
-        oversized |= remote_oversized;
-        if let Some(lyrics) = first(&embedded) {
-            found.push(FoundLocalLyrics {
-                provider: LyricProvider::Embedded,
-                lyrics,
-            });
-            if first_only {
-                return (found, oversized);
-            }
-        }
-        if let Some(lyrics) = first(&sidecars) {
-            found.push(FoundLocalLyrics {
-                provider: LyricProvider::Sidecar,
-                lyrics,
-            });
-        }
-        return (found, oversized);
-    }
-
-    let tags_path = match (&audio_path, audio_uri, app) {
-        _ if !kinds.embedded => None,
-        (Some(path), _, _) => Some((path.clone(), None)),
-        (None, Some(uri), Some(app)) => app
-            .media_index()
-            .cache_content_uri(&uri, 512 * 1024 * 1024)
-            .ok()
-            .map(|lease| (lease.path().to_path_buf(), Some(lease))),
-        _ => None,
-    };
-    if let Some((path, _lease)) = tags_path {
-        // The reader every platform and every remote source uses (DSF and APE-family tags included).
-        let mut texts = Vec::new();
-        if let Ok(file) = std::fs::File::open(&path) {
-            for raw in player_tags::embedded::read_embedded_lyric_texts(file, &path) {
-                if raw.len() > MAX_LYRIC_PAYLOAD_BYTES {
-                    oversized = true;
-                } else {
-                    texts.push(raw);
-                }
-            }
-        }
-        if let Some(lyrics) = first(&texts) {
-            found.push(FoundLocalLyrics {
-                provider: LyricProvider::Embedded,
-                lyrics,
-            });
-            if first_only {
-                return (found, oversized);
-            }
-        }
-    }
-
-    if let Some(path) = audio_path.as_deref().filter(|_| kinds.sidecar) {
-        // The file is the truth (ADR 0040): a file beside the song is looked for every time, whatever the sync recorded
-        // (a sidecar added after the last sync, or a better one than the recorded one, shows at once): four stats.
-        // The file the sync recorded joins them (it may differ from the probes in the case of its name, which the sync
-        // matched without regard to case); the candidates are in the order of `LYRIC_SIDECAR_EXTENSIONS`.
-        let mut ranked: Vec<(usize, std::path::PathBuf)> = player_core::LYRIC_SIDECAR_EXTENSIONS
-            .iter()
-            .enumerate()
-            .filter_map(|(rank, extension)| {
-                tauri_plugin_media_index::fs_scan::sibling_with_extension(path, extension)
-                    .map(|found| (rank, found))
-            })
-            .collect();
-        if let Some(player_core::MediaLocator::FileSystem(recorded)) = sidecar.sidecar_locator() {
-            if recorded.parent() == path.parent() {
-                let rank = recorded
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .and_then(|e| {
-                        player_core::LYRIC_SIDECAR_EXTENSIONS
-                            .iter()
-                            .position(|known| known.eq_ignore_ascii_case(e))
-                    })
-                    .unwrap_or(usize::MAX);
-                if !ranked.iter().any(|(r, p)| {
-                    *r == rank && p.as_os_str().eq_ignore_ascii_case(recorded.as_os_str())
-                }) {
-                    ranked.push((rank, recorded));
-                }
-            }
-        }
-        ranked.sort_by_key(|(rank, _)| *rank);
-        let candidates: Vec<std::path::PathBuf> = ranked.into_iter().map(|(_, p)| p).collect();
-        let mut texts = Vec::new();
-        for sidecar_path in candidates {
-            match std::fs::metadata(&sidecar_path) {
-                Ok(metadata) if metadata.len() > MAX_LYRIC_PAYLOAD_BYTES as u64 => {
-                    oversized = true;
-                    continue;
-                }
-                Ok(_) => {}
-                Err(_) => continue,
-            }
-            if let Ok(bytes) = std::fs::read(&sidecar_path) {
-                texts.push(
-                    String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
-                        .into_owned(),
-                );
-            }
-        }
-        if let Some(lyrics) = first(&texts) {
-            found.push(FoundLocalLyrics {
-                provider: LyricProvider::Sidecar,
-                lyrics,
-            });
-        }
-    }
-    (found, oversized)
 }
 
 fn persisted_lyrics_dto(track: &TrackSummary, mut lyrics: TrackLyrics) -> TrackLyricsDto {
@@ -3955,7 +3832,6 @@ mod tests {
             .is_empty());
     }
 
-    #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn get_track_follows_enabled_database_locator_to_lrc_sidecar() {
         use player_core::{
@@ -4267,7 +4143,6 @@ mod tests {
     }
 
     /// The bug this rule fixes: the library said "no embedded lyrics" (synced before the edit), so the song went online.
-    #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn embedded_lyrics_written_after_the_last_sync_are_shown_without_a_sync() {
         let fixture = EmbeddedFixture::new(None);
@@ -4288,7 +4163,6 @@ mod tests {
 
     /// A sidecar beside a local song is looked for every time, recorded or not: one added after a scan that found none
     /// shows at once, and a recorded one is read with its current content (the file is the truth, ADR 0040).
-    #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn a_local_sidecar_is_found_live_whether_or_not_the_sync_recorded_it() {
         let mut fixture = EmbeddedFixture::new(None);
@@ -4380,7 +4254,6 @@ mod tests {
     /// The sidecar switch of Settings → lyrics → search → local governs only the AUTOMATIC lookup: with it off the
     /// embedded lyrics are still read and the sidecar is not; the candidate list (a manual action) lists both kinds
     /// whatever the switch says.
-    #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn the_sidecar_switch_governs_the_automatic_lookup_only() {
         let fixture = both_kinds_fixture();
@@ -4443,7 +4316,6 @@ mod tests {
     }
 
     /// A stored manual pick of the sidecar is read whatever the sidecar switch says (a manual pick is not automatic).
-    #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn a_stored_manual_pick_of_the_sidecar_ignores_the_switch() {
         let fixture = both_kinds_fixture();
@@ -4469,7 +4341,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn picked_embedded_lyrics_are_a_reference_that_follows_the_file() {
         let fixture = EmbeddedFixture::new(Some("[00:01.00]舊的內嵌"));
@@ -4513,7 +4384,6 @@ mod tests {
         assert_eq!(fixture.shown().await, None);
     }
 
-    #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn legacy_local_pick_rows_ignore_their_stored_snapshot() {
         let fixture = EmbeddedFixture::new(Some("[00:01.00]檔案裡的內嵌"));
@@ -4550,7 +4420,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn embedded_subtitles_are_parsed_and_broken_ones_fall_through_to_the_sidecar() {
         let fixture = EmbeddedFixture::new(Some("1\n00:00:01,000 --> 00:00:02,000\n內嵌字幕\n"));
@@ -4582,7 +4451,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn saving_details_links_embedded_lyrics_over_a_same_name_lrc() {
         let fixture = EmbeddedFixture::new(Some("[00:01.00]寫入的內嵌"));
@@ -4649,7 +4517,6 @@ mod tests {
     }
 
     /// The bug: a song cleared earlier later gained embedded lyrics, which never showed.
-    #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn a_cleared_track_shows_its_embedded_lyrics_without_searching_online() {
         let fixture = EmbeddedFixture::new(None);
@@ -4669,7 +4536,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn a_cleared_track_shows_its_sidecar() {
         let mut fixture = EmbeddedFixture::new(None);
@@ -4767,7 +4633,6 @@ mod tests {
     /// Every online switch and the sidecar switch govern only the AUTOMATIC lookup: with the master and all sources off
     /// the automatic search makes no request, while a manual search (the picker) still asks every online source and
     /// lists the local rows of every kind.
-    #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn manual_search_ignores_every_switch_and_the_automatic_one_obeys_them() {
         let fixture = both_kinds_fixture();

@@ -1,6 +1,8 @@
 pub mod artwork;
 mod filesystem_key;
+pub mod folder_scan;
 pub mod library;
+pub mod local_lyrics;
 pub mod lyric_formats;
 pub mod lyric_roles;
 pub mod lyrics;
@@ -30,6 +32,10 @@ pub use library::{
     SourceScan, SourceScanState, SyncCancellation, TrackField, TrackFieldFilter, TrackId,
     TrackIdentity, TrackListSort, TrackMetadata, TrackMetadataError, TrackSortDirection,
     TrackSortField, TrackSummary, UserMetadataField, TRACK_METADATA_VERSION,
+};
+pub use local_lyrics::{
+    find_local_lyrics, local_sidecar_candidates, parse_local_lyric_text, remote_sidecar_candidates,
+    FoundLocalLyrics, LocalLyrics, LyricFiles,
 };
 pub use lyric_formats::{
     detect_lyric_format, lyric_sidecar_rank, parse_any_lyrics, parse_ass, parse_qrc, parse_srt,

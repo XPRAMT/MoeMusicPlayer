@@ -1,5 +1,5 @@
 //! The one shared rule for "the output takes these sample rates → play the track at which rate" (Windows exclusive,
-//! the Android USB exclusive output and the Android shared output where the app converts; ADR 0063).
+//! the Android USB exclusive output and the Android shared output where the app converts; ADR 0065).
 //!
 //! The track's own rate always comes first. When the output refuses it, the order is: integer multiples of it in the
 //! same family (44.1 kHz or 48 kHz), then every standard rate above it (closest first, either family), then the lower

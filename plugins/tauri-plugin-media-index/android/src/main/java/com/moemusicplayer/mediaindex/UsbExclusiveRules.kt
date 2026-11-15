@@ -17,8 +17,10 @@ internal object UsbExclusiveRules {
     /**
      * What the track is, as the load command told the service. [nativeDsd]: the load chose native DSD passthrough
      * (ADR 0049), the data is raw DSD slots in a 16-bit, 4-channel carrier and the output sends them as they are.
+     * [convertedFrom]: the track's own rate when the output stage converts it to the stream's rate (ADR 0065; 0: not
+     * converted), the stream is then the converter's float output.
      */
-    data class Source(val bits: Int, val dsd: Boolean, val nativeDsd: Boolean = false)
+    data class Source(val bits: Int, val dsd: Boolean, val nativeDsd: Boolean = false, val convertedFrom: Int = 0)
 
     /** The reason shown when the USB device the route plays on may not be opened yet. */
     const val NO_PERMISSION = "未取得 USB 權限"
@@ -163,7 +165,8 @@ internal object UsbExclusiveRules {
             "chosen=${facts.chosenKind ?: "system default"} device=${facts.device} " +
             "deviceAttached=${facts.deviceAttached} permitted=${facts.permitted} " +
             "encoding=${facts.encoding} rate=${facts.rate} channels=${facts.channels} " +
-            "sourceBits=${facts.source.bits} dsd=${facts.source.dsd} nativeDsd=${facts.source.nativeDsd} trackFallback=${facts.trackFallback?.reason} " +
+            "sourceBits=${facts.source.bits} dsd=${facts.source.dsd} nativeDsd=${facts.source.nativeDsd} " +
+            "convertedFrom=${facts.source.convertedFrom} trackFallback=${facts.trackFallback?.reason} " +
             "unsupported=${facts.unsupported}"
     }
 
@@ -365,6 +368,13 @@ internal object UsbExclusiveRules {
     /** True when a BECOMING_NOISY at [nowMs] comes from our own claim or hand-back at [handOverAtMs] (null: none yet). */
     fun noisyFromOwnHandOver(nowMs: Long, handOverAtMs: Long?): Boolean =
         handOverAtMs != null && nowMs - handOverAtMs in 0..NOISY_GUARD_MS
+
+    /**
+     * The source as the USB output sees a stream at [rate] Hz: when the output stage converts the track to that rate
+     * ([conversion], ADR 0065) it is the converter's output, marked with the track's own rate.
+     */
+    fun outputSource(source: Source, conversion: OutputRateConversionRules.Plan?, rate: Int): Source =
+        if (conversion != null && conversion.to == rate && !source.nativeDsd) source.copy(convertedFrom = conversion.from) else source
 
     /** The source as the load command carries it (`metadata.bitsPerSample`, `metadata.dsd`). */
     fun sourceOf(bits: Int?, dsd: Boolean, nativeDsd: Boolean = false): Source =

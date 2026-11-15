@@ -1,6 +1,6 @@
 use player_core::{
     LibraryRoot, MediaSourceError, MediaTrackRecord, SourceScan, SourceScanState, TrackMetadata,
-    TrackMetadataError,
+    TrackMetadataError, folder_scan::FolderScan,
 };
 use serde::de::DeserializeOwned;
 use tauri::{AppHandle, Runtime, plugin::PluginApi};
@@ -17,8 +17,14 @@ impl<R: Runtime> PlatformMediaIndex<R> {
         Ok(Self(std::marker::PhantomData))
     }
 
-    pub(crate) fn scan(&self, root: &LibraryRoot, _excluded: &[std::path::PathBuf]) -> SourceScan {
-        SourceScan {
+    pub(crate) fn scan(
+        &self,
+        root: &LibraryRoot,
+        _excluded: &[std::path::PathBuf],
+        _progress: &mut dyn FnMut(player_core::MediaScanProgress),
+        _cancellation: &player_core::SyncCancellation,
+    ) -> FolderScan {
+        let scan = SourceScan {
             source_id: root.id,
             state: SourceScanState::Unavailable {
                 reason: format!(
@@ -32,6 +38,10 @@ impl<R: Runtime> PlatformMediaIndex<R> {
                 source_item_id: None,
                 message: "Android MediaStore and SAF adapters are available only on Android".into(),
             }],
+        };
+        FolderScan {
+            scan,
+            sidecars: Vec::new(),
         }
     }
 

@@ -150,6 +150,13 @@ internal class BluetoothRateFollow private constructor(context: Context) {
     fun predict(trackHz: Int): Int? =
         if (BluetoothPrePlayConfig.PREDICT_ENABLED) BluetoothPrePlayRules.predict(trackHz, outputs.rates) else null
 
+    /**
+     * The static rates of the outputs that reach an A2DP device while the follow is on (the list the prediction uses),
+     * for the output stage's rate conversion (ADR 0065): a track at a rate not listed is converted by the app to the
+     * shared rate order's choice among them. Null: the list is not known.
+     */
+    fun conversionRates(): Set<Int>? = if (active && BluetoothPrePlayConfig.PREDICT_ENABLED) outputs.rates else null
+
     /** Whether the output list is known (a held start can be worth it). */
     fun outputsKnown(): Boolean = BluetoothPrePlayConfig.PREDICT_ENABLED && outputs.rates != null
 

@@ -967,8 +967,8 @@ fn a_seek_buffering_snapshot_keeps_playing_without_flipping_resume_or_counting_t
     let mut harness = ActorFixture::with_snapshot(temporary.open(), native.clone());
     let reports = Arc::new(Mutex::new(Vec::<bool>::new()));
     let sink_reports = Arc::clone(&reports);
-    harness.actor_mut().resume_reported.set(true);
-    harness.actor_mut().resume_sink = Some(Arc::new(move |playing| {
+    harness.actor_mut().playing_reported.set(true);
+    harness.actor_mut().playing_listener = Some(Arc::new(move |playing| {
         sink_reports.lock().unwrap().push(playing)
     }));
     let start = Instant::now();
@@ -993,6 +993,11 @@ fn a_seek_buffering_snapshot_keeps_playing_without_flipping_resume_or_counting_t
     assert_eq!(published.state, "buffering");
     assert!(
         reports.lock().unwrap().is_empty(),
+        "playing must not flip during a seek"
+    );
+    assert_eq!(
+        crate::resume_record::android_activity(&published.state),
+        crate::resume_record::Activity::Playing,
         "resumePlayback must not flip during a seek"
     );
 

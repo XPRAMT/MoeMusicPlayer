@@ -33,6 +33,10 @@ resolver = "2"
 # until upstream adds NDR32 marshalling and transfer-syntax negotiation (see vendor/smb-rs/UPSTREAM.md).
 smb = { path = "vendor/smb-rs/smb" }
 smb-rpc = { path = "vendor/smb-rs/smb-rpc" }
+# Symphonia 0.5.5's FLAC decoder rejects 32-bit FLAC (RFC 9639 allows 4-32 bits). The local copy
+# adds 32-bit frames and the 33-bit side subframe; one decoder for Windows, Android and the
+# spectrogram (MPL-2.0; see vendor/symphonia-bundle-flac/UPSTREAM.md and ADR 0043).
+symphonia-bundle-flac = { path = "vendor/symphonia-bundle-flac" }
 
 # The Android APK is a dev-profile build: without this its native library carries ~380 MB of Rust debug info.
 [profile.dev]
@@ -44,5 +48,9 @@ debug = false
 opt-level = 3
 
 [profile.dev.package.player-tags]
+opt-level = 3
+
+# The shared rate converter runs per sample on the Android playback thread (ADR 0065).
+[profile.dev.package.player-resample]
 opt-level = 3
 
