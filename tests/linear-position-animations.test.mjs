@@ -4,14 +4,19 @@ import test from 'node:test';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
-test('the progress bar and the marquees run linear (sub-pixel)', () => {
+test('the progress bar runs in quarter device pixel steps and the marquees run linear (sub-pixel)', () => {
   const progress = read('src/lib/PlaybackProgress.svelte');
   const run = read('src/lib/progress-run.js');
-  // One linear compositor animation per run, no stepping and no per-frame JS.
-  assert.match(run, /easing: 'linear'/);
-  assert.match(run, /fill: .*'forwards'/);
-  assert.doesNotMatch(progress + run, /steps\(/);
+  // One stepped compositor animation per run (steps(n) from progressRunEasing, set when the animation is created);
+  // never linear, no per-frame JS and no timers.
+  assert.match(run, /return `steps\(\$\{progressRunSteps\(travelPercent, widthPx, devicePixelRatio\)\}\)`/);
+  assert.match(run, /element\.animate\(keyframes, \{ duration, easing, fill: 'forwards' \}\)/);
+  assert.doesNotMatch(progress + run, /'linear'/);
   assert.doesNotMatch(run, /requestAnimationFrame|setInterval|setTimeout/);
+  // The step count is re-measured only when the bar's device pixel size changes, and the same code runs everywhere.
+  assert.match(run, /new ResizeObserver\(retime\)/);
+  assert.match(run, /box: 'device-pixel-content-box'/);
+  assert.doesNotMatch(progress + run, /userAgent|isAndroid|isWindows|platform/i);
   // Only transform is animated: no custom property, width, left or gradient stops.
   assert.match(run, /transform: from\.thumb/);
   assert.doesNotMatch(run, /\bleft\b\s*:|\bwidth\b\s*:|--progress/);
@@ -55,7 +60,9 @@ test('the progress run starts at the current ratio, restarts only on a changed r
   assert.equal(made.length, 2);
   assert.equal(thumb.style.transform, 'translateX(25%)');
   assert.equal(made[0].timing.duration, 7500);
-  assert.equal(made[0].timing.easing, 'linear');
+  // The fake elements have no width: the run still has one step (never zero, never linear).
+  assert.equal(made[0].timing.easing, 'steps(1)');
+  assert.equal(made[0].timing.fill, 'forwards');
   assert.equal(made[0].keyframes[0].transform, 'translateX(25%)');
   assert.equal(made[0].keyframes[1].transform, 'translateX(100%)');
   // The same run again (a re-render) leaves the animations alone.
@@ -73,4 +80,130 @@ test('the progress run starts at the current ratio, restarts only on a changed r
   assert.equal(thumb.style.transform, 'translateX(75%)');
   assert.equal(band.style.transform, 'translateX(25%)');
   action.destroy();
+});
+
+test('the step count is a quarter device pixel per step, at least one', async () => {
+  const { progressRunSteps, progressRunEasing, PROGRESS_STEPS_PER_DEVICE_PIXEL, PROGRESS_BAND_SPAN } = await import('../src/lib/progress-run.js');
+  assert.equal(PROGRESS_STEPS_PER_DEVICE_PIXEL, 4);
+  // travel in device px = |percent| / 100 x width x dpr; 4 steps per device pixel.
+  assert.equal(progressRunSteps(100, 300, 1), 1200);
+  assert.equal(progressRunSteps(100, 300, 2), 2400);
+  assert.equal(progressRunSteps(100, 300, 3.25), 3900);
+  assert.equal(progressRunSteps(50, 300, 3.25), 1950);
+  assert.equal(progressRunSteps(25, 333, 1), 333);
+  assert.equal(progressRunSteps(37.5, 411, 2), 1233);
+  assert.equal(progressRunSteps(12.5, 411, 3.25), 668); // 166.97 device px x 4 = 667.9
+  // The direction does not matter.
+  assert.equal(progressRunSteps(-50, 300, 2), 1200);
+  // A tiny or unmeasurable travel is still one step.
+  for (const dpr of [1, 2, 3.25]) {
+    assert.equal(progressRunSteps(0, 300, dpr), 1);
+    assert.equal(progressRunSteps(0.001, 300, dpr), 1);
+    assert.equal(progressRunSteps(100, 0, dpr), 1);
+  }
+  assert.equal(progressRunSteps(100, undefined, 2), 1);
+  assert.equal(progressRunSteps(Number.NaN, 300, 2), 1);
+  // A missing or broken devicePixelRatio counts as 1.
+  assert.equal(progressRunSteps(100, 300, undefined), 1200);
+  assert.equal(progressRunSteps(100, 300, 0), 1200);
+  assert.equal(progressRunEasing(100, 300, 2), 'steps(2400)');
+  assert.equal(progressRunEasing(0, 300, 2), 'steps(1)');
+  // The band is 3 x as wide and moves a third of the percentage: the same travel in device pixels as a mover of the
+  // track's width, so the same steps.
+  for (const dpr of [1, 2, 3.25]) {
+    for (const travel of [100, 61.8, 3.3]) {
+      assert.equal(progressRunSteps(travel / PROGRESS_BAND_SPAN, 500 * PROGRESS_BAND_SPAN, dpr), progressRunSteps(travel, 500, dpr));
+    }
+  }
+});
+
+test('the thumb and the band stay within a quarter device pixel of the linear position, so of each other', async () => {
+  const { progressRunSteps, PROGRESS_BAND_SPAN } = await import('../src/lib/progress-run.js');
+  const thumbSize = 10; // --progress-thumb
+  for (const dpr of [1, 2, 3.25]) {
+    for (const track of [180, 412, 1337]) {
+      for (const ratio of [0, 0.31, 0.9, 0.999]) {
+        // Device pixels each element travels, and its steps (steps(n) = jump-end: floor(t x n) / n).
+        const thumbTravel = (1 - ratio) * (track - thumbSize) * dpr;
+        const bandTravel = (1 - ratio) * track * dpr;
+        const thumbSteps = progressRunSteps((1 - ratio) * 100, track - thumbSize, dpr);
+        const bandSteps = progressRunSteps(((1 - ratio) * 100) / PROGRESS_BAND_SPAN, track * PROGRESS_BAND_SPAN, dpr);
+        let worst = 0;
+        for (let i = 0; i <= 2000; i += 1) {
+          const t = i / 2000;
+          const thumbLag = thumbTravel * (t - Math.floor(t * thumbSteps) / thumbSteps);
+          const bandLag = bandTravel * (t - Math.floor(t * bandSteps) / bandSteps);
+          // Each lags the linear position by less than one step. A step is a quarter device pixel, up to 0.375 when
+          // the whole run is only a device pixel or two (the step count is rounded).
+          assert.ok(thumbLag >= 0 && thumbLag <= 0.375, `thumb lag ${thumbLag}`);
+          assert.ok(bandLag >= 0 && bandLag <= 0.375, `band lag ${bandLag}`);
+          worst = Math.max(worst, Math.abs(thumbLag - bandLag));
+        }
+        // So against the linear run the thumb and the band edge are never more than that apart: far below what is visible.
+        assert.ok(worst <= 0.375, `dpr ${dpr}, track ${track}, ratio ${ratio}: ${worst}`);
+      }
+    }
+  }
+});
+
+test('a size or devicePixelRatio change re-steps the running animations in place', async () => {
+  const { progressRun } = await import('../src/lib/progress-run.js');
+  const observers = [];
+  const saved = { ResizeObserver: globalThis.ResizeObserver, devicePixelRatio: globalThis.devicePixelRatio };
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; this.observed = []; this.disconnected = false; observers.push(this); }
+    observe(target, options) { this.observed.push({ target, options }); }
+    disconnect() { this.disconnected = true; }
+  };
+  globalThis.devicePixelRatio = 2;
+  try {
+    const made = [];
+    const element = (offsetWidth) => ({
+      style: {},
+      offsetWidth,
+      animate(keyframes, timing) {
+        const animation = { keyframes, timing, updates: [], cancelled: false, cancel() { this.cancelled = true; } };
+        animation.effect = { updateTiming: (update) => animation.updates.push(update) };
+        made.push(animation);
+        return animation;
+      },
+    });
+    const thumb = element(400);
+    const band = element(1230);
+    const node = { animate() {}, querySelector: (selector) => (selector === '.progress-thumb-mover' ? thumb : band) };
+    const action = progressRun(node, { ratio: 0.5, remainingMs: 60000, key: 'a' });
+    // thumb: 50% of 400 px x 2 = 400 device px; band: 16.667% of 1230 px x 2 = 410 device px.
+    assert.equal(made[0].timing.easing, 'steps(1600)');
+    assert.equal(made[1].timing.easing, 'steps(1640)');
+    assert.equal(observers.length, 1);
+    assert.equal(observers[0].observed[0].target, node);
+    assert.deepEqual(observers[0].observed[0].options, { box: 'device-pixel-content-box' });
+    // The observer's first report (same size) changes nothing.
+    observers[0].callback();
+    assert.deepEqual(made[0].updates, []);
+    // Rotation: the bar is wider. Same animations (not restarted), new step counts.
+    thumb.offsetWidth = 800;
+    band.offsetWidth = 2430;
+    observers[0].callback();
+    assert.deepEqual(made[0].updates, [{ easing: 'steps(3200)' }]);
+    assert.deepEqual(made[1].updates, [{ easing: 'steps(3240)' }]);
+    assert.equal(made[0].cancelled, false);
+    // Another screen: only devicePixelRatio changes.
+    globalThis.devicePixelRatio = 3.25;
+    observers[0].callback();
+    assert.deepEqual(made[0].updates.at(-1), { easing: 'steps(5200)' });
+    // The next run is measured with the current values.
+    action.update({ ratio: 0.75, remainingMs: 30000, key: 'b' });
+    assert.equal(made[2].timing.easing, 'steps(2600)');
+    // Parked: nothing to re-step.
+    action.update({ ratio: 0.75, remainingMs: null, key: 'parked' });
+    observers[0].callback();
+    assert.equal(made.length, 4);
+    action.destroy();
+    assert.equal(observers[0].disconnected, true);
+  } finally {
+    globalThis.ResizeObserver = saved.ResizeObserver;
+    if (saved.devicePixelRatio === undefined) delete globalThis.devicePixelRatio;
+    else globalThis.devicePixelRatio = saved.devicePixelRatio;
+  }
 });

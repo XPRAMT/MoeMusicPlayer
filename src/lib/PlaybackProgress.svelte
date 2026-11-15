@@ -108,11 +108,11 @@
       ? Math.min(100, Math.max(0, (displayedPositionMs / durationMs) * 100))
       : 0,
   );
-  // Compositor run of the bar (progress-run.js): from the current ratio to 1 in the remaining time, linear, transform
+  // Compositor run of the bar (progress-run.js): from the current ratio to 1 in the remaining time, transform
   // only, so it costs no style, layout or paint work per frame. It restarts only when the clock jumps (seek, new track,
   // play/pause, deviation > 250 ms), a stall freezes or resumes the clock (`runKey`, parked while frozen) or a drag
   // ends; smooth corrections leave it running. `run.name` alternates so that a
-  // restart at identical numbers is still a change. Linear and sub-pixel (the user chose smoothness over snapping).
+  // restart at identical numbers is still a change. It moves in quarter device pixel steps (ADR 0028).
   let run = $state<{ ratio: number; remainingMs: number | null; name: string }>({ ratio: 0, remainingMs: null, name: 'playback-progress-run-a' });
   $effect(() => {
     const current = clock;
