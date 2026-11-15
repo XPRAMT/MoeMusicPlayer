@@ -71,6 +71,9 @@ class PlaybackService : MediaSessionService() {
     private lateinit var pollThread: HandlerThread
     private lateinit var pollHandler: Handler
     private var exoPlayer: ExoPlayer? = null
+    /** Diagnostics only (`setprop log.tag.MoePosProbe DEBUG`, read at service start): the sink's own position. */
+    private val sinkPositionRecord = SinkPositionRecord()
+    private var positionProbe: PositionProbe? = null
     /** The chosen output device and what the AudioTrack really uses (ADR 0044). */
     @Volatile private var outputRouter: AudioOutputRouter? = null
     private var noisyReceiver: BroadcastReceiver? = null
@@ -191,7 +194,7 @@ class PlaybackService : MediaSessionService() {
                             },
                         ) { outputRouter?.currentPreference() }.also { usbOutputProvider = it },
                     )
-                    .build(), ::outputConversionRate))
+                    .build(), ::outputConversionRate), positionRecord = sinkPositionRecord)
         }.setEnableAudioFloatOutput(true)
             // For the formats Media3 still decodes with MediaCodec (MP3, AAC, Vorbis, Opus…), a decoder that fails to
             // initialise falls back to the next one the device offers.
@@ -348,6 +351,7 @@ class PlaybackService : MediaSessionService() {
         pollHandler = Handler(pollThread.looper)
         scheduleCommandPoll(0L)
         scheduleSnapshotSample()
+        positionProbe = PositionProbe.create(mainHandler, sinkPositionRecord) { exoPlayer }
         reportServiceReady()
         // Whatever Rust holds now is applied (a push may have come before this service existed).
         reconcileOutput("service start")
@@ -440,6 +444,8 @@ class PlaybackService : MediaSessionService() {
         bluetoothCodec?.shutdown()
         bluetoothCodec = null
         mainHandler.removeCallbacks(clockPoll)
+        positionProbe?.stop()
+        positionProbe = null
         clockPolling = false
         LyricsClock.clear()
         serviceDestroyed = true
@@ -745,12 +751,14 @@ class PlaybackService : MediaSessionService() {
                     sendAck(ack)
                 }
                 "play" -> {
+                    positionProbe?.event("play", "rust")
                     if (prePlayHold != null) prePlayHold?.wantsPlay = true else player.play()
                     stopped = false
                     ack.put("snapshot", snapshot(player))
                     sendAck(ack)
                 }
                 "pause" -> {
+                    positionProbe?.event("pause", "rust")
                     prePlayHold?.wantsPlay = false
                     player.pause()
                     ack.put("snapshot", snapshot(player))
@@ -760,6 +768,7 @@ class PlaybackService : MediaSessionService() {
                     // Rust already clamps and turns a seek to the end into the natural end (ADR 0036); keep it in range here too.
                     val duration = player.duration
                     val target = command.optLong("positionMs", 0L).coerceAtLeast(0L)
+                    positionProbe?.event("seek", "rust", target)
                     player.seekTo(if (duration != C.TIME_UNSET && duration > 0L) target.coerceAtMost(duration) else target)
                     ack.put("snapshot", snapshot(player))
                     sendAck(ack)
@@ -1382,6 +1391,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun play() {
+            positionProbe?.event("play", "session")
             val hold = prePlayHold
             if (hold != null) hold.wantsPlay = true else super.play()
             stopped = false
@@ -1389,6 +1399,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun pause() {
+            positionProbe?.event("pause", "session")
             prePlayHold?.wantsPlay = false
             super.pause()
             reportTransport("pause")
@@ -1401,6 +1412,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun seekTo(positionMs: Long) {
+            positionProbe?.event("seek", "session", positionMs)
             super.seekTo(positionMs)
             reportTransport("seek", positionMs)
         }
