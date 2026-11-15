@@ -9,7 +9,7 @@
 - 演出者／專輯的 identity 正規化、代表顯示名稱、統計和 aliases 必須由 SQLite 函數與 SQL snapshot 一起產生。未標籤項目以獨立 unknown identity 保存，不與真正叫「未知」的標籤合併；未知依所選排序值與方向排序。
 - 分組不限名稱：`QuickIndexKind`（`Text`／`Year`／`AddedYear`／`Format`）決定怎麼從排序鍵得到群組標籤，曲庫、播放清單與播放佇列（`quick_index_for_ordered_keys`）共用同一份標籤邏輯（SQLite 函式 `music_year_label`、`music_format_label` 與 Rust 的 `year_group_label`、`format_group_label` 是同一組純函式）。年份標籤是發行日期或年份的四位數字，沒有可用年份歸「未知」，未知組視為最小值，正序（舊到新）最前、倒序（新到舊）最後；新增時間以本地時區的曆年分組。音訊格式排序在每個品質等級內再依格式名稱排，使同名格式連在一起、每種格式只有一個群組（`M4A`／`AAC`／`MP4A` 併入 `MP4`，與掃描器寫的名稱一致）。
 - 播放清單重複項按原始 position 保留；播放佇列保留重複 queue entry、traversal 次序與目前 entry identity。對佇列排序回傳 entry index，由播放服務更新 traversal，不以 track ID 去重。
-- 正式曲庫與 Windows 外部佇列暫存曲庫可能同時查詢；兩庫各自 SQL 篩選，locator 批次去重，跨庫排序／分組在 SQLite 中完成。暫存曲庫以記憶體 SQLite 運作，生命週期屬於當次外部佇列。
+- 臨時曲庫（開啟資料夾內不在曲庫的檔案，兩平台共用，ADR 0062）是另一個記憶體 SQLite，每個開過的資料夾一個來源，保留到程式關閉；曲庫的列表、搜尋與列表建立的佇列從不合併它，只有佇列頁、正在播放、歌詞、統計等依 Track ID 路由到它。
 
 ## 持久化與掃描
 

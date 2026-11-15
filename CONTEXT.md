@@ -8,7 +8,9 @@ This glossary defines the music-library identity and playback terms shared by th
 
 **Track ID**: The stable application identity of a track. It remains the reference used by playlists and playback when a source-specific item or locator changes.
 
-**Temporary catalog（暫存曲庫）**: An in-memory SQLite catalog for unindexed tracks in the current Windows File Explorer queue. It supplies the same track, locator, lyric, candidate, and listening-statistics records as the library database, but its lifetime is limited to that queue and application run.
+**Temporary library（臨時曲庫）**: The tracks of the audio files in folders opened from outside the library (Windows File Explorer, Android "Open with") that the library does not have. It has the same track, locator, lyric, candidate and listening-statistics records as the library, on both platforms, and lives in memory only: every folder opened in a run stays until the application closes, and opening a folder again keeps the tracks of the files whose name, size and modified time did not change. The library's lists never show it.
+
+**Temporary track（臨時曲目）**: A track of the temporary library. A playback queue that holds one is not saved as the playback session.
 
 **Source mapping**: The relationship between a track and one item observed in a configured source. It carries source identity and the locator/fingerprint used to synchronize that item.
 

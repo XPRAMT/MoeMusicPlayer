@@ -80,7 +80,7 @@ MoeMusicPlayer 是以本機音樂庫為核心的 Windows／Android 播放器。�
 
 **Android 平台** → `android-platform.md`：建置與安裝、本機來源與資料夾瀏覽器（ADR 0014、0039）、Media3 `PlaybackService`（ADR 0006、0039）、播放裝置／藍牙／USB 獨佔（與 Windows 同：第一次播放才取得；使用者暫停、停止與佇列播完立即交還，佇列播完由 Rust 送 `queue_ended`；緩衝暫停不交還）／混音器取樣率（ADR 0044–0048、0051、0052）、系統列安全區、權限說明面板（ADR 0039）、「開啟方式」開啟音訊檔（ADR 0054）。
 
-**曲庫同步與資料** → `library-sync-and-data.md`：同步與取消續掃、歌詞不存內容（schema 21）、播放時檢查檔案、冷建庫效能、遺失檔案隱藏（ADR 0027、0033、0040）。
+**曲庫同步與資料** → `library-sync-and-data.md`：同步與取消續掃、歌詞不存內容（schema 21）、播放時檢查檔案、冷建庫效能、遺失檔案隱藏（ADR 0027、0033、0040）；開啟資料夾的臨時曲庫 `temporary_library.rs`（兩平台共用，ADR 0062）。
 
 **遠端來源** → `remote-sources.md`：SMB／WebDAV、加密帳號、磁碟快取優先、`RemoteConnections`、遠端播放清單與收藏、單一備份、測試伺服器（ADR 0026、0035）；媒體伺服器（Subsonic／OpenSubsonic，Navidrome 為主）研究完成待使用者決策，尚未實作（ADR 0055）。
 
