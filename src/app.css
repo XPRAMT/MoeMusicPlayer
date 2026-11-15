@@ -4483,13 +4483,6 @@ button.sg-button:disabled {
   background-size: 100% 3px;
 }
 
-/* The Now Playing karaoke edge (ADR 0041 D10): the gradient position along the current line, animated by CSS. */
-@property --lyric-line-fill {
-  syntax: '<percentage>';
-  inherits: false;
-  initial-value: 0%;
-}
-
 /* The bar moves by compositor-only transform animations (progress-run.js, ADR 0028): the glow band and the thumb mover
    are translated by percentages of their own width, so there is no per-frame style, layout or paint work and a width
    change needs no recalculation. */

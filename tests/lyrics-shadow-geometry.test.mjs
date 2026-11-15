@@ -31,20 +31,25 @@ test('karaoke line in shadow mode: the shadow is a still copy under the line, th
   // The stack replaces the line in the row; the copy comes first (painted under), is hidden from assistive
   // technology, holds the same text and is filtered by this instance's SVG filter.
   const stack = view.match(/<div class="lyric-primary-stack">[\s\S]*?<\/div>/)?.[0] ?? '';
-  const copy = stack.match(/\{#if preferences\.textEffect === 'shadow'\}<p class="lyric-primary lyric-primary-shadow"[^>]*>[^<]*<\/p>\{\/if\}/)?.[0] ?? '';
+  const copy = stack.match(/\{#if preferences\.textEffect === 'shadow'\}<p class="lyric-primary lyric-primary-shadow"[^>]*>.*?<\/p>\{\/if\}/)?.[0] ?? '';
   assert.ok(copy, 'shadow copy only in shadow mode');
   assert.match(copy, /aria-hidden="true"/);
   assert.match(copy, /style:filter=\{`url\(#\$\{shadowFilterId\}\)`\}/);
-  assert.match(copy, /\{wordTexts\(currentLineWords\.words, null\)\.join\(''\)\}/, 'same text as the word spans');
-  assert.doesNotMatch(copy, /has-words|lyric-karaoke/);
+  // The same word spans as the line (same glyph positions), painted like the line's copies (clipped background): same glyph edges.
+  assert.match(copy, /<span class="lyric-karaoke-copy">\{@render karaokeWordSpans\(currentLineWords\.words\)\}<\/span><\/p>/, 'same word spans as the line');
+  assert.doesNotMatch(copy, /has-words|class="lyric-karaoke"|use:/);
   assert.ok(stack.indexOf('lyric-primary-shadow') < stack.indexOf('<p class="lyric-primary has-words"'), 'copy under the animated line');
   assert.match(view, /const instanceId = \$props\.id\(\);\s*const shadowFilterId = `lyric-shadow-\$\{instanceId\}`;/, 'one filter id per mounted view');
 
-  // The animated line: no filter, its own compositor layer; only in shadow mode.
+  // The animated line: no filter. A filtered element paints with the stacking contexts, above plain content, so the
+  // line must be a stacking context itself and come after the copy to cover it.
   const animated = view.match(/\.lyrics-view\[data-text-effect='shadow'\] \.lyric-primary\.has-words \{[^}]*\}/)?.[0] ?? '';
   assert.match(animated, /filter: none;/);
-  assert.match(animated, /will-change: transform;/);
-  assert.equal(view.match(/will-change/g)?.length, 1, 'no layer promotion outside shadow mode');
+  const holder = view.match(/^ {2}\.has-words \{[^}]*\}/m)?.[0] ?? '';
+  assert.match(holder, /isolation: isolate;/, 'the line is a stacking context: it paints above the filtered copy before it');
+  assert.match(holder, /position: relative;/, 'the line holds the karaoke layers');
+  // Layer promotion only for the moving windows and their copies.
+  assert.equal(view.match(/will-change/g)?.length, 2);
 
   // Both share one grid cell (no script positioning); the line's opacity and its transition live on the stack.
   const stackRule = view.match(/^ {2}\.lyric-primary-stack \{[^}]*\}/m)?.[0] ?? '';

@@ -19,7 +19,7 @@
   import { createLyricsController } from './lyrics-controller.js';
   import { lyricsProviderLabel } from './lyrics-source-label.js';
   import { lyricsForDisplay } from './lyrics-traditional.js';
-  import { karaokeLineAnimation, karaokeWordsOf, LYRIC_LINE_ANIMATION, wordTexts } from './lyrics-word-highlight.js';
+  import { KARAOKE_WINDOW_PAD_EM, karaokeEdgePx, karaokeLineAnimation, karaokeRowFrames, karaokeWindowBoxes, karaokeWindowKeyframes, karaokeWordsOf, wordTexts } from './lyrics-word-highlight.js';
   import { estimatePlaybackPosition, msUntilPlaybackPosition, playbackClockRunning, type PlaybackClock } from './playback-clock';
   import {
     LYRIC_CUE_LEAD_MS,
@@ -372,9 +372,9 @@
     durationMs,
   }));
   let plainLayout = $derived(buildLyricsLayout(lines, layoutPreferences, preferences.lineGapPx, layoutWidth));
-  // Word highlight (ADR 0041 D10): only the current line with word timing (or its own end time) is split into words, and one CSS
-  // animation moves a single accent edge over it (`karaokeLine`). Recomputed only on a line change, seek, play/pause
-  // or offset change; the clock's regular samples do not touch it, so no style is written while a line plays.
+  // Word highlight (ADR 0041 D8): only the current line with word timing (or its own end time) is split into words, and
+  // compositor animations move a single accent edge over it (`karaokeLine`). Recomputed only on a line change, seek,
+  // play/pause or offset change; the clock's regular samples do not touch it, so no style is written while a line plays.
   // A clock frozen by a stall (ADR 0028) stops the sweep too, and it restarts from the frozen position on resume.
   let wordsPlaying = $derived(effectivePlaybackState === 'playing' && (playbackClock ? playbackClockRunning(playbackClock) : isPlaying));
   let currentLineWords = $derived.by(() => {
@@ -399,6 +399,7 @@
       key: `${index}:${jump}:${playing}:${offset}:${timedLayout.generation}`,
       position,
       offset,
+      playing,
       words: words.length > 0 ? words : null,
       romanizationWords: romanizationWords.length > 0 ? romanizationWords : null,
     };
@@ -541,37 +542,150 @@
     if (!isTimed && anchor) plainScrollTop = viewport.scrollTop;
   });
 
-  // The karaoke edge of the current line (ADR 0041 D10): measures the word spans once (their total drawn width on
-  // every wrapped row) and sets one animation on the line span; nothing runs per frame in script.
-  function karaokeLine(node: HTMLElement, params: { words: { s: number; e: number }[]; position: number; offset: number }) {
-    const widths = Array.from(node.children, (child) =>
-      Array.from(child.getClientRects()).reduce((sum, rect) => sum + rect.width, 0),
-    );
-    // The spaces at a word's two ends take no time and show no sweep: measure them so the word's span leaves them out.
-    const spaces = Array.from(node.children, (child): [number, number] => {
-      const text = child.firstChild;
-      const value = text?.textContent ?? '';
-      if (!text || text.nodeType !== Node.TEXT_NODE || value.length === 0) return [0, 0];
-      const lead = value.length - value.trimStart().length;
-      const trail = value.length - value.trimEnd().length;
-      const measure = (from: number, to: number) => {
-        if (to <= from) return 0;
-        const range = document.createRange();
-        range.setStart(text, from);
-        range.setEnd(text, to);
-        return Array.from(range.getClientRects()).reduce((sum, rect) => sum + rect.width, 0);
-      };
-      // A word of only spaces is timed by the file itself: it keeps its width, as on Windows and Android.
-      if (lead >= value.length) return [0, 0];
-      return [measure(0, lead), measure(value.length - trail, value.length)];
-    });
-    const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const animation = karaokeLineAnimation(params.words, widths, params.position, params.offset, reduced, spaces);
-    if (!animation) return;
-    node.style.animationName = LYRIC_LINE_ANIMATION;
-    node.style.animationDelay = `${animation.delayMs}ms`;
-    node.style.animationDuration = `${animation.durationMs}ms`;
-    node.style.animationTimingFunction = animation.easing;
+  // The karaoke edge of the current line (ADR 0041 D8), for the primary line and the romanization alike. `node` is the
+  // line's text span, which stays in the flow (layout, measuring, assistive technology). Built once per line state:
+  // the word spans and the visual rows are measured, then still copies of the text are put in per-row windows (text
+  // colour and accent) whose `translateX` animations run on the compositor; the copy in a window moves by the opposite
+  // amount, so the glyphs stay still and only the window's border travels. Before the first word starts the plain
+  // text shows (no accent); from then on it is hidden and the layers show, both by a step in two opacity animations
+  // with the same timing. Nothing runs per frame in script and no style is written while the line plays: the layers
+  // are built again only when the line's box or its wrapping changes (ResizeObserver), from the time they had reached.
+  function karaokeLine(node: HTMLElement, params: { words: { s: number; e: number }[]; position: number; offset: number; playing: boolean }) {
+    const line = node.parentElement;
+    if (!line) return;
+    let layers: HTMLElement | null = null;
+    let animations: Animation[] = [];
+    let signature = '';
+
+    const element = (className: string) => {
+      const created = document.createElement('span');
+      created.className = className;
+      return created;
+    };
+    // A still copy of the line's text: the same word spans, so the glyphs sit exactly where the line's own are.
+    const textCopy = (className: string, left: number, top: number, width: number) => {
+      const box = element(className);
+      box.style.left = `${left}px`;
+      box.style.top = `${top}px`;
+      box.style.width = `${width}px`;
+      const copy = node.cloneNode(true) as HTMLElement;
+      copy.removeAttribute('style');
+      copy.className = 'lyric-karaoke-copy';
+      box.append(copy);
+      return box;
+    };
+
+    const build = () => {
+      const lineBox = line.getBoundingClientRect();
+      const rowRects = Array.from(node.getClientRects()).filter((rect) => rect.width > 0);
+      const next = `${lineBox.width}|${lineBox.height}|${rowRects.map((rect) => `${rect.left - lineBox.left},${rect.top - lineBox.top},${rect.width},${rect.height}`).join(';')}`;
+      if (layers && next === signature) return;
+      signature = next;
+      // Where the running animations are, so a rebuild continues from there.
+      const reached = animations[0]?.currentTime ?? 0;
+      for (const animation of animations) animation.cancel();
+      animations = [];
+      layers?.remove();
+      layers = null;
+
+      const widths = Array.from(node.children, (child) =>
+        Array.from(child.getClientRects()).reduce((sum, rect) => sum + rect.width, 0),
+      );
+      // The spaces at a word's two ends take no time and show no sweep: measure them so the word's span leaves them out.
+      const spaces = Array.from(node.children, (child): [number, number] => {
+        const text = child.firstChild;
+        const value = text?.textContent ?? '';
+        if (!text || text.nodeType !== Node.TEXT_NODE || value.length === 0) return [0, 0];
+        const lead = value.length - value.trimStart().length;
+        const trail = value.length - value.trimEnd().length;
+        const measure = (from: number, to: number) => {
+          if (to <= from) return 0;
+          const range = document.createRange();
+          range.setStart(text, from);
+          range.setEnd(text, to);
+          return Array.from(range.getClientRects()).reduce((sum, rect) => sum + rect.width, 0);
+        };
+        // A word of only spaces is timed by the file itself: it keeps its width, as on Windows and Android.
+        if (lead >= value.length) return [0, 0];
+        return [measure(0, lead), measure(value.length - trail, value.length)];
+      });
+      const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const animation = karaokeLineAnimation(params.words, widths, params.position, params.offset, reduced, spaces);
+      if (!animation || rowRects.length === 0) return;
+
+      const textStyle = getComputedStyle(node);
+      const fontPx = parseFloat(textStyle.fontSize) || 0;
+      const edge = karaokeEdgePx(textStyle.getPropertyValue('--lyric-line-edge'), fontPx);
+      const pad = KARAOKE_WINDOW_PAD_EM * fontPx;
+      const lineStyle = getComputedStyle(line);
+      // The copies are laid out in a box equal to the line's content box, so they wrap as the line does.
+      const contentLeft = parseFloat(lineStyle.paddingLeft) || 0;
+      const contentTop = parseFloat(lineStyle.paddingTop) || 0;
+      const contentWidth = lineBox.width - contentLeft - (parseFloat(lineStyle.paddingRight) || 0);
+      const total = rowRects.reduce((sum, rect) => sum + rect.width, 0);
+      const boxes = karaokeWindowBoxes(
+        rowRects.map((rect) => ({ left: rect.left - lineBox.left, top: rect.top - lineBox.top, bottom: rect.bottom - lineBox.top, width: rect.width })),
+        lineBox.height,
+        edge,
+        pad,
+      );
+
+      const root = element('lyric-karaoke-layers');
+      root.setAttribute('aria-hidden', 'true');
+      root.style.setProperty('--lyric-karaoke-band', `${2 * edge}px`);
+      // A text-shadow would be cut by the windows: a still copy under them draws only the shadow.
+      if (lineStyle.textShadow && lineStyle.textShadow !== 'none') {
+        root.append(textCopy('lyric-karaoke-box lyric-karaoke-under', contentLeft, contentTop, contentWidth));
+      }
+      const group = element('lyric-karaoke-group');
+      root.append(group);
+      const timing: KeyframeAnimationOptions = { delay: animation.delayMs, duration: animation.durationMs, easing: 'linear' };
+      const moving: [HTMLElement, Keyframe[]][] = [];
+      for (const layer of ['base', 'accent'] as const) {
+        const layerElement = element(`lyric-karaoke-layer lyric-karaoke-${layer}`);
+        group.append(layerElement);
+        for (const box of boxes) {
+          const left = layer === 'base' ? box.baseLeft : box.accentLeft;
+          const windowElement = element('lyric-karaoke-window');
+          windowElement.style.left = `${left}px`;
+          windowElement.style.top = `${box.top}px`;
+          windowElement.style.width = `${box.width}px`;
+          windowElement.style.height = `${box.height}px`;
+          const copyBox = textCopy('lyric-karaoke-box lyric-karaoke-still', contentLeft - left, contentTop - box.top, contentWidth);
+          windowElement.append(copyBox);
+          layerElement.append(windowElement);
+          const frames = karaokeRowFrames(animation.points, total, box.rowStart, box.rowWidth, edge);
+          const keyframes = karaokeWindowKeyframes(layer, frames, box.rowWidth);
+          moving.push([windowElement, keyframes.window], [copyBox, keyframes.copy]);
+        }
+      }
+      line.append(root);
+      layers = root;
+      // The step from the plain text to the layers at the first word's start, then the windows.
+      animations = [
+        root.animate([{ opacity: 1 }, { opacity: 1 }], { ...timing, fill: 'forwards' }),
+        node.animate([{ opacity: 0 }, { opacity: 0 }], { ...timing, fill: 'forwards' }),
+        ...moving.map(([target, keyframes]) => target.animate(keyframes, { ...timing, fill: 'both' })),
+      ];
+      // One time for all of them, so a window and its copy are always exact opposites.
+      for (const created of animations) {
+        created.currentTime = reached;
+        if (!params.playing) created.pause();
+      }
+    };
+
+    build();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(build);
+    observer?.observe(line);
+    return {
+      destroy() {
+        observer?.disconnect();
+        for (const animation of animations) animation.cancel();
+        animations = [];
+        layers?.remove();
+        layers = null;
+      },
+    };
   }
 
   // Rows are keyed by their line index only (not by layout generation): a re-wrap (the cover zoom settles, the column
@@ -995,6 +1109,9 @@
   }
 </script>
 
+<!-- The words of a karaoke line: the line itself and its still shadow copy share them (no whitespace between the spans). -->
+{#snippet karaokeWordSpans(words: { t: string }[])}{#each wordTexts(words, null) as text, wordIndex (wordIndex)}<span class="lyric-word">{text}</span>{/each}{/snippet}
+
 <svelte:window onpointerdown={handleTimingPanelOutsidePointerDown} />
 
 <div
@@ -1106,8 +1223,8 @@
               {#if currentLineWords?.words && currentLineWords.index === timelineIndex}
                 {#key currentLineWords.key}
                   <div class="lyric-primary-stack">
-                    {#if preferences.textEffect === 'shadow'}<p class="lyric-primary lyric-primary-shadow" aria-hidden="true" style:filter={`url(#${shadowFilterId})`}>{wordTexts(currentLineWords.words, null).join('')}</p>{/if}
-                    <p class="lyric-primary has-words" class:words-paused={!wordsPlaying} data-word-count={currentLineWords.words.length}><span class="lyric-karaoke" use:karaokeLine={{ words: currentLineWords.words, position: currentLineWords.position, offset: currentLineWords.offset }}>{#each wordTexts(currentLineWords.words, null) as text, wordIndex (wordIndex)}<span class="lyric-word">{text}</span>{/each}</span></p>
+                    {#if preferences.textEffect === 'shadow'}<p class="lyric-primary lyric-primary-shadow" aria-hidden="true" style:filter={`url(#${shadowFilterId})`}><span class="lyric-karaoke-copy">{@render karaokeWordSpans(currentLineWords.words)}</span></p>{/if}
+                    <p class="lyric-primary has-words" data-word-count={currentLineWords.words.length}><span class="lyric-karaoke" use:karaokeLine={{ words: currentLineWords.words, position: currentLineWords.position, offset: currentLineWords.offset, playing: currentLineWords.playing }}>{@render karaokeWordSpans(currentLineWords.words)}</span></p>
                   </div>
                 {/key}
               {:else}<p class="lyric-primary">{row.line.text}</p>{/if}
@@ -1115,7 +1232,7 @@
             {#if preferences.showRomanization && row.line.romanization?.trim()}
               {#if currentLineWords?.romanizationWords && currentLineWords.index === timelineIndex}
                 {#key currentLineWords.key}
-                  <p class="lyric-romanization has-words" class:words-paused={!wordsPlaying}><span class="lyric-karaoke" use:karaokeLine={{ words: currentLineWords.romanizationWords, position: currentLineWords.position, offset: currentLineWords.offset }}>{#each wordTexts(currentLineWords.romanizationWords, null) as text, wordIndex (wordIndex)}<span class="lyric-word">{text}</span>{/each}</span></p>
+                  <p class="lyric-romanization has-words"><span class="lyric-karaoke" use:karaokeLine={{ words: currentLineWords.romanizationWords, position: currentLineWords.position, offset: currentLineWords.offset, playing: currentLineWords.playing }}>{@render karaokeWordSpans(currentLineWords.romanizationWords)}</span></p>
                 {/key}
               {:else}<p class="lyric-romanization">{row.line.romanization}</p>{/if}
             {/if}
@@ -1430,13 +1547,12 @@
       drop-shadow(0 0 var(--lyric-glow-blur) rgba(var(--text-inverse-rgb), 0.38));
   }
 
-  /* The karaoke line repaints its text every frame, and a filter on it would recompute both shadows every frame.
-     So its shadow comes from a still copy of the text under it (`.lyric-primary-shadow`, whose inline filter is the
-     SVG filter above: the same two shadows without the text), and the animated line has no filter and its own
-     compositor layer, so its repaint never invalidates the copy. */
+  /* A filter on the karaoke line would recompute both shadows on every frame of its animation. So its shadow comes
+     from a still copy of the text under it (`.lyric-primary-shadow`, whose inline filter is the SVG filter above: the
+     same two shadows without the text), and the animated line has no filter. A filtered element is painted with the
+     stacking contexts, above plain text, so the line is one too (`.has-words` below) and, coming later, covers the copy. */
   .lyrics-view[data-text-effect='shadow'] .lyric-primary.has-words {
     filter: none;
-    will-change: transform;
   }
 
   .lyric-shadow-defs {
@@ -1513,49 +1629,103 @@
     user-select: none;
   }
 
-  /* Word highlight (ADR 0041 D10), karaoke style: ONE accent edge per line. The line's words sit in one inline span
-     whose background (accent up to `--lyric-line-fill`, the line's own colour after it, a soft edge of
-     `--lyric-line-edge` on each side) is clipped to the glyphs, with the text fill transparent while the animation
-     runs. `box-decoration-break: slice` lays the fragments of a wrapped line side by side in one background strip,
-     so the edge runs over the rows in reading order. The registered `--lyric-line-fill` (app.css) goes 0% -> 100% in
-     one animation whose `linear()` timing function is the karaoke glide (lyrics-word-highlight.js, set by
-     `karaokeLine`), fill mode forwards: sung text stays accent until the line changes, text not yet sung keeps the
-     line colour (before the animation starts the opaque text fill covers the background). No filter on the span or on its line:
-     the shadow mode's shadow is drawn by the still copy under the line, and the outline (`-webkit-text-stroke`) is drawn over the fill.
-     The word spans inside only serve to measure the words. */
+  /* Word highlight (ADR 0041 D8), karaoke style: ONE accent edge per line, drawn by the compositor alone. The line's
+     words sit in one inline span (`.lyric-karaoke`, plain text, in the flow); `karaokeLine` adds `.lyric-karaoke-layers`
+     over the line: per visual row a text-colour window and an accent window, each a clipping box holding a still copy
+     of the text. A window is translated along its row and its copy by the opposite amount, so the glyphs stay still
+     and only the window's border travels. The borders are soft by a still mask as wide as the band
+     (`--lyric-karaoke-band` = 2 x `--lyric-line-edge`, written by `karaokeLine`), complementary in the two layers, and
+     the accent layer is added to the text-colour one (`plus-lighter` inside the isolated group): each pixel is
+     accent x m + text x (1 - m), so glyph edges are not drawn twice. The copies are painted like the old gradient
+     line (transparent fill, a plain background clipped to the glyphs) and keep the word spans, so they match the
+     line's own glyphs; the outline (`-webkit-text-stroke`) is inherited by both copies and adds up the same way. */
   .lyric-karaoke {
-    background-image: linear-gradient(
-      90deg,
-      var(--accent) calc(var(--lyric-line-fill) - var(--lyric-line-edge)),
-      var(--text) calc(var(--lyric-line-fill) + var(--lyric-line-edge))
-    );
+    --lyric-line-edge: 0.15em;
+  }
+
+  /* The line holds the layers and is a stacking context: it paints above the filtered shadow copy before it. */
+  .has-words {
+    position: relative;
+    isolation: isolate;
+  }
+
+  /* Shown from the first word's start on (an opacity animation with fill forwards, `karaokeLine`); before it the
+     line's plain text shows. */
+  :global(.lyric-karaoke-layers) {
+    position: absolute;
+    inset: 0;
+    display: block;
+    opacity: 0;
+    pointer-events: none;
+    user-select: none;
+  }
+
+  :global(.lyric-karaoke-box) {
+    position: absolute;
+    display: block;
+    margin: 0;
+  }
+
+  /* Only the line's text-shadow (the romanization in shadow mode): nothing else of this copy is painted. */
+  :global(.lyric-karaoke-under) {
+    color: transparent;
+    -webkit-text-stroke-color: transparent;
+  }
+
+  /* The windows travel up to a row's width past the line: clipped here, so they never add scrollable overflow. */
+  :global(.lyric-karaoke-group) {
+    position: absolute;
+    inset: 0;
+    display: block;
+    overflow: clip;
+    overflow-clip-margin: 0.5em;
+    isolation: isolate;
+    text-shadow: none;
+  }
+
+  :global(.lyric-karaoke-layer) {
+    position: absolute;
+    inset: 0;
+    display: block;
+  }
+
+  :global(.lyric-karaoke-accent) {
+    mix-blend-mode: plus-lighter;
+    --lyric-karaoke-ink: var(--accent);
+  }
+
+  :global(.lyric-karaoke-window) {
+    position: absolute;
+    display: block;
+    overflow: hidden;
+    will-change: transform;
+  }
+
+  :global(.lyric-karaoke-base > .lyric-karaoke-window) {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--lyric-karaoke-band));
+    mask-image: linear-gradient(to right, transparent 0, #000 var(--lyric-karaoke-band));
+  }
+
+  :global(.lyric-karaoke-accent > .lyric-karaoke-window) {
+    -webkit-mask-image: linear-gradient(to left, transparent 0, #000 var(--lyric-karaoke-band));
+    mask-image: linear-gradient(to left, transparent 0, #000 var(--lyric-karaoke-band));
+  }
+
+  :global(.lyric-karaoke-still) {
+    will-change: transform;
+  }
+
+  /* Also the still shadow copy of the primary line: the same glyph edges as the copies above. */
+  :global(.lyric-karaoke-copy) {
+    color: transparent;
+    background-image: linear-gradient(var(--lyric-karaoke-ink, var(--text)), var(--lyric-karaoke-ink, var(--text)));
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-box-decoration-break: slice;
     box-decoration-break: slice;
-    --lyric-line-edge: 0.15em;
-    animation-timing-function: linear;
-    animation-iteration-count: 1;
-    animation-fill-mode: forwards;
   }
 
-  .words-paused .lyric-karaoke {
-    animation-play-state: paused;
-  }
-
-  /* Global: the name is written inline by `karaokeLineAnimation`, so it must not be Svelte-scoped. */
-  @keyframes -global-lyric-line-wipe {
-    from {
-      --lyric-line-fill: 0%;
-      color: transparent;
-    }
-    to {
-      --lyric-line-fill: 100%;
-      color: transparent;
-    }
-  }
-
-  /* Reduced motion: no sweep (the timing function steps at each word start, `karaokeLineAnimation`) and a hard edge,
+  /* Reduced motion: no sweep (the curve steps at each word start, `karaokeLineAnimation`) and a hard edge,
      so each word turns wholly accent when it starts and stays accent. */
   @media (prefers-reduced-motion: reduce) {
     .lyric-karaoke {

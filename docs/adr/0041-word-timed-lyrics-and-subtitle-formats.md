@@ -111,21 +111,28 @@ App 實際送出的請求仍可用：`fcg_query_lyric_new.fcg?songmid=…&songid
 
 - 目前行維持白色（`--text`）。一整行只有**一條**主色 `var(--accent)` 的邊界由左到右掃過（柔邊各 0.15 em），沿 D10 的卡拉 OK 平滑曲線移動，主題變更即時生效。已唱過的部分維持主色直到換行（卡拉 OK；曾經是字結束就回白色，使用者認為閃得太快而改掉），尚未唱的維持白色。`prefers-reduced-motion` 時不掃，字一開始唱整個字就是主色並維持（硬邊）。換行後舊行回到一般非目前行樣式。
 - 沒有逐字但有自己結束時間（`endMs` 晚於起點：SRT／ASS cue、yrc／QRC 行）的行，視為一個從行起點到行結束、涵蓋整行的字，走同一條 `karaokeLineAnimation` 路徑（`karaokeWordsOf`；減少動態時與單字行相同，起點時整行變主色）（使用者核准）。既沒有逐字也沒有結束時間的行維持整行高亮；其他行的顏色與透明度規則不變。
-- 做法（`lyrics-word-highlight.js` 的 `karaokeLineAnimation`，`LyricsView.svelte` 的 `karaokeLine`）：目前行的文字放在一個行內 `<span class="lyric-karaoke">`，裡面每個字一個只用來量寬度的 `<span>`：
-  - 外層 span 的背景是 `linear-gradient(主色 → --text)`，以 `background-clip:text` 裁到字形；漸層位置是註冊過的 `@property --lyric-line-fill`（app.css），keyframes `lyric-line-wipe` 從 0% 推到 100%，同時把 color 設成透明；`box-decoration-break: slice` 讓換行的各片段共用一條背景，所以邊界依閱讀順序跨行移動，座標是「該處之前的字寬占整行字寬的比例」；
-  - 時間函數是 `linear(…)`：建行時量一次各字寬（`getClientRects` 加總），算出 D10 的 `karaoke_glide`，二次段每段取 4 點、直線段取端點，寫成 `linear()` 的點；減少動態時改成在每個字起點跳一階；
-  - delay＝第一個字起點−目前位置（可為負），duration＝到最後一個字結束；fill mode `forwards`：開始前文字是不透明的 `--text`、蓋住背景；結束後停在 100%（整行主色）。跳轉、暫停、偏移重建時直接從曲線上的位置接著走；
-  - 整段沒有逐幀寫樣式、沒有逐字動畫、span 上沒有 filter、沒有 `will-change`。描邊（`-webkit-text-stroke`）照常畫在填色上。
+- 做法（修訂，使用者核准：文字只畫一次，上色只靠合成器的 transform 動畫；純計算在 `lyrics-word-highlight.js`，`LyricsView.svelte` 的 `karaokeLine` 只量矩形並建立動畫；原文與羅馬音共用同一份；Windows 與 Android 同一份程式，沒有平台分支或功能偵測）：
+  - 問題：原本整行是一個以 `background-clip: text` 裁到字形的「主色→`--text`」漸層，漸層位置是註冊過的自訂屬性 `--lyric-line-fill`，由 CSS 動畫推動，所以文字每一幀都在主執行緒重畫。NX809J 實測 WebView 繪製程序 CPU 約 52%、App 的 GPU 執行緒 CPU 約 10%。
+  - 結構：目前行的 `<p class="… has-words">`（`position: relative`、`isolation: isolate`，原本的裁切框與版面尺寸不變）裡仍是行內 `<span class="lyric-karaoke">`，每個字一個 `<span class="lyric-word">`，留在版面流中（決定版面、供量測與輔助技術）。`karaokeLine` 在同一個 `p` 內加上 `aria-hidden` 的 `.lyric-karaoke-layers`（絕對定位、蓋住整行）：`.lyric-karaoke-group`（`isolation: isolate`）內有文字色層 `.lyric-karaoke-base` 與主色層 `.lyric-karaoke-accent`（`mix-blend-mode: plus-lighter`）；每個視覺列在每一層各有一個「窗」`.lyric-karaoke-window`（`overflow: hidden`）與窗內的靜態文字副本。
+  - 動畫：窗做 `translateX`，窗內副本做相反方向等量的 `translateX`（同一組關鍵影格時間與同一個 `currentTime`），所以字在螢幕上不動，只有窗的邊界在走；只動 transform 與不透明度，全部交給合成器。
+  - 柔邊：窗套靜態 `mask-image` 線性漸層，寬 2e（e＝`--lyric-line-edge`＝0.15 em，與 D10 的 `KARAOKE_EDGE_EM` 同值，`tests/lyrics-karaoke-edge.test.mjs`；`karaokeLine` 讀計算值後寫成 `--lyric-karaoke-band`）。文字色窗由左端透明漸變到不透明、主色窗到右端漸變為透明，兩者互補；主色層以 `plus-lighter` 與文字色層相加，柔邊內每個像素是「主色×m＋文字色×(1−m)」，字緣不會疊兩次，描邊（兩層副本都繼承同一個 `-webkit-text-stroke`）也以同樣方式相加。
+  - 幾何（`karaokeRowFrames`、`karaokeWindowBoxes`、`karaokeWindowShift`、`karaokeWindowKeyframes`）：邊界座標 F 是「該處之前的字寬占整行字寬的比例」（各列依閱讀順序接成一條）。列內邊界 q＝clamp(F×total − rowStart, −e, rowW + e)，total 是各列寬總和、rowStart 是該列之前各列寬的累計；文字色窗位移＝q、主色窗位移＝q − rowW。曲線各點（`karaokeLineAnimation` 的 `points`：建行時量一次各字寬，算出 D10 的 `karaoke_glide`，二次段每段取 4 點、直線段取端點；減少動態時在每個字起點跳一階）逐點換成關鍵影格，並在 F 跨過該列夾限邊界 `(rowStart − e)/total` 與 `(rowStart + rowW + e)/total` 處補一個關鍵影格，否則夾限的折點會被線性內插抹掉。窗寬＝列寬＋2e＋外擴量（`KARAOKE_WINDOW_PAD_EM`＝0.5 em，容納超出列框的筆畫），相鄰列以兩列中線為界；整組以 `overflow: clip` 加同值的 `overflow-clip-margin` 裁切，窗移出行外時不會產生可捲動範圍。
+  - 外觀與原本相同的兩個必要條件（臨時預覽量測的結論）：副本必須保留逐字 `span` 結構（副本是該行 span 的複製），改成一段純文字字距會差零點幾個像素；副本必須用原本的畫法（`color: transparent` 加上裁成字形的純色背景，`background-clip: text`、`box-decoration-break: slice`，`.lyric-karaoke-copy`），改用一般文字填色字緣的抗鋸齒不同。陰影底層副本 `.lyric-primary-shadow` 也照這兩點（原本是純文字加一般填色，字緣有細微差異）。
+  - 時間：delay＝第一個字起點−目前位置（可為負），duration＝到最後一個字結束。第一個字開始前顯示該行原本的文字（整行文字色、沒有主色）；從第一個字起點起，以兩個同時間的不透明度動畫（fill `forwards`，數值固定，只在起點跳一階）把原本的文字隱藏、圖層顯示；結束後邊界停在最後一個字右緣直到換行。暫停時所有動畫 `pause()`。跳轉、暫停、偏移改變時整行重建並從曲線上的位置接著走；行的方框或換行位置改變時（`ResizeObserver`，列矩形沒變就不重建）以原動畫的 `currentTime` 重建。其餘時間每幀不寫樣式、不量測版面，沒有計時器或逐幀回呼。
+  - 文字陰影：窗會切掉 `text-shadow`，所以行本身帶 `text-shadow` 時（陰影模式的羅馬音）在窗下面多放一份只畫陰影的靜態副本（`.lyric-karaoke-under`，透明文字），窗內副本 `text-shadow: none`。原文在陰影模式的陰影見下一項。
+  - 結果（臨時預覽，NX809J）：繪製程序 CPU 約 32%、GPU 執行緒 CPU 約 1–2%；暫停在同一幀與原本逐像素比較最大差 9/255。
+  - 移除：`@property --lyric-line-fill`、`@keyframes lyric-line-wipe`、漸層背景、`LYRIC_LINE_ANIMATION`、`animation-play-state` 規則。
+  - 待實機驗收：正式實作的外觀與 CPU（上列數字來自臨時預覽）、多列換行與行切換瞬間、描邊模式（夾限在 ±e，超出列框的描邊外緣在未唱到／已唱完的列端會略淡）、陰影模式羅馬音的陰影（原本 `text-shadow` 畫在裁成字形的背景之上，現在在文字之下）、減少動態。
 - 陰影模式下逐字行的陰影（修訂，使用者核准）：
-  - 問題：`--lyric-line-fill` 動畫讓該行文字每一幀重畫；陰影原本是行（`p.lyric-primary`）自己的兩道 `drop-shadow()`，文字每重畫一次，兩道模糊就重算一次（120 Hz 即每秒 120 次）。NX809J 實測 GPU 使用率約 67%、App 的 GPU 執行緒 CPU 約 48%。
-  - 做法：該行改包在 `.lyric-primary-stack`（`display: grid`，兩個子元素都在第 1 格，所以方框、換行與裁切完全相同，不用 JS 定位或計時器；容器取代原本 `p` 在 `.lyric-line` 的位置，沒有自己的內外距）。陰影模式時先放一份 `aria-hidden` 的純文字副本 `.lyric-primary-shadow`（內容＝各字串接，類別與字型樣式同 `.lyric-primary`），以行內 `filter: url(#…)` 套 SVG 濾鏡；上面的動畫行 `filter: none` 並 `will-change: transform` 自成合成層（少了這個只拿到約一半效果）。其他文字效果不產生副本與濾鏡，也不加 `will-change`。
+  - 問題（當時該行文字每一幀重畫）：陰影原本是行（`p.lyric-primary`）自己的兩道 `drop-shadow()`，文字每重畫一次，兩道模糊就重算一次（120 Hz 即每秒 120 次）。NX809J 實測 GPU 使用率約 67%、App 的 GPU 執行緒 CPU 約 48%。現在文字不再重畫，但行內有合成器動畫，filter 留在行上仍會每幀重算，所以做法不變。
+  - 做法：該行包在 `.lyric-primary-stack`（`display: grid`，兩個子元素都在第 1 格，所以方框、換行與裁切完全相同，不用 JS 定位或計時器；容器取代原本 `p` 在 `.lyric-line` 的位置，沒有自己的內外距）。陰影模式時先放一份 `aria-hidden` 的副本 `.lyric-primary-shadow`（與該行相同的逐字 `span`、相同的裁字形背景畫法，類別與字型樣式同 `.lyric-primary`），以行內 `filter: url(#…)` 套 SVG 濾鏡；上面的動畫行 `filter: none`。帶 filter 的元素會與堆疊層一起畫、蓋在一般文字上面，所以動畫行必須自成堆疊層（`.has-words` 的 `isolation: isolate`）並排在副本之後才能壓在陰影之上（`tests/lyrics-shadow-geometry.test.mjs` 鎖定）。其他文字效果不產生副本與濾鏡。
   - 不透明度：`--lyric-text-opacity` 與其 transition 改套在容器上，兩個子元素固定為 1；否則半透明時文字會透出底下的陰影，與原本「整組一起半透明」不同。
   - 濾鏡等同原本兩道 drop-shadow 去掉來源文字：`a1 = blur(SourceAlpha, σ1)`、`s1 = flood(0.6) in a1`、`t1 = merge(s1, SourceGraphic)`、`b2 = blur(t1, σ2)`、`s2 = flood(0.38) in b2`、輸出 `merge(s2, s1)`；`color-interpolation-filters="sRGB"`，顏色是 `flood-color: rgb(var(--text-inverse-rgb))`，範圍 `x=-20% y=-300% width=140% height=700%`。Chromium 的 `drop-shadow()` 模糊值換成標準差是除以 2（3 px → 1.5、8 px → 4；Windows 截圖逐像素比對最大差 4/255）。兩個半徑只有一個來源：`lyrics-window.js` 的 `LYRIC_SHADOW_BLUR_PX`、`LYRIC_GLOW_BLUR_PX`（`DROP_SHADOW_BLUR_TO_SIGMA`＝0.5），`LyricsView` 用它們寫出 `--lyric-shadow-blur`／`--lyric-glow-blur` 與濾鏡的 `stdDeviation`，列內距 `LYRICS_ROW_VERTICAL_PADDING_PX` 也由它算出。濾鏡 id 用 `$props.id()`，每個 `LyricsView` 實例一個。
-  - 結果（臨時預覽，NX809J）：GPU 使用率約 36%、GPU 執行緒 CPU 約 12%。Windows 與 Android 同一份程式，沒有平台分支或功能偵測後備。
+  - 結果（臨時預覽，NX809J，當時的漸層畫法）：GPU 使用率約 36%、GPU 執行緒 CPU 約 12%。Windows 與 Android 同一份程式，沒有平台分支或功能偵測後備。
   - 沒有採用：把陰影留在行上並只把 span 提升為合成層（filter 仍隨內容重算）；絕對定位加計時器同步副本（預覽手法，需要 JS 量測）。
 - 譯文行永遠沒有逐字效果；羅馬音行只有在該行帶 `romanization_words`（DTO `romanizationWords`）時才有，規則與原文相同。
 - 播放頁顯示順序為 原文 → 羅馬音 → 譯文。
-- 只在換行、跳轉（時鐘 `jumpId`）、播放／暫停、偏移改變時重新計算並重建 span；暫停時 `animation-play-state: paused`。
+- 只在換行、跳轉（時鐘 `jumpId`）、播放／暫停、偏移改變時重新計算並重建該行（含圖層）。
 - 使用者偏移與行相同；逐字不套用 200 ms 換行提前（提前只作用於行，ADR 0029）。
 - 純函式在 `src/lib/lyrics-word-highlight.js`，測試在 `tests/lyrics-word-highlight.test.mjs`。
 - 工作列、浮動歌詞與 Android 讀同一份行資料（含 `endMs`），規則見 D10。
