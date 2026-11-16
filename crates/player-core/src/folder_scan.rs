@@ -582,7 +582,7 @@ mod tests {
         let result = scan(&dir.0, &[dir.0.join("Skip")], &ANDROID_LIKE);
         assert_eq!(result.scan.state, SourceScanState::Complete);
         assert_eq!(names(&result, &dir.0), ["Keep/a.mp3", "SkipNot/d.mp3"]);
-        let all = scan(&dir.0, &[dir.0.clone()], &WINDOWS_LIKE);
+        let all = scan(&dir.0, std::slice::from_ref(&dir.0), &WINDOWS_LIKE);
         assert_eq!(all.scan.state, SourceScanState::Complete);
         assert!(all.scan.tracks.is_empty());
     }
