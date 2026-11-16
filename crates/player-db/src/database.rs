@@ -27,7 +27,7 @@ use player_core::{
     SyncApplyOutcome, SyncApplyRequest, SyncApplyStats, SyncCancellation, TrackField,
     TrackFieldFilter, TrackId, TrackIdentity, TrackListSort, TrackLyrics, TrackMetadata,
     TrackSortDirection, TrackSortField, TrackSummary, TrackSyncState, UserMetadataField,
-    TRACK_METADATA_VERSION,
+    MP4_DURATION_RULE_VERSION, TRACK_METADATA_VERSION,
 };
 use rusqlite::{
     functions::FunctionFlags, params, Connection, OpenFlags, OptionalExtension, Transaction,
@@ -41,7 +41,7 @@ use crate::locator;
 mod font_cache;
 pub use font_cache::{CachedFontFace, FontFileStamp, FontSubsetRecord};
 
-const SCHEMA_VERSION: i64 = 25;
+const SCHEMA_VERSION: i64 = 26;
 const MUSIC_COLLATION_NAME: &str = "MUSIC_LOCALE_NATURAL";
 const MUSIC_QUICK_INDEX_FUNCTION: &str = "music_quick_index_label";
 const MUSIC_YEAR_FUNCTION: &str = "music_year_label";
@@ -732,6 +732,14 @@ CREATE TABLE IF NOT EXISTS track_lyrics_timing_offsets (
     delay_tenths INTEGER NOT NULL CHECK (delay_tenths BETWEEN -100 AND 100 AND delay_tenths <> 0)
 );
 "#;
+
+/// The MP4 duration rule version each track's metadata was read with (`MP4_DURATION_RULE_VERSION`; rows from before
+/// are 0): an unchanged MP4 track stored with a duration of 0 is read once more per rule version. Added only when the
+/// column is missing, so the step can run again.
+const SCHEMA_V26_TABLE: &str = "tracks";
+const SCHEMA_V26_COLUMN: &str = "duration_rule_version";
+const SCHEMA_V26: &str =
+    "ALTER TABLE tracks ADD COLUMN duration_rule_version INTEGER NOT NULL DEFAULT 0 CHECK (duration_rule_version >= 0)";
 
 const SCHEMA_V21: &str = r#"
 DROP TABLE IF EXISTS track_embedded_lyrics;
@@ -2233,6 +2241,20 @@ impl Database {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(SCHEMA_V25)?;
             tx.pragma_update(None, "user_version", 25)?;
+            tx.commit()?;
+            version = 25;
+        }
+        if version == 25 {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let present: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name=?2",
+                [SCHEMA_V26_TABLE, SCHEMA_V26_COLUMN],
+                |row| row.get(0),
+            )?;
+            if present == 0 {
+                tx.execute(SCHEMA_V26, [])?;
+            }
+            tx.pragma_update(None, "user_version", 26)?;
             tx.commit()?;
         }
         connection.execute_batch(
@@ -6307,7 +6329,8 @@ impl LibraryRepository for Database {
         let source_id = identity.source_id.to_string();
         let exact = {
             let mut statement = connection.prepare_cached(
-                "SELECT m.size_bytes, m.modified_at_utc_ms, t.metadata_loaded, t.metadata_version
+                "SELECT m.size_bytes, m.modified_at_utc_ms, t.metadata_loaded, t.metadata_version,
+                        t.duration_ms, t.codec, t.duration_rule_version
                  FROM source_mappings m JOIN tracks t ON t.track_id=m.track_id
                  WHERE m.source_id=?1 AND m.source_item_id=?2",
             )?;
@@ -6321,7 +6344,8 @@ impl LibraryRepository for Database {
             return Ok(exact);
         }
         let mut statement = connection.prepare_cached(
-            "SELECT m.size_bytes, m.modified_at_utc_ms, t.metadata_loaded, t.metadata_version
+            "SELECT m.size_bytes, m.modified_at_utc_ms, t.metadata_loaded, t.metadata_version,
+                    t.duration_ms, t.codec, t.duration_rule_version
                  FROM source_mappings m JOIN tracks t ON t.track_id=m.track_id
                  WHERE m.locator_key=?1 LIMIT 1",
         )?;
@@ -7627,8 +7651,9 @@ fn persist_metadata(
     tx.prepare_cached(
         "INSERT INTO tracks
             (track_id, metadata_loaded, sort_title, title, artist, album, album_artist, track_number,
-             disc_number, duration_ms, codec, bitrate_bps, sample_rate_hz, year, release_date, bit_depth, metadata_version)
-         VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             disc_number, duration_ms, codec, bitrate_bps, sample_rate_hz, year, release_date, bit_depth, metadata_version,
+             duration_rule_version)
+         VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT(track_id) DO UPDATE SET
             metadata_loaded=1, sort_title=excluded.sort_title, title=excluded.title,
             artist=excluded.artist, album=excluded.album,
@@ -7636,7 +7661,8 @@ fn persist_metadata(
             disc_number=excluded.disc_number, duration_ms=excluded.duration_ms, codec=excluded.codec,
             bitrate_bps=excluded.bitrate_bps, sample_rate_hz=excluded.sample_rate_hz,
             year=excluded.year, release_date=excluded.release_date, bit_depth=excluded.bit_depth,
-            metadata_version=excluded.metadata_version",
+            metadata_version=excluded.metadata_version,
+            duration_rule_version=excluded.duration_rule_version",
     )?
     .execute(params![
             track_id.to_string(),
@@ -7655,6 +7681,7 @@ fn persist_metadata(
             release_date,
             metadata.bit_depth.map(i64::from),
             i64::from(TRACK_METADATA_VERSION),
+            i64::from(MP4_DURATION_RULE_VERSION),
         ])?;
     Ok(())
 }
@@ -7743,6 +7770,11 @@ fn row_to_sync_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackSyncState
         },
         metadata_loaded: row.get(2)?,
         metadata_version: row.get::<_, i64>(3)?.max(0) as u32,
+        duration_ms: row
+            .get::<_, Option<i64>>(4)?
+            .map(|value| value.max(0) as u64),
+        codec: row.get(5)?,
+        duration_rule_version: row.get::<_, i64>(6)?.max(0) as u32,
     })
 }
 
@@ -8097,7 +8129,7 @@ mod tests {
         SourceScanState, SyncApplyRequest, SyncCancellation, SyncEngine, TrackField,
         TrackFieldFilter, TrackId, TrackIdentity, TrackListSort, TrackLyrics, TrackMetadata,
         TrackMetadataError, TrackSortDirection, TrackSortField, UserMetadataField,
-        TRACK_METADATA_VERSION,
+        MP4_DURATION_RULE_VERSION, TRACK_METADATA_VERSION,
     };
     use rusqlite::{params, Connection, OptionalExtension};
 
@@ -8163,6 +8195,82 @@ mod tests {
             ])
             .expect("resolve paths in one query");
         assert_eq!(result, vec![Some(expected), None, Some(expected)]);
+    }
+
+    #[test]
+    fn sync_state_carries_the_stored_duration_codec_and_duration_rule_version() {
+        let mut db = Database::open_in_memory().expect("database");
+        let root = add_root(&db, MediaSourceKind::WindowsFilesystem, "mp4 duration rule");
+        let mut item = record(&root, "live", "live", "Live", 10, 100);
+        if let Some(metadata) = item.metadata.as_mut() {
+            metadata.duration_ms = Some(0);
+            metadata.codec = Some("AAC".to_owned());
+        }
+        apply(
+            &mut db,
+            &root,
+            SourceScanState::Complete,
+            std::slice::from_ref(&item),
+            std::slice::from_ref(&item),
+            1000,
+        );
+        let state = db
+            .track_sync_state(&item.identity)
+            .expect("read state")
+            .expect("mapping exists");
+        assert_eq!(state.duration_ms, Some(0));
+        assert_eq!(state.codec.as_deref(), Some("AAC"));
+        assert_eq!(state.duration_rule_version, MP4_DURATION_RULE_VERSION);
+        assert!(
+            !state.needs_mp4_duration_reread(),
+            "read with the current rule: not read again"
+        );
+
+        // A row written before the rule existed (the v26 column default) is read once more.
+        db.lock()
+            .unwrap()
+            .execute("UPDATE tracks SET duration_rule_version=0", [])
+            .unwrap();
+        let state = db
+            .track_sync_state(&item.identity)
+            .expect("read state")
+            .expect("mapping exists");
+        assert_eq!(state.duration_rule_version, 0);
+        assert!(state.needs_mp4_duration_reread());
+    }
+
+    #[test]
+    fn schema_v26_adds_the_duration_rule_version_once() {
+        let db = Database::open_in_memory().expect("database");
+        {
+            let connection = db.lock().unwrap();
+            connection
+                .execute(
+                    "INSERT INTO tracks (track_id, metadata_loaded, sort_title) VALUES ('t', 0, '')",
+                    [],
+                )
+                .unwrap();
+            connection.pragma_update(None, "user_version", 25).unwrap();
+        }
+        db.migrate()
+            .expect("migrate v25 to v26 with the column already there");
+        let (version, rule): (i64, i64) = {
+            let connection = db.lock().unwrap();
+            (
+                connection
+                    .pragma_query_value(None, "user_version", |row| row.get(0))
+                    .unwrap(),
+                connection
+                    .query_row(
+                        "SELECT duration_rule_version FROM tracks WHERE track_id='t'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap(),
+            )
+        };
+        assert_eq!(version, super::SCHEMA_VERSION);
+        assert_eq!(rule, 0);
     }
 
     fn add_root(db: &Database, kind: MediaSourceKind, name: &str) -> LibraryRoot {

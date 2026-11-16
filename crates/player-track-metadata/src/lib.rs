@@ -24,6 +24,7 @@ pub use player_core::TrackMetadata;
 pub use player_wavpack::ReadSeek;
 
 pub mod labels;
+pub mod mp4_duration;
 
 /// What joins the values of a tag field that holds several (two `ARTIST` fields of a Vorbis comment, an ID3v2.4 frame
 /// with two strings). The library's artist splitter (`music_split_artists_json`, `splitArtists`) splits on it, and `|`
@@ -280,6 +281,29 @@ pub fn read_track_metadata(source: &dyn ByteSource) -> Result<TrackMetadata, Tra
         .or_else(|| tagged_file.first_tag());
     let properties = tagged_file.properties();
     let fields = tag_fields(tag, raw_id3_recording_date.as_deref());
+    let mut duration_ms = properties.duration().as_millis().min(u64::MAX as u128) as u64;
+    let mut bitrate_bps = properties
+        .audio_bitrate()
+        .map(|kbps| kbps.saturating_mul(1000));
+    // lofty reads an MP4 file's duration from the audio track's `mdhd` only, which a fragmented file leaves at 0; its
+    // box headers still say how long it is (`mp4_duration`). A file they say nothing about keeps 0.
+    if file_type == FileType::Mp4 && duration_ms == 0 {
+        if let Some(found) = source
+            .open()
+            .ok()
+            .and_then(mp4_duration::read_mp4_box_duration)
+        {
+            duration_ms = found.duration_ms;
+            if matches!(bitrate_bps, None | Some(0)) {
+                // The whole file over its duration: the boxes around the audio are a tiny share of it.
+                bitrate_bps = u32::try_from(
+                    u128::from(found.file_len) * 8 * 1000 / u128::from(found.duration_ms),
+                )
+                .ok()
+                .filter(|bps| *bps > 0);
+            }
+        }
+    }
 
     Ok(TrackMetadata {
         title: fields.title,
@@ -288,11 +312,9 @@ pub fn read_track_metadata(source: &dyn ByteSource) -> Result<TrackMetadata, Tra
         album_artist: fields.album_artist,
         track_number: fields.track_number,
         disc_number: fields.disc_number,
-        duration_ms: Some(properties.duration().as_millis().min(u64::MAX as u128) as u64),
+        duration_ms: Some(duration_ms),
         codec: Some(codec),
-        bitrate_bps: properties
-            .audio_bitrate()
-            .map(|kbps| kbps.saturating_mul(1000)),
+        bitrate_bps,
         sample_rate_hz: wavpack
             .map(|summary| summary.sample_rate_hz)
             .or_else(|| properties.sample_rate()),

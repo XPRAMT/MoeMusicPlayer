@@ -11,16 +11,41 @@ use crate::library::{
     FileFingerprint, LibraryRoot, LyricSidecar, LyricSidecarWrite, MediaIndex, MediaScanProgress,
     MediaScanProgressUnit, MediaSourceError, MediaTrackRecord, MetadataReader, SourceId,
     SourceScanState, SyncCancellation, TrackIdentity, TrackMetadata, TrackMetadataError,
-    TRACK_METADATA_VERSION,
+    MP4_DURATION_RULE_VERSION, TRACK_METADATA_VERSION,
 };
 
 const METADATA_BACKFILL_BATCH_SIZE: usize = 128;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TrackSyncState {
     pub fingerprint: FileFingerprint,
     pub metadata_loaded: bool,
     pub metadata_version: u32,
+    /// The stored duration and codec label, for [`TrackSyncState::needs_mp4_duration_reread`].
+    pub duration_ms: Option<u64>,
+    pub codec: Option<String>,
+    /// [`MP4_DURATION_RULE_VERSION`] when the stored metadata was read (0 before the rule existed).
+    pub duration_rule_version: u32,
+}
+
+/// The codec labels of the MP4 family (`player_track_metadata::labels`: `AAC`, `ALAC`, `MP4`), and the spellings older
+/// rows carry (`M4A`, `MP4A`).
+const MP4_FAMILY_CODECS: &[&str] = &["AAC", "ALAC", "MP4", "M4A", "MP4A"];
+
+impl TrackSyncState {
+    /// An MP4 track stored with a duration of 0 by a reader older than [`MP4_DURATION_RULE_VERSION`]: the current
+    /// reader may find its duration, so it is read once more even though the file did not change. Once read with the
+    /// current rule it is not read again, whatever duration it got; a later rule version reads it once more.
+    pub fn needs_mp4_duration_reread(&self) -> bool {
+        self.metadata_loaded
+            && self.duration_rule_version < MP4_DURATION_RULE_VERSION
+            && self.duration_ms == Some(0)
+            && self.codec.as_deref().is_some_and(|codec| {
+                MP4_FAMILY_CODECS
+                    .iter()
+                    .any(|label| codec.trim().eq_ignore_ascii_case(label))
+            })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -437,16 +462,24 @@ impl SyncEngine {
             let existing = repository
                 .track_sync_state(&track.identity)
                 .map_err(SyncError::Repository)?;
-            let unchanged = existing.is_some_and(|state| {
+            let unchanged = existing.as_ref().is_some_and(|state| {
                 state.fingerprint.size_bytes == track.fingerprint.size_bytes
                     && state.fingerprint.modified_at_utc_ms == track.fingerprint.modified_at_utc_ms
             });
             let legacy_metadata = unchanged
-                && existing.is_some_and(|state| {
+                && existing.as_ref().is_some_and(|state| {
                     state.metadata_loaded && state.metadata_version < TRACK_METADATA_VERSION
                 });
+            // An MP4 file stored with no duration is read again (as a changed file, so the whole row is rewritten) once
+            // per duration rule version, not on every sync.
+            let duration_reread = unchanged
+                && !legacy_metadata
+                && existing
+                    .as_ref()
+                    .is_some_and(TrackSyncState::needs_mp4_duration_reread);
             if unchanged
-                && existing.is_some_and(|state| {
+                && !duration_reread
+                && existing.as_ref().is_some_and(|state| {
                     state.metadata_loaded && state.metadata_version >= TRACK_METADATA_VERSION
                 })
             {
@@ -1119,8 +1152,20 @@ mod tests {
         FileFingerprint, LibraryRoot, MediaIndex, MediaLocator, MediaScanProgress,
         MediaScanProgressUnit, MediaSourceError, MediaSourceKind, MediaTrackRecord, SourceId,
         SourceScan, SourceScanState, SyncCancellation, TrackIdentity, TrackMetadata,
-        TrackMetadataError, TRACK_METADATA_VERSION,
+        TrackMetadataError, MP4_DURATION_RULE_VERSION, TRACK_METADATA_VERSION,
     };
+
+    /// A stored row read by the current reader, with a 3 minute AAC track.
+    fn current_state(fingerprint: FileFingerprint) -> TrackSyncState {
+        TrackSyncState {
+            fingerprint,
+            metadata_loaded: true,
+            metadata_version: TRACK_METADATA_VERSION,
+            duration_ms: Some(180_000),
+            codec: Some("AAC".to_owned()),
+            duration_rule_version: MP4_DURATION_RULE_VERSION,
+        }
+    }
 
     #[derive(Default)]
     struct FakeRepository {
@@ -1140,7 +1185,7 @@ mod tests {
             &self,
             identity: &TrackIdentity,
         ) -> Result<Option<TrackSyncState>, Self::Error> {
-            Ok(self.entries.get(&identity.source_item_id).copied())
+            Ok(self.entries.get(&identity.source_item_id).cloned())
         }
 
         fn apply_source_scan(
@@ -1324,14 +1369,9 @@ mod tests {
         let record = record(root.id, "same", 10, None);
         let mut index = index(&root, vec![record.clone()], SourceScanState::Complete);
         let mut repository = FakeRepository::default();
-        repository.entries.insert(
-            "same".to_owned(),
-            TrackSyncState {
-                fingerprint: record.fingerprint,
-                metadata_loaded: true,
-                metadata_version: TRACK_METADATA_VERSION,
-            },
-        );
+        repository
+            .entries
+            .insert("same".to_owned(), current_state(record.fingerprint));
 
         let report = SyncEngine::sync(&root, &mut index, &mut repository, 1_800_000_000_100)
             .expect("sync succeeds");
@@ -1341,6 +1381,79 @@ mod tests {
         assert!(index.reads.is_empty());
         assert_eq!(repository.observed, ["same"]);
         assert!(repository.changed.is_empty());
+    }
+
+    #[test]
+    fn an_unchanged_mp4_with_no_duration_is_read_once_per_duration_rule_version() {
+        let root = root();
+        let names = [
+            "zero-aac",
+            "zero-alac",
+            "zero-old-label",
+            "zero-flac",
+            "zero-current-rule",
+            "long-aac",
+            "unknown-aac",
+        ];
+        let records = names
+            .iter()
+            .map(|name| record(root.id, name, 10, None))
+            .collect::<Vec<_>>();
+        let mut repository = FakeRepository::default();
+        for track in &records {
+            let mut state = current_state(track.fingerprint);
+            state.duration_rule_version = 0;
+            match track.identity.source_item_id.as_str() {
+                "zero-aac" => state.duration_ms = Some(0),
+                "zero-alac" => {
+                    state.duration_ms = Some(0);
+                    state.codec = Some("ALAC".to_owned());
+                }
+                "zero-old-label" => {
+                    state.duration_ms = Some(0);
+                    state.codec = Some("m4a".to_owned());
+                }
+                "zero-flac" => {
+                    state.duration_ms = Some(0);
+                    state.codec = Some("FLAC".to_owned());
+                }
+                "zero-current-rule" => {
+                    state.duration_ms = Some(0);
+                    state.duration_rule_version = MP4_DURATION_RULE_VERSION;
+                }
+                "unknown-aac" => state.duration_ms = None,
+                _ => {}
+            }
+            repository
+                .entries
+                .insert(track.identity.source_item_id.clone(), state);
+        }
+
+        let mut first = index(&root, records.clone(), SourceScanState::Complete);
+        let report = SyncEngine::sync(&root, &mut first, &mut repository, 1_800_000_000_100)
+            .expect("sync succeeds");
+        assert_eq!(first.reads, ["zero-aac", "zero-alac", "zero-old-label"]);
+        assert_eq!(
+            repository.changed,
+            ["zero-aac", "zero-alac", "zero-old-label"]
+        );
+        assert_eq!(report.unchanged, 4);
+        assert!(repository.backfill_batches.is_empty());
+
+        // The rewritten rows carry the current rule version, so a duration still 0 is not read again.
+        for name in ["zero-aac", "zero-alac", "zero-old-label"] {
+            repository
+                .entries
+                .get_mut(name)
+                .expect("row exists")
+                .duration_rule_version = MP4_DURATION_RULE_VERSION;
+        }
+        let mut second = index(&root, records, SourceScanState::Complete);
+        let report = SyncEngine::sync(&root, &mut second, &mut repository, 1_800_000_000_200)
+            .expect("sync succeeds");
+        assert!(second.reads.is_empty());
+        assert!(repository.changed.is_empty());
+        assert_eq!(report.unchanged, 7);
     }
 
     #[test]
@@ -1354,9 +1467,8 @@ mod tests {
             repository.entries.insert(
                 track.identity.source_item_id.clone(),
                 TrackSyncState {
-                    fingerprint: track.fingerprint,
-                    metadata_loaded: true,
                     metadata_version: TRACK_METADATA_VERSION - 1,
+                    ..current_state(track.fingerprint)
                 },
             );
         }

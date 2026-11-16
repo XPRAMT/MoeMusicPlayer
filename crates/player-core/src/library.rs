@@ -11,6 +11,12 @@ use serde::{Deserialize, Serialize};
 /// Increment when the metadata parser adds or changes persisted fields or extraction rules.
 /// Existing tracks below this version are eligible for bounded background backfill.
 pub const TRACK_METADATA_VERSION: u32 = 8;
+
+/// Increment when the reader finds the duration of more MP4 files whose stored duration is 0 (fragmented files, whose
+/// audio track has no duration; `player_track_metadata::mp4_duration`). Each track stores the version it was read
+/// with (`tracks.duration_rule_version`); an unchanged MP4 track with a stored duration of 0 read below this version is
+/// read once more, and every other track is left alone (raising [`TRACK_METADATA_VERSION`] would read them all).
+pub const MP4_DURATION_RULE_VERSION: u32 = 1;
 use uuid::Uuid;
 
 /// Normalize a recording date to `YYYY`, `YYYY-MM`, or `YYYY-MM-DD`.

@@ -31,7 +31,8 @@ pub use library::{
     MediaSourceErrorKind, MediaSourceKind, MediaTrackRecord, MetadataReader, Page, SourceId,
     SourceScan, SourceScanState, SyncCancellation, TrackField, TrackFieldFilter, TrackId,
     TrackIdentity, TrackListSort, TrackMetadata, TrackMetadataError, TrackSortDirection,
-    TrackSortField, TrackSummary, UserMetadataField, TRACK_METADATA_VERSION,
+    TrackSortField, TrackSummary, UserMetadataField, MP4_DURATION_RULE_VERSION,
+    TRACK_METADATA_VERSION,
 };
 pub use local_lyrics::{
     find_local_lyrics, local_sidecar_candidates, parse_local_lyric_text, remote_sidecar_candidates,
