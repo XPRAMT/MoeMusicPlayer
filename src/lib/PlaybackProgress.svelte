@@ -112,7 +112,7 @@
   // Compositor run of the bar (progress-run.js): from the current ratio to 1 in the remaining time, transform
   // only, so it costs no style, layout or paint work per frame. It restarts from the current estimate when the clock
   // jumps (seek, new track, play/pause, deviation > 250 ms), starts a smooth correction (`convergeId`: the Android
-  // backend corrects the position by a few hundred ms once, about half a second after playback starts), a stall freezes
+  // backend corrects the position once by up to about 200 ms, about half a second after playback starts or a seek), a stall freezes
   // or resumes the clock (`runKey`, parked while frozen) or a drag ends. While a correction runs the run has two parts
   // (`via`): at the clock's converging rate until `convergeUntil`, then at rate 1, so the thumb stays on the clock and
   // never jumps when the run is restarted later. `run.name` alternates so that a restart at identical numbers is still
