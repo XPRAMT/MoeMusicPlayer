@@ -465,11 +465,15 @@
   .album-index-sort-row { box-sizing:border-box; width:100%; min-width:0; --track-list-min-width:0px; --paged-grid-template:repeat(4,minmax(0,1fr)); }
   /* Center every label, including 專輯 (a non-numeric column that defaulted to left alignment).
      The 1fr | label | 1fr grid keeps the label centered whether or not the sort indicator is shown;
-     the indicator sits in the right track. The measured optical offset (header-text-offset.js) on label/indicator is unchanged. */
-  .album-index-sort-row :global(.column-sort-button) { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); justify-content:stretch; text-align:center; }
+     the indicator sits in the right track. The measured optical offset (header-text-offset.js) on label/indicator is unchanged.
+     The right track never shrinks below its content (min-content), so in the narrow layout a long label
+     (累積播放) moves left instead of the indicator being clipped by the cell; with room to spare both side
+     tracks stay equal and the label stays centered. The grid has no column gap: the indicator's own
+     --space-4 left margin is the label-to-indicator spacing, so the empty right track adds no gap. */
+  .album-index-sort-row :global(.column-sort-button) { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(min-content,1fr); column-gap:0; justify-content:stretch; text-align:center; }
   .album-index-sort-row :global(.column-sort-button)::before { content:""; }
   .album-index-sort-row :global(.column-sort-label) { grid-column:2; }
-  .album-index-sort-row :global(.column-sort-indicator) { grid-column:3; justify-self:start; }
+  .album-index-sort-row :global(.column-sort-indicator) { grid-column:3; justify-self:start; margin-left:var(--space-4); }
   :global(.album-index-sort-row.track-list-header) { box-sizing:border-box; height:var(--paged-header-height,37px); min-height:var(--paged-header-height,37px); }
   .album-grid-viewport { min-width:0; min-height:0; flex:1 1 auto; overflow:auto; overscroll-behavior:none; padding:var(--album-grid-spacing) var(--album-grid-spacing) 0; scrollbar-color:rgba(var(--text-rgb),0.2) transparent; scrollbar-width:thin; }
   .album-grid-canvas { position:relative; min-width:0; }
