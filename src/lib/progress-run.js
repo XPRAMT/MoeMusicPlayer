@@ -30,19 +30,6 @@ export function progressTransforms(ratio) {
 }
 
 /**
- * Keyframes that run from `ratio` to the end of the track.
- * @param {number} ratio
- */
-export function progressRunKeyframes(ratio) {
-  const from = progressTransforms(ratio);
-  const to = progressTransforms(1);
-  return {
-    thumb: [{ transform: from.thumb }, { transform: to.thumb }],
-    band: [{ transform: from.band }, { transform: to.band }],
-  };
-}
-
-/**
  * Steps per device pixel of travel: the bar moves in quarter device pixel steps (ADR 0028). A linear run moved a few
  * hundredths of a device pixel per frame and still made the whole page composite on every frame.
  */
@@ -70,15 +57,81 @@ export function progressRunEasing(travelPercent, widthPx, devicePixelRatio) {
   return `steps(${progressRunSteps(travelPercent, widthPx, devicePixelRatio)})`;
 }
 
-/** @typedef {{ ratio: number, remainingMs: number | null, key: string }} ProgressMotion */
-/** @typedef {{ animation: Animation, element: HTMLElement, travelPercent: number, easing: string }} ProgressRunPart */
+/** @typedef {{ ratio: number, ms: number }} ProgressVia */
+/** @typedef {{ from: number, to: number, ms: number }} ProgressSegment */
+
+/** @param {number} value */
+function clampRatio(value) {
+  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
+}
 
 /**
- * use:progressRun={{ ratio, remainingMs, key }} on `.progress-hit`. `remainingMs === null` parks the bar at `ratio`;
- * otherwise it runs from `ratio` to 1 in `remainingMs`, in quarter device pixel steps. The run restarts only when the
- * params change by value (the owner changes `key` for a restart at the same numbers). The step count is measured when a
- * run starts and again only when the bar's size in device pixels changes (window resize, rotation, another screen): a
- * ResizeObserver then updates the running animations' easing in place; nothing is measured per frame.
+ * The parts of a run from `ratio` to the end in `remainingMs`: one part, or two when `via` (the end of the clock's
+ * smooth correction, see playbackProgressRun) lies strictly inside the run, ahead of `ratio`. Each part moves at its
+ * own constant rate. Empty when the bar stands still.
+ * @param {number} ratio @param {number | null} remainingMs @param {ProgressVia | null | undefined} via
+ * @returns {ProgressSegment[]}
+ */
+export function progressRunSegments(ratio, remainingMs, via) {
+  if (remainingMs === null || !(remainingMs > 0)) return [];
+  const from = clampRatio(ratio);
+  if (via && via.ms > 0 && via.ms < remainingMs && Number.isFinite(via.ratio) && via.ratio > from && via.ratio < 1) {
+    return [{ from, to: via.ratio, ms: via.ms }, { from: via.ratio, to: 1, ms: remainingMs - via.ms }];
+  }
+  return [{ from, to: 1, ms: remainingMs }];
+}
+
+/**
+ * Keyframes of one element (`part`: the thumb mover or the band) for a run made of `segments`. Every part of the
+ * run gets its own `steps(n)` keyframe easing, with n from that part's travel (progressRunSteps), so each part moves
+ * in quarter device pixel steps whatever its speed; the keyframe offsets are the parts' share of the run's time, and
+ * the effect's own easing stays the default, so the time maps straight onto the keyframes.
+ * @param {ProgressSegment[]} segments @param {'thumb' | 'band'} part @param {number} widthPx the element's width in CSS px
+ * @param {number} devicePixelRatio
+ * @returns {Keyframe[]}
+ */
+export function progressRunKeyframes(segments, part, widthPx, devicePixelRatio) {
+  const total = segments.reduce((sum, segment) => sum + segment.ms, 0);
+  const span = part === 'band' ? PROGRESS_BAND_SPAN : 1;
+  /** @type {Keyframe[]} */
+  const keyframes = [];
+  let elapsed = 0;
+  segments.forEach((segment, index) => {
+    const travelPercent = ((segment.to - segment.from) * 100) / span;
+    /** @type {Keyframe} */
+    const keyframe = {
+      transform: progressTransforms(segment.from)[part],
+      easing: progressRunEasing(travelPercent, widthPx, devicePixelRatio),
+    };
+    if (index > 0) keyframe.offset = elapsed / total;
+    keyframes.push(keyframe);
+    elapsed += segment.ms;
+  });
+  if (segments.length > 0) keyframes.push({ transform: progressTransforms(segments[segments.length - 1].to)[part] });
+  return keyframes;
+}
+
+/** @param {Keyframe[]} keyframes */
+function easingsOf(keyframes) {
+  return keyframes.map((keyframe) => keyframe.easing ?? '').join(' ');
+}
+
+/** @typedef {{ ratio: number, remainingMs: number | null, key: string, via?: ProgressVia | null }} ProgressMotion */
+/** @typedef {{ animation: Animation, element: HTMLElement, part: 'thumb' | 'band', easings: string }} ProgressRunPart */
+
+/** @param {ProgressVia | null | undefined} a @param {ProgressVia | null | undefined} b */
+function sameVia(a, b) {
+  if (!a || !b) return !a && !b;
+  return a.ratio === b.ratio && a.ms === b.ms;
+}
+
+/**
+ * use:progressRun={{ ratio, remainingMs, key, via }} on `.progress-hit`. `remainingMs === null` parks the bar at
+ * `ratio`; otherwise it runs from `ratio` to 1 in `remainingMs` (through `via` first when the clock is converging, see
+ * progressRunSegments), in quarter device pixel steps. The run restarts only when the params change by value (the
+ * owner changes `key` for a restart at the same numbers). The step counts are measured when a run starts and again
+ * only when the bar's size in device pixels changes (window resize, rotation, another screen): a ResizeObserver then
+ * updates the running animations' keyframe easings in place; nothing is measured per frame.
  * @param {HTMLElement} node @param {ProgressMotion} params
  */
 export function progressRun(node, params) {
@@ -86,6 +139,8 @@ export function progressRun(node, params) {
   const band = /** @type {HTMLElement | null} */ (node.querySelector('.progress-band'));
   /** @type {ProgressRunPart[]} */
   let parts = [];
+  /** @type {ProgressSegment[]} */
+  let segments = [];
   /** @type {ProgressMotion | null} */
   let applied = null;
 
@@ -94,42 +149,43 @@ export function progressRun(node, params) {
     parts = [];
   }
 
-  /** @param {HTMLElement} element @param {number} travelPercent */
-  function easingFor(element, travelPercent) {
-    return progressRunEasing(travelPercent, element.offsetWidth, globalThis.devicePixelRatio);
+  /** @param {HTMLElement} element @param {'thumb' | 'band'} part */
+  function keyframesFor(element, part) {
+    return progressRunKeyframes(segments, part, element.offsetWidth, globalThis.devicePixelRatio);
   }
 
-  /** @param {HTMLElement} element @param {Keyframe[]} keyframes @param {number} travelPercent @param {number} duration */
-  function start(element, keyframes, travelPercent, duration) {
-    const easing = easingFor(element, travelPercent);
-    const animation = element.animate(keyframes, { duration, easing, fill: 'forwards' });
-    parts.push({ animation, element, travelPercent, easing });
+  /** @param {HTMLElement} element @param {'thumb' | 'band'} part @param {number} duration */
+  function start(element, part, duration) {
+    const keyframes = keyframesFor(element, part);
+    const animation = element.animate(keyframes, { duration, fill: 'forwards' });
+    parts.push({ animation, element, part, easings: easingsOf(keyframes) });
   }
 
-  /** The bar's device pixel size changed: the running animations get the step count of the new size. */
+  /** The bar's device pixel size changed: the running animations get the step counts of the new size. */
   function retime() {
     for (const part of parts) {
-      const easing = easingFor(part.element, part.travelPercent);
-      if (easing === part.easing) continue;
-      part.easing = easing;
-      part.animation.effect?.updateTiming({ easing });
+      const keyframes = keyframesFor(part.element, part.part);
+      const easings = easingsOf(keyframes);
+      if (easings === part.easings) continue;
+      part.easings = easings;
+      const effect = /** @type {KeyframeEffect | null} */ (part.animation.effect);
+      effect?.setKeyframes(keyframes);
     }
   }
 
   /** @param {ProgressMotion} next */
   function apply(next) {
-    if (applied && applied.ratio === next.ratio && applied.remainingMs === next.remainingMs && applied.key === next.key) return;
+    if (applied && applied.ratio === next.ratio && applied.remainingMs === next.remainingMs && applied.key === next.key
+      && sameVia(applied.via, next.via)) return;
     applied = { ...next };
     stop();
     const parked = progressTransforms(next.ratio);
     if (thumb) thumb.style.transform = parked.thumb;
     if (band) band.style.transform = parked.band;
-    if (next.remainingMs === null || !(next.remainingMs > 0) || typeof node.animate !== 'function') return;
-    const keyframes = progressRunKeyframes(next.ratio);
-    const clamped = Number.isFinite(next.ratio) ? Math.min(1, Math.max(0, next.ratio)) : 0;
-    const travelPercent = (1 - clamped) * 100;
-    if (thumb) start(thumb, keyframes.thumb, travelPercent, next.remainingMs);
-    if (band) start(band, keyframes.band, travelPercent / PROGRESS_BAND_SPAN, next.remainingMs);
+    segments = progressRunSegments(next.ratio, next.remainingMs, next.via);
+    if (segments.length === 0 || next.remainingMs === null || typeof node.animate !== 'function') return;
+    if (thumb) start(thumb, 'thumb', next.remainingMs);
+    if (band) start(band, 'band', next.remainingMs);
   }
 
   apply(params);

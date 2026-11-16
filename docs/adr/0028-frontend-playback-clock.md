@@ -56,8 +56,22 @@ playback-state events, so the poll did two jobs at once: animating the position 
   paint work per frame. The glow track is a fixed gradient band 3 × the track wide (`.progress-band`, translated by
   ratio / 3 of its own width) and the thumb sits in a mover as wide as its travel (`.progress-thumb-mover`, translated
   by ratio × 100%), so both positions are percentage based and a width change needs no position recalculation. It
-  restarts only when `jumpId`, the play state or `runKey` (stall freeze/resume) changes or a drag ends, so smooth
-  corrections never make it jump.
+  restarts from the current estimate (so the thumb never moves when it restarts) when `jumpId`, the play state,
+  `convergeId` or `runKey` (stall freeze/resume) changes or a drag ends.
+  - Smooth corrections: `run()` in the clock bumps `convergeId` whenever it starts a convergence (a 30–250 ms
+    deviation, also on a stall resume that has one to absorb; ignored samples return the same clock and change
+    nothing). `playbackProgressRun` then describes the run in two parts: from the estimate to the position at
+    `convergeUntil` (`via`, reached `convergeUntil − now` later) at the converging rate, then to the end at rate 1;
+    when the track would end before `convergeUntil`, it is one part to the end at the converging rate. So the thumb
+    equals `estimatePlaybackPosition` at every moment (less than one step behind) and the rate stays above 0.
+  - Why: the bar used to keep its rate-1 run through a smooth correction while the clock (and the lyrics) converged,
+    so it stayed off by the absorbed deviation until the next restart, and a pause then made it jump forward or back
+    by that much. The Android backend corrects the position once about half a second after playback starts
+    (ahead by about 120–180 ms, behind by about 30–90 ms after a track change or a seek), so the thumb lagged the
+    lyrics for the whole track until the next pause.
+  - Each part is a keyframe interval with its own `steps(n)` keyframe easing (n from that part's travel, below); the
+    second keyframe's offset is the first part's share of the run's time, and the effect's easing is left at its
+    default, so time maps straight onto the keyframes. One animation per element, still transform only.
 - The run moves in quarter device pixel steps (user-approved), not linearly. The easing is `steps(n)` from the moment
   the animation is created: n = max(1, round(travel in device pixels × `PROGRESS_STEPS_PER_DEVICE_PIXEL`)), where the
   travel is |translateX distance in %| / 100 × the element's width in CSS px × `devicePixelRatio`
@@ -75,11 +89,14 @@ playback-state events, so the poll did two jobs at once: animating the position 
     of its own steps (a quarter device pixel; at most 0.375 when a run is only a pixel or two long, because n is
     rounded), so the thumb and the glow edge are never further apart than that relative to the linear run. Equal
     travel gives equal steps (same function). `tests/linear-position-animations.test.mjs` checks both.
+  - Steps follow distance, not time: each part of a run (see smooth corrections above) gets its own n from its own
+    travel, so a part that moves faster than rate 1 still moves a quarter device pixel per step.
   - Size changes: n is measured once when a run starts (one `offsetWidth` read per element, never per frame). A
     `ResizeObserver` on `.progress-hit` with `box: 'device-pixel-content-box'` reports when the bar's size in device
     pixels changes (window resize, rotation, a screen with another `devicePixelRatio`, the bar becoming visible); it
-    then recomputes n and applies it to the running animations with `effect.updateTiming({ easing })`, without
-    restarting them (the position changes by less than one step). No timers and no platform branches.
+    then recomputes n for every part and applies the new keyframe easings to the running animations with
+    `effect.setKeyframes()` (same positions and offsets), without restarting them (the position changes by less than
+    one step). No timers and no platform branches.
   - Rejected: keeping `linear` (the cost above); 1 device pixel steps (visible ticking on short tracks and wide
     bars); patching the easing from a timer (the temporary preview did this; a timer is per-run work that the
     creation-time easing makes unnecessary); restarting the run on resize (needs the clock and would move the bar).
@@ -139,4 +156,4 @@ playback-state events, so the poll did two jobs at once: animating the position 
 
 以下是目前仍有效的實作細節；AGENTS.md 只保留摘要與指向本節的連結。
 
-播放進度時鐘（ADR 0028）：主視窗每 500 ms 取播放快照（`App.svelte` 的 `PLAYBACK_POLL_MS`，最小化時照跑），之間由 `src/lib/playback-clock.ts` 推算（基準＋`performance.now()` 經過時間 × rate，限制在 0..曲長）；偏差 < 30 ms 忽略、30–250 ms 以 750 ms 微調速率（恆 > 0）、> 250 ms／換歌／狀態或曲長改變直接跳（`jumpId` +1）；卡住（播放中但位置不動，判定與門檻見上方 Decision）時凍結在畫面位置（`frozen`、`runKey` +1、不動 `jumpId`），不往回跳，真實位置追上或恢復前進且落後 ≤ 250 ms 才從凍結位置繼續（`playbackClockRunning`）；送指令後、`visibilitychange`、focus、`audio-devices-changed`、推算到曲長時立即再取。進度條：`PlaybackProgress.svelte` 的 `use:progressRun`（`src/lib/progress-run.js`）只在 `jumpId`／狀態／`runKey` 改變或拖動結束時以四分之一實體像素步進（`steps(n)`，見上方 Decision）的 Web Animation 走到 1（`run.name` 交替作為重啟鍵），暫停或拖動時固定在該比例；只動畫 `transform`（`.progress-band` 寬 300% 的固定光暈漸層平移 ratio/3、`.progress-thumb-mover` 平移 ratio×100%），不動畫 `left`／`width`／漸層停點／自訂屬性，所以每幀不產生樣式重算或排版；Web Animation 不受 `prefers-reduced-motion` 影響，維持真實時間；光暈為固定形狀（±32% 後 34% 漸弱到底色 alpha），與舊版在軌道兩端夾限的停點僅在兩端約 32% 內有 ≤ 0.1 alpha 差異；經過時間文字每整秒重讀。`LyricsView` 只在下一句開始時由計時器喚醒（`nextCuePosition`＋`msUntilPlaybackPosition`）。上一首 3 秒判斷與鍵盤／手把快轉用 `currentPlaybackPositionMs()`。後端事件推送尚未做。測試 `tests/playback-clock.test.mjs`。
+播放進度時鐘（ADR 0028）：主視窗每 500 ms 取播放快照（`App.svelte` 的 `PLAYBACK_POLL_MS`，最小化時照跑），之間由 `src/lib/playback-clock.ts` 推算（基準＋`performance.now()` 經過時間 × rate，限制在 0..曲長）；偏差 < 30 ms 忽略、30–250 ms 以 750 ms 微調速率（恆 > 0）、> 250 ms／換歌／狀態或曲長改變直接跳（`jumpId` +1）；卡住（播放中但位置不動，判定與門檻見上方 Decision）時凍結在畫面位置（`frozen`、`runKey` +1、不動 `jumpId`），不往回跳，真實位置追上或恢復前進且落後 ≤ 250 ms 才從凍結位置繼續（`playbackClockRunning`）；送指令後、`visibilitychange`、focus、`audio-devices-changed`、推算到曲長時立即再取。進度條：`PlaybackProgress.svelte` 的 `use:progressRun`（`src/lib/progress-run.js`）只在 `jumpId`／狀態／`convergeId`（平滑校正開始）／`runKey` 改變或拖動結束時，從目前推算位置以四分之一實體像素步進（每段各自 `steps(n)`，見上方 Decision）的 Web Animation 走到 1（`run.name` 交替作為重啟鍵；平滑校正期間分兩段：先以校正速率走到 `convergeUntil` 的位置，再以 1 倍速走到結尾，曲尾在校正結束前就到時只有一段），暫停或拖動時固定在該比例；只動畫 `transform`（`.progress-band` 寬 300% 的固定光暈漸層平移 ratio/3、`.progress-thumb-mover` 平移 ratio×100%），不動畫 `left`／`width`／漸層停點／自訂屬性，所以每幀不產生樣式重算或排版；Web Animation 不受 `prefers-reduced-motion` 影響，維持真實時間；光暈為固定形狀（±32% 後 34% 漸弱到底色 alpha），與舊版在軌道兩端夾限的停點僅在兩端約 32% 內有 ≤ 0.1 alpha 差異；經過時間文字每整秒重讀。`LyricsView` 只在下一句開始時由計時器喚醒（`nextCuePosition`＋`msUntilPlaybackPosition`）。上一首 3 秒判斷與鍵盤／手把快轉用 `currentPlaybackPositionMs()`。後端事件推送尚未做。測試 `tests/playback-clock.test.mjs`。

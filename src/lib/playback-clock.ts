@@ -41,8 +41,14 @@ export interface PlaybackClock {
   convergeUntil: number;
   playing: boolean;
   durationMs: number | null;
-  /** Bumped on every jump; an animation keyed on it restarts only for a jump, never for a smooth correction. */
+  /** Bumped on every jump (seek, new track, play/pause, large deviation); never by a smooth correction or a stall. */
   jumpId: number;
+  /**
+   * Bumped whenever a sample starts a smooth correction (a 30–250 ms deviation absorbed over CONVERGE_MS, also when a
+   * stall resumes with one); never by an ignored sample. The progress bar restarts its run from the current estimate
+   * on it, so its compositor animation follows the converging rate (`playbackProgressRun`).
+   */
+  convergeId: number;
   /** Playing but held at `baseMs` while the real position is stalled (rate 0). `playing` stays true. */
   frozen: boolean;
   /** Bumped when a stall freezes or resumes the clock (not a jump): a run that is stopped or restarted by it. */
@@ -99,6 +105,7 @@ export function playbackClockPastEnd(clock: PlaybackClock | null, now: number): 
 function jump(sample: PlaybackClockSample, now: number, previous: PlaybackClock | null): PlaybackClock {
   return {
     jumpId: (previous?.jumpId ?? 0) + 1,
+    convergeId: previous?.convergeId ?? 0,
     trackId: sample.trackId,
     baseMs: clampToDuration(sample.positionMs, sample.durationMs),
     baseAt: now,
@@ -122,6 +129,7 @@ function run(clock: PlaybackClock, sample: PlaybackClockSample, now: number, fro
     baseAt: now,
     rate: converge ? 1 + deviation / CONVERGE_MS : 1,
     convergeUntil: converge ? now + CONVERGE_MS : now,
+    convergeId: converge ? clock.convergeId + 1 : clock.convergeId,
     lastSample: new PlaybackClockSampleRecord(sample.positionMs, now),
   };
 }
@@ -220,14 +228,47 @@ export function nextCuePosition(startTimesMs: readonly number[], offsetMs: numbe
   return low < startTimesMs.length ? startTimesMs[low] - offsetMs : null;
 }
 
+/** A point the progress bar's run passes on its way to the end: the ratio reached `ms` after the run starts. */
+export interface PlaybackProgressVia {
+  ratio: number;
+  ms: number;
+}
+
+export interface PlaybackProgressRun {
+  /** Where the bar is now (0..1). */
+  ratio: number;
+  /** Time until it reaches the end, or null when it stands still. */
+  remainingMs: number | null;
+  /**
+   * The end of a running smooth correction (the position at `convergeUntil`), when it ends before the track does:
+   * the run goes from `ratio` to `via.ratio` in `via.ms` at the clock's converging rate, then to 1 at rate 1. Null
+   * when the clock runs at rate 1, or the correction lasts to the end of the track (then the whole run is at the
+   * converging rate).
+   */
+  via: PlaybackProgressVia | null;
+}
+
 /**
- * Where the progress bar starts and how long its linear CSS run to the end lasts (null when it should stand still:
- * paused, frozen by a stall, unknown length or already at the end).
+ * The progress bar's run from the clock as it is at `now` (null `remainingMs` when it should stand still: paused,
+ * frozen by a stall, unknown length or already at the end). While a smooth correction runs the run has two parts
+ * (`via`), so the bar's position equals `estimatePlaybackPosition(clock, t)` at every later t, as long as the clock
+ * itself does not change.
  */
-export function playbackProgressRun(clock: PlaybackClock | null, now: number): { ratio: number; remainingMs: number | null } {
-  if (!clock || clock.durationMs == null || clock.durationMs <= 0) return { ratio: 0, remainingMs: null };
+export function playbackProgressRun(clock: PlaybackClock | null, now: number): PlaybackProgressRun {
+  if (!clock || clock.durationMs == null || clock.durationMs <= 0) return { ratio: 0, remainingMs: null, via: null };
+  const durationMs = clock.durationMs;
   const position = estimatePlaybackPosition(clock, now);
-  const ratio = Math.min(1, Math.max(0, position / clock.durationMs));
-  const remainingMs = playbackClockRunning(clock) ? clock.durationMs - position : 0;
-  return { ratio, remainingMs: remainingMs > 0 ? remainingMs : null };
+  const ratio = Math.min(1, Math.max(0, position / durationMs));
+  const left = durationMs - position;
+  if (!playbackClockRunning(clock) || !(left > 0)) return { ratio, remainingMs: null, via: null };
+  const convergeLeft = Math.max(0, clock.convergeUntil - Math.max(now, clock.baseAt));
+  if (!(convergeLeft > 0) || clock.rate === 1 || !(clock.rate > 0)) return { ratio, remainingMs: left, via: null };
+  const convergedAt = position + convergeLeft * clock.rate;
+  // The track ends before the correction does: one run at the converging rate.
+  if (convergedAt >= durationMs) return { ratio, remainingMs: left / clock.rate, via: null };
+  return {
+    ratio,
+    remainingMs: convergeLeft + (durationMs - convergedAt),
+    via: { ratio: convergedAt / durationMs, ms: convergeLeft },
+  };
 }
