@@ -120,39 +120,115 @@ class OutputTimestampTrackerTest {
     }
 
     @Test
-    fun pauseFlushAndStopEndTheCourse() {
+    fun aPauseHoldsWhereTheTrackWasPausedAndTheResumeStartsThere() {
         val tracker = started()
         tracker.validate()
-        tracker.onPause()
+        // Paused at 1 205 ms: 60 ms presented at 1 105 ms → 160 ms (the position to report while paused).
+        assertEquals(160_000L, tracker.onPause(ms(1_205L)))
         assertEquals(Phase.IDLE, tracker.phase)
         assertFalse(tracker.dueForPoll(ms(5_000L)))
-        tracker.effective(80_000L, ms(5_000L))
-        tracker.assertReport(80_000L, true, Source.INNER)
-        // Playing again: held at the first reading after the start, even though the old timestamp was valid.
-        tracker.onPlay(ms(6_000L))
-        tracker.effective(80_000L, ms(6_001L))
-        tracker.assertReport(80_000L, false, Source.HOLD)
-        assertFalse(tracker.onTimestamp(true, frames(60L), ms(5_500L), ms(6_010L)))
-        tracker.effective(85_000L, ms(6_010L))
-        tracker.assertReport(80_000L, false, Source.HOLD)
+        // Media3's position after the pause counts what the mixer had taken: ahead. The report stays.
+        tracker.effective(262_000L, ms(1_300L))
+        tracker.assertReport(160_000L, true, Source.PAUSED)
+        // Playing again: held at the resume anchor, not at Media3's first reading after the start.
+        tracker.onPlay(ms(2_000L))
+        tracker.effective(262_040L, ms(2_001L))
+        tracker.assertReport(160_000L, false, Source.HOLD)
+        // The paused track's last timestamp (of before this start) is not used.
+        assertFalse(tracker.onTimestamp(true, frames(160L), ms(1_205L), ms(2_010L)))
+        tracker.effective(262_100L, ms(2_010L))
+        tracker.assertReport(160_000L, false, Source.HOLD)
+        // Valid again: where the track really is.
+        assertFalse(tracker.onTimestamp(true, frames(160L), ms(2_075L), ms(2_080L)))
+        assertTrue(tracker.onTimestamp(true, frames(170L), ms(2_085L), ms(2_090L)))
+        tracker.effective(270_000L, ms(2_095L))
+        tracker.assertReport(180_000L, true, Source.TIMESTAMP)
+    }
 
-        // A flush: nothing written any more, the frame count starts again.
+    @Test
+    fun aPauseWhileStartingKeepsTheAnchorAndAFlushDropsIt() {
+        val tracker = started()
+        tracker.effective(400_000L, ms(1_005L))
+        assertEquals(OutputTimestampTracker.UNKNOWN, tracker.onPause(ms(1_050L)))
+        tracker.effective(450_000L, ms(1_100L))
+        tracker.assertReport(400_000L, true, Source.PAUSED)
+        tracker.onPlay(ms(1_200L))
+        tracker.effective(460_000L, ms(1_201L))
+        tracker.assertReport(400_000L, false, Source.HOLD)
+        // Lost (given up): the position last reported is the resume anchor.
+        tracker.effective(1_400_000L, ms(2_300L))
+        tracker.assertReport(1_400_000L, true, Source.INNER)
+        tracker.onPause(ms(2_300L))
+        tracker.effective(1_500_000L, ms(2_400L))
+        tracker.assertReport(1_400_000L, true, Source.PAUSED)
+
+        // A flush (a seek, a new track): nothing written any more, the frame count and the anchor start again.
         tracker.onFlush()
         assertEquals(0L, tracker.writtenUs())
-        tracker.effective(80_000L, ms(6_020L))
+        tracker.effective(80_000L, ms(2_500L))
         tracker.assertReport(0L, true, Source.INNER)
+        tracker.onWritten(frames(1_000L) * frameBytes)
+        tracker.onPlay(ms(3_000L))
+        tracker.effective(5_000L, ms(3_001L))
+        tracker.assertReport(5_000L, false, Source.HOLD)
+    }
 
-        // Stopped (end of stream): Media3's position until the next flush, even if played.
-        val ending = started()
-        ending.validate()
-        ending.onStop()
-        ending.onPlay(ms(7_000L))
-        assertEquals(Phase.STOPPED, ending.phase)
-        ending.effective(9_000_000L, ms(7_000L))
-        ending.assertReport(9_000_000L, true, Source.INNER)
-        ending.onFlush()
-        ending.onPlay(ms(8_000L))
-        assertEquals(Phase.STARTING, ending.phase)
+    @Test
+    fun afterTheStopTheTrackDrainsAt1xUpToWhatWasWritten() {
+        val tracker = started(writtenMs = 300L)
+        tracker.validate()
+        // Stopped at 1 205 ms: 160 ms; timestamps fail from now on, the position runs on by itself.
+        tracker.onStop(ms(1_205L))
+        assertEquals(Phase.STOPPED, tracker.phase)
+        assertFalse(tracker.dueForPoll(ms(1_300L)))
+        tracker.effective(150_000L, ms(1_305L))
+        tracker.assertReport(260_000L, true, Source.DRAIN)
+        // Media3 does not pause a stopped track: a pause changes nothing, a play neither.
+        assertEquals(OutputTimestampTracker.UNKNOWN, tracker.onPause(ms(1_310L)))
+        tracker.effective(160_000L, ms(1_330L))
+        tracker.assertReport(285_000L, true, Source.DRAIN)
+        tracker.onPlay(ms(1_340L))
+        assertEquals(Phase.STOPPED, tracker.phase)
+        // It ends at what was written.
+        tracker.effective(170_000L, ms(1_600L))
+        tracker.assertReport(300_000L, true, Source.DRAIN)
+        // The next course (a reload of the same track for repeat one, a new track) flushes: a fresh start.
+        tracker.onFlush()
+        tracker.onWritten(frames(1_000L) * frameBytes)
+        tracker.onPlay(ms(3_000L))
+        assertEquals(Phase.STARTING, tracker.phase)
+        tracker.effective(0L, ms(3_001L))
+        tracker.assertReport(0L, false, Source.HOLD)
+    }
+
+    @Test
+    fun stoppedWhilePausedItStandsUntilPlayedThenRuns() {
+        val tracker = started(writtenMs = 300L)
+        tracker.validate()
+        assertEquals(160_000L, tracker.onPause(ms(1_205L)))
+        tracker.onStop(ms(1_300L))
+        tracker.effective(262_000L, ms(1_400L))
+        tracker.assertReport(160_000L, true, Source.DRAIN)
+        tracker.onPlay(ms(2_000L))
+        tracker.effective(262_000L, ms(2_100L))
+        tracker.assertReport(260_000L, true, Source.DRAIN)
+        tracker.effective(262_000L, ms(2_500L))
+        tracker.assertReport(300_000L, true, Source.DRAIN)
+    }
+
+    @Test
+    fun stoppedWithoutAValidTimestampReportsMedia3sPosition() {
+        val tracker = started()
+        tracker.effective(0L, ms(1_005L))
+        tracker.onStop(ms(1_050L))
+        tracker.effective(40_000L, ms(1_100L))
+        tracker.assertReport(40_000L, true, Source.INNER)
+        // A track that played through gaplessly (repeat one queued as the next item): no stop, no flush, still valid.
+        val gapless = started()
+        gapless.validate()
+        gapless.effective(2_000_000L, ms(3_100L))
+        gapless.assertReport(2_055_000L, true, Source.TIMESTAMP)
+        assertEquals(Phase.VALID, gapless.phase)
     }
 
     @Test
@@ -179,9 +255,9 @@ class OutputTimestampTrackerTest {
         short.effective(60_000L, ms(1_200L))
         short.assertReport(70_000L, true, Source.TIMESTAMP)
         // Media3's position is capped the same way (as DefaultAudioSink caps it).
-        short.onPause()
+        short.onPause(ms(1_300L))
         short.effective(90_000L, ms(1_300L))
-        short.assertReport(70_000L, true, Source.INNER)
+        short.assertReport(70_000L, true, Source.PAUSED)
 
         val far = started()
         far.validate()

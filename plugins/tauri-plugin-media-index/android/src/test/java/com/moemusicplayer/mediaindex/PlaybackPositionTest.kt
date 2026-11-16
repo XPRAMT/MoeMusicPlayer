@@ -192,25 +192,26 @@ class PlaybackPositionTest {
     }
 
     @Test
-    fun aHeldPositionIsPromotedOnlyWhileItIsStillTheLastOne() {
+    fun theLastPositionIsReplacedOnlyWhileItIsStillTheLastOne() {
         val record = SinkPositionRecord()
         record.recordOffset(offset)
         record.recordPosition(offset + 5_000_000L, 7L, sounding = false)
         assertArrayEquals(longArrayOf(offset + 5_000_000L, 7L, offset, 0L, 0L), record.snapshot())
         // Not the held one.
-        assertEquals(false, record.promoteHeld(offset + 4_000_000L, offset + 5_050_000L, 8L))
-        assertEquals(true, record.promoteHeld(offset + 5_000_000L, offset + 5_050_000L, 8L))
+        assertEquals(false, record.replaceLast(offset + 4_000_000L, offset + 5_050_000L, 8L))
+        assertEquals(true, record.replaceLast(offset + 5_000_000L, offset + 5_050_000L, 8L))
         assertArrayEquals(longArrayOf(offset + 5_050_000L, 8L, offset, 0L, 1L), record.snapshot())
-        // Already sounding.
-        assertEquals(false, record.promoteHeld(offset + 5_050_000L, offset + 5_060_000L, 9L))
+        // A sounding one moves too (a pause moves it to where the track was paused).
+        assertEquals(true, record.replaceLast(offset + 5_050_000L, offset + 5_060_000L, 9L))
+        assertArrayEquals(longArrayOf(offset + 5_060_000L, 9L, offset, 0L, 1L), record.snapshot())
         // Dropped by a new segment or a flush in between.
         record.recordPosition(offset + 6_000_000L, 10L, sounding = false)
         record.startSegment(record.requestNewSegment())
-        assertEquals(false, record.promoteHeld(offset + 6_000_000L, offset + 6_050_000L, 11L))
+        assertEquals(false, record.replaceLast(offset + 6_000_000L, offset + 6_050_000L, 11L))
         assertArrayEquals(longArrayOf(unknown, unknown, offset, 1L, 1L), record.snapshot())
         record.recordPosition(offset + 6_000_000L, 12L, sounding = false)
         record.invalidatePosition()
-        assertEquals(false, record.promoteHeld(offset + 6_000_000L, offset + 6_050_000L, 13L))
+        assertEquals(false, record.replaceLast(offset + 6_000_000L, offset + 6_050_000L, 13L))
     }
 
     /** A sink like `DefaultAudioSink` whose position call goes through a timestamped output (it fills [reading]). */
@@ -260,9 +261,9 @@ class PlaybackPositionTest {
 
         // The timestamp becomes valid between two position calls (the output's timer): the held position moves on.
         // Another output's timestamp does not move it.
-        reading.onSounding!!.invoke(7L, 1_190 * ms, 900_000L)
+        reading.onMoved!!.invoke(7L, 1_190 * ms, 900_000L)
         assertEquals(0L, record.snapshot()[4])
-        reading.onSounding!!.invoke(0L, 1_200 * ms, 450_000L)
+        reading.onMoved!!.invoke(0L, 1_200 * ms, 450_000L)
         assertArrayEquals(longArrayOf(offset + 10_050_000L, 1_200 * ms, offset, 0L, 1L), record.snapshot())
 
         // Valid: the answer moved by (timestamp − Media3's output position).
@@ -275,6 +276,9 @@ class PlaybackPositionTest {
         // Timestamp: 1 010 ms + 10 ms = 1 020 ms; Media3: 1 100 ms → 80 ms earlier.
         assertEquals(offset + 10_620_000L, record.snapshot()[0])
         assertEquals(1L, record.snapshot()[4])
+        // Paused 30 ms of track later: the record moves to where the track was paused, by the output's difference.
+        reading.onMoved!!.invoke(0L, 1_245 * ms, 1_050_000L)
+        assertArrayEquals(longArrayOf(offset + 10_650_000L, 1_245 * ms, offset, 0L, 1L), record.snapshot())
 
         // Another speed: the answer as it is.
         fake.speed = 2f
@@ -301,7 +305,7 @@ class PlaybackPositionTest {
         sink.getCurrentPositionUs(false)
         assertEquals(0L, record.snapshot()[4])
         sink.flush()
-        reading.onSounding!!.invoke(0L, 2_100 * ms, 50_000L)
+        reading.onMoved!!.invoke(0L, 2_100 * ms, 50_000L)
         assertArrayEquals(longArrayOf(unknown, unknown, offset, 0L, 1L), record.snapshot())
     }
 }

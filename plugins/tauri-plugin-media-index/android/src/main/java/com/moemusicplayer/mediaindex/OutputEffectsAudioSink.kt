@@ -32,13 +32,13 @@ class OutputEffectsAudioSink(
     /** The AudioTrack timestamp beside Media3's output position ([TimestampedAudioOutput]); null: the sink's answer as it is. */
     private val positionReading: OutputPositionReading? = null,
 ) : ForwardingAudioSink(sink) {
-    /** The last not-sounding position recorded and the output position it stands for (playback thread). */
-    private var heldUs = SinkPositionRecord.UNKNOWN
-    private var heldOutputUs = SinkPositionRecord.UNKNOWN
-    private var heldOutputId = 0L
+    /** The last position recorded through a timestamped output and the output position it stands for (playback thread). */
+    private var lastUs = SinkPositionRecord.UNKNOWN
+    private var lastOutputUs = SinkPositionRecord.UNKNOWN
+    private var lastOutputId = 0L
 
     init {
-        positionReading?.onSounding = ::soundingStarted
+        positionReading?.onMoved = ::outputMoved
     }
 
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
@@ -75,16 +75,12 @@ class OutputEffectsAudioSink(
         ) {
             val reportedUs = positionUs + (reading.effectiveUs - reading.innerUs)
             positionRecord.recordPosition(reportedUs, now, reading.sounding)
-            if (reading.sounding) {
-                heldUs = SinkPositionRecord.UNKNOWN
-            } else {
-                heldUs = reportedUs
-                heldOutputUs = reading.effectiveUs
-                heldOutputId = reading.outputId
-            }
+            lastUs = reportedUs
+            lastOutputUs = reading.effectiveUs
+            lastOutputId = reading.outputId
         } else {
             positionRecord.recordPosition(positionUs, now)
-            heldUs = SinkPositionRecord.UNKNOWN
+            lastUs = SinkPositionRecord.UNKNOWN
         }
         return positionUs
     }
@@ -95,14 +91,19 @@ class OutputEffectsAudioSink(
     }
 
     /**
-     * The AudioTrack timestamp became valid between two position calls (playback thread): the held position moves to
-     * where the track is now, so the report does not wait for the renderer's next call.
+     * The output's position moved between two position calls (playback thread): the AudioTrack timestamp became valid
+     * (a held position moves to where the track is now, without waiting for the renderer's next call) or the track was
+     * paused (the position is where it was paused, not where the renderer last asked). Only the same output's last
+     * record is moved, by the output's own difference.
      */
-    private fun soundingStarted(outputId: Long, nowNanos: Long, outputUs: Long) {
-        val held = heldUs
-        if (held == SinkPositionRecord.UNKNOWN || outputId != heldOutputId || !atNormalSpeed()) return
-        val promotedUs = held + (outputUs - heldOutputUs)
-        if (positionRecord.promoteHeld(held, promotedUs, nowNanos)) heldUs = SinkPositionRecord.UNKNOWN
+    private fun outputMoved(outputId: Long, nowNanos: Long, outputUs: Long) {
+        val last = lastUs
+        if (last == SinkPositionRecord.UNKNOWN || outputId != lastOutputId || !atNormalSpeed()) return
+        val movedUs = last + (outputUs - lastOutputUs)
+        if (positionRecord.replaceLast(last, movedUs, nowNanos)) {
+            lastUs = movedUs
+            lastOutputUs = outputUs
+        }
     }
 
     override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
@@ -114,7 +115,7 @@ class OutputEffectsAudioSink(
         super.flush()
         gain.flush()
         tap.flush()
-        heldUs = SinkPositionRecord.UNKNOWN
+        lastUs = SinkPositionRecord.UNKNOWN
         positionRecord.invalidatePosition()
     }
 
@@ -122,7 +123,7 @@ class OutputEffectsAudioSink(
         super.reset()
         gain.flush()
         tap.flush()
-        heldUs = SinkPositionRecord.UNKNOWN
+        lastUs = SinkPositionRecord.UNKNOWN
         positionRecord.invalidateAll()
     }
 }
