@@ -175,9 +175,12 @@ test('album index sort header centers labels independently of the sort indicator
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(new URL('../src/lib/AlbumIndex.svelte', import.meta.url), 'utf8');
   const css = await readFile(new URL('../src/app.css', import.meta.url), 'utf8');
-  assert.match(source, /\.album-index-sort-row :global\(\.column-sort-button\) \{ display:grid; grid-template-columns:minmax\(0,1fr\) auto minmax\(0,1fr\);/);
+  // The right track keeps at least the indicator's width (min-content) so the narrow layout shifts the
+  // label left instead of clipping the indicator; the label-to-indicator spacing is the indicator's
+  // shared --space-4 left margin, not a grid column gap.
+  assert.match(source, /\.album-index-sort-row :global\(\.column-sort-button\) \{ display:grid; grid-template-columns:minmax\(0,1fr\) auto minmax\(min-content,1fr\); column-gap:0;/);
   assert.match(source, /\.album-index-sort-row :global\(\.column-sort-label\) \{ grid-column:2; \}/);
-  assert.match(source, /\.album-index-sort-row :global\(\.column-sort-indicator\) \{ grid-column:3; justify-self:start; \}/);
+  assert.match(source, /\.album-index-sort-row :global\(\.column-sort-indicator\) \{ grid-column:3; justify-self:start; margin-left:var\(--space-4\); \}/);
   assert.match(css, /top: var\(--track-header-text-optical-offset, 0px\);/);
 });
 
