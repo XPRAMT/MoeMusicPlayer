@@ -73,6 +73,7 @@ class PlaybackService : MediaSessionService() {
     private var exoPlayer: ExoPlayer? = null
     /** The output sink's own position, the source of the reported position ([PlaybackPositionRules]). */
     private val sinkPositionRecord = SinkPositionRecord()
+    private val outputPositionReading = OutputPositionReading()
     /** Diagnostics only (`setprop log.tag.MoePosProbe DEBUG`, read at service start). */
     private var positionProbe: PositionProbe? = null
     /** The chosen output device and what the AudioTrack really uses (ADR 0044). */
@@ -190,12 +191,18 @@ class PlaybackService : MediaSessionService() {
                     .setAudioOutputProvider(
                         UsbAudioOutputProvider(
                             context,
-                            RouteObservingOutputProvider(AudioTrackAudioOutputProvider.Builder(context).build()) { track ->
+                            RouteObservingOutputProvider(
+                                AudioTrackAudioOutputProvider.Builder(context).build(),
+                                outputPositionReading,
+                            ) { track ->
                                 outputRouter?.observeTrack(track)
                             },
                         ) { outputRouter?.currentPreference() }.also { usbOutputProvider = it },
                     )
-                    .build(), ::outputConversionRate), positionRecord = sinkPositionRecord)
+                    .build(), ::outputConversionRate),
+                    positionRecord = sinkPositionRecord,
+                    positionReading = outputPositionReading,
+                )
         }.setEnableAudioFloatOutput(true)
             // For the formats Media3 still decodes with MediaCodec (MP3, AAC, Vorbis, Opus…), a decoder that fails to
             // initialise falls back to the next one the device offers.
@@ -354,7 +361,12 @@ class PlaybackService : MediaSessionService() {
         pollHandler = Handler(pollThread.looper)
         scheduleCommandPoll(0L)
         scheduleSnapshotSample()
-        positionProbe = PositionProbe.create(mainHandler, sinkPositionRecord) { exoPlayer }
+        positionProbe = PositionProbe.create(
+            mainHandler,
+            sinkPositionRecord,
+            outputPositionReading,
+            reported = { player -> reportedPosition(player) },
+        ) { exoPlayer }
         reportServiceReady()
         // Whatever Rust holds now is applied (a push may have come before this service existed).
         reconcileOutput("service start")
@@ -437,6 +449,7 @@ class PlaybackService : MediaSessionService() {
             speed = player.playbackParameters.speed,
             durationMs = player.duration.takeIf { it >= 0L },
             nowNanos = nowNanos,
+            recordSounding = sinkPositionScratch[4] != 0L,
         )
     }
 
@@ -1335,7 +1348,8 @@ class PlaybackService : MediaSessionService() {
             hasItem = current.currentMediaItem != null,
         )
         // The time goes with the position where it was measured (the sink's record, or the reading of
-        // `currentPosition`), not when the event is sent.
+        // `currentPosition`), not when the event is sent; none while the output is started but not sounding yet, so
+        // Rust does not carry the start position forward.
         val position = reportedPosition(current)
         val positionMs = position.positionMs
         val positionAtNanos = position.atNanos

@@ -43,6 +43,19 @@ playback-state events, so the poll did two jobs at once: animating the position 
   (end of track, pause/play without a snapshot) are not advanced. The session checkpoint and the listening meter keep
   the reported position: they are not shown live, and the meter measures time between readings itself. The page
   clock is unchanged. The output device's own latency is not compensated.
+- Android position source (amendment): the reported position is the output sink's own record, not a reading of
+  `currentPosition` (`SinkPositionRecord`, `PlaybackPositionRules`, `docs/status/android-platform.md`). Media3's sink
+  position starts every course (play after a pause, a new track's output, a seek) from an estimate (frames the mixer
+  took minus a latency guess, smoothed near 1 ×) and moves onto the AudioTrack timestamp only later, in one step; so the
+  AudioTrack output is wrapped (`TimestampedAudioOutput`, a public `ForwardingAudioOutput`; nothing Media3 does or
+  returns changes) and polls the public `AudioTrack.getTimestamp` on the playback thread. Once a timestamp is valid
+  (taken after the start, two in a row agreeing, as Media3 checks it) the record is the sink's answer moved by
+  (timestamp output position − Media3's output position): what the track presents now. Before that the record is the
+  start of the course marked "not sounding", reported with `positionAtNanos` null, so Rust does not carry it forward;
+  waiting too long gives up and reports Media3's position. The USB exclusive output (its own device frame count) and
+  any speed other than 1 × keep the sink's answer. Not changed: the page clock runs from the held position at once; a
+  sample that still sees it held is taken as a stall (the bar freezes where it is shown and resumes when the real
+  position moves, see the stall rule above).
 - Stalls never move the clock back. When a remote stream waits for data the backend still reports "playing" while its
   position stands still; plain extrapolation ran ~500 ms ahead, the next sample jumped it back, and the bar and the
   lyrics showed a sawtooth with the poll period. The clock keeps the previous sample (`lastSample`, a class instance

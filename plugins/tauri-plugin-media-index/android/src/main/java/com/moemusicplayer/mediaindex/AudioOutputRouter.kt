@@ -327,24 +327,32 @@ internal class AudioOutputRouter(
 }
 
 /**
- * Media3's AudioTrack provider with one addition: every AudioTrack it creates is handed to [onTrack], so the router can
- * read where the track is really routed (`AudioTrack.getRoutedDevice`). Everything else is the default provider's.
+ * Media3's AudioTrack provider with two additions: every AudioTrack it creates is handed to [onTrack], so the router can
+ * read where the track is really routed (`AudioTrack.getRoutedDevice`), and a PCM AudioTrack output is wrapped in
+ * [TimestampedAudioOutput], which keeps the track's timestamp in [reading] beside Media3's position (ADR 0028) and
+ * changes nothing the output does or returns. Everything else is the default provider's.
  */
 @UnstableApi
 internal class RouteObservingOutputProvider(
     private val delegate: AudioOutputProvider,
+    private val reading: OutputPositionReading? = null,
     private val onTrack: (AudioTrack) -> Unit,
 ) : AudioOutputProvider by delegate {
     override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
         val output = delegate.getAudioOutput(config)
-        (output as? AudioTrackAudioOutput)?.let { audioOutput ->
-            try {
-                onTrack(audioOutput.audioTrack)
-            } catch (_: RuntimeException) {
-                // Only the routing display depends on it.
-            }
+        val audioOutput = output as? AudioTrackAudioOutput ?: return output
+        try {
+            onTrack(audioOutput.audioTrack)
+        } catch (_: RuntimeException) {
+            // Only the routing display depends on it.
         }
-        return output
+        val positionReading = reading ?: return output
+        return try {
+            TimestampedAudioOutput.wrap(audioOutput, config, positionReading) ?: output
+        } catch (_: RuntimeException) {
+            // Only the reported position's source depends on it.
+            output
+        }
     }
 
     override fun setClock(clock: Clock) = delegate.setClock(clock)
