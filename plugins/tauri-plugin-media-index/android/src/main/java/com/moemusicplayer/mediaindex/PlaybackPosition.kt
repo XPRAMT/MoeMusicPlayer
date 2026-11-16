@@ -7,7 +7,8 @@ import androidx.media3.exoplayer.audio.AudioSink
  * Media3 last set ([AudioSink.setOutputStreamOffsetUs]) and the playback segment the position belongs to.
  * [OutputEffectsAudioSink] writes it every time the renderer asks [AudioSink.getCurrentPositionUs] (on the playback
  * thread, as often as the player's work loop runs: every 10 ms at most, and only every few hundred ms right after a
- * start), and once more when the AudioTrack's own timestamp first becomes valid in between ([promoteHeld]); the value
+ * start), and again when the output's position moves in between ([replaceLast]: the AudioTrack's timestamp first
+ * becomes valid, or the track is paused); the value
  * is the sink's answer moved onto the AudioTrack timestamp when there is one ([OutputPositionReading]), never what the
  * sink returns. [snapshot] readers on the main thread pick the reported position from it ([PlaybackPositionRules]).
  *
@@ -32,7 +33,7 @@ class SinkPositionRecord {
     @Volatile private var segment = 0L
     @Volatile private var sounding = 1L
 
-    /** Playback thread only: the position last written and whether it was sounding (for [promoteHeld]). */
+    /** Playback thread only: the position last written and for [replaceLast]. */
     private var lastWrittenUs = UNKNOWN
 
     /** Main thread only writes it: the segment a position must belong to now. */
@@ -45,11 +46,11 @@ class SinkPositionRecord {
     }
 
     /**
-     * The not-sounding position [expectedUs] is still the last one written (no flush, offset, segment or newer position
-     * since): replace it by the sounding [positionUs] at [nowNanos]. Returns whether it did.
+     * The position [expectedUs] is still the last one written (no flush, offset, segment or newer position since):
+     * replace it by the sounding [positionUs] at [nowNanos]. Returns whether it did.
      */
-    fun promoteHeld(expectedUs: Long, positionUs: Long, nowNanos: Long): Boolean {
-        if (sounding != 0L || lastWrittenUs != expectedUs || expectedUs == UNKNOWN) return false
+    fun replaceLast(expectedUs: Long, positionUs: Long, nowNanos: Long): Boolean {
+        if (lastWrittenUs != expectedUs || expectedUs == UNKNOWN) return false
         write(positionUs, nowNanos, offsetUs, segment, 1L)
         return true
     }

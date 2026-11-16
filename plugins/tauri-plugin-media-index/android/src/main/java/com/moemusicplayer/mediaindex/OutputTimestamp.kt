@@ -22,14 +22,23 @@ import androidx.media3.exoplayer.audio.ForwardingAudioOutput
  * same count Media3's [AudioTrackAudioOutput.getPositionUs] uses; times are `System.nanoTime()`.
  *
  * Phases:
- * - [Phase.IDLE]: not started, paused or flushed: Media3's position as it is.
- * - [Phase.STARTING]: started ([onPlay]), no valid timestamp yet: the position stands at where it was at the first
- *   reading after the start ([effective] returns that anchor, not sounding). Ends when a timestamp is valid, or after
+ * - [Phase.IDLE]: not started or flushed: Media3's position as it is. Paused ([onPause]): where the track stood when it
+ *   was paused (the resume anchor: the timestamp carried to the pause, or the position last reported), not Media3's
+ *   position, which after a pause counts the frames the mixer had already taken and so stands ahead of what was heard.
+ * - [Phase.STARTING]: started ([onPlay]), no valid timestamp yet: the position stands at the start of this course
+ *   ([effective] returns that anchor, not sounding): after a pause the resume anchor, otherwise (a new output, a
+ *   flush: a seek, a new track) the first reading after the start. Ends when a timestamp is valid, or after
  *   [NO_TIMESTAMP_LIMIT_MS] without any timestamp / [HOLD_LIMIT_MS] without a valid one ([Phase.LOST]).
  * - [Phase.VALID]: the timestamp carried forward to now, at most what was written.
  * - [Phase.LOST]: started and either valid before (a later timestamp failed, e.g. a route change) or given up: Media3's
  *   position, sounding; a valid timestamp again makes it [Phase.VALID].
- * - [Phase.STOPPED]: end of stream ([onStop], the track drains; timestamps stop): Media3's position until [onFlush].
+ * - [Phase.STOPPED]: end of stream ([onStop], Media3 calls `AudioTrack.stop()` once everything is written). The track
+ *   still plays what it holds, but a non-offloaded track's `getTimestamp` fails from then on (AOSP `AudioTrack.cpp`:
+ *   `stop()` sets `STATE_STOPPED`, and `getTimestamp_l` returns `WOULD_BLOCK` in that state), so the position is the
+ *   one at the stop (the timestamp carried to it) carried forward at 1 × and held at what was written: it stops at the
+ *   end of the track. Media3 itself does not pause a stopped track, so a pause changes nothing; stopped while paused,
+ *   it stands at the resume anchor until the next [onPlay] and runs from there. Without a timestamp at the stop
+ *   (still starting, lost): Media3's position (it simulates the same run). Until [onFlush].
  *
  * Valid, as Media3's `AudioTimestampPoller`: a timestamp taken after the start, then a later one with more frames whose
  * carried-forward position agrees with the earlier one's within [MAX_DRIFT_US]; a failed poll drops the earlier one.
@@ -53,6 +62,12 @@ class OutputTimestampTracker(private val sampleRate: Int, private val frameBytes
 
         /** A speed other than 1 ×: Media3's output position. */
         SPEED("speed"),
+
+        /** Paused: the resume anchor. */
+        PAUSED("paused"),
+
+        /** Stopped, draining: the position at the stop carried forward. */
+        DRAIN("drain"),
     }
 
     var phase = Phase.IDLE
@@ -73,6 +88,13 @@ class OutputTimestampTracker(private val sampleRate: Int, private val frameBytes
     private var writtenBytes = 0L
     private var anchorUs = UNKNOWN
 
+    /** Where the track stood at the last pause (cleared by a flush): the next start's anchor. */
+    private var resumeAnchorUs = UNKNOWN
+
+    /** Stopped: the position at the stop, and since when it runs ([UNKNOWN]: stopped while paused, not yet played). */
+    private var drainBaseUs = UNKNOWN
+    private var drainNanos = UNKNOWN
+
     private var lastRawFrames = 0L
     private var wraps = 0L
 
@@ -83,24 +105,64 @@ class OutputTimestampTracker(private val sampleRate: Int, private val frameBytes
 
     /** [AudioTrack.play] is about to be called at [nowNanos]. */
     fun onPlay(nowNanos: Long) {
-        if (phase == Phase.STOPPED) return
+        if (phase == Phase.STOPPED) {
+            if (drainBaseUs != UNKNOWN && drainNanos == UNKNOWN) drainNanos = nowNanos
+            return
+        }
+        val resume = resumeAnchorUs
         restart(Phase.STARTING)
         playNanos = nowNanos
+        anchorUs = resume
     }
 
-    fun onPause() {
-        if (phase != Phase.STOPPED) restart(Phase.IDLE)
+    /**
+     * [AudioTrack.pause] is about to be called at [nowNanos]. Returns the resume anchor when it was just taken from a
+     * valid timestamp (the position to report while paused), otherwise [UNKNOWN].
+     */
+    fun onPause(nowNanos: Long): Long {
+        var fromTimestamp = UNKNOWN
+        when (phase) {
+            Phase.STOPPED -> return UNKNOWN
+            Phase.VALID -> {
+                fromTimestamp = timestampUs(nowNanos)
+                if (fromTimestamp != UNKNOWN) resumeAnchorUs = fromTimestamp
+            }
+            Phase.STARTING -> if (anchorUs != UNKNOWN) resumeAnchorUs = anchorUs
+            Phase.LOST -> if (effectiveUs != UNKNOWN) resumeAnchorUs = effectiveUs
+            Phase.IDLE -> Unit
+        }
+        restart(Phase.IDLE)
+        return fromTimestamp
     }
 
     /** The track's frame count starts again at 0. */
     fun onFlush() {
         restart(Phase.IDLE)
+        resumeAnchorUs = UNKNOWN
+        drainBaseUs = UNKNOWN
+        drainNanos = UNKNOWN
         writtenBytes = 0L
         lastRawFrames = 0L
         wraps = 0L
     }
 
-    fun onStop() {
+    /** [AudioTrack.stop] (end of stream) is about to be called at [nowNanos]. */
+    fun onStop(nowNanos: Long) {
+        when (phase) {
+            Phase.STOPPED -> return
+            Phase.VALID -> {
+                drainBaseUs = timestampUs(nowNanos)
+                drainNanos = if (drainBaseUs == UNKNOWN) UNKNOWN else nowNanos
+            }
+            Phase.IDLE -> {
+                drainBaseUs = resumeAnchorUs
+                drainNanos = UNKNOWN
+            }
+            Phase.STARTING, Phase.LOST -> {
+                drainBaseUs = UNKNOWN
+                drainNanos = UNKNOWN
+            }
+        }
         phase = Phase.STOPPED
     }
 
@@ -186,7 +248,14 @@ class OutputTimestampTracker(private val sampleRate: Int, private val frameBytes
         giveUpIfDue(nowNanos)
         if (speedOff) return set(inner, true, Source.SPEED)
         when (phase) {
-            Phase.IDLE, Phase.LOST, Phase.STOPPED -> set(inner, true, Source.INNER)
+            Phase.IDLE -> if (resumeAnchorUs != UNKNOWN) set(resumeAnchorUs, true, Source.PAUSED) else set(inner, true, Source.INNER)
+            Phase.LOST -> set(inner, true, Source.INNER)
+            Phase.STOPPED -> {
+                if (drainBaseUs == UNKNOWN) return set(inner, true, Source.INNER)
+                val running = if (drainNanos == UNKNOWN) 0L else maxOf(0L, (nowNanos - drainNanos) / 1_000L)
+                val drained = minOf(drainBaseUs + running, writtenUs())
+                if (Math.abs(drained - inner) > MAX_OFFSET_US) set(inner, true, Source.INNER) else set(drained, true, Source.DRAIN)
+            }
             Phase.STARTING -> {
                 if (anchorUs == UNKNOWN) anchorUs = inner
                 set(anchorUs, false, Source.HOLD)
@@ -298,10 +367,10 @@ class OutputPositionReading {
         private set
 
     /**
-     * Called when the timestamp became valid outside a position call (timer poll): `(outputId, nowNanos, timestamp
-     * output position µs)`.
+     * Called when the output's position to report moved outside a position call: the timestamp became valid (timer
+     * poll) or the track was paused (the timestamp carried to the pause). `(outputId, nowNanos, output position µs)`.
      */
-    var onSounding: ((Long, Long, Long) -> Unit)? = null
+    var onMoved: ((Long, Long, Long) -> Unit)? = null
 
     /** Set by the probe: the output also reads the raw playback head for it. */
     @Volatile var diagnostics = false
@@ -368,7 +437,7 @@ internal class TimestampedAudioOutput private constructor(
         if (tracker.dueForPoll(now) && poll(now)) {
             // Media3's position is checked against it at the next position call ([OutputTimestampTracker.effective]).
             val timestampUs = tracker.timestampUs(now)
-            if (timestampUs >= 0L) reading.onSounding?.invoke(id, now, timestampUs)
+            if (timestampUs >= 0L) reading.onMoved?.invoke(id, now, timestampUs)
         }
         scheduleTimer()
     }
@@ -381,9 +450,10 @@ internal class TimestampedAudioOutput private constructor(
     }
 
     override fun pause() {
+        val movedUs = tracker.onPause(System.nanoTime())
         super.pause()
-        tracker.onPause()
         cancelTimer()
+        if (movedUs >= 0L) reading.onMoved?.invoke(id, System.nanoTime(), movedUs)
     }
 
     override fun flush() {
@@ -393,8 +463,8 @@ internal class TimestampedAudioOutput private constructor(
     }
 
     override fun stop() {
+        tracker.onStop(System.nanoTime())
         super.stop()
-        tracker.onStop()
         cancelTimer()
     }
 

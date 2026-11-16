@@ -52,7 +52,11 @@ playback-state events, so the poll did two jobs at once: animating the position 
   (taken after the start, two in a row agreeing, as Media3 checks it) the record is the sink's answer moved by
   (timestamp output position − Media3's output position): what the track presents now. Before that the record is the
   start of the course marked "not sounding", reported with `positionAtNanos` null, so Rust does not carry it forward;
-  waiting too long gives up and reports Media3's position. The USB exclusive output (its own device frame count) and
+  waiting too long gives up and reports Media3's position. After a pause the course starts where the track was
+  paused (the timestamp carried to the pause, also reported while paused): Media3's position after a pause counts
+  frames the mixer took but did not play yet and stands ahead. At the end of a track Media3 calls `AudioTrack.stop()`;
+  the track still plays what it holds, but `getTimestamp` fails once it is stopped (AOSP `AudioTrack.cpp`), so the
+  position at the stop runs on at 1 × up to what was written. The USB exclusive output (its own device frame count) and
   any speed other than 1 × keep the sink's answer. Not changed: the page clock runs from the held position at once; a
   sample that still sees it held is taken as a stall (the bar freezes where it is shown and resumes when the real
   position moves, see the stall rule above).
