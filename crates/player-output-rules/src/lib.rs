@@ -12,6 +12,9 @@
 /// The shared rate choice (which rate a track plays at on an output that takes only some rates).
 pub mod rates;
 
+/// Advancing a position read at one instant to a later one (the snapshots of both platforms).
+pub mod position;
+
 /// Minimum spacing between two attempts caused by automatic triggers.
 pub const MIN_GAP_MS: u64 = 1000;
 /// How long an automatic trigger waits, so a burst of device notifications settles into one attempt.

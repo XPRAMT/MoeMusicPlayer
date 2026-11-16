@@ -190,39 +190,18 @@ impl PublishedSnapshot {
     fn at(&self, now_nanos: Option<u64>) -> PlaybackSnapshot {
         let mut snapshot = self.snapshot.clone();
         if let (Some(reading), Some(now_nanos)) = (self.reading, now_nanos) {
-            snapshot.position_ms = extrapolate_position_ms(
+            // The service reports a stall itself (`buffering`), so the reading's age is not capped.
+            snapshot.position_ms = player_output_rules::position::extrapolate_position_ms(
                 reading.reported_ms,
                 reading.at_nanos,
                 now_nanos,
                 reading.speed,
                 snapshot.duration_ms,
                 snapshot.state == "playing",
+                None,
             );
         }
         snapshot
-    }
-}
-
-/// The position at `now_nanos` of a position `reported_ms` read at `reported_at_nanos` (both CLOCK_MONOTONIC). Only
-/// while `playing` does it advance, by the time since the reading times `speed`; it never goes below the reported
-/// position (a clock that went back or a non-positive speed leave it as reported) and never past `duration_ms`. The
-/// same rule as Windows, whose snapshot reads the engine's position at the moment it is asked.
-fn extrapolate_position_ms(
-    reported_ms: u64,
-    reported_at_nanos: u64,
-    now_nanos: u64,
-    speed: f64,
-    duration_ms: Option<u64>,
-    playing: bool,
-) -> u64 {
-    if !playing || !speed.is_finite() || speed <= 0.0 || now_nanos <= reported_at_nanos {
-        return reported_ms;
-    }
-    let advanced_ms = (now_nanos - reported_at_nanos) as f64 / 1_000_000.0 * speed;
-    let position = reported_ms.saturating_add(advanced_ms.round() as u64);
-    match duration_ms {
-        Some(duration) if position > duration => duration.max(reported_ms),
-        _ => position,
     }
 }
 
@@ -2484,64 +2463,8 @@ mod tests {
     const MS: u64 = 1_000_000;
 
     #[test]
-    fn a_playing_position_advances_by_the_time_since_it_was_read() {
-        assert_eq!(
-            extrapolate_position_ms(1_000, 5_000 * MS, 5_133 * MS, 1.0, Some(9_000), true),
-            1_133
-        );
-        // Sub-millisecond time since the reading rounds to the nearest millisecond.
-        assert_eq!(
-            extrapolate_position_ms(1_000, 0, MS / 2 + 1, 1.0, None, true),
-            1_001
-        );
-        assert_eq!(
-            extrapolate_position_ms(1_000, 0, 200 * MS, 1.0, None, true),
-            1_200
-        );
-    }
-
-    #[test]
-    fn the_advance_follows_the_playback_speed() {
-        assert_eq!(
-            extrapolate_position_ms(1_000, 0, 200 * MS, 1.5, Some(9_000), true),
-            1_300
-        );
-        assert_eq!(
-            extrapolate_position_ms(1_000, 0, 200 * MS, 0.5, Some(9_000), true),
-            1_100
-        );
-        // A speed that makes no sense leaves the position as read.
-        for speed in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            assert_eq!(
-                extrapolate_position_ms(1_000, 0, 200 * MS, speed, Some(9_000), true),
-                1_000
-            );
-        }
-    }
-
-    #[test]
-    fn the_advance_stops_at_the_track_length() {
-        assert_eq!(
-            extrapolate_position_ms(8_900, 0, 500 * MS, 1.0, Some(9_000), true),
-            9_000
-        );
-        // A reported position already past the length is not pulled back.
-        assert_eq!(
-            extrapolate_position_ms(9_100, 0, 500 * MS, 1.0, Some(9_000), true),
-            9_100
-        );
-        assert_eq!(
-            extrapolate_position_ms(8_900, 0, 500 * MS, 1.0, None, true),
-            9_400
-        );
-    }
-
-    #[test]
     fn only_a_playing_position_advances() {
-        assert_eq!(
-            extrapolate_position_ms(1_000, 0, 500 * MS, 1.0, Some(9_000), false),
-            1_000
-        );
+        // The rule itself is tested with `player_output_rules::position`; here, which snapshot states use it.
         let snapshot = |state: &str| PublishedSnapshot {
             snapshot: PlaybackSnapshot {
                 state: state.to_owned(),
@@ -2583,18 +2506,6 @@ mod tests {
         assert_eq!(published.at(None).position_ms, 1_000);
         published.reading = None;
         assert_eq!(published.at(Some(500 * MS)).position_ms, 1_000);
-    }
-
-    #[test]
-    fn a_clock_before_the_reading_never_moves_the_position_back() {
-        assert_eq!(
-            extrapolate_position_ms(1_000, 500 * MS, 400 * MS, 1.0, Some(9_000), true),
-            1_000
-        );
-        assert_eq!(
-            extrapolate_position_ms(1_000, 500 * MS, 500 * MS, 1.0, Some(9_000), true),
-            1_000
-        );
     }
 
     #[test]

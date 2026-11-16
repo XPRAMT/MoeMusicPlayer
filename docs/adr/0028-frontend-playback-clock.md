@@ -20,7 +20,15 @@ playback-state events, so the poll did two jobs at once: animating the position 
   30–250 ms absorbed by a rate change over 750 ms (rate stays above 0, so never backwards); anything larger, a new
   track, a play/pause change or a new duration jumps and bumps `jumpId`.
 - A snapshot's position is the position at the moment the snapshot is read, on every platform; the clock treats it
-  as "now". Windows reads the engine on every `snapshot()`. Android's `PlaybackService` reports
+  as "now". Windows: the engine's position moved in whole output buffers (rodio counts the samples each CPAL callback
+  takes, in ~50 ms steps), and the worker copied it every 40 ms, so a plain copy was 0–50 ms old and the clock was
+  pulled late. Both Windows backends now date the position where the audio is taken (shared mode: `PullClock`, the
+  outermost source the CPAL callback pulls; exclusive: the render thread's `SampleRing::pop_into`), the snapshot keeps
+  that measurement (`position_measured`), and `WindowsPlaybackService::snapshot` advances it to now with the same
+  `player_output_rules::position::extrapolate_position_ms` as Android, capped at two pull intervals so a stalled
+  callback stands still; any position the worker sets (load, seek, pause, play, a new state) is not advanced until the
+  audio thread measures again. Exclusive mode subtracts the endpoint buffer; shared mode cannot (rodio does not expose
+  the callback's playback timestamp). Android's `PlaybackService` reports
   `player.currentPosition` only every 250 ms (`SNAPSHOT_SAMPLE_INTERVAL_MS`), so a plain copy was old when the page
   read it: measured on the NX809J it was 133 ms old on average (p95 245 ms, at most 264 ms) while the IPC round trip
   had a median of 1.1 ms, and the lyrics and the bar ran about 130 ms late. So every Android position report (the
@@ -29,7 +37,8 @@ playback-state events, so the poll did two jobs at once: animating the position 
   next to the published snapshot (`PublishedSnapshot`) and `snapshot()` (what `playback_get_snapshot` returns), as
   well as a command's reply, advances it to the moment it is handed out: while the state is `playing`, position =
   reported + (now − read time) × speed, clamped to the track length and never below the reported position
-  (`extrapolate_position_ms`; now from `libc::clock_gettime(CLOCK_MONOTONIC)`, the same clock as Kotlin's). Paused,
+  (`player_output_rules::position::extrapolate_position_ms`, no age cap since the service reports stalls as
+  `buffering`; now from `libc::clock_gettime(CLOCK_MONOTONIC)`, the same clock as Kotlin's). Paused,
   buffering, stopped, ready and ended states, events without a reading time, and any position the actor sets itself
   (end of track, pause/play without a snapshot) are not advanced. The session checkpoint and the listening meter keep
   the reported position: they are not shown live, and the meter measures time between readings itself. The page
@@ -147,8 +156,9 @@ playback-state events, so the poll did two jobs at once: animating the position 
   remote source, output reopen) shows up within 500 ms; when a remote stream stalls the bar and the lyrics freeze up to
   one poll ahead of the real position and wait for it instead of jumping back.
 - The native lyric windows (ADR 0034) do not use this clock: they follow the audio engine's own reading
-  (`position_ms` at `position_at`, which only changes when the position does), so during a stall they keep
-  extrapolating with no new reading and correct once (slew or jump back) when the audio moves again.
+  (`position_ms` at `position_at`, the time the audio thread measured it), so during a stall in which no new
+  reading comes (a blocked callback) they keep extrapolating and correct once (slew or jump back) when the audio
+  moves again.
 - Later: a backend `playback-state-changed` event (position, rate, sequence) emitted on play/pause/seek/track change/
   buffering/output reopen for both Windows and Android would let the poll drop to a slow backstop.
 

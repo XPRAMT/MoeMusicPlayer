@@ -112,9 +112,14 @@ pub struct PlaybackSnapshot {
     pub last_error: Option<AudioError>,
     /// Sample-rate path of the current output; `None` without a backend.
     pub resampling: Option<ResamplingInfo>,
-    /// When `position` was last read from the backend (updates that change it stamp it), so a reader can
-    /// extrapolate the audio position to any instant (the native lyrics clock, ADR 0034).
+    /// When `position` was true: the time the audio thread measured it when the backend knows it
+    /// ([`position_measured`](Self::position_measured)), otherwise when the worker last wrote a new position. A reader
+    /// can extrapolate the audio position to any instant from it (the native lyrics clock, ADR 0034).
     pub position_at: Option<Instant>,
+    /// The audio thread's own measurement of `position` (ADR 0028): `None` when the position was set by the worker (a
+    /// seek, a load, a pause, the end of a track) or the backend has no fresh measurement, and after every change of
+    /// state. Only a measured position is advanced by [`position_now`](Self::position_now).
+    pub position_measured: Option<PositionMeasurement>,
     /// With `Ended`: the track was ended by a seek to its end while it was not playing (ADR 0036), so the track the
     /// natural-end walk starts next stays paused. `false` after a track played out.
     pub ended_while_paused: bool,
@@ -130,9 +135,81 @@ impl Default for PlaybackSnapshot {
             last_error: None,
             resampling: None,
             position_at: None,
+            position_measured: None,
             ended_while_paused: false,
         }
     }
+}
+
+impl PlaybackSnapshot {
+    /// The position at `now`: a position the audio thread measured, while `Playing`, advanced by the time since it was
+    /// measured (the shared rule `player_output_rules::position`, capped at the measurement's `max_age` and at the
+    /// track length); any other position as it is.
+    pub fn position_now(&self, now: Instant) -> Duration {
+        let Some(measured) = self.position_measured else {
+            return self.position;
+        };
+        let reported_ms = u64::try_from(self.position.as_millis()).unwrap_or(u64::MAX);
+        let age_nanos = u64::try_from(now.saturating_duration_since(measured.at).as_nanos())
+            .unwrap_or(u64::MAX);
+        let advanced = player_output_rules::position::extrapolate_position_ms(
+            reported_ms,
+            0,
+            age_nanos,
+            1.0,
+            self.duration
+                .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
+            self.state == PlaybackState::Playing,
+            measured
+                .max_age
+                .map(|age| u64::try_from(age.as_millis()).unwrap_or(u64::MAX)),
+        );
+        if advanced == reported_ms {
+            self.position
+        } else {
+            Duration::from_millis(advanced)
+        }
+    }
+}
+
+/// When the audio thread measured a position: where the output callback or render thread took the audio, not when
+/// the worker happened to poll it (ADR 0028).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PositionMeasurement {
+    pub at: Instant,
+    /// The audio thread takes audio in regular pulls; a measurement older than this means the pulls stopped (a stall),
+    /// so the position is not advanced further. `None`: no limit.
+    pub max_age: Option<Duration>,
+}
+
+/// A backend's position together with when the audio thread measured it (see [`AudioBackend::position_reading`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PositionReading {
+    pub position: Duration,
+    pub measured: Option<PositionMeasurement>,
+}
+
+/// A measurement may be advanced by at most this many intervals between the audio thread's pulls: one interval is
+/// the normal age of a measurement, the second absorbs scheduling jitter; past it the pulls have stopped.
+pub(crate) const MEASUREMENT_MAX_AGE_PULLS: u32 = 2;
+
+/// The pull interval to keep after the audio thread pulled again `candidate` nanoseconds after its previous pull, given
+/// the interval `known` so far (0: none); both Windows backends. A gap far longer than the known interval is a stall (a
+/// server read that blocked the callback, a device that stopped asking), not the stream's cadence, and is not taken; if
+/// it repeats, the cadence itself has changed.
+pub(crate) fn accepted_pull_interval(known: u64, candidate: u64, outliers: &mut u8) -> Option<u64> {
+    const OUTLIER_FACTOR: u64 = 4;
+    const OUTLIERS_TO_ACCEPT: u8 = 3;
+    if known == 0 || candidate <= known.saturating_mul(OUTLIER_FACTOR) {
+        *outliers = 0;
+        return Some(candidate);
+    }
+    *outliers += 1;
+    if *outliers >= OUTLIERS_TO_ACCEPT {
+        *outliers = 0;
+        return Some(candidate);
+    }
+    None
 }
 
 /// How tracks whose sample rate differs from the output are converted. Both
@@ -644,6 +721,16 @@ pub trait AudioBackend: 'static {
     fn seek(&mut self, position: Duration) -> Result<Duration, AudioError>;
     fn set_volume(&mut self, volume: f32) -> Result<(), AudioError>;
     fn position(&self) -> Duration;
+    /// [`position`](Self::position) with when the audio thread measured it (where it took the audio), so a snapshot
+    /// can advance it to the moment it is read (ADR 0028). The measurement is dropped whenever the position jumps
+    /// (load, seek, play, pause, stop, a rebuilt output) until the audio thread has taken audio again. Default: no
+    /// measurement.
+    fn position_reading(&self) -> PositionReading {
+        PositionReading {
+            position: self.position(),
+            measured: None,
+        }
+    }
     fn is_empty(&self) -> bool;
     /// Return a runtime output failure, if the backend has observed one.
     fn take_error(&mut self) -> Option<AudioError> {
@@ -2586,12 +2673,14 @@ fn update_position(
         meter.request_flush();
         meter.reset_anchor(PlaybackState::Ended, position);
     } else {
-        let position = backend.position();
+        let reading = backend.position_reading();
+        let position = reading.position;
         meter.observe(current.state, position, current.duration, Instant::now());
         update_snapshot(snapshot, events, |state| {
             state.position = state
                 .duration
                 .map_or(position, |duration| position.min(duration));
+            state.position_measured = reading.measured;
         });
     }
 }
@@ -2804,10 +2893,25 @@ fn update_snapshot(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous_state = state.state;
         let previous_position = state.position;
+        let previous_measured = state.position_measured;
         update(&mut state);
-        // Only an update that read a new position stamps it (a volume change keeps the old reading's time).
-        if state.position != previous_position || state.position_at.is_none() {
-            state.position_at = Some(Instant::now());
+        let moved = state.position != previous_position;
+        if state.position_measured != previous_measured {
+            // The update carries the audio thread's measurement: the position was true when it was taken.
+            if let Some(measured) = state.position_measured {
+                state.position_at = Some(measured.at);
+            } else if moved || state.position_at.is_none() {
+                state.position_at = Some(Instant::now());
+            }
+        } else {
+            if moved || state.state != previous_state {
+                // A position the worker set, or a new state: an older measurement no longer describes it.
+                state.position_measured = None;
+            }
+            // Only an update that read a new position stamps it (a volume change keeps the old reading's time).
+            if moved || state.position_at.is_none() {
+                state.position_at = Some(Instant::now());
+            }
         }
         (previous_state, state.state)
     };
@@ -2983,6 +3087,277 @@ mod tests {
         panic!(
             "timed out waiting for {expected:?}; snapshot: {:?}",
             player.snapshot()
+        );
+    }
+
+    #[test]
+    fn a_pull_interval_far_longer_than_the_known_one_is_a_stall_until_it_repeats() {
+        let mut outliers = 0;
+        // Unknown: the first interval is taken as it is.
+        assert_eq!(accepted_pull_interval(0, 50, &mut outliers), Some(50));
+        assert_eq!(accepted_pull_interval(50, 45, &mut outliers), Some(45));
+        assert_eq!(accepted_pull_interval(50, 200, &mut outliers), Some(200));
+        // A blocked callback: not the cadence.
+        assert_eq!(accepted_pull_interval(50, 3_000, &mut outliers), None);
+        assert_eq!(accepted_pull_interval(50, 50, &mut outliers), Some(50));
+        assert_eq!(outliers, 0, "a normal interval ends the run of outliers");
+        // The cadence itself changed: taken on the third long interval in a row.
+        assert_eq!(accepted_pull_interval(50, 400, &mut outliers), None);
+        assert_eq!(accepted_pull_interval(50, 400, &mut outliers), None);
+        assert_eq!(accepted_pull_interval(50, 400, &mut outliers), Some(400));
+    }
+
+    fn measured_snapshot(state: PlaybackState, at: Instant) -> PlaybackSnapshot {
+        PlaybackSnapshot {
+            state,
+            position: Duration::from_millis(1_000),
+            duration: Some(Duration::from_millis(9_000)),
+            position_at: Some(at),
+            position_measured: Some(PositionMeasurement {
+                at,
+                max_age: Some(Duration::from_millis(100)),
+            }),
+            ..PlaybackSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn a_measured_playing_position_is_advanced_to_the_moment_it_is_read() {
+        let at = Instant::now();
+        let playing = measured_snapshot(PlaybackState::Playing, at);
+        assert_eq!(
+            playing.position_now(at + Duration::from_millis(37)),
+            Duration::from_millis(1_037)
+        );
+        // Read at the moment it was measured, or with a clock before it: exactly as measured.
+        assert_eq!(playing.position_now(at), Duration::from_millis(1_000));
+        // A measurement older than its age limit: the pulls stopped, the position goes no further.
+        assert_eq!(
+            playing.position_now(at + Duration::from_secs(3)),
+            Duration::from_millis(1_100)
+        );
+        // Never past the track length.
+        let near_end = PlaybackSnapshot {
+            position: Duration::from_millis(8_980),
+            ..playing.clone()
+        };
+        assert_eq!(
+            near_end.position_now(at + Duration::from_millis(50)),
+            Duration::from_millis(9_000)
+        );
+        // Not playing, or not measured: as it is.
+        for state in [
+            PlaybackState::Paused,
+            PlaybackState::Ready,
+            PlaybackState::Loading,
+            PlaybackState::Stopped,
+            PlaybackState::Ended,
+        ] {
+            assert_eq!(
+                measured_snapshot(state, at).position_now(at + Duration::from_millis(50)),
+                Duration::from_millis(1_000),
+                "{state:?}"
+            );
+        }
+        let unmeasured = PlaybackSnapshot {
+            position_measured: None,
+            ..playing
+        };
+        assert_eq!(
+            unmeasured.position_now(at + Duration::from_millis(50)),
+            Duration::from_millis(1_000)
+        );
+    }
+
+    #[test]
+    fn a_position_the_worker_sets_or_a_new_state_drops_the_measurement() {
+        let (tx, _receiver) = mpsc::sync_channel(EVENT_CAPACITY);
+        let events = EventSink {
+            tx,
+            listener: Arc::new(RwLock::new(None)),
+        };
+        let at = Instant::now() - Duration::from_millis(20);
+        let snapshot = Arc::new(RwLock::new(measured_snapshot(PlaybackState::Playing, at)));
+        // A volume change keeps it.
+        update_snapshot(&snapshot, &events, |state| state.volume = 0.5);
+        assert!(read_snapshot(&snapshot).position_measured.is_some());
+        assert_eq!(read_snapshot(&snapshot).position_at, Some(at));
+        // A new measurement dates the position with its own time, not the worker's.
+        let later = at + Duration::from_millis(5);
+        update_snapshot(&snapshot, &events, |state| {
+            state.position = Duration::from_millis(1_045);
+            state.position_measured = Some(PositionMeasurement {
+                at: later,
+                max_age: None,
+            });
+        });
+        assert_eq!(read_snapshot(&snapshot).position_at, Some(later));
+        // A seek (the worker sets the position) drops it.
+        update_snapshot(&snapshot, &events, |state| {
+            state.position = Duration::from_millis(4_000)
+        });
+        let after_seek = read_snapshot(&snapshot);
+        assert_eq!(after_seek.position_measured, None);
+        assert!(after_seek.position_at.is_some_and(|time| time > later));
+        // A state change with the position unchanged drops it as well.
+        update_snapshot(&snapshot, &events, |state| {
+            state.position_measured = Some(PositionMeasurement {
+                at: later,
+                max_age: None,
+            });
+        });
+        update_snapshot(&snapshot, &events, |state| {
+            state.state = PlaybackState::Paused
+        });
+        assert_eq!(read_snapshot(&snapshot).position_measured, None);
+    }
+
+    /// A backend whose position and measurement the test sets, as the audio thread would.
+    struct MeasuredBackend {
+        reading: Arc<Mutex<PositionReading>>,
+    }
+
+    impl AudioBackend for MeasuredBackend {
+        fn load(&mut self, _path: &Path) -> Result<Option<Duration>, AudioError> {
+            *self.reading.lock().unwrap() = PositionReading {
+                position: Duration::ZERO,
+                measured: None,
+            };
+            Ok(Some(Duration::from_secs(60)))
+        }
+
+        fn play(&mut self) -> Result<(), AudioError> {
+            self.reading.lock().unwrap().measured = None;
+            Ok(())
+        }
+
+        fn pause(&mut self) -> Result<(), AudioError> {
+            self.reading.lock().unwrap().measured = None;
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<(), AudioError> {
+            Ok(())
+        }
+
+        fn seek(&mut self, position: Duration) -> Result<Duration, AudioError> {
+            *self.reading.lock().unwrap() = PositionReading {
+                position,
+                measured: None,
+            };
+            Ok(position)
+        }
+
+        fn set_volume(&mut self, _volume: f32) -> Result<(), AudioError> {
+            Ok(())
+        }
+
+        fn position(&self) -> Duration {
+            self.reading.lock().unwrap().position
+        }
+
+        fn position_reading(&self) -> PositionReading {
+            *self.reading.lock().unwrap()
+        }
+
+        fn is_empty(&self) -> bool {
+            false
+        }
+    }
+
+    fn wait_for_snapshot(
+        player: &PlayerHandle,
+        what: &str,
+        check: impl Fn(&PlaybackSnapshot) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if check(&player.snapshot()) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!(
+            "timed out waiting for {what}; snapshot: {:?}",
+            player.snapshot()
+        );
+    }
+
+    #[test]
+    fn the_worker_publishes_the_audio_threads_measurement_and_drops_it_on_a_seek_or_pause() {
+        let reading = Arc::new(Mutex::new(PositionReading {
+            position: Duration::ZERO,
+            measured: None,
+        }));
+        let shared = Arc::clone(&reading);
+        let player = PlayerHandle::with_backend_factory(move || {
+            Ok(Box::new(MeasuredBackend {
+                reading: Arc::clone(&shared),
+            }) as Box<dyn AudioBackend>)
+        })
+        .expect("worker should start");
+        wait_for(&player, PlaybackState::Empty);
+        player.load(PathBuf::from("fixture.wav")).unwrap();
+        wait_for(&player, PlaybackState::Ready);
+        player.play().unwrap();
+        wait_for(&player, PlaybackState::Playing);
+
+        // The audio thread took audio 30 ms ago (a fake time) up to 2 s.
+        let pulled = Instant::now() - Duration::from_millis(30);
+        let measurement = PositionMeasurement {
+            at: pulled,
+            max_age: Some(Duration::from_millis(100)),
+        };
+        *reading.lock().unwrap() = PositionReading {
+            position: Duration::from_secs(2),
+            measured: Some(measurement),
+        };
+        wait_for_snapshot(&player, "the measurement", |snapshot| {
+            snapshot.position_measured == Some(measurement)
+        });
+        let snapshot = player.snapshot();
+        assert_eq!(snapshot.position, Duration::from_secs(2));
+        assert_eq!(
+            snapshot.position_at,
+            Some(pulled),
+            "dated by the pull, not by the poll"
+        );
+        assert_eq!(
+            snapshot.position_now(pulled + Duration::from_millis(45)),
+            Duration::from_millis(2_045)
+        );
+
+        // A seek: the worker writes the target; nothing is advanced until the audio thread measures again.
+        player.seek(Duration::from_secs(10)).unwrap();
+        wait_for_snapshot(&player, "the seek", |snapshot| {
+            snapshot.position == Duration::from_secs(10)
+        });
+        let snapshot = player.snapshot();
+        assert_eq!(snapshot.position_measured, None);
+        assert_eq!(
+            snapshot.position_now(Instant::now() + Duration::from_millis(500)),
+            Duration::from_secs(10)
+        );
+
+        // Measured again after the seek, then paused: a paused position is never advanced.
+        let measurement = PositionMeasurement {
+            at: Instant::now(),
+            max_age: Some(Duration::from_millis(100)),
+        };
+        *reading.lock().unwrap() = PositionReading {
+            position: Duration::from_millis(10_020),
+            measured: Some(measurement),
+        };
+        wait_for_snapshot(&player, "the new measurement", |snapshot| {
+            snapshot.position_measured == Some(measurement)
+        });
+        player.pause().unwrap();
+        wait_for(&player, PlaybackState::Paused);
+        let snapshot = player.snapshot();
+        assert_eq!(snapshot.position_measured, None);
+        assert_eq!(
+            snapshot.position_now(Instant::now() + Duration::from_secs(1)),
+            snapshot.position
         );
     }
 

@@ -3,7 +3,7 @@ name = "player-output-rules"
 version = "0.1.0"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
-description = "The shared audio-output rules: retrying a failed output change (triggers, one attempt per trigger, settle time, burst merging) and the sample rate a track plays at when the output refuses its own; the reference that generates the vectors the Kotlin mirrors are checked against"
+description = "The shared audio-output rules: retrying a failed output change (triggers, one attempt per trigger, settle time, burst merging), the sample rate a track plays at when the output refuses its own, and advancing a playback position read earlier to now; the reference that generates the vectors the Kotlin mirrors are checked against"
 
 [dev-dependencies]
 serde_json = "1"

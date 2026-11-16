@@ -45,6 +45,13 @@ struct RingState {
     active: bool,
     /// Frames the render thread has taken from the ring, ever.
     played_frames: u64,
+    /// When the render thread last asked the ring for audio (ADR 0028): `played_frames` was true then. `None` after a
+    /// new generation or [`SampleRing::forget_pull`], until it asks again.
+    pulled_at: Option<Instant>,
+    /// Time between the render thread's last two requests (its period); `None` until known.
+    pull_interval: Option<Duration>,
+    /// Requests in a row whose spacing was far longer than the known interval (`accepted_pull_interval`).
+    pull_outliers: u8,
 }
 
 pub(crate) struct SampleRing {
@@ -65,6 +72,9 @@ impl SampleRing {
                 done: false,
                 active: false,
                 played_frames: 0,
+                pulled_at: None,
+                pull_interval: None,
+                pull_outliers: 0,
             }),
             space: Condvar::new(),
             capacity: frames.max(1024) * channels,
@@ -104,8 +114,10 @@ impl SampleRing {
         let _ = self.space.wait_timeout(state, timeout);
     }
 
-    /// Take up to `out.len()` samples (whole frames); returns how many were written to `out`.
+    /// Take up to `out.len()` samples (whole frames); returns how many were written to `out`. The request is timed
+    /// even when the ring has nothing (an underrun): the position was true then and stands still.
     pub(crate) fn pop_into(&self, out: &mut [f32]) -> usize {
+        let now = Instant::now();
         let mut state = self.lock();
         let mut count = out.len().min(state.data.len());
         count -= count % self.channels;
@@ -113,6 +125,19 @@ impl SampleRing {
             *slot = sample;
         }
         state.played_frames += (count / self.channels) as u64;
+        if let Some(previous) = state.pulled_at {
+            let known = state.pull_interval.map_or(0, |interval| {
+                u64::try_from(interval.as_nanos()).unwrap_or(u64::MAX)
+            });
+            let candidate = u64::try_from(now.saturating_duration_since(previous).as_nanos())
+                .unwrap_or(u64::MAX);
+            let mut outliers = state.pull_outliers;
+            if let Some(interval) = crate::accepted_pull_interval(known, candidate, &mut outliers) {
+                state.pull_interval = Some(Duration::from_nanos(interval));
+            }
+            state.pull_outliers = outliers;
+        }
+        state.pulled_at = Some(now);
         drop(state);
         self.space.notify_all();
         count
@@ -126,6 +151,7 @@ impl SampleRing {
         state.generation += 1;
         state.done = false;
         state.active = false;
+        state.pulled_at = None;
         let result = (state.generation, state.played_frames);
         drop(state);
         self.space.notify_all();
@@ -151,8 +177,21 @@ impl SampleRing {
         state.active && !state.done
     }
 
+    #[cfg(test)]
     pub(crate) fn played_frames(&self) -> u64 {
         self.lock().played_frames
+    }
+
+    /// [`played_frames`](Self::played_frames) with when the render thread last asked for audio and its period, read
+    /// together.
+    pub(crate) fn played_frames_reading(&self) -> (u64, Option<Instant>, Option<Duration>) {
+        let state = self.lock();
+        (state.played_frames, state.pulled_at, state.pull_interval)
+    }
+
+    /// The played count is about to stop or jump (pause, resume): the last request no longer dates it.
+    pub(crate) fn forget_pull(&self) {
+        self.lock().pulled_at = None;
     }
 
     #[cfg(test)]

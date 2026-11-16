@@ -283,6 +283,7 @@ fn hidden_window_updates_artwork_across_tracks_and_clears_missing_art() {
                 last_error: None,
                 resampling: None,
                 position_at: None,
+                position_measured: None,
                 ended_while_paused: false,
             },
             metadata: Some(MediaControlMetadata {
@@ -375,6 +376,7 @@ fn hidden_window_updates_artwork_across_tracks_and_clears_missing_art() {
                     last_error: None,
                     resampling: None,
                     position_at: None,
+                    position_measured: None,
                     ended_while_paused: false,
                 },
                 metadata: Some(MediaControlMetadata {
@@ -411,6 +413,7 @@ fn hidden_window_updates_artwork_across_tracks_and_clears_missing_art() {
                 last_error: None,
                 resampling: None,
                 position_at: None,
+                position_measured: None,
                 ended_while_paused: false,
             },
             metadata: Some(MediaControlMetadata {
@@ -470,6 +473,7 @@ fn hidden_window_updates_artwork_across_tracks_and_clears_missing_art() {
                 last_error: None,
                 resampling: None,
                 position_at: None,
+                position_measured: None,
                 ended_while_paused: false,
             },
             metadata: Some(MediaControlMetadata {
@@ -547,6 +551,7 @@ fn gsmtc_media_properties_events_observe_two_phase_track_cover_publication() {
                     last_error: None,
                     resampling: None,
                     position_at: None,
+                    position_measured: None,
                     ended_while_paused: false,
                 },
                 metadata: Some(MediaControlMetadata {

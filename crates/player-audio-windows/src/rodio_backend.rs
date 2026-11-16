@@ -31,7 +31,7 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -56,8 +56,9 @@ use crate::pcm_tap::TapSource;
 use crate::remote_guard::{HeldRebuild, HoldProbe, HOLD_TEXT};
 use crate::resample::{needs_resampling, Resampled};
 use crate::{
-    AudioBackend, AudioError, DsdOptions, DsdSettings, DseeHxState, OutputStatus, ResamplingConfig,
-    ResamplingConversion, ResamplingInfo, ResamplingMode,
+    accepted_pull_interval, AudioBackend, AudioError, DsdOptions, DsdSettings, DseeHxState,
+    OutputStatus, PositionMeasurement, PositionReading, ResamplingConfig, ResamplingConversion,
+    ResamplingInfo, ResamplingMode, MEASUREMENT_MAX_AGE_PULLS,
 };
 use player_output_rules::{FailureClass, Trigger};
 
@@ -71,6 +72,11 @@ const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_secs(3);
 const HEARTBEAT_BATCH: u32 = 1024;
 /// Deadline for `Player::try_seek`, which normally completes within ~5 ms.
 const SEEK_TIMEOUT: Duration = Duration::from_secs(1);
+/// The track's source notes the time it is pulled once per this many samples: the output callback takes a whole
+/// buffer in one go (microseconds), so the latest note is within microseconds of the callback, at a tiny cost.
+const PULL_STAMP_SAMPLES: u32 = 64;
+/// Two notes further apart than this belong to different callbacks (within one callback they are microseconds apart).
+const PULL_BURST_GAP: Duration = Duration::from_millis(2);
 
 pub(super) struct RodioBackend {
     // Dropped on a disposal thread; see `Drop`.
@@ -1228,6 +1234,10 @@ impl AudioBackend for RodioBackend {
         self.track.position()
     }
 
+    fn position_reading(&self) -> PositionReading {
+        self.track.position_reading()
+    }
+
     fn is_empty(&self) -> bool {
         self.track.is_empty()
     }
@@ -1543,6 +1553,142 @@ impl Source for Heartbeat {
     }
 }
 
+/// When the output callback last pulled the track's samples (shared mode, ADR 0028). Rodio's position counts the
+/// samples handed to the mixer and moves a whole callback buffer at a time; with the time of that pull, a snapshot can
+/// advance it to the moment it is read instead of showing a staircase.
+struct PullStamp {
+    epoch: Instant,
+    /// Nanoseconds after `epoch`, plus one, of the latest pull; 0: no pull since the position last jumped.
+    last: AtomicU64,
+    /// Nanoseconds between the starts of the last two callbacks; 0: not known yet.
+    interval: AtomicU64,
+    /// The latest pull played the delay line's silence, not the track (the position stands still meanwhile).
+    silent: AtomicBool,
+}
+
+impl PullStamp {
+    /// A stamp for a new chain; the callback interval is a property of the stream and carries over.
+    fn new(interval_nanos: u64) -> Self {
+        Self {
+            epoch: Instant::now(),
+            last: AtomicU64::new(0),
+            interval: AtomicU64::new(interval_nanos),
+            silent: AtomicBool::new(false),
+        }
+    }
+
+    /// The position is about to jump (or stops moving): the latest pull no longer dates it.
+    fn forget(&self) {
+        self.last.store(0, Ordering::Release);
+    }
+
+    /// The measurement for a position read between two loads of `last` that both returned `last`.
+    fn measurement(&self, last: u64) -> Option<PositionMeasurement> {
+        let interval = self.interval.load(Ordering::Relaxed);
+        if last == 0 || interval == 0 || self.silent.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(PositionMeasurement {
+            at: self.epoch + Duration::from_nanos(last - 1),
+            max_age: Some(Duration::from_nanos(interval) * MEASUREMENT_MAX_AGE_PULLS),
+        })
+    }
+}
+
+/// The outermost source of a track's chain: passes the samples through and notes when the output callback pulls
+/// them ([`PullStamp`]).
+struct PullClock<S: Source<Item = Sample>> {
+    inner: S,
+    stamp: Arc<PullStamp>,
+    /// The delay line's silence counter: a pull during which it grew played silence.
+    silence: Arc<AtomicU64>,
+    since_stamp: u32,
+    last_nanos: u64,
+    burst_start: u64,
+    last_silence: u64,
+    /// Intervals in a row far longer than the known one (see `accepted_pull_interval`).
+    outliers: u8,
+}
+
+impl<S: Source<Item = Sample>> PullClock<S> {
+    fn new(inner: S, stamp: Arc<PullStamp>, silence: Arc<AtomicU64>) -> Self {
+        Self {
+            inner,
+            stamp,
+            silence,
+            since_stamp: 0,
+            last_nanos: 0,
+            burst_start: 0,
+            last_silence: 0,
+            outliers: 0,
+        }
+    }
+
+    fn note_pull(&mut self) {
+        let now = u64::try_from(self.stamp.epoch.elapsed().as_nanos())
+            .unwrap_or(u64::MAX - 1)
+            .saturating_add(1);
+        let gap = u64::try_from(PULL_BURST_GAP.as_nanos()).unwrap_or(u64::MAX);
+        if self.burst_start == 0 || self.stamp.last.load(Ordering::Acquire) == 0 {
+            // The first pull of the chain, or the first after a pause or seek: the time since the last pull before it
+            // is not the stream's cadence.
+            self.burst_start = now;
+        } else if now.saturating_sub(self.last_nanos) > gap {
+            // A new callback: the time since the previous one started is the stream's pull interval.
+            let known = self.stamp.interval.load(Ordering::Relaxed);
+            if let Some(interval) =
+                accepted_pull_interval(known, now - self.burst_start, &mut self.outliers)
+            {
+                self.stamp.interval.store(interval, Ordering::Relaxed);
+            }
+            self.burst_start = now;
+        }
+        self.last_nanos = now;
+        let silence = self.silence.load(Ordering::Relaxed);
+        self.stamp
+            .silent
+            .store(silence != self.last_silence, Ordering::Release);
+        self.last_silence = silence;
+        self.stamp.last.store(now, Ordering::Release);
+    }
+}
+
+impl<S: Source<Item = Sample>> Iterator for PullClock<S> {
+    type Item = Sample;
+
+    fn next(&mut self) -> Option<Sample> {
+        let sample = self.inner.next();
+        self.since_stamp += 1;
+        if self.since_stamp >= PULL_STAMP_SAMPLES {
+            self.since_stamp = 0;
+            self.note_pull();
+        }
+        sample
+    }
+}
+
+impl<S: Source<Item = Sample>> Source for PullClock<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.inner.channels()
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        self.inner.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+
+    fn try_seek(&mut self, position: Duration) -> Result<(), rodio::source::SeekError> {
+        self.inner.try_seek(position)
+    }
+}
+
 /// Result of a seek request.
 #[derive(Debug, PartialEq, Eq)]
 struct SeekOutcome {
@@ -1584,6 +1730,8 @@ struct TrackPlayer {
     /// Samples of delay-line silence the current player has played, and samples per second of the chain.
     silence: Arc<AtomicU64>,
     silence_rate: f64,
+    /// When the output callback last pulled the current chain (a new one per chain).
+    pulls: Arc<PullStamp>,
 }
 
 impl TrackPlayer {
@@ -1595,6 +1743,7 @@ impl TrackPlayer {
             device_channels: 2,
             silence: Arc::new(AtomicU64::new(0)),
             silence_rate: 0.0,
+            pulls: Arc::new(PullStamp::new(0)),
             dsd: Arc::new(DsdOptions::default()),
             mixer,
             output_rate,
@@ -1673,18 +1822,22 @@ impl TrackPlayer {
             return Err(AudioError::NoTrackLoaded);
         };
         self.paused = false;
+        // Paused, nothing was pulled: the last pull dates the position from before the pause.
+        self.pulls.forget();
         player.play();
         Ok(())
     }
 
     fn pause(&mut self) {
         self.paused = true;
+        self.pulls.forget();
         if let Some(player) = self.player.as_ref() {
             player.pause();
         }
     }
 
     fn stop(&mut self) {
+        self.pulls.forget();
         if let Some(player) = self.player.take() {
             player.stop();
         }
@@ -1703,6 +1856,7 @@ impl TrackPlayer {
     fn attach(&mut self, mixer: Mixer, output_rate: SampleRate) -> Option<Arc<Player>> {
         self.mixer = mixer;
         self.output_rate = output_rate;
+        self.pulls.forget();
         let previous = self.player.take();
         if let Some(previous) = previous.as_ref() {
             previous.stop();
@@ -1733,6 +1887,8 @@ impl TrackPlayer {
         let Some(path) = self.path.clone() else {
             return Err(AudioError::NoTrackLoaded);
         };
+        // The position jumps: it is measured again by the first pull after the seek.
+        self.pulls.forget();
         if self.dsee_state == DseeHxState::Active {
             let position = self.seek_by_reopening(&path, position)?;
             return Ok(SeekOutcome {
@@ -1816,8 +1972,27 @@ impl TrackPlayer {
         }
     }
 
+    /// [`position`](Self::position) with the time of the output callback's latest pull of the samples it counts.
+    /// The pair is read like a seqlock: a pull that lands while the position is read makes it try again.
+    fn position_reading(&self) -> PositionReading {
+        if self.player.is_some() && !self.paused {
+            for _ in 0..4 {
+                let before = self.pulls.last.load(Ordering::Acquire);
+                let position = self.position();
+                let measured = self.pulls.measurement(before);
+                if self.pulls.last.load(Ordering::Acquire) == before {
+                    return PositionReading { position, measured };
+                }
+            }
+        }
+        PositionReading {
+            position: self.position(),
+            measured: None,
+        }
+    }
+
     /// Hand a track's samples to `player` through the tee (copies for the mirrors), the delay line and, when the
-    /// device has a channel map, the channel mixer.
+    /// device has a channel map, the channel mixer; outermost, the pull clock that dates the position.
     fn append_chain<S>(&mut self, player: &Player, source: S)
     where
         S: Source<Item = Sample> + Send + 'static,
@@ -1825,6 +2000,9 @@ impl TrackPlayer {
         let channels = usize::from(source.channels().get());
         self.silence = Arc::new(AtomicU64::new(0));
         self.silence_rate = f64::from(source.sample_rate().get()) * channels as f64;
+        self.pulls.forget();
+        self.pulls = Arc::new(PullStamp::new(self.pulls.interval.load(Ordering::Relaxed)));
+        let pulls = Arc::clone(&self.pulls);
         // The PCM tap sits on the one track source, in front of the tee: it does not depend on any device's delay or
         // channel map, and it is before the volume (applied by the `Player`). The tee is pulled once, by the chain
         // below, so each sample is tapped once however many devices play it.
@@ -1840,9 +2018,13 @@ impl TrackPlayer {
                 let mixer = ChannelMixer::new(Some(map), channels, self.device_channels);
                 // The silence the mixer's output counts is per output channel.
                 self.silence_rate = f64::from(delayed.sample_rate().get()) * channels as f64;
-                player.append(MixSource::new(delayed, mixer));
+                player.append(PullClock::new(
+                    MixSource::new(delayed, mixer),
+                    pulls,
+                    Arc::clone(&self.silence),
+                ));
             }
-            None => player.append(delayed),
+            None => player.append(PullClock::new(delayed, pulls, Arc::clone(&self.silence))),
         }
     }
 
@@ -3146,6 +3328,77 @@ mod tests {
             (tap_peak / output_peak - 4.0).abs() < 0.2,
             "the tap is before the 0.25 volume: tap {tap_peak}, output {output_peak}"
         );
+    }
+
+    /// Pull `ms` milliseconds of the 48 kHz stereo mixer output in one go, as one output callback does.
+    fn pull_burst(output: &mut rodio::mixer::MixerSource, ms: usize) {
+        for _ in 0..(48 * ms * 2) {
+            output.next();
+        }
+    }
+
+    #[test]
+    fn the_position_is_dated_by_the_pull_that_took_its_samples_and_forgotten_when_it_jumps() {
+        let (mixer, mut output) = dead_stream_mixer();
+        let mut track = TrackPlayer::new(mixer, MIXER_RATE);
+        track.load(&fixture("seek-tone.wav")).unwrap();
+        // Loaded and paused: nothing is measured.
+        assert_eq!(track.position_reading().measured, None);
+        track.play().unwrap();
+        assert_eq!(track.position_reading().measured, None, "not pulled yet");
+
+        pull_burst(&mut output, 20);
+        // One callback: its time is known, the cadence is not yet, so the position is not advanced.
+        assert_eq!(track.position_reading().measured, None);
+
+        thread::sleep(Duration::from_millis(15));
+        pull_burst(&mut output, 20);
+        thread::sleep(Duration::from_millis(15));
+        let before = Instant::now();
+        pull_burst(&mut output, 20);
+        let after = Instant::now();
+        let reading = track.position_reading();
+        assert_eq!(reading.position, track.position());
+        let measured = reading
+            .measured
+            .expect("a playing, pulled track is measured");
+        assert!(
+            measured.at >= before && measured.at <= after,
+            "the measurement is the time of the latest pull"
+        );
+        let max_age = measured.max_age.expect("the cadence is known");
+        assert!(
+            max_age >= Duration::from_millis(2) && max_age < Duration::from_secs(1),
+            "{max_age:?}"
+        );
+
+        // The worker reads again without a new pull: the same measurement.
+        assert_eq!(track.position_reading(), reading);
+
+        // A pause, and the play after it, forget the pull: the position stood still meanwhile.
+        track.pause();
+        assert_eq!(track.position_reading().measured, None);
+        track.play().unwrap();
+        assert_eq!(track.position_reading().measured, None);
+        pull_burst(&mut output, 20);
+        let resumed = track.position_reading().measured.expect("measured again");
+        assert!(resumed.at > measured.at);
+        assert_eq!(
+            resumed.max_age,
+            Some(max_age),
+            "the cadence is the stream's and carries over"
+        );
+
+        // A seek moves the position: not measured until the first pull after it.
+        track
+            .seek(Duration::from_millis(500), false, SEEK_TIMEOUT)
+            .unwrap();
+        assert_eq!(track.position_reading().measured, None);
+        pull_burst(&mut output, 20);
+        assert!(track.position_reading().measured.is_some());
+
+        track.stop();
+        assert_eq!(track.position_reading().measured, None);
     }
 
     #[test]
