@@ -1,6 +1,7 @@
 ﻿package com.moemusicplayer.mediaindex
 
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.audio.AudioSink
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -26,6 +27,7 @@ class PlaybackPositionTest {
         speed: Float = 1f,
         duration: Long? = 200_000L,
         now: Long = 1_005 * ms,
+        sounding: Boolean = true,
     ) = PlaybackPositionRules.choose(
         sinkUs = trackMs?.let { offsetUs + it * 1000L } ?: unknown,
         sinkAtNanos = if (trackMs == null) unknown else at,
@@ -37,6 +39,7 @@ class PlaybackPositionTest {
         speed = speed,
         durationMs = duration,
         nowNanos = now,
+        recordSounding = sounding,
     )
 
     @Test
@@ -99,9 +102,9 @@ class PlaybackPositionTest {
         record.recordOffset(offset)
         record.recordPosition(offset + 20_000L, 11L)
         record.recordPosition(AudioSink.CURRENT_POSITION_NOT_SET, 12L)
-        assertArrayEquals(longArrayOf(offset + 20_000L, 11L, offset, 0L), record.snapshot())
+        assertArrayEquals(longArrayOf(offset + 20_000L, 11L, offset, 0L, 1L), record.snapshot())
         record.recordOffset(2 * offset)
-        assertArrayEquals(longArrayOf(unknown, unknown, 2 * offset, 0L), record.snapshot())
+        assertArrayEquals(longArrayOf(unknown, unknown, 2 * offset, 0L, 1L), record.snapshot())
         record.recordOffset(C.TIME_UNSET)
         assertEquals(unknown, record.snapshot()[2])
     }
@@ -112,10 +115,10 @@ class PlaybackPositionTest {
         record.recordOffset(1_000L)
         record.recordPosition(9_000L, 5L)
         record.invalidatePosition()
-        assertArrayEquals(longArrayOf(unknown, unknown, 1_000L, 0L), record.snapshot())
+        assertArrayEquals(longArrayOf(unknown, unknown, 1_000L, 0L, 1L), record.snapshot())
         record.recordPosition(9_000L, 5L)
         record.invalidateAll()
-        assertArrayEquals(longArrayOf(unknown, unknown, unknown, 0L), record.snapshot())
+        assertArrayEquals(longArrayOf(unknown, unknown, unknown, 0L, 1L), record.snapshot())
     }
 
     @Test
@@ -128,11 +131,11 @@ class PlaybackPositionTest {
         assertEquals(1L, record.requestedSegment)
         // The playback thread still answers for the old course: it stays of segment 0.
         record.recordPosition(offset + 5_010_000L, 8L)
-        assertArrayEquals(longArrayOf(offset + 5_010_000L, 8L, offset, 0L), record.snapshot())
+        assertArrayEquals(longArrayOf(offset + 5_010_000L, 8L, offset, 0L, 1L), record.snapshot())
         record.startSegment(number)
-        assertArrayEquals(longArrayOf(unknown, unknown, offset, 1L), record.snapshot())
+        assertArrayEquals(longArrayOf(unknown, unknown, offset, 1L, 1L), record.snapshot())
         record.recordPosition(offset + 900_000L, 9L)
-        assertArrayEquals(longArrayOf(offset + 900_000L, 9L, offset, 1L), record.snapshot())
+        assertArrayEquals(longArrayOf(offset + 900_000L, 9L, offset, 1L, 1L), record.snapshot())
     }
 
     @Test
@@ -161,8 +164,144 @@ class PlaybackPositionTest {
         assertEquals(offset + 123_000L, record.snapshot()[0])
 
         sink.flush()
-        assertArrayEquals(longArrayOf(unknown, unknown, offset, 0L), record.snapshot())
+        assertArrayEquals(longArrayOf(unknown, unknown, offset, 0L, 1L), record.snapshot())
         sink.reset()
         assertEquals(unknown, record.snapshot()[2])
+    }
+
+    @Test
+    fun aPositionNotSoundingYetIsReportedWithoutATime() {
+        // Started, the AudioTrack has no valid timestamp yet: the start position, not carried forward by Rust.
+        assertEquals(PlaybackPositionRules.Reported(10_000L, null, true), choose(current = 10_400L, sounding = false))
+        assertEquals("hold", PositionProbeRules.reportSource(choose(current = 10_400L, sounding = false)))
+        assertEquals("sink", PositionProbeRules.reportSource(choose()))
+        assertEquals("exo", PositionProbeRules.reportSource(choose(trackMs = null)))
+        // Media3's own position runs on meanwhile for at most the hold limit.
+        val limit = PlaybackPositionRules.MAX_DIFFERENCE_MS + OutputTimestampTracker.HOLD_LIMIT_MS
+        assertEquals(true, choose(current = 10_000L + limit, sounding = false).fromSink)
+        assertEquals(false, choose(current = 10_001L + limit, sounding = false).fromSink)
+        assertEquals(true, choose(current = 9_000L, sounding = false).fromSink)
+        assertEquals(false, choose(current = 8_999L, sounding = false).fromSink)
+        // Of another segment: Media3's position as before.
+        assertEquals(PlaybackPositionRules.Reported(9_800L, 1_005 * ms, false), choose(recordSegment = 2L, sounding = false))
+        // Paused: it holds now, like any other paused position.
+        assertEquals(
+            PlaybackPositionRules.Reported(10_000L, 60_000 * ms, true),
+            choose(current = 10_000L, playing = false, now = 60_000 * ms, sounding = false),
+        )
+    }
+
+    @Test
+    fun aHeldPositionIsPromotedOnlyWhileItIsStillTheLastOne() {
+        val record = SinkPositionRecord()
+        record.recordOffset(offset)
+        record.recordPosition(offset + 5_000_000L, 7L, sounding = false)
+        assertArrayEquals(longArrayOf(offset + 5_000_000L, 7L, offset, 0L, 0L), record.snapshot())
+        // Not the held one.
+        assertEquals(false, record.promoteHeld(offset + 4_000_000L, offset + 5_050_000L, 8L))
+        assertEquals(true, record.promoteHeld(offset + 5_000_000L, offset + 5_050_000L, 8L))
+        assertArrayEquals(longArrayOf(offset + 5_050_000L, 8L, offset, 0L, 1L), record.snapshot())
+        // Already sounding.
+        assertEquals(false, record.promoteHeld(offset + 5_050_000L, offset + 5_060_000L, 9L))
+        // Dropped by a new segment or a flush in between.
+        record.recordPosition(offset + 6_000_000L, 10L, sounding = false)
+        record.startSegment(record.requestNewSegment())
+        assertEquals(false, record.promoteHeld(offset + 6_000_000L, offset + 6_050_000L, 11L))
+        assertArrayEquals(longArrayOf(unknown, unknown, offset, 1L, 1L), record.snapshot())
+        record.recordPosition(offset + 6_000_000L, 12L, sounding = false)
+        record.invalidatePosition()
+        assertEquals(false, record.promoteHeld(offset + 6_000_000L, offset + 6_050_000L, 13L))
+    }
+
+    /** A sink like `DefaultAudioSink` whose position call goes through a timestamped output (it fills [reading]). */
+    private class TimestampedSink(val reading: OutputPositionReading, val tracker: OutputTimestampTracker) {
+        var answer = 0L
+        var innerUs = 0L
+        var nowNanos = 0L
+        var throughOutput = true
+        var speed = 1f
+        val sink: AudioSink = Proxy.newProxyInstance(AudioSink::class.java.classLoader, arrayOf(AudioSink::class.java)) { _, method, _ ->
+            when (method.name) {
+                "getCurrentPositionUs" -> {
+                    if (throughOutput) {
+                        tracker.effective(innerUs, nowNanos)
+                        reading.answered(innerUs, tracker)
+                    }
+                    answer
+                }
+                "getPlaybackParameters" -> PlaybackParameters(speed)
+                else -> null
+            }
+        } as AudioSink
+    }
+
+    @Test
+    fun sinkRecordsTheAnswerMovedOntoTheTimestampAndReturnsItUnchanged() {
+        val reading = OutputPositionReading()
+        val tracker = OutputTimestampTracker(48_000, 8).apply {
+            onWritten(48_000L * 8 * 10)
+            onPlay(1_000 * ms)
+        }
+        val fake = TimestampedSink(reading, tracker)
+        val record = SinkPositionRecord()
+        val sink = OutputEffectsAudioSink(fake.sink, positionRecord = record, nativeDsd = { false }, positionReading = reading)
+        sink.setOutputStreamOffsetUs(offset)
+
+        // Started: the first reading's output position (400 ms) is the anchor; the answer for 500 ms is moved back.
+        fake.answer = offset + 10_000_000L
+        fake.innerUs = 400_000L
+        fake.nowNanos = 1_001 * ms
+        assertEquals(fake.answer, sink.getCurrentPositionUs(false))
+        fake.innerUs = 500_000L
+        fake.answer = offset + 10_100_000L
+        assertEquals(fake.answer, sink.getCurrentPositionUs(false))
+        assertEquals(offset + 10_000_000L, record.snapshot()[0])
+        assertEquals(0L, record.snapshot()[4])
+
+        // The timestamp becomes valid between two position calls (the output's timer): the held position moves on.
+        // Another output's timestamp does not move it.
+        reading.onSounding!!.invoke(7L, 1_190 * ms, 900_000L)
+        assertEquals(0L, record.snapshot()[4])
+        reading.onSounding!!.invoke(0L, 1_200 * ms, 450_000L)
+        assertArrayEquals(longArrayOf(offset + 10_050_000L, 1_200 * ms, offset, 0L, 1L), record.snapshot())
+
+        // Valid: the answer moved by (timestamp − Media3's output position).
+        tracker.onTimestamp(true, 48L * 1_000L, 1_195 * ms, 1_200 * ms)
+        tracker.onTimestamp(true, 48L * 1_010L, 1_205 * ms, 1_210 * ms)
+        fake.innerUs = 1_100_000L
+        fake.answer = offset + 10_700_000L
+        fake.nowNanos = 1_215 * ms
+        assertEquals(fake.answer, sink.getCurrentPositionUs(false))
+        // Timestamp: 1 010 ms + 10 ms = 1 020 ms; Media3: 1 100 ms → 80 ms earlier.
+        assertEquals(offset + 10_620_000L, record.snapshot()[0])
+        assertEquals(1L, record.snapshot()[4])
+
+        // Another speed: the answer as it is.
+        fake.speed = 2f
+        fake.answer = offset + 10_800_000L
+        sink.getCurrentPositionUs(false)
+        assertEquals(offset + 10_800_000L, record.snapshot()[0])
+        assertEquals(1L, record.snapshot()[4])
+
+        // An output that is not timestamped (the USB exclusive output): the answer as it is.
+        fake.speed = 1f
+        fake.throughOutput = false
+        fake.answer = offset + 10_900_000L
+        sink.getCurrentPositionUs(false)
+        assertEquals(offset + 10_900_000L, record.snapshot()[0])
+
+        // A flush drops the held position: a late timer promotes nothing.
+        fake.throughOutput = true
+        tracker.onFlush()
+        tracker.onWritten(48_000L * 8)
+        tracker.onPlay(2_000 * ms)
+        fake.innerUs = 0L
+        fake.answer = offset + 20_000_000L
+        fake.nowNanos = 2_001 * ms
+        sink.getCurrentPositionUs(false)
+        assertEquals(0L, record.snapshot()[4])
+        sink.flush()
+        reading.onSounding!!.invoke(0L, 2_100 * ms, 50_000L)
+        assertArrayEquals(longArrayOf(unknown, unknown, offset, 0L, 1L), record.snapshot())
     }
 }
