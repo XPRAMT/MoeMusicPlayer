@@ -70,6 +70,7 @@ pub(crate) fn windows_activity(state: player_audio_windows::PlaybackState) -> Ac
 /// seek, ADR 0036); `"ready"` there means an item with play intent off (paused while filling), unlike the Windows
 /// engine's `Ready`. `"ended"` also lies between two tracks; the end of the queue comes through
 /// [`ResumeRecord::queue_ended`].
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn android_activity(state: &str) -> Activity {
     match state {
         "playing" | "buffering" => Activity::Playing,

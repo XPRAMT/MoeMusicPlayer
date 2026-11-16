@@ -18,7 +18,7 @@ fn main() {
         let channels = 2;
         let frames = from as usize * seconds;
         let input: Vec<u8> = (0..frames * channels)
-            .flat_map(|i| (((i as f32 * 0.001).sin() * 0.5) as f32).to_ne_bytes())
+            .flat_map(|i| ((i as f32 * 0.001).sin() * 0.5).to_ne_bytes())
             .collect();
         let mut converter = PcmConverter::new(Encoding::F32, from, to, channels).unwrap();
         let mut output = vec![0u8; 8_192 * channels * 4];
