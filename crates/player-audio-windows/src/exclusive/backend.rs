@@ -37,8 +37,8 @@ use crate::resample::Resampled;
 use crate::rodio_backend::{default_output_device_id, open_decoder_with, AudioDecoder};
 use crate::{
     AudioBackend, AudioError, DsdSettings, DseeHxState, ExclusiveDiagnostics, ExclusiveInfo,
-    ExclusiveRetryState, OutputStatus, ResamplingConfig, ResamplingConversion, ResamplingInfo,
-    ResamplingMode,
+    ExclusiveRetryState, OutputStatus, PositionMeasurement, PositionReading, ResamplingConfig,
+    ResamplingConversion, ResamplingInfo, ResamplingMode, MEASUREMENT_MAX_AGE_PULLS,
 };
 
 /// Milliseconds on a monotonic clock (replaceable in tests).
@@ -791,6 +791,8 @@ impl AudioBackend for ExclusiveBackend {
         self.paused = false;
         self.release_requested = false;
         self.finished_since = None;
+        // Paused, the ring was not asked: its last request dates the position from before the pause.
+        session.ring.forget_pull();
         session.control.paused.store(false, Ordering::Release);
         Ok(())
     }
@@ -803,6 +805,7 @@ impl AudioBackend for ExclusiveBackend {
         self.paused = true;
         if let Some(session) = self.session.as_ref() {
             session.control.paused.store(true, Ordering::Release);
+            session.ring.forget_pull();
         }
         // Pausing gives the device back at once; `play()` opens it again where the track was.
         if self.session.is_some() && self.track.is_some() {
@@ -957,26 +960,47 @@ impl AudioBackend for ExclusiveBackend {
     }
 
     fn position(&self) -> Duration {
+        self.position_reading().position
+    }
+
+    fn position_reading(&self) -> PositionReading {
         if let Some(backend) = self.fallback.as_ref() {
-            return backend.position();
+            return backend.position_reading();
         }
         if let Some(released) = self.released.as_ref() {
-            return released.position;
+            return PositionReading {
+                position: released.position,
+                measured: None,
+            };
         }
         let (Some(session), Some(track)) = (self.session.as_ref(), self.track.as_ref()) else {
-            return Duration::ZERO;
+            return PositionReading {
+                position: Duration::ZERO,
+                measured: None,
+            };
         };
         let rate = u64::from(session.negotiated.format.rate).max(1);
-        let played = session
-            .ring
-            .played_frames()
-            .saturating_sub(track.played_at_start);
+        // The frames taken from the ring and when the render thread took them, read together (ADR 0028).
+        let (played_frames, pulled_at, pull_interval) = session.ring.played_frames_reading();
+        let played = played_frames.saturating_sub(track.played_at_start);
         // The endpoint buffer holds about one period that has been taken from the ring but is not audible yet.
-        let audible = played.saturating_sub(session.control.latency_frames.load(Ordering::Relaxed));
+        let latency = session.control.latency_frames.load(Ordering::Relaxed);
+        let audible = played.saturating_sub(latency);
         let position = track.base + Duration::from_secs_f64(audible as f64 / rate as f64);
-        track
+        let position = track
             .duration
-            .map_or(position, |duration| position.min(duration))
+            .map_or(position, |duration| position.min(duration));
+        // Before the track's first frame is audible the position stands at its start: nothing to advance yet.
+        let measured = match (pulled_at, pull_interval) {
+            (Some(at), Some(interval)) if !self.paused && played > latency => {
+                Some(PositionMeasurement {
+                    at,
+                    max_age: Some(interval * MEASUREMENT_MAX_AGE_PULLS),
+                })
+            }
+            _ => None,
+        };
+        PositionReading { position, measured }
     }
 
     fn is_empty(&self) -> bool {
@@ -1774,6 +1798,47 @@ mod tests {
             position >= Duration::from_millis(1_990) && position <= Duration::from_millis(2_000),
             "{position:?}"
         );
+    }
+
+    #[test]
+    fn the_position_is_dated_by_the_render_threads_request_and_dropped_on_a_seek_or_pause() {
+        let (path, _) = write_wav("measured", 44_100, 441_000);
+        let (mut backend, _capture) = fake_backend(vec![format(44_100, 2, Container::Int16)]);
+        backend.load(&path).unwrap();
+        assert_eq!(backend.position_reading().measured, None, "paused");
+        backend.play().unwrap();
+        wait_until("a measured position", || {
+            backend.position_reading().measured.is_some()
+        });
+        let reading = backend.position_reading();
+        let measured = reading.measured.unwrap();
+        assert!(Instant::now().duration_since(measured.at) < Duration::from_secs(1));
+        assert!(measured.max_age.is_some_and(|age| age > Duration::ZERO));
+        assert!(reading.position > Duration::ZERO);
+        // The render thread keeps asking: each request dates the position anew.
+        wait_until("a newer measurement", || {
+            backend
+                .position_reading()
+                .measured
+                .is_some_and(|newer| newer.at > measured.at)
+        });
+
+        // A seek starts a new generation: an older request no longer dates the position.
+        let seeked = Instant::now();
+        backend.seek(Duration::from_secs(5)).unwrap();
+        let after = backend.position_reading();
+        assert!(after.position >= Duration::from_secs(5));
+        if let Some(measured) = after.measured {
+            assert!(
+                measured.at >= seeked,
+                "only a request after the seek dates it"
+            );
+        }
+
+        // Paused, the position is not measured.
+        backend.pause().unwrap();
+        assert_eq!(backend.position_reading().measured, None);
+        backend.stop().unwrap();
     }
 
     #[test]

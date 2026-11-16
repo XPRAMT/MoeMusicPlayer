@@ -1759,6 +1759,8 @@ impl WindowsPlaybackService {
 
     fn snapshot(&self) -> PlaybackSnapshot {
         let audio = self.player.snapshot();
+        // The engine's position as the audio thread measured it, advanced to now (ADR 0028), the same rule as Android.
+        let position = audio.position_now(Instant::now());
         let current_track = self
             .current_track
             .lock()
@@ -1788,7 +1790,7 @@ impl WindowsPlaybackService {
             current_track,
             state: audio_state_name(audio.state).to_owned(),
             is_playing: audio.state == AudioPlaybackState::Playing,
-            position_ms: duration_millis(audio.position),
+            position_ms: duration_millis(position),
             duration_ms,
             volume: f64::from(audio.volume),
             last_error: audio
