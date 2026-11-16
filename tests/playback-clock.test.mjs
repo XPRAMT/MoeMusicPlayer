@@ -76,10 +76,11 @@ test('a drag draft still wins over the estimate', () => {
   assert.equal(playbackSeekDisplayPosition(estimatePlaybackPosition(clock, 500), 10_000, null), 1500);
 });
 
-test('only a jump bumps jumpId, so a smooth correction does not restart the CSS run', () => {
+test('only a jump bumps jumpId; a smooth correction bumps convergeId instead', () => {
   const clock = correctPlaybackClock(null, sample(1000), 0);
   const smooth = correctPlaybackClock(clock, sample(1600), 500);
   assert.equal(smooth.jumpId, clock.jumpId);
+  assert.equal(smooth.convergeId, clock.convergeId + 1);
   assert.equal(correctPlaybackClock(clock, sample(5000), 500).jumpId, clock.jumpId + 1);
   assert.equal(correctPlaybackClock(clock, sample(1500, false), 500).jumpId, clock.jumpId + 1);
 });
@@ -131,7 +132,7 @@ test('a frozen clock reports the frozen position and is not running', () => {
   assert.equal(estimatePlaybackPosition(clock, 5000), 1500);
   assert.equal(msUntilPlaybackPosition(clock, 600, 2000), null);
   assert.equal(playbackClockPastEnd(clock, 1e9), false);
-  assert.deepEqual(playbackProgressRun(clock, 600), { ratio: 0.15, remainingMs: null });
+  assert.deepEqual(playbackProgressRun(clock, 600), { ratio: 0.15, remainingMs: null, via: null });
   // Still stuck: the same object, so nothing reruns.
   assert.equal(correctPlaybackClock(clock, sample(1000), 1000), clock);
   // Still behind but moving again within JUMP_DEVIATION_MS: resumes from 1500 slower than 1, never back.
@@ -141,7 +142,11 @@ test('a frozen clock reports the frozen position and is not running', () => {
   assert.equal(resumed.runKey, clock.runKey + 1);
   assert.equal(estimatePlaybackPosition(resumed, 1500), 1500);
   assert.ok(resumed.rate > 0 && resumed.rate < 1);
-  assert.equal(playbackProgressRun(resumed, 1500).remainingMs, 8500);
+  // The bar follows the slower rate until convergeUntil (1500 + 750 x rate = 2050), then rate 1 to the end.
+  const resumedRun = playbackProgressRun(resumed, 1500);
+  assert.ok(Math.abs(resumedRun.remainingMs - (CONVERGE_MS + 10_000 - 2050)) < 1e-9);
+  assert.ok(Math.abs(resumedRun.via.ratio - 0.205) < 1e-12);
+  assert.equal(resumedRun.via.ms, CONVERGE_MS);
 });
 
 test('frozen and stuck while far behind waits; a real catch-up resumes at rate 1', () => {
@@ -195,11 +200,11 @@ test('nextCuePosition finds the next line start after the offset', () => {
   assert.equal(nextCuePosition([0, 1000], 0, 1500), null);
 });
 
-test('playbackProgressRun runs linearly to the end only while playing', () => {
+test('playbackProgressRun runs to the end only while playing', () => {
   const clock = correctPlaybackClock(null, sample(2500), 0);
-  assert.deepEqual(playbackProgressRun(clock, 0), { ratio: 0.25, remainingMs: 7500 });
-  assert.deepEqual(playbackProgressRun(correctPlaybackClock(null, sample(2500, false), 0), 0), { ratio: 0.25, remainingMs: null });
-  assert.deepEqual(playbackProgressRun(correctPlaybackClock(null, sample(2500, true, 'a', null), 0), 0), { ratio: 0, remainingMs: null });
+  assert.deepEqual(playbackProgressRun(clock, 0), { ratio: 0.25, remainingMs: 7500, via: null });
+  assert.deepEqual(playbackProgressRun(correctPlaybackClock(null, sample(2500, false), 0), 0), { ratio: 0.25, remainingMs: null, via: null });
+  assert.deepEqual(playbackProgressRun(correctPlaybackClock(null, sample(2500, true, 'a', null), 0), 0), { ratio: 0, remainingMs: null, via: null });
 });
 
 test('100 ms samples while buffering never feed the stall check', () => {

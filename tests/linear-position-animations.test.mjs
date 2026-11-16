@@ -7,10 +7,12 @@ const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf
 test('the progress bar runs in quarter device pixel steps and the marquees run linear (sub-pixel)', () => {
   const progress = read('src/lib/PlaybackProgress.svelte');
   const run = read('src/lib/progress-run.js');
-  // One stepped compositor animation per run (steps(n) from progressRunEasing, set when the animation is created);
-  // never linear, no per-frame JS and no timers.
+  // One stepped compositor animation per run and element: every part of the run carries its own steps(n) keyframe
+  // easing (progressRunEasing, from that part's travel), set when the animation is created; the effect easing is left
+  // at its default so time maps straight onto the keyframes. Never linear steps, no per-frame JS and no timers.
   assert.match(run, /return `steps\(\$\{progressRunSteps\(travelPercent, widthPx, devicePixelRatio\)\}\)`/);
-  assert.match(run, /element\.animate\(keyframes, \{ duration, easing, fill: 'forwards' \}\)/);
+  assert.match(run, /easing: progressRunEasing\(travelPercent, widthPx, devicePixelRatio\)/);
+  assert.match(run, /element\.animate\(keyframes, \{ duration, fill: 'forwards' \}\)/);
   assert.doesNotMatch(progress + run, /'linear'/);
   assert.doesNotMatch(run, /requestAnimationFrame|setInterval|setTimeout/);
   // The step count is re-measured only when the bar's device pixel size changes, and the same code runs everywhere.
@@ -18,7 +20,7 @@ test('the progress bar runs in quarter device pixel steps and the marquees run l
   assert.match(run, /box: 'device-pixel-content-box'/);
   assert.doesNotMatch(progress + run, /userAgent|isAndroid|isWindows|platform/i);
   // Only transform is animated: no custom property, width, left or gradient stops.
-  assert.match(run, /transform: from\.thumb/);
+  assert.match(run, /transform: progressTransforms\(segment\.from\)\[part\]/);
   assert.doesNotMatch(run, /\bleft\b\s*:|\bwidth\b\s*:|--progress/);
   const marquee = read('src/lib/loop-marquee.ts');
   assert.doesNotMatch(marquee, /animationTimingFunction|steps\(|requestAnimationFrame|setInterval|setTimeout/);
@@ -29,7 +31,7 @@ test('the progress bar runs in quarter device pixel steps and the marquees run l
 });
 
 test('the progress bar moves by compositor transforms only', async () => {
-  const { progressTransforms, progressRunKeyframes, PROGRESS_BAND_SPAN } = await import('../src/lib/progress-run.js');
+  const { progressTransforms, progressRunKeyframes, progressRunSegments, PROGRESS_BAND_SPAN } = await import('../src/lib/progress-run.js');
   assert.equal(PROGRESS_BAND_SPAN, 3);
   assert.deepEqual(progressTransforms(0), { thumb: 'translateX(0%)', band: 'translateX(0%)' });
   assert.deepEqual(progressTransforms(0.25), { thumb: 'translateX(25%)', band: 'translateX(8.33333%)' });
@@ -38,9 +40,9 @@ test('the progress bar moves by compositor transforms only', async () => {
   assert.equal(progressTransforms(-1).thumb, 'translateX(0%)');
   assert.equal(progressTransforms(7).thumb, 'translateX(100%)');
   assert.equal(progressTransforms(Number.NaN).thumb, 'translateX(0%)');
-  const keyframes = progressRunKeyframes(0.5);
-  assert.deepEqual(keyframes.thumb, [{ transform: 'translateX(50%)' }, { transform: 'translateX(100%)' }]);
-  assert.deepEqual(keyframes.band, [{ transform: 'translateX(16.66667%)' }, { transform: 'translateX(33.33333%)' }]);
+  const segments = progressRunSegments(0.5, 5000, null);
+  assert.deepEqual(progressRunKeyframes(segments, 'thumb', 0, 1), [{ transform: 'translateX(50%)', easing: 'steps(1)' }, { transform: 'translateX(100%)' }]);
+  assert.deepEqual(progressRunKeyframes(segments, 'band', 0, 1), [{ transform: 'translateX(16.66667%)', easing: 'steps(1)' }, { transform: 'translateX(33.33333%)' }]);
   // The band is 3 x the track and centred on its left edge: ratio x track = ratio / 3 x band width.
   const css = read('src/app.css');
   assert.match(css, /\.progress-band \{[^}]*left: -150%;[^}]*width: 300%;/);
@@ -60,8 +62,10 @@ test('the progress run starts at the current ratio, restarts only on a changed r
   assert.equal(made.length, 2);
   assert.equal(thumb.style.transform, 'translateX(25%)');
   assert.equal(made[0].timing.duration, 7500);
-  // The fake elements have no width: the run still has one step (never zero, never linear).
-  assert.equal(made[0].timing.easing, 'steps(1)');
+  // The fake elements have no width: the run still has one step (never zero, never linear). The step easing is on
+  // the keyframes; the effect has no easing of its own.
+  assert.equal(made[0].keyframes[0].easing, 'steps(1)');
+  assert.equal(made[0].timing.easing, undefined);
   assert.equal(made[0].timing.fill, 'forwards');
   assert.equal(made[0].keyframes[0].transform, 'translateX(25%)');
   assert.equal(made[0].keyframes[1].transform, 'translateX(100%)');
@@ -163,7 +167,13 @@ test('a size or devicePixelRatio change re-steps the running animations in place
       offsetWidth,
       animate(keyframes, timing) {
         const animation = { keyframes, timing, updates: [], cancelled: false, cancel() { this.cancelled = true; } };
-        animation.effect = { updateTiming: (update) => animation.updates.push(update) };
+        // What retime hands over: the new keyframes' easings (the positions and offsets stay the same).
+        animation.effect = {
+          setKeyframes: (next) => {
+            assert.deepEqual(next.map((k) => [k.transform, k.offset]), keyframes.map((k) => [k.transform, k.offset]));
+            animation.updates.push({ easing: next[0].easing });
+          },
+        };
         made.push(animation);
         return animation;
       },
@@ -173,8 +183,8 @@ test('a size or devicePixelRatio change re-steps the running animations in place
     const node = { animate() {}, querySelector: (selector) => (selector === '.progress-thumb-mover' ? thumb : band) };
     const action = progressRun(node, { ratio: 0.5, remainingMs: 60000, key: 'a' });
     // thumb: 50% of 400 px x 2 = 400 device px; band: 16.667% of 1230 px x 2 = 410 device px.
-    assert.equal(made[0].timing.easing, 'steps(1600)');
-    assert.equal(made[1].timing.easing, 'steps(1640)');
+    assert.equal(made[0].keyframes[0].easing, 'steps(1600)');
+    assert.equal(made[1].keyframes[0].easing, 'steps(1640)');
     assert.equal(observers.length, 1);
     assert.equal(observers[0].observed[0].target, node);
     assert.deepEqual(observers[0].observed[0].options, { box: 'device-pixel-content-box' });
@@ -194,7 +204,7 @@ test('a size or devicePixelRatio change re-steps the running animations in place
     assert.deepEqual(made[0].updates.at(-1), { easing: 'steps(5200)' });
     // The next run is measured with the current values.
     action.update({ ratio: 0.75, remainingMs: 30000, key: 'b' });
-    assert.equal(made[2].timing.easing, 'steps(2600)');
+    assert.equal(made[2].keyframes[0].easing, 'steps(2600)');
     // Parked: nothing to re-step.
     action.update({ ratio: 0.75, remainingMs: null, key: 'parked' });
     observers[0].callback();
