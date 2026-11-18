@@ -505,7 +505,11 @@ fn silence_still_flows_and_loudness_flows_faster() {
 #[test]
 fn the_event_pool_never_overflows_or_allocates() {
     let bands = [0.3f32; 48];
-    let tuning = EffectTuning::DEFAULT;
+    // Every hit lights single lights too (no gap), so the newest one shows there.
+    let tuning = EffectTuning {
+        performance_single_min_gap_seconds: 0.0,
+        ..EffectTuning::DEFAULT
+    };
     let zones = [strip(20), single(), full_matrix(21, 6)];
     for kind in EffectKind::ALL {
         let config = config(kind, ColorMode::Palette);
@@ -1507,7 +1511,11 @@ fn a_kick_is_wider_than_a_snare_and_hits_move_around() {
     );
     // The same hits again give the same places.
     assert_eq!(hits(), places);
-    // Highs that start with a mid onset strengthen the snare.
+    // Highs that start with a mid onset strengthen the snare (seen on a single light that takes every hit).
+    let tuning = EffectTuning {
+        performance_single_min_strength: 0.0,
+        ..tuning
+    };
     let weak = |high: bool| {
         let mut engine = EffectEngine::new();
         let mut frame_beat = QUIET;
@@ -1872,4 +1880,142 @@ fn the_floor_glow_takes_the_colour_of_its_place_not_the_accent() {
     assert!(out
         .iter()
         .any(|&color| channels(color)[2] > channels(color)[0]));
+}
+
+/// 表演: the light above the floor glow of a single light and the brightest LED of a strip right after `frame_beat`.
+fn single_and_strip_after(engine: &mut EffectEngine, frame_beat: BeatFrame, dt: f32) -> (i32, i32) {
+    let config = config(EffectKind::Performance, ColorMode::Accent);
+    let silent = [0.0f32; 48];
+    engine.advance(
+        dt,
+        &level(&silent),
+        &frame_beat,
+        &config,
+        &EffectTuning::DEFAULT,
+    );
+    let single = brightness(draw(engine, &single(), &config, false)[0])
+        - brightness(performance_single_floor(engine, ColorMode::Accent));
+    let leds = draw(engine, &strip(30), &config, false);
+    (single, brightness(leds[brightest(&leds)]))
+}
+
+fn drum(kick: bool, strength: f32) -> BeatFrame {
+    let mut frame_beat = QUIET;
+    if kick {
+        frame_beat.low = onset(strength);
+    } else {
+        frame_beat.mid = onset(strength);
+    }
+    frame_beat
+}
+
+#[test]
+fn a_single_light_takes_only_the_strong_drum_hits() {
+    let t = EffectTuning::DEFAULT;
+    assert!(t.performance_single_min_strength > 0.0);
+    for kick in [true, false] {
+        let weak = t.performance_single_min_strength * 0.5;
+        let strong = t.performance_single_min_strength;
+        // A weak hit lights the strip but not the single light.
+        let mut engine = EffectEngine::new();
+        let (single, strip) = single_and_strip_after(&mut engine, drum(kick, weak), 0.0);
+        assert_eq!(
+            single, 0,
+            "kick {kick}: a weak hit leaves the single light at its floor"
+        );
+        assert!(
+            strip > 200,
+            "kick {kick}: a weak hit still lights the strip ({strip})"
+        );
+        // A hit as strong as the threshold lights both.
+        let mut engine = EffectEngine::new();
+        let (single, strip) = single_and_strip_after(&mut engine, drum(kick, strong), 0.0);
+        assert!(
+            single > 200,
+            "kick {kick}: a strong hit lights the single light ({single})"
+        );
+        assert!(strip > 200, "kick {kick}");
+    }
+}
+
+#[test]
+fn a_single_light_waits_the_gap_after_a_hit_at_any_frame_rate() {
+    let gap = EffectTuning::DEFAULT.performance_single_min_gap_seconds;
+    assert!(gap > 0.0);
+    for fps in [30usize, 60, 144] {
+        let dt = 1.0 / fps as f32;
+        // Frames until the gap is over (the clock of the hit plus the gap).
+        let wait = (gap / dt - 1e-3).ceil() as usize;
+        // Two strong hits `frames` apart: whether the second one lights the single light (the strip takes both).
+        let second = |frames: usize, first_kick: bool| {
+            let mut engine = EffectEngine::new();
+            let (single, _) = single_and_strip_after(&mut engine, drum(first_kick, 1.0), dt);
+            assert!(single > 200);
+            for _ in 1..frames {
+                single_and_strip_after(&mut engine, QUIET, dt);
+            }
+            let before = engine
+                .events
+                .iter()
+                .filter(|event| event.alive && event.single)
+                .count();
+            let (_, strip) = single_and_strip_after(&mut engine, drum(!first_kick, 1.0), dt);
+            assert!(strip > 200, "{fps} fps: the strip takes every hit");
+            let after = engine
+                .events
+                .iter()
+                .filter(|event| event.alive && event.single)
+                .count();
+            after > before
+        };
+        for first_kick in [true, false] {
+            assert!(
+                !second(1, first_kick),
+                "{fps} fps: the next frame is within the gap"
+            );
+            assert!(
+                !second(wait - 1, first_kick),
+                "{fps} fps: still within the gap"
+            );
+            assert!(second(wait, first_kick), "{fps} fps: the gap is over");
+            assert!(
+                second(wait + 5, first_kick),
+                "{fps} fps: well after the gap"
+            );
+        }
+        // A kick and a snare in the same frame light a single light once.
+        let mut engine = EffectEngine::new();
+        let mut both = drum(true, 1.0);
+        both.mid = onset(1.0);
+        single_and_strip_after(&mut engine, both, dt);
+        let single = engine
+            .events
+            .iter()
+            .filter(|event| event.alive && event.single)
+            .count();
+        assert_eq!(single, 1, "{fps} fps");
+    }
+    // 0 turns the gap off.
+    let tuning = EffectTuning {
+        performance_single_min_gap_seconds: 0.0,
+        ..EffectTuning::DEFAULT
+    };
+    let config = config(EffectKind::Performance, ColorMode::Accent);
+    let silent = [0.0f32; 48];
+    let mut engine = EffectEngine::new();
+    for _ in 0..3 {
+        engine.advance(
+            1.0 / 60.0,
+            &level(&silent),
+            &drum(true, 1.0),
+            &config,
+            &tuning,
+        );
+    }
+    let single = engine
+        .events
+        .iter()
+        .filter(|event| event.alive && event.single)
+        .count();
+    assert_eq!(single, 3);
 }
