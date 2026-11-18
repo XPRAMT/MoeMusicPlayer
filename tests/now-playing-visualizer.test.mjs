@@ -505,7 +505,7 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab sh
   // The sliders come from one table filtered by the shown style's keys; each writes into that style's object only.
   const sliders = app.slice(app.indexOf('const VISUALIZER_SLIDERS'), app.indexOf('const NOW_PLAYING_SETTINGS_TAB_LABELS'));
   // The three shared sliders have no hint line (for every style); the MilkDrop sliders and 波形高度 keep theirs.
-  // The sound sensitivity slider was removed (the owner's decision); only the OpenRGB lighting keeps its own.
+  // The sound sensitivity slider was removed (the owner's decision); the OpenRGB lighting's own was removed later too.
   assert.ok(!sliders.includes('sensitivityPercent') && !app.includes('聲音靈敏度'), 'no sensitivity slider');
   for (const [key, label] of [['speedPercent', '動畫速度'], ['opacityPercent', '不透明度'], ['smoothingPercent', '回落柔和度']]) {
     assert.match(sliders, new RegExp(`\\{ key: '${key}', label: '${label}', min: `), key);
