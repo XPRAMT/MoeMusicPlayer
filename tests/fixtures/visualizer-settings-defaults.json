@@ -1,5 +1,5 @@
 {
-  "description": "Defaults and ranges of the Now Playing visual effect settings (settings.json key visualizer, ADR 0056). Rust (src-tauri/src/settings.rs VisualizerSettings) and the page must both match this file. Each style stores only the settings it uses (styleKeys). No style has a sound sensitivity: it was removed (owner's decision) and every effect reacts at 100 % (no gain); a stored sensitivityPercent or intensityPercent is ignored and not written back. styles lists every value a file may hold; ribbons is not offered while it is redesigned and a stored ribbons reads as ring (its own values are kept). The milkdrop style (ADR 0058) reads the waveform, so it has no speed or smoothing; fixedPreset is a name from the installed presets or null. The waveform style (ADR 0059) reads the bands like the ribbons: heightPercent is the height of the curve at a full-scale band as a share of the window height; positionPercent is the centre, 0 at the waveform's base (the side opposite its peaks: one lane up or two lanes outward 0 bottom edge, one lane down 0 top edge; two inward lanes ignore it): laneCount 1 draws the left/right mix on it; 2 draws the left channel at centre - gapPercent/2 and the right channel at centre + gapPercent/2, at half the height; fill false draws thin lines, fillStyle shades filled waveforms, fillDirection applies only to one filled lane; frequencyScale shows the frequency labels (Hz) along the bottom of the window (vertical: the left edge); orientation horizontal puts the bands from left to right with the peaks up, vertical from top to bottom with the peaks right (the horizontal picture turned 90 degrees clockwise: bottom / top become left / right, fillDirection up / down the right / left side); flip puts the low bands at the right (vertical: the bottom). shape is what is drawn through the 48 bands (curve: the Catmull-Rom curve; steps: each of 48 cells at its band value; any other stored shape, the removed bars included, reads as curve); glowPercent scales the thin line's glow (100 = the original look; shown only without a fill), the line's thickness is fixed and a stored lineWidthPercent is ignored and not written back; the colour is always the flowing text-to-accent gradient. A file with the old per-lane lanes[i].positionPercent is read as gap = their distance and centre = lane 1's line (one lane) or their rounded midpoint (two lanes).",
+  "description": "Defaults and ranges of the Now Playing visual effect settings (settings.json key visualizer, ADR 0056). Rust (src-tauri/src/settings.rs VisualizerSettings) and the page must both match this file. Each style stores only the settings it uses (styleKeys). No style has a sound sensitivity: it was removed (owner's decision) and every effect reacts at 100 % (no gain); a stored sensitivityPercent or intensityPercent is ignored and not written back. styles lists every value a file may hold; ribbons is not offered while it is redesigned and a stored ribbons reads as ring (its own values are kept). The milkdrop style (ADR 0058) reads the waveform, so it has no speed or smoothing; fixedPreset is a name from the installed presets or null. The waveform style (ADR 0059) reads the bands like the ribbons: heightPercent is the height of the curve at a full-scale band as a share of the window height; each line count keeps its own centre (owner's decision), 0 at the waveform's base (the side opposite its peaks): positionPercent for one lane (up 0 bottom edge, down 0 top edge), pairPositionPercent for two outward lanes (0 bottom edge; two inward lanes use neither); a file with only positionPercent keeps it as the one-lane centre and two lanes take the default: laneCount 1 draws the left/right mix on its centre; 2 draws the left channel at centre - gapPercent/2 and the right channel at centre + gapPercent/2, at half the height; fill false draws thin lines, fillStyle shades filled waveforms, fillDirection applies only to one filled lane; frequencyScale shows the frequency labels (Hz) along the bottom of the window (vertical: the left edge); orientation horizontal puts the bands from left to right with the peaks up, vertical from top to bottom with the peaks right (the horizontal picture turned 90 degrees clockwise: bottom / top become left / right, fillDirection up / down the right / left side); flip puts the low bands at the right (vertical: the bottom). shape is what is drawn through the 48 bands (curve: the Catmull-Rom curve; steps: each of 48 cells at its band value; any other stored shape, the removed bars included, reads as curve); glowPercent scales the thin line's glow (100 = the original look; shown only without a fill), the line's thickness is fixed and a stored lineWidthPercent is ignored and not written back; the colour is always the flowing text-to-accent gradient. A file with the old per-lane lanes[i].positionPercent is read as gap = their distance and centre = lane 1's line (one lane, positionPercent) or their rounded midpoint (two lanes, pairPositionPercent).",
   "defaults": {
     "enabled": true,
     "style": "ring",
@@ -37,7 +37,8 @@
       "fillStyle": "center",
       "singleDirection": "up",
       "pairDirection": "outward",
-      "positionPercent": 50,
+      "positionPercent": 0,
+      "pairPositionPercent": 50,
       "gapPercent": 50,
       "frequencyScale": false,
       "orientation": "horizontal",
@@ -59,7 +60,7 @@
     "particles": ["speedPercent", "opacityPercent", "smoothingPercent", "spreadMode", "angleDeg"],
     "ring": ["speedPercent", "opacityPercent", "smoothingPercent"],
     "milkdrop": ["opacityPercent", "presetMode", "fixedPreset", "cycleSeconds", "blendSeconds"],
-    "waveform": ["heightPercent", "speedPercent", "opacityPercent", "smoothingPercent", "laneCount", "fill", "fillStyle", "singleDirection", "pairDirection", "positionPercent", "gapPercent", "frequencyScale", "orientation", "flip", "shape", "glowPercent"]
+    "waveform": ["heightPercent", "speedPercent", "opacityPercent", "smoothingPercent", "laneCount", "fill", "fillStyle", "singleDirection", "pairDirection", "positionPercent", "pairPositionPercent", "gapPercent", "frequencyScale", "orientation", "flip", "shape", "glowPercent"]
   },
   "ranges": {
     "angleDeg": [0, 360],
@@ -71,6 +72,7 @@
     "fixedPresetMaxChars": 200,
     "heightPercent": [1, 100],
     "positionPercent": [0, 100],
+    "pairPositionPercent": [0, 100],
     "gapPercent": [0, 100],
     "laneCount": [1, 2],
     "glowPercent": [0, 200]

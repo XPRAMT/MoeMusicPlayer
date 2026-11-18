@@ -330,6 +330,7 @@
     visualizerShownSliderKeys,
     visualizerWaveLayoutIsFixed,
     visualizerWavePositionFromBottom,
+    visualizerWavePositionKey,
     withVisualizerStyleValues,
   } from './lib/now-playing-visualizer.js';
   import NowPlayingVisualizer from './lib/NowPlayingVisualizer.svelte';
@@ -816,6 +817,8 @@
   const VISUALIZER_SLIDER_BY_KEY = Object.fromEntries(VISUALIZER_SLIDERS.map((slider) => [slider.key, slider])) as { [K in VisualizerSlider['key']]: Extract<VisualizerSlider, { key: K }> };
   // The waveform's own sliders are not in the table: its groups show them with the same slider markup.
   const WAVE_HEIGHT_SLIDER = { key: 'heightPercent', label: tr('波形高度'), hint: tr('頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣（2 條向內時是兩條線的中心）之間空間的百分比'), min: VISUALIZER_HEIGHT_PERCENT_MIN, max: VISUALIZER_HEIGHT_PERCENT_MAX } as const;
+  // Two lines share one height (ADR 0059): the same slider and key, only the hint says how it is measured.
+  const WAVE_PAIR_HEIGHT_SLIDER = { ...WAVE_HEIGHT_SLIDER, hint: tr('兩條時：頻帶滿刻度時的高度是視窗高度的一半乘以這個百分比，兩條高度相同；空間不夠時以空間較小的那條為準') } as const;
   const WAVE_GLOW_SLIDER = { key: 'glowPercent', label: tr('光暈'), min: VISUALIZER_GLOW_PERCENT_MIN, max: VISUALIZER_GLOW_PERCENT_MAX } as const;
   const NOW_PLAYING_SETTINGS_TAB_LABELS = [['appearance', tr('外觀')], ['shuffle', tr('隨機模式')], ['effects', tr('特效')], ['rgb', tr('RGB')]] as const;
   const OUTPUT_SETTINGS_TAB_LABELS = [['sound', tr('聲音')], ['rgb', tr('RGB')]] as const;
@@ -5524,26 +5527,27 @@
                   {#if visualizerSettings.style === 'waveform'}
                     {@const wave = visualizerSettings.waveform}
                     {@const vertical = wave.orientation === 'vertical'}
+                    {@const positionKey = visualizerWavePositionKey(wave)}
                     <div class="settings-subsection">
                       <div class="settings-panel-header"><div><h3>{tr("版面")}</h3></div></div>
-                      {@render visualizerChoiceRow(tr('方向'), WAVE_ORIENTATION_CHOICES, wave.orientation, (orientation) => ({ orientation }))}
                       {@render visualizerChoiceRow(tr('條數'), WAVE_LANE_COUNT_CHOICES, wave.laneCount, (laneCount) => ({ laneCount }))}
+                      {@render visualizerChoiceRow(tr('波形方向'), WAVE_ORIENTATION_CHOICES, wave.orientation, (orientation) => ({ orientation }))}
                       {#if wave.laneCount === 2}
-                        {@render visualizerChoiceRow(tr('波形方向'), WAVE_PAIR_DIRECTION_CHOICES, wave.pairDirection, (pairDirection) => ({ pairDirection }))}
+                        {@render visualizerChoiceRow(tr('波峰方向'), WAVE_PAIR_DIRECTION_CHOICES, wave.pairDirection, (pairDirection) => ({ pairDirection }))}
                       {:else}
-                        {@render visualizerChoiceRow(tr('波形方向'), WAVE_SINGLE_DIRECTION_CHOICES[wave.orientation], wave.singleDirection, (singleDirection) => ({ singleDirection }))}
+                        {@render visualizerChoiceRow(tr('波峰方向'), WAVE_SINGLE_DIRECTION_CHOICES[wave.orientation], wave.singleDirection, (singleDirection) => ({ singleDirection }))}
                       {/if}
                       {#if !visualizerWaveLayoutIsFixed(wave)}
                         <div class="lyrics-preference-range">
-                          <span><strong>{vertical ? tr('水平位置') : tr('垂直位置')}</strong><output>{wave.positionPercent}%</output></span>
+                          <span><strong>{vertical ? tr('水平位置') : tr('垂直位置')}</strong><output>{wave[positionKey]}%</output></span>
                           <input
                             type="range"
                             min={VISUALIZER_POSITION_PERCENT_MIN}
                             max={VISUALIZER_POSITION_PERCENT_MAX}
                             step="1"
-                            value={wave.positionPercent}
+                            value={wave[positionKey]}
                             aria-label={vertical ? tr('水平位置') : tr('垂直位置')}
-                            oninput={(event) => updateVisualizerStyleValues({ positionPercent: Number(event.currentTarget.value) })}
+                            oninput={(event) => updateVisualizerStyleValues({ [positionKey]: Number(event.currentTarget.value) })}
                             onchange={() => updateVisualizerSettings({}, true)}
                           />
                           <p class="source-muted-note">
@@ -5598,7 +5602,7 @@
                       <div class="settings-panel-header"><div><h3>{tr("外形")}</h3></div></div>
                       {@render visualizerChoiceRow(tr('形狀'), WAVE_SHAPE_CHOICES, wave.shape, (shape) => ({ shape }))}
                       {@render visualizerChoiceRow(tr('填色'), WAVE_FILL_CHOICES, wave.fill ? wave.fillStyle : 'none', (fill) => WAVE_FILL_PATCHES[fill as keyof typeof WAVE_FILL_PATCHES])}
-                      {@render visualizerSlider(WAVE_HEIGHT_SLIDER)}
+                      {@render visualizerSlider(wave.laneCount === 2 ? WAVE_PAIR_HEIGHT_SLIDER : WAVE_HEIGHT_SLIDER)}
                       {#if !wave.fill}
                         {@render visualizerSlider(WAVE_GLOW_SLIDER)}
                       {/if}
@@ -5697,7 +5701,7 @@
                   {/if}
                   {#if visualizerSettingsError}<p class="source-error-message" role="alert">{visualizerSettingsError}</p>{/if}
                   <!-- One slider card of the 特效 tab: the generic table loop and the waveform groups use it; `label` replaces the table's name where a style calls the setting differently. -->
-                  {#snippet visualizerSlider(slider: VisualizerSlider | typeof WAVE_HEIGHT_SLIDER | typeof WAVE_GLOW_SLIDER, label: string = slider.label)}
+                  {#snippet visualizerSlider(slider: VisualizerSlider | typeof WAVE_HEIGHT_SLIDER | typeof WAVE_PAIR_HEIGHT_SLIDER | typeof WAVE_GLOW_SLIDER, label: string = slider.label)}
                     {@const shownValues = visualizerSettings[visualizerSettings.style] as unknown as Record<string, number>}
                     <div class="lyrics-preference-range">
                       <span><strong>{label}</strong><output>{shownValues[slider.key]}{'unit' in slider ? slider.unit : '%'}</output></span>

@@ -38,7 +38,7 @@ export const VISUALIZER_POSITION_PERCENT_MAX = 100;
 export const VISUALIZER_GAP_PERCENT_MIN = 0;
 export const VISUALIZER_GAP_PERCENT_MAX = 100;
 /**
- * The gap and the centre two inward waveform lines are drawn with, whatever `gapPercent` and `positionPercent` store
+ * The gap and the centre two inward waveform lines are drawn with, whatever `gapPercent` and `pairPositionPercent` store
  * (owner's decision, ADR 0059): their rest lines lie at 50 ∓ 50 %, on the window's two edges.
  */
 export const VISUALIZER_WAVE_INWARD_GAP_PERCENT = 100;
@@ -68,7 +68,7 @@ export const VISUALIZER_STYLE_KEYS = Object.freeze({
   particles: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent', 'spreadMode', 'angleDeg']),
   ring: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent']),
   milkdrop: Object.freeze(['opacityPercent', 'presetMode', 'fixedPreset', 'cycleSeconds', 'blendSeconds']),
-  waveform: Object.freeze(['heightPercent', 'speedPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'singleDirection', 'pairDirection', 'positionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'glowPercent']),
+  waveform: Object.freeze(['heightPercent', 'speedPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'singleDirection', 'pairDirection', 'positionPercent', 'pairPositionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'glowPercent']),
 });
 
 /**
@@ -109,7 +109,10 @@ export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
     singleDirection: /** @type {'up' | 'down'} */ ('up'),
     /** Two lines: peaks away from the centre or toward it; the fill lies on the other side of each line. */
     pairDirection: /** @type {'outward' | 'inward'} */ ('outward'),
-    positionPercent: 50,
+    /** One line: its centre, 0 % = the waveform's base (`visualizerWavePositionPercent`). */
+    positionPercent: 0,
+    /** Two outward lines: their centre, kept apart from the one-line centre (owner's decision). */
+    pairPositionPercent: 50,
     gapPercent: 50,
     /** The frequency labels (Hz) along the bottom of the window (vertical: the left edge). */
     frequencyScale: false,
@@ -141,13 +144,16 @@ function styleOf(style) {
 const LEGACY_WAVE_LANE_POSITIONS = Object.freeze([75, 25]);
 
 /**
- * The waveform's centre (`positionPercent`, 0 = the waveform's base: `visualizerWavePositionPercent`; one lane rests on
- * it, two lanes rest at centre ∓ gap / 2) and the gap
- * between two lanes (`gapPercent`). A file written before them stored a rest line per lane (`lanes[i].positionPercent`);
- * such a file is read once (the Rust `lenient_visualizer` does the same): the gap is the distance between the two
- * lines; the centre is lane 1's number with one lane and the midpoint of the two lines
- * (rounded) with two lanes. A missing or malformed old lane takes that lane's old default. A present `positionPercent`
- * or `gapPercent` wins over the old lanes (malformed: the default). The next save writes only the new keys.
+ * The waveform's two centres (0 = the waveform's base: `visualizerWavePositionPercent`), one per line count (owner's
+ * decision): `positionPercent` for one line (it rests on it), `pairPositionPercent` for two lines (they rest at
+ * centre ∓ gap / 2); and the gap between two lanes (`gapPercent`). A file saved before the split keeps its
+ * `positionPercent` as the one-line centre as it is; two lines take the default. A file written before the centre and
+ * the gap stored a rest line per lane (`lanes[i].positionPercent`); such a file is read once (the Rust
+ * `lenient_visualizer` does the same): the gap is the distance between the two lines; the centre is lane 1's number
+ * with one lane and the midpoint of the two lines (rounded) with two lanes, and it goes to the centre of the stored
+ * line count (the other centre is its default). A missing or malformed old lane takes that lane's old default. A
+ * present `positionPercent`, `pairPositionPercent` or `gapPercent` wins over the old lanes (malformed: the default).
+ * The next save writes only the new keys.
  * @param {Record<string, any> | undefined} waveform
  * @param {1 | 2} laneCount
  */
@@ -162,10 +168,16 @@ function normalizeWaveCenterAndGap(waveform, laneCount) {
     const input = list?.[index] && typeof list[index] === 'object' ? /** @type {Record<string, unknown>} */ (list[index]) : {};
     return position(input.positionPercent, LEGACY_WAVE_LANE_POSITIONS[index]);
   };
-  const oldCenter = list ? (laneCount === 2 ? Math.round((lane(0) + lane(1)) / 2) : lane(0)) : d.positionPercent;
+  const oldCenter = list ? (laneCount === 2 ? Math.round((lane(0) + lane(1)) / 2) : lane(0)) : null;
   const oldGap = list ? Math.abs(lane(0) - lane(1)) : d.gapPercent;
+  /** @param {'positionPercent' | 'pairPositionPercent'} key @param {boolean} pair */
+  const center = (key, pair) => {
+    if (waveform && key in waveform) return position(waveform[key], d[key]);
+    return oldCenter !== null && (laneCount === 2) === pair ? oldCenter : d[key];
+  };
   return {
-    positionPercent: waveform && 'positionPercent' in waveform ? position(waveform.positionPercent, d.positionPercent) : oldCenter,
+    positionPercent: center('positionPercent', false),
+    pairPositionPercent: center('pairPositionPercent', true),
     gapPercent: waveform && 'gapPercent' in waveform ? gap(waveform.gapPercent, d.gapPercent) : oldGap,
   };
 }
@@ -300,10 +312,10 @@ export function visualizerShownSliderKeys(settings, sliderKeys) {
 }
 
 /**
- * Whether the waveform's layout is fixed rather than the stored `gapPercent` and `positionPercent`: two lines pointing
+ * Whether the waveform's layout is fixed rather than the stored `gapPercent` and `pairPositionPercent`: two lines pointing
  * inward always use `VISUALIZER_WAVE_INWARD_GAP_PERCENT` and `VISUALIZER_WAVE_INWARD_POSITION_PERCENT` (owner's
  * decision, ADR 0059), so neither the 間距 nor the position slider is shown. The stored values are kept and used again
- * when the lines point outward or there is one line.
+ * when the lines point outward.
  * @param {Partial<VisualizerWaveformSettings> | undefined} wave
  */
 export function visualizerWaveLayoutIsFixed(wave) {
@@ -320,7 +332,18 @@ export function visualizerWaveGapPercent(wave) {
 }
 
 /**
- * Whether the stored `positionPercent` is measured from the drawing frame's bottom rather than its top: 0 % is always
+ * The stored key of the centre the waveform uses (owner's decision: each line count keeps its own): one line
+ * `positionPercent`, two lines `pairPositionPercent`. The position slider reads and writes this key; two inward lines
+ * use neither (`visualizerWaveLayoutIsFixed`).
+ * @param {Partial<VisualizerWaveformSettings> | undefined} wave
+ * @returns {'positionPercent' | 'pairPositionPercent'}
+ */
+export function visualizerWavePositionKey(wave) {
+  return wave?.laneCount === 2 ? 'pairPositionPercent' : 'positionPercent';
+}
+
+/**
+ * Whether the stored centre (`visualizerWavePositionKey`) is measured from the drawing frame's bottom rather than its top: 0 % is always
  * the waveform's base, the side opposite its peaks (owner's decision, ADR 0059). One line pointing up and two lines
  * pointing outward measure from the bottom (horizontal: the bottom edge; vertical: the left edge); one line pointing
  * down from the top (horizontal: the top edge; vertical: the right edge). The same rule for both orientations, since
@@ -333,14 +356,15 @@ export function visualizerWavePositionFromBottom(wave) {
 
 /**
  * The centre in the drawing frame (percent of the frame height from its top edge; one line rests on it, two lines at
- * centre ∓ gap / 2) the waveform is drawn with: the one place that turns the stored `positionPercent` into a drawing
- * position, used by the shader uniforms. Two inward lines: `VISUALIZER_WAVE_INWARD_POSITION_PERCENT`; measured from
- * the bottom (`visualizerWavePositionFromBottom`): 100 − the stored value; otherwise the stored value.
+ * centre ∓ gap / 2) the waveform is drawn with: the one place that turns the stored centre of the current line count
+ * (`visualizerWavePositionKey`: one line `positionPercent`, two lines `pairPositionPercent`) into a drawing position,
+ * used by the shader uniforms. Two inward lines: `VISUALIZER_WAVE_INWARD_POSITION_PERCENT`; measured from the bottom
+ * (`visualizerWavePositionFromBottom`): 100 − the stored value; otherwise the stored value.
  * @param {Partial<VisualizerWaveformSettings> | undefined} wave
  */
 export function visualizerWavePositionPercent(wave) {
   if (visualizerWaveLayoutIsFixed(wave)) return VISUALIZER_WAVE_INWARD_POSITION_PERCENT;
-  const stored = Number(wave?.positionPercent) || 0;
+  const stored = Number(wave?.[visualizerWavePositionKey(wave)]) || 0;
   return visualizerWavePositionFromBottom(wave) ? 100 - stored : stored;
 }
 
