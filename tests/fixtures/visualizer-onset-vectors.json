@@ -1,5 +1,5 @@
 {
-  "description": "Beat events (onsets) of the shared band analysis (crates/player-visualizer onset.rs; read by the OpenRGB lighting, ADR 0061). Only the Rust implementation exists; a port must reproduce this file. groups are half-open band ranges of the 48 bands; defaults are OnsetParams::default(). sequences: frame f is at time f / frameHz seconds; the first frame is stepped with dt 0, every later one with dt 1 / frameHz (as f32); every band of a group has the level peak * exp(-(time - hit) / decaySeconds) (time and the exponent in f64, the level as f32) for the latest hit at or before time, 0 before the first hit; *OnsetFrames are the frames whose step reports an onset for that group with the default parameters.",
+  "description": "Beat events (onsets) of the shared band analysis (crates/player-visualizer onset.rs; read by the OpenRGB lighting, ADR 0061). Only the Rust implementation exists; a port must reproduce this file. groups are half-open band ranges of the 48 bands; defaults are OnsetParams::default(). sequences: frame f is at time f / frameHz seconds; the first frame is stepped with dt 0, every later one with dt 1 / frameHz (as f32); every band of a group has the level peak * exp(-(time - hit) / decaySeconds) (time and the exponent in f64, the level as f32) for the latest hit at or before time, 0 before the first hit; low/mid/highOnsetFrames are the frames whose step reports an onset for that group with the default parameters; snareOnsetFrames are the frames whose drums().snare reports one (the broadband detection over the bands of broad: flux = mean rise * share of those bands rising by more than broadRiseMin, floor broadThresholdFloor); drums().kick always equals the low group's beat.",
   "lowMidHz": 250,
   "midHighHz": 2000,
   "groups": [
@@ -20,16 +20,18 @@
     }
   ],
   "defaults": {
-    "lagSeconds": 0.06,
+    "lagSeconds": 0.045,
     "meanSeconds": 1.0,
-    "thresholdFactor": 1.5,
-    "thresholdFloor": 0.03,
-    "refractorySeconds": 0.12,
+    "thresholdFactor": 1.0,
+    "thresholdFloor": 0.008,
+    "refractorySeconds": 0.08,
     "rearmRatio": 0.7,
-    "strengthSpan": 0.2,
+    "strengthSpan": 0.08,
     "energyAttackSeconds": 0.02,
     "energyReleaseSeconds": 0.2,
-    "maxGapSeconds": 0.25
+    "maxGapSeconds": 0.25,
+    "broadThresholdFloor": 0.006,
+    "broadRiseMin": 0.02
   },
   "sequences": [
     {
@@ -65,7 +67,8 @@
         286
       ],
       "midOnsetFrames": [],
-      "highOnsetFrames": []
+      "highOnsetFrames": [],
+      "snareOnsetFrames": []
     },
     {
       "name": "kick at 120 BPM, 30 Hz frames",
@@ -100,7 +103,8 @@
         143
       ],
       "midOnsetFrames": [],
-      "highOnsetFrames": []
+      "highOnsetFrames": [],
+      "snareOnsetFrames": []
     },
     {
       "name": "kick, a held mid note and eighth-note hi-hats, 60 Hz frames",
@@ -179,7 +183,34 @@
         248,
         263,
         278
+      ],
+      "snareOnsetFrames": [
+        8,
+        23,
+        38,
+        53,
+        60,
+        68,
+        83,
+        98,
+        113,
+        128,
+        143,
+        158,
+        173,
+        188,
+        203,
+        218,
+        233,
+        248,
+        263,
+        278
       ]
     }
-  ]
+  ],
+  "broad": {
+    "name": "snare",
+    "firstBand": 12,
+    "endBand": 48
+  }
 }

@@ -34,10 +34,17 @@
 //!
 //! Beat events (onsets of the low, mid and high bands) are derived from the band levels in [`onset`].
 //!
+//! [`BandAnalyzer::stereo_bands_with_voice`] also fills a [`VoiceSpectrum`]: the FFTs of the left and the right
+//! channel (which a stereo frame computes anyway) read on a log-frequency grid, keeping only what is the same in both
+//! channels (the centre of the stereo image, where a lead voice sits), once from the long FFT (fine in frequency, for
+//! the pitch) and once from the short FFT (quick in time, for the level). [`melody`] estimates the singing strength
+//! and the pitch height from it. It costs no further FFT and nothing on the audio thread.
+//!
 //! Everything is allocated in [`BandAnalyzer::new`]; pushing, advancing and computing allocate nothing, so the push may
 //! run on an audio thread (a reset only rewinds counters, it does not clear the ring).
 
 pub mod follower;
+pub mod melody;
 pub mod onset;
 
 use std::sync::Arc;
@@ -78,6 +85,53 @@ pub const WAVEFORM_BYTES: usize = WAVEFORM_SAMPLES * WAVEFORM_ARRAYS;
 /// Butterchurn's band edges assume this sample rate; a waveform shows the span of time its 1024 samples cover at it.
 pub const WAVEFORM_REFERENCE_RATE: u32 = 44_100;
 
+/// Lowest frequency of the [`VoiceSpectrum`] grid.
+pub const VOICE_LOW_HZ: f32 = 80.0;
+/// Grid points per octave of the [`VoiceSpectrum`] (three per semitone).
+pub const VOICE_BINS_PER_OCTAVE: usize = 36;
+/// Octaves the [`VoiceSpectrum`] grid spans: [`VOICE_LOW_HZ`] to 64 times that (5120 Hz).
+pub const VOICE_OCTAVES: usize = 6;
+/// Number of grid points of a [`VoiceSpectrum`].
+pub const VOICE_BINS: usize = VOICE_BINS_PER_OCTAVE * VOICE_OCTAVES;
+
+/// The centre of the stereo image of a frame on a log-frequency grid, for the voice / melody estimate ([`melody`]).
+///
+/// Per FFT bin the centre magnitude is `|L + R| / 2` times the square of how alike the two channels are in that bin
+/// (`2 Re(L conj(R)) / (|L|^2 + |R|^2)`, negative values count as 0): a source in the middle of the stereo image
+/// keeps its magnitude; one that is only left or right, or out of phase, vanishes. A mono source keeps everything.
+///
+/// Grid point `k` covers the frequencies within half a step around `VOICE_LOW_HZ * 2^(k / VOICE_BINS_PER_OCTAVE)`.
+/// Its value is the largest centre magnitude of the FFT bins whose centre frequency lies in that range, or, where the
+/// range holds no bin (the grid is finer than the FFT at its low end), the magnitude interpolated at the point's
+/// frequency. A magnitude is relative to full scale (a full-scale sine in both channels reads 1.0 at its bin). Points
+/// above the Nyquist frequency are 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VoiceSpectrum {
+    /// From the long FFT ([`LONG_WINDOW`]): fine in frequency, slow in time.
+    pub centre: [f32; VOICE_BINS],
+    /// From the short FFT ([`WINDOW`]): coarse in frequency, quick in time.
+    pub fast: [f32; VOICE_BINS],
+}
+
+impl VoiceSpectrum {
+    /// Silence.
+    pub const ZERO: Self = Self {
+        centre: [0.0; VOICE_BINS],
+        fast: [0.0; VOICE_BINS],
+    };
+}
+
+impl Default for VoiceSpectrum {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
+/// The frequency of grid point `k` of a [`VoiceSpectrum`].
+pub fn voice_bin_hz(k: usize) -> f32 {
+    VOICE_LOW_HZ * 2f32.powf(k as f32 / VOICE_BINS_PER_OCTAVE as f32)
+}
+
 const RING_MASK: u64 = RING as u64 - 1;
 
 /// Mono downmix ring, the paced playhead, and the short and long FFTs that turn the samples ending at the playhead
@@ -112,6 +166,94 @@ pub struct BandAnalyzer {
     uses_short: bool,
     uses_long: bool,
     table_rate: u32,
+    /// The [`VoiceSpectrum`] grid on the long and on the short FFT, for `table_rate`.
+    voice_long: VoiceGrid,
+    voice_short: VoiceGrid,
+}
+
+/// How a [`VoiceSpectrum`] array is read from one FFT, with its preallocated buffers.
+struct VoiceGrid {
+    /// Per grid point where it reads the FFT.
+    table: [VoiceBins; VOICE_BINS],
+    /// FFT bins the grid reads: `[0, top)`.
+    top: usize,
+    /// The left channel's spectrum (its first `top` bins), kept while the right channel is transformed.
+    left: Box<[Complex<f32>]>,
+    /// Per FFT bin the centre magnitude (not yet relative to full scale).
+    centre: Box<[f32]>,
+}
+
+impl VoiceGrid {
+    fn new(fft_len: usize) -> Self {
+        Self {
+            table: [VoiceBins::default(); VOICE_BINS],
+            top: 0,
+            left: vec![Complex::new(0.0, 0.0); fft_len / 2 + 1].into_boxed_slice(),
+            centre: vec![0.0; fft_len / 2 + 1].into_boxed_slice(),
+        }
+    }
+
+    fn prepare(&mut self, sample_rate: u32, fft_len: usize) {
+        self.table = voice_table(sample_rate, fft_len);
+        self.top = self
+            .table
+            .iter()
+            .filter(|bins| bins.valid)
+            .map(|bins| usize::from(bins.end.max(bins.below + 2)))
+            .max()
+            .unwrap_or(0);
+    }
+
+    /// Keep the left channel's spectrum.
+    fn keep_left(&mut self, transform: &Transform) {
+        self.left[..self.top].copy_from_slice(&transform.spectrum[..self.top]);
+    }
+
+    /// `transform` holds the right channel's spectrum: fill `out` with the centre magnitudes on the grid.
+    fn read(&mut self, transform: &Transform, out: &mut [f32; VOICE_BINS]) {
+        let top = self.top;
+        for ((centre, l), r) in self.centre[..top]
+            .iter_mut()
+            .zip(self.left[..top].iter())
+            .zip(transform.spectrum[..top].iter())
+        {
+            let power = l.norm_sqr() + r.norm_sqr();
+            let alike = if power > 0.0 {
+                (2.0 * (l.re * r.re + l.im * r.im) / power).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            *centre = (l + r).norm() * 0.5 * alike * alike;
+        }
+        let scale = 1.0 / transform.reference;
+        let magnitudes = &self.centre[..top];
+        for (bins, value) in self.table.iter().zip(out.iter_mut()) {
+            *value = scale
+                * if !bins.valid {
+                    0.0
+                } else if bins.end > bins.start {
+                    magnitudes[usize::from(bins.start)..usize::from(bins.end)]
+                        .iter()
+                        .fold(0.0f32, |a, &b| a.max(b))
+                } else {
+                    let below = usize::from(bins.below);
+                    magnitudes[below] * (1.0 - bins.weight) + magnitudes[below + 1] * bins.weight
+                };
+        }
+    }
+}
+
+/// Where one [`VoiceSpectrum`] grid point reads an FFT.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct VoiceBins {
+    /// The half-open bin range whose largest magnitude is taken; empty when the range holds no bin centre.
+    start: u16,
+    end: u16,
+    /// For an empty range: the bin below the point's frequency and the weight of the bin above it.
+    below: u16,
+    weight: f32,
+    /// Below the Nyquist frequency.
+    valid: bool,
 }
 
 /// One band's bins: the FFT it reads and the half-open bin range `[start, end)` in it.
@@ -213,6 +355,8 @@ impl BandAnalyzer {
             uses_short: false,
             uses_long: false,
             table_rate: 0,
+            voice_long: VoiceGrid::new(LONG_WINDOW),
+            voice_short: VoiceGrid::new(WINDOW),
         }
     }
 
@@ -326,7 +470,7 @@ impl BandAnalyzer {
     pub fn bands(&mut self) -> Option<[u8; BANDS]> {
         let end = self.frame_end()?;
         let mut out = [0u8; BANDS];
-        self.levels_into(Channel::Mixed, end, &mut out)
+        self.levels_into(Channel::Mixed, end, false, &mut out)
             .then_some(out)
     }
 
@@ -337,8 +481,32 @@ impl BandAnalyzer {
         let end = self.frame_end()?;
         let mut out = [0u8; STEREO_BANDS];
         let (left, right) = out.split_at_mut(BANDS);
-        (self.levels_into(Channel::Left, end, left) && self.levels_into(Channel::Right, end, right))
-            .then_some(out)
+        (self.levels_into(Channel::Left, end, false, left)
+            && self.levels_into(Channel::Right, end, false, right))
+        .then_some(out)
+    }
+
+    /// [`BandAnalyzer::stereo_bands`] and, from the same FFTs, the [`VoiceSpectrum`] of the frame (see there).
+    /// `voice` is only meaningful when the bands are returned. Allocates nothing; besides the FFTs of `stereo_bands`
+    /// (both always run here) it reads the spectra's bins under about 5.2 kHz once.
+    pub fn stereo_bands_with_voice(
+        &mut self,
+        voice: &mut VoiceSpectrum,
+    ) -> Option<[u8; STEREO_BANDS]> {
+        let end = self.frame_end()?;
+        let mut out = [0u8; STEREO_BANDS];
+        let (left, right) = out.split_at_mut(BANDS);
+        if !self.levels_into(Channel::Left, end, true, left) {
+            return None;
+        }
+        self.voice_long.keep_left(&self.long);
+        self.voice_short.keep_left(&self.short);
+        if !self.levels_into(Channel::Right, end, true, right) {
+            return None;
+        }
+        self.voice_long.read(&self.long, &mut voice.centre);
+        self.voice_short.read(&self.short, &mut voice.fast);
+        Some(out)
     }
 
     /// The end of the next frame's window (the playhead, after the maximum-lead rule), or `None` while less than one
@@ -353,22 +521,25 @@ impl BandAnalyzer {
             self.table = band_table(self.sample_rate);
             self.uses_short = self.table.iter().any(|bins| !bins.long);
             self.uses_long = self.table.iter().any(|bins| bins.long);
+            self.voice_long.prepare(self.sample_rate, LONG_WINDOW);
+            self.voice_short.prepare(self.sample_rate, WINDOW);
             self.table_rate = self.sample_rate;
         }
         Some(end)
     }
 
-    /// Fill `out` (BANDS levels) from the samples of `channel` ending at `end`.
-    fn levels_into(&mut self, channel: Channel, end: u64, out: &mut [u8]) -> bool {
+    /// Fill `out` (BANDS levels) from the samples of `channel` ending at `end`. `both` runs the short and the long FFT
+    /// even when no band reads one of them (the voice grid reads both).
+    fn levels_into(&mut self, channel: Channel, end: u64, both: bool, out: &mut [u8]) -> bool {
         let ring: &[f32] = match channel {
             Channel::Mixed => &self.ring,
             Channel::Left => &self.ring_left,
             Channel::Right => &self.ring_right,
         };
-        if self.uses_short && !self.short.run(ring, end) {
+        if (both || self.uses_short) && !self.short.run(ring, end) {
             return false;
         }
-        if self.uses_long && !self.long.run(ring, end) {
+        if (both || self.uses_long) && !self.long.run(ring, end) {
             return false;
         }
         for (level, bins) in out.iter_mut().zip(self.table.iter()) {
@@ -485,6 +656,34 @@ fn band_table(sample_rate: u32) -> [BandBins; BANDS] {
         let size = if long { LONG_WINDOW } else { WINDOW };
         let (start, end) = bin_range(low_hz, high_hz, rate / size as f32, size / 2);
         *entry = BandBins { long, start, end };
+    }
+    table
+}
+
+/// Where every [`VoiceSpectrum`] grid point reads an FFT of `fft_len` points at `sample_rate`.
+fn voice_table(sample_rate: u32, fft_len: usize) -> [VoiceBins; VOICE_BINS] {
+    let bin_hz = sample_rate as f32 / fft_len as f32;
+    let last_bin = fft_len / 2;
+    let half_step = 2f32.powf(0.5 / VOICE_BINS_PER_OCTAVE as f32);
+    let mut table = [VoiceBins::default(); VOICE_BINS];
+    for (k, entry) in table.iter_mut().enumerate() {
+        let centre_hz = voice_bin_hz(k);
+        let (low_hz, high_hz) = (centre_hz / half_step, centre_hz * half_step);
+        let position = centre_hz / bin_hz;
+        // The point and the bin above it must exist.
+        if bin_hz <= 0.0 || high_hz / bin_hz >= (last_bin - 1) as f32 {
+            continue;
+        }
+        let start = (low_hz / bin_hz).ceil() as usize;
+        let end = (high_hz / bin_hz).ceil() as usize;
+        let below = position.floor() as usize;
+        *entry = VoiceBins {
+            start: start as u16,
+            end: end.max(start) as u16,
+            below: below as u16,
+            weight: position - below as f32,
+            valid: true,
+        };
     }
     table
 }
@@ -1125,5 +1324,140 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The grid point whose range holds `frequency`.
+    fn voice_point(frequency: f32) -> usize {
+        (VOICE_BINS_PER_OCTAVE as f32 * (frequency / VOICE_LOW_HZ).log2()).round() as usize
+    }
+
+    /// Interleaved stereo from a left and a right signal.
+    fn interleave(left: &[f32], right: &[f32]) -> Vec<f32> {
+        left.iter().zip(right).flat_map(|(&l, &r)| [l, r]).collect()
+    }
+
+    fn voice_of(
+        samples: &[f32],
+        sample_rate: u32,
+        channels: u16,
+    ) -> ([u8; STEREO_BANDS], VoiceSpectrum) {
+        let mut analyzer = BandAnalyzer::new();
+        analyzer.push_interleaved(samples, sample_rate, channels);
+        analyzer.advance(Duration::from_secs(10));
+        let mut voice = VoiceSpectrum::ZERO;
+        let bands = analyzer
+            .stereo_bands_with_voice(&mut voice)
+            .expect("enough samples");
+        (bands, voice)
+    }
+
+    /// The largest value of `values` and its index.
+    fn peak_point(values: &[f32; VOICE_BINS]) -> (usize, f32) {
+        values
+            .iter()
+            .copied()
+            .enumerate()
+            .fold(
+                (0, 0.0),
+                |best, (k, value)| if value > best.1 { (k, value) } else { best },
+            )
+    }
+
+    #[test]
+    fn the_voice_grid_spans_six_octaves_in_thirds_of_a_semitone() {
+        assert_eq!(VOICE_BINS, 216);
+        assert_eq!(voice_bin_hz(0), VOICE_LOW_HZ);
+        assert!((voice_bin_hz(VOICE_BINS_PER_OCTAVE) / VOICE_LOW_HZ - 2.0).abs() < 1e-5);
+        assert!((voice_bin_hz(3) / voice_bin_hz(0) - 2f32.powf(1.0 / 12.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_centre_tone_keeps_its_magnitude_in_both_voice_spectra() {
+        for sample_rate in [44_100u32, 48_000, 96_000, 192_000] {
+            for frequency in [220.0f32, 440.0, 1000.0, 3000.0] {
+                let mono = sine(frequency, sample_rate, 2 * LONG_WINDOW, 0.5);
+                let (_, voice) = voice_of(&stereo(&mono), sample_rate, 2);
+                let what = format!("{frequency} Hz at {sample_rate}");
+                for (name, values, tolerance) in
+                    [("centre", &voice.centre, 3usize), ("fast", &voice.fast, 20)]
+                {
+                    let (point, value) = peak_point(values);
+                    // A tone between two bins reads up to 1.42 dB low (Hann); the short FFT's bins are wide.
+                    assert!(
+                        point.abs_diff(voice_point(frequency)) <= tolerance,
+                        "{what} {name}: point {point}"
+                    );
+                    assert!(
+                        value > 0.5 * 0.84 && value < 0.5 * 1.01,
+                        "{what} {name}: {value}"
+                    );
+                }
+                // Far from the tone the long spectrum is empty.
+                let far = voice_point(frequency * 2.5).min(VOICE_BINS - 1);
+                assert!(voice.centre[far] < 1e-3, "{what}: {}", voice.centre[far]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_tone_in_one_channel_or_out_of_phase_is_not_in_the_centre() {
+        let rate = 48_000;
+        let tone = sine(440.0, rate, 2 * LONG_WINDOW, 0.5);
+        let silence = vec![0.0; tone.len()];
+        let inverted: Vec<f32> = tone.iter().map(|sample| -sample).collect();
+        for (what, pcm) in [
+            ("left only", interleave(&tone, &silence)),
+            ("right only", interleave(&silence, &tone)),
+            ("out of phase", interleave(&tone, &inverted)),
+        ] {
+            let (_, voice) = voice_of(&pcm, rate, 2);
+            assert!(peak_point(&voice.centre).1 < 1e-3, "{what}");
+            assert!(peak_point(&voice.fast).1 < 1e-3, "{what}");
+        }
+        // A centre tone under a louder left-only tone: the centre keeps the first and drops the second.
+        let side = sine(1500.0, rate, 2 * LONG_WINDOW, 0.8);
+        let left: Vec<f32> = tone.iter().zip(&side).map(|(a, b)| a + b).collect();
+        let (_, voice) = voice_of(&interleave(&left, &tone), rate, 2);
+        let around = |hz: f32| {
+            let point = voice_point(hz);
+            voice.centre[point - 1..=point + 1]
+                .iter()
+                .fold(0.0f32, |a, &b| a.max(b))
+        };
+        assert!(around(440.0) > 0.4, "{}", around(440.0));
+        assert!(around(1500.0) < 0.01, "{}", around(1500.0));
+        // A mono source is all centre.
+        let (_, voice) = voice_of(&tone, rate, 1);
+        assert!(peak_point(&voice.centre).1 > 0.42);
+        // Silence.
+        let (_, voice) = voice_of(&vec![0.0; 4 * LONG_WINDOW], rate, 2);
+        assert_eq!(voice, VoiceSpectrum::ZERO);
+    }
+
+    #[test]
+    fn the_voice_spectrum_does_not_change_the_bands_and_stops_at_the_nyquist_frequency() {
+        for sample_rate in [8_000u32, 22_050, 44_100, 96_000, 384_000] {
+            let left = sine(300.0, sample_rate, 3 * LONG_WINDOW, 0.4);
+            let right = sine(700.0, sample_rate, 3 * LONG_WINDOW, 0.3);
+            let pcm = interleave(&left, &right);
+            let mut plain = BandAnalyzer::new();
+            plain.push_interleaved(&pcm, sample_rate, 2);
+            plain.advance(Duration::from_secs(10));
+            let (bands, voice) = voice_of(&pcm, sample_rate, 2);
+            assert_eq!(Some(bands), plain.stereo_bands(), "{sample_rate}");
+            let nyquist = sample_rate as f32 / 2.0;
+            for (k, (&centre, &fast)) in voice.centre.iter().zip(&voice.fast).enumerate() {
+                assert!(centre.is_finite() && fast.is_finite());
+                if voice_bin_hz(k) > nyquist {
+                    assert_eq!((centre, fast), (0.0, 0.0), "{sample_rate}: point {k}");
+                }
+            }
+        }
+        // Not available before a full short window, like the bands.
+        let mut analyzer = BandAnalyzer::new();
+        analyzer.push_interleaved(&vec![0.1; 2 * (WINDOW - 1)], 48_000, 2);
+        analyzer.advance(Duration::from_secs(1));
+        let mut voice = VoiceSpectrum::ZERO;
+        assert!(analyzer.stereo_bands_with_voice(&mut voice).is_none());
     }
 }
