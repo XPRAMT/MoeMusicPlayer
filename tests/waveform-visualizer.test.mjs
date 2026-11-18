@@ -10,12 +10,14 @@ import {
   VISUALIZER_GLOW_PERCENT_MIN,
   VISUALIZER_STYLE_KEYS,
   VISUALIZER_WAVE_INWARD_GAP_PERCENT,
+  VISUALIZER_WAVE_INWARD_POSITION_PERCENT,
   VISUALIZER_WAVE_SHAPES,
   normalizeVisualizerSettings,
   visualizerShownSliderKeys,
   visualizerStyleSettings,
-  visualizerWaveGapIsFixed,
   visualizerWaveGapPercent,
+  visualizerWaveLayoutIsFixed,
+  visualizerWavePositionPercent,
   withVisualizerStyleValues,
 } from '../src/lib/now-playing-visualizer.js';
 import {
@@ -203,19 +205,19 @@ test('the gap: two inward lines always use 100 (rest lines at the centre ∓ 50 
   assert.equal(VISUALIZER_WAVE_INWARD_GAP_PERCENT, 100);
   for (const gapPercent of [0, 30, 50, 100]) {
     const inward = wave({ laneCount: 2, pairDirection: 'inward', gapPercent });
-    assert.equal(visualizerWaveGapIsFixed(inward), true);
+    assert.equal(visualizerWaveLayoutIsFixed(inward), true);
     assert.equal(visualizerWaveGapPercent(inward), 100, `inward, stored ${gapPercent}`);
     assert.equal(inward.gapPercent, gapPercent, 'the stored gap is kept');
     const outward = wave({ laneCount: 2, pairDirection: 'outward', gapPercent });
-    assert.equal(visualizerWaveGapIsFixed(outward), false);
+    assert.equal(visualizerWaveLayoutIsFixed(outward), false);
     assert.equal(visualizerWaveGapPercent(outward), gapPercent, `outward, stored ${gapPercent}`);
     // One line: the pair direction means nothing, the gap is not fixed (and not used by the uniforms).
-    assert.equal(visualizerWaveGapIsFixed(wave({ laneCount: 1, pairDirection: 'inward', gapPercent })), false);
+    assert.equal(visualizerWaveLayoutIsFixed(wave({ laneCount: 1, pairDirection: 'inward', gapPercent })), false);
   }
   // The uniforms use the same value: inward rests at the centre ∓ 0.5 whatever is stored; outward at ∓ gap / 2.
   const pos = (patch) => [...uniformsOf(patch).pos].map((value) => Math.round(value * 100));
   assert.deepEqual(pos({ laneCount: 2, pairDirection: 'inward', positionPercent: 50, gapPercent: 30 }), [0, 100]);
-  assert.deepEqual(pos({ laneCount: 2, pairDirection: 'inward', positionPercent: 40, gapPercent: 0 }), [-10, 90]);
+  assert.deepEqual(pos({ laneCount: 2, pairDirection: 'inward', positionPercent: 40, gapPercent: 0 }), [0, 100], 'the stored position is not used either');
   assert.deepEqual(pos({ laneCount: 2, pairDirection: 'outward', positionPercent: 50, gapPercent: 30 }), [35, 65]);
   // Switching back to outward uses the stored gap again.
   const inward = withVisualizerStyleValues(normalizeVisualizerSettings({ style: 'waveform', waveform: { laneCount: 2, gapPercent: 30 } }), 'waveform', { pairDirection: 'inward' });
@@ -226,6 +228,44 @@ test('the gap: two inward lines always use 100 (rest lines at the centre ∓ 50 
   const source = read('../src/lib/waveform-visualizer.js');
   assert.match(source, /const half = two \? visualizerWaveGapPercent\(values\) \/ 200 : 0;/);
   assert.ok(!/gapPercent\)/.test(source.replace(/\/\*\*[\s\S]*?\*\//g, '')), 'no other read of gapPercent in the drawing code');
+});
+
+test('the position: two inward lines always use 50 (rest lines on the window edges), outward and one line the stored value', () => {
+  assert.equal(VISUALIZER_WAVE_INWARD_POSITION_PERCENT, 50);
+  const pos = (settings) => [...waveformUniforms(settings, createWaveformUniforms()).pos].map((value) => Math.round(value * 100));
+  for (const positionPercent of [0, 30, 50, 85, 100]) {
+    const inward = wave({ laneCount: 2, pairDirection: 'inward', positionPercent, gapPercent: 30 });
+    assert.equal(visualizerWavePositionPercent(inward), 50, `inward, stored ${positionPercent}`);
+    assert.equal(inward.positionPercent, positionPercent, 'the stored position is kept');
+    assert.deepEqual(pos(inward), [0, 100], `inward rests on the two edges, stored ${positionPercent}`);
+    for (const orientation of ['horizontal', 'vertical']) {
+      assert.deepEqual(pos(wave({ laneCount: 2, pairDirection: 'inward', positionPercent, gapPercent: 30, orientation })), [0, 100], orientation);
+    }
+    const outward = wave({ laneCount: 2, pairDirection: 'outward', positionPercent, gapPercent: 30 });
+    assert.equal(visualizerWavePositionPercent(outward), positionPercent, `outward, stored ${positionPercent}`);
+    assert.deepEqual(pos(outward), [positionPercent - 15, positionPercent + 15]);
+    for (const singleDirection of ['up', 'down']) {
+      // One line: the pair direction means nothing, the stored position is used.
+      const one = wave({ laneCount: 1, pairDirection: 'inward', singleDirection, positionPercent });
+      assert.equal(visualizerWaveLayoutIsFixed(one), false);
+      assert.equal(visualizerWavePositionPercent(one), positionPercent, `one line ${singleDirection}, stored ${positionPercent}`);
+      assert.deepEqual(pos(one), [positionPercent, positionPercent]);
+    }
+  }
+  // Switching back to outward (or to one line) uses the stored position again; the switch does not change it.
+  const inward = withVisualizerStyleValues(normalizeVisualizerSettings({ style: 'waveform', waveform: { laneCount: 2, positionPercent: 30, gapPercent: 30 } }), 'waveform', { pairDirection: 'inward' });
+  assert.equal(inward.waveform.positionPercent, 30);
+  assert.deepEqual(pos(inward.waveform), [0, 100]);
+  const back = withVisualizerStyleValues(inward, 'waveform', { pairDirection: 'outward' });
+  assert.equal(back.waveform.positionPercent, 30);
+  assert.deepEqual(pos(back.waveform), [15, 45]);
+  const single = withVisualizerStyleValues(inward, 'waveform', { laneCount: 1 });
+  assert.deepEqual(pos(single.waveform), [30, 30]);
+  // The uniforms do not decide the position themselves, and nothing else in the drawing code reads it.
+  const source = read('../src/lib/waveform-visualizer.js');
+  assert.match(source, /const center = visualizerWavePositionPercent\(values\) \/ 100;/);
+  assert.ok(!/positionPercent/.test(source.replace(/\/\*\*[\s\S]*?\*\//g, '')), 'no other read of positionPercent in the drawing code');
+  assert.ok(!/positionPercent/.test(read('../src/lib/WaveformVisualizer.svelte')), 'the component does not read the stored position');
 });
 
 test('uniforms: the peaks point where 波形方向 says, in every style; the default is up / outward', () => {
@@ -627,13 +667,15 @@ test('the 特效 tab, 版面: 方向, 條數, 波形方向, the position, 間距
   assert.match(layout, /\{@render visualizerChoiceRow\('條數'[^\n]*\n\s*\{#if wave\.laneCount === 2\}\s*\{@render visualizerChoiceRow\('波形方向', WAVE_PAIR_DIRECTION_CHOICES, wave\.pairDirection, \(pairDirection\) => \(\{ pairDirection \}\)\)\}\s*\{:else\}\s*\{@render visualizerChoiceRow\('波形方向', WAVE_SINGLE_DIRECTION_CHOICES\[wave\.orientation\], wave\.singleDirection, \(singleDirection\) => \(\{ singleDirection \}\)\)\}\s*\{\/if\}/);
   assert.match(app, /const WAVE_SINGLE_DIRECTION_CHOICES = \{\s*horizontal: \[\['up', '向上'\], \['down', '向下'\]\],\s*vertical: \[\['up', '向右'\], \['down', '向左'\]\],\s*\} as const;/);
   assert.match(app, /const WAVE_PAIR_DIRECTION_CHOICES = \[\['outward', '向外'\], \['inward', '向內'\]\] as const;/);
-  // The position: one slider whatever the lane count, renamed when vertical, with its hint.
+  // The position: one slider whatever the lane count, renamed when vertical, with its hint; not shown for two inward
+  // lines (their position is fixed at 50, the same shared visualizerWaveLayoutIsFixed as 間距).
   assert.equal((layout.match(/<strong>\{vertical \? '水平位置' : '垂直位置'\}<\/strong>/g) ?? []).length, 1);
+  assert.match(layout, /\{#if !visualizerWaveLayoutIsFixed\(wave\)\}\s*<div class="lyrics-preference-range">\s*<span><strong>\{vertical \? '水平位置' : '垂直位置'\}<\/strong>[\s\S]*?<p class="source-muted-note">\{vertical \? '0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心' : '0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心'\}<\/p>\s*<\/div>\s*\{\/if\}\s*\{#if wave\.laneCount === 2 && !visualizerWaveLayoutIsFixed\(wave\)\}/);
   assert.match(layout, /<strong>\{vertical \? '水平位置' : '垂直位置'\}<\/strong><output>\{wave\.positionPercent\}%<\/output>[\s\S]*?min=\{VISUALIZER_POSITION_PERCENT_MIN\}\s+max=\{VISUALIZER_POSITION_PERCENT_MAX\}[\s\S]*?aria-label=\{vertical \? '水平位置' : '垂直位置'\}[\s\S]*?updateVisualizerStyleValues\(\{ positionPercent: Number\(event\.currentTarget\.value\) \}\)/);
   assert.ok(layout.includes("{vertical ? '0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心' : '0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心'}"));
-  // 間距 only with two outward lines (inward the gap is fixed at 100, the shared visualizerWaveGapIsFixed); its hint
+  // 間距 only with two outward lines (inward the gap is fixed at 100, the shared visualizerWaveLayoutIsFixed); its hint
   // does not change with the orientation.
-  assert.match(layout, /\{#if wave\.laneCount === 2 && !visualizerWaveGapIsFixed\(wave\)\}\s*<div class="lyrics-preference-range">\s*<span><strong>間距<\/strong><output>\{wave\.gapPercent\}%<\/output><\/span>[\s\S]*?min=\{VISUALIZER_GAP_PERCENT_MIN\}\s+max=\{VISUALIZER_GAP_PERCENT_MAX\}[\s\S]*?updateVisualizerStyleValues\(\{ gapPercent: Number\(event\.currentTarget\.value\) \}\)[\s\S]*?<p class="source-muted-note">兩條線之間的距離，占視窗高度的百分比<\/p>\s*<\/div>\s*\{\/if\}/);
+  assert.match(layout, /\{#if wave\.laneCount === 2 && !visualizerWaveLayoutIsFixed\(wave\)\}\s*<div class="lyrics-preference-range">\s*<span><strong>間距<\/strong><output>\{wave\.gapPercent\}%<\/output><\/span>[\s\S]*?min=\{VISUALIZER_GAP_PERCENT_MIN\}\s+max=\{VISUALIZER_GAP_PERCENT_MAX\}[\s\S]*?updateVisualizerStyleValues\(\{ gapPercent: Number\(event\.currentTarget\.value\) \}\)[\s\S]*?<p class="source-muted-note">兩條線之間的距離，占視窗高度的百分比<\/p>\s*<\/div>\s*\{\/if\}/);
   // 翻轉 and 頻率刻度: the shared checkbox card, the name only (no small hint); 翻轉 says where the low bands go.
   assert.match(layout, /<label class="settings-check">\s*<input\s+type="checkbox"\s+checked=\{wave\.flip\}\s+onchange=\{\(event\) => updateVisualizerStyleValues\(\{ flip: event\.currentTarget\.checked \}, true\)\}\s*\/>\s*<span class="settings-check-copy">\s*<strong>\{vertical \? '翻轉（低頻改在下方）' : '翻轉（低頻改在右側）'\}<\/strong>\s*<\/span>\s*<\/label>/);
   assert.match(layout, /<label class="settings-check">\s*<input\s+type="checkbox"\s+checked=\{wave\.frequencyScale\}\s+onchange=\{\(event\) => updateVisualizerStyleValues\(\{ frequencyScale: event\.currentTarget\.checked \}, true\)\}\s*\/>\s*<span class="settings-check-copy">\s*<strong>頻率刻度<\/strong>\s*<\/span>\s*<\/label>/);

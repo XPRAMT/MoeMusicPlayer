@@ -328,7 +328,7 @@
     VISUALIZER_SPEED_PERCENT_MIN,
     normalizeVisualizerSettings,
     visualizerShownSliderKeys,
-    visualizerWaveGapIsFixed,
+    visualizerWaveLayoutIsFixed,
     withVisualizerStyleValues,
   } from './lib/now-playing-visualizer.js';
   import NowPlayingVisualizer from './lib/NowPlayingVisualizer.svelte';
@@ -5532,21 +5532,23 @@
                       {:else}
                         {@render visualizerChoiceRow(tr('波形方向'), WAVE_SINGLE_DIRECTION_CHOICES[wave.orientation], wave.singleDirection, (singleDirection) => ({ singleDirection }))}
                       {/if}
-                      <div class="lyrics-preference-range">
-                        <span><strong>{vertical ? tr('水平位置') : tr('垂直位置')}</strong><output>{wave.positionPercent}%</output></span>
-                        <input
-                          type="range"
-                          min={VISUALIZER_POSITION_PERCENT_MIN}
-                          max={VISUALIZER_POSITION_PERCENT_MAX}
-                          step="1"
-                          value={wave.positionPercent}
-                          aria-label={vertical ? tr('水平位置') : tr('垂直位置')}
-                          oninput={(event) => updateVisualizerStyleValues({ positionPercent: Number(event.currentTarget.value) })}
-                          onchange={() => updateVisualizerSettings({}, true)}
-                        />
-                        <p class="source-muted-note">{vertical ? tr('0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心') : tr('0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心')}</p>
-                      </div>
-                      {#if wave.laneCount === 2 && !visualizerWaveGapIsFixed(wave)}
+                      {#if !visualizerWaveLayoutIsFixed(wave)}
+                        <div class="lyrics-preference-range">
+                          <span><strong>{vertical ? tr('水平位置') : tr('垂直位置')}</strong><output>{wave.positionPercent}%</output></span>
+                          <input
+                            type="range"
+                            min={VISUALIZER_POSITION_PERCENT_MIN}
+                            max={VISUALIZER_POSITION_PERCENT_MAX}
+                            step="1"
+                            value={wave.positionPercent}
+                            aria-label={vertical ? tr('水平位置') : tr('垂直位置')}
+                            oninput={(event) => updateVisualizerStyleValues({ positionPercent: Number(event.currentTarget.value) })}
+                            onchange={() => updateVisualizerSettings({}, true)}
+                          />
+                          <p class="source-muted-note">{vertical ? tr('0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心') : tr('0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心')}</p>
+                        </div>
+                      {/if}
+                      {#if wave.laneCount === 2 && !visualizerWaveLayoutIsFixed(wave)}
                         <div class="lyrics-preference-range">
                           <span><strong>{tr("間距")}</strong><output>{wave.gapPercent}%</output></span>
                           <input
