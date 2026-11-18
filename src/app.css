@@ -474,8 +474,9 @@ input:focus-visible {
 }
 
 /* The open Now Playing page covers the whole workspace (already inert then). Chromium keeps rendering covered
-   same-document content, so its animations (loop marquees in library rows, loaders) would keep the page producing
-   frames; skipping its contents stops that while keeping their layout, scroll positions and state for the return.
+   same-document content, so its animations (loaders) would keep the page producing frames; skipping its contents stops
+   that while keeping their layout, scroll positions and state for the return. The loop marquee clock sees the skipped
+   rows as not rendered (IntersectionObserver) and sleeps.
    The box keeps its grid-stretched size (size containment does not change a stretched item in a definite track). */
 .app-shell.has-now-playing-backdrop > .workspace {
   content-visibility: hidden;
@@ -3979,8 +3980,9 @@ select optgroup {
 }
 
 /* The one looping marquee (`src/lib/loop-marquee.ts`, geometry in `loop-marquee-geometry.js`): clip > track > content (+ copy).
-   Only while the content overflows is there a copy and an animation: a linear, sub-pixel transform loop at constant speed
-   with no pauses. The clip clips at its padding box, so any visual padding sits on an outer element. */
+   Only while the content overflows is there a copy, and the shared clock (`loop-marquee-clock.js`) moves the track's
+   transform: all marquees together, 30 steps per second, no pauses. No CSS animation (separate animations would each
+   render on their own instants). The clip clips at its padding box, so any visual padding sits on an outer element. */
 .loop-marquee {
   display: block;
   min-width: 0;
@@ -4013,16 +4015,6 @@ select optgroup {
 
 .loop-marquee.is-overflowing .loop-marquee-track {
   will-change: transform;
-  animation: loop-marquee-scroll var(--loop-marquee-duration, 10s) linear infinite;
-}
-
-@keyframes loop-marquee-scroll {
-  from {
-    transform: translateX(0);
-  }
-  to {
-    transform: translateX(var(--loop-marquee-distance, 0px));
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

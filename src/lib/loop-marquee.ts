@@ -1,15 +1,18 @@
 import { loopMarqueeLayout } from './loop-marquee-geometry.js';
+import { loopMarqueeClock } from './loop-marquee-clock.js';
 
-/** The one looping marquee (play dock title/artist, channel-matrix device names, spectrogram info row).
- * Markup: `<span class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">…`.
+/** The one looping marquee (play dock title/artist, library rows, album cards, channel-matrix device names, spectrogram
+ * info row). Markup: `<span class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">…`.
  * Only while the content overflows its clip does the track get an `aria-hidden` copy of the content and the
- * `is-overflowing` class: a compositor-only linear `transform` loop (`loop-marquee-scroll` in app.css) at constant
- * speed, no pauses, no per-frame script. Measuring happens on resize only; reduced motion keeps the ellipsis. */
+ * `is-overflowing` class, and the shared clock (`loop-marquee-clock.js`) moves its `transform`: every marquee together,
+ * 30 steps per second at constant speed, no pauses; the clock sleeps while nothing visible moves. Measuring happens on
+ * resize and text changes only; reduced motion keeps the ellipsis. */
 export function loopMarquee(clip: HTMLElement): { destroy: () => void } {
   const track = clip.querySelector<HTMLElement>('.loop-marquee-track');
   const content = clip.querySelector<HTMLElement>('.loop-marquee-content');
   if (!track || !content) return { destroy() {} };
   const reduced = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  const clock = loopMarqueeClock();
   let copy: HTMLElement | null = null;
 
   const makeCopy = (): HTMLElement => {
@@ -34,18 +37,16 @@ export function loopMarquee(clip: HTMLElement): { destroy: () => void } {
     clip.classList.toggle('is-overflowing', layout.overflowing);
     if (!layout.overflowing) {
       removeCopy();
-      clip.style.removeProperty('--loop-marquee-distance');
-      clip.style.removeProperty('--loop-marquee-duration');
+      clock.remove(clip);
       return;
     }
     if (!copy) {
       copy = makeCopy();
       track.appendChild(copy);
     }
-    clip.style.setProperty('--loop-marquee-distance', `-${layout.distancePx}px`);
-    clip.style.setProperty('--loop-marquee-duration', `${layout.durationS}s`);
+    clock.set(clip, track, layout.distancePx);
   };
-  // The content is reactive: keep the copy equal to it when only its text changes.
+  // The content is reactive: keep the copy equal to it when only its text changes; new text starts its loop from the beginning.
   const resync = (): void => {
     if (copy) {
       const fresh = makeCopy();
@@ -53,6 +54,7 @@ export function loopMarquee(clip: HTMLElement): { destroy: () => void } {
       copy = fresh;
     }
     update();
+    clock.restart(clip);
   };
 
   update();
@@ -67,6 +69,7 @@ export function loopMarquee(clip: HTMLElement): { destroy: () => void } {
       resizeObserver.disconnect();
       mutationObserver.disconnect();
       reduced?.removeEventListener?.('change', update);
+      clock.remove(clip);
       removeCopy();
     },
   };

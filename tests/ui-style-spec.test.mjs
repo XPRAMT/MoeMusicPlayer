@@ -617,7 +617,7 @@ test('a long music-source name scrolls with the shared looping marquee, not a pr
   assert.match(remote, /<span class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">\{account\.name\}<\/span><\/span><\/span><\/button>/);
   assert.doesNotMatch(remote.slice(remote.indexOf('<style')), /@keyframes|animation\s*:/, 'no private marquee animation');
   const css = sources[0][1].replace(/\/\*[\s\S]*?\*\//g, '');
-  assert.equal((css.match(/@keyframes loop-marquee-scroll/g) ?? []).length, 1, 'one marquee animation in the app');
+  assert.doesNotMatch(css, /@keyframes [\w-]*marquee/, 'marquees move by the one shared clock, not a CSS animation');
 });
 
 test('a marquee inside a soft button keeps the font\'s normal line height so descenders are not clipped', () => {
