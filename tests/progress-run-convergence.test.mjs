@@ -104,10 +104,11 @@ test('the thumb and the band follow the converging clock at every moment, steppi
       const run = playbackProgressRun(clock, 500);
       const segments = progressRunSegments(run.ratio, run.remainingMs, run.via);
       for (const dpr of [1, 2, 3.25]) {
-        for (const [part, widthPx, span] of [['thumb', 402, 1], ['band', 1236, PROGRESS_BAND_SPAN]]) {
-          const keyframes = progressRunKeyframes(segments, part, widthPx, dpr);
+        for (const [part, span] of [['thumb', 1], ['band', PROGRESS_BAND_SPAN]]) {
+          // Both parts take their steps from the track's width (412 CSS px).
+          const keyframes = progressRunKeyframes(segments, part, 412, dpr);
           // A ratio step of each part, in ratio units (travel / n).
-          const stepRatio = segments.map((s) => (s.to - s.from) / progressRunSteps(((s.to - s.from) * 100) / span, widthPx, dpr));
+          const stepRatio = segments.map((s) => (s.to - s.from) / progressRunSteps(s.to - s.from, 412, dpr));
           let last = -1;
           for (let t = 0; t <= run.remainingMs; t += run.remainingMs > 20_000 ? 7 : 1) {
             const shown = ratioAt(keyframes, run.remainingMs, t, span);
@@ -141,19 +142,19 @@ test('each part steps by its own distance, and the keyframes put the bend at con
     assert.equal(keyframes[0].transform, `translateX(${Number((run.ratio * 100).toFixed(5))}%)`);
     assert.equal(keyframes[2].transform, 'translateX(100%)');
     assert.equal(keyframes[2].easing, undefined);
-    // Steps from each part's travel in device pixels (4 per device pixel), not from its share of the time.
-    const first = progressRunSteps((segments[0].to - segments[0].from) * 100, 402, dpr);
-    const second = progressRunSteps((segments[1].to - segments[1].from) * 100, 402, dpr);
+    // Steps from each part's travel across the track in device pixels (2 per device pixel), not from its share of
+    // the time.
+    const first = progressRunSteps(segments[0].to - segments[0].from, 402, dpr);
+    const second = progressRunSteps(segments[1].to - segments[1].from, 402, dpr);
     assert.equal(keyframes[0].easing, `steps(${first})`);
     assert.equal(keyframes[1].easing, `steps(${second})`);
-    // About a quarter device pixel of travel per step in both parts, though they move at different speeds.
-    const whole = progressRunSteps((1 - run.ratio) * 100, 402, dpr);
+    // About half a device pixel of travel per step in both parts, though they move at different speeds.
+    const whole = progressRunSteps(1 - run.ratio, 402, dpr);
     assert.ok(Math.abs(first + second - whole) <= 1, `${first} + ${second} vs ${whole}`);
-    // The band: the same parts, a third of the percentage on a 3 x wider element.
-    const band = progressRunKeyframes(segments, 'band', 402 * PROGRESS_BAND_SPAN, dpr);
-    assert.equal(band[1].offset, keyframes[1].offset);
-    assert.equal(band[0].easing, keyframes[0].easing);
-    assert.equal(band[1].easing, keyframes[1].easing);
+    // The band: the same track width, so the same easings and offsets (the same step instants), its own transforms.
+    const band = progressRunKeyframes(segments, 'band', 402, dpr);
+    assert.deepEqual(band.map((k) => [k.easing, k.offset]), keyframes.map((k) => [k.easing, k.offset]));
+    assert.equal(band[0].transform, `translateX(${Number(((run.ratio * 100) / PROGRESS_BAND_SPAN).toFixed(5))}%)`);
   }
 });
 
@@ -168,7 +169,7 @@ test('a correction that outlasts the track is cut at the end: one part at the co
   const keyframes = progressRunKeyframes(segments, 'thumb', 402, 2);
   for (let t = 0; t <= run.remainingMs; t += 1) {
     const lag = estimatePlaybackPosition(clock, 500 + t) / 10_000 - ratioAt(keyframes, run.remainingMs, t, 1);
-    assert.ok(lag >= -ROUNDING && lag <= 0.05 / progressRunSteps(5, 402, 2) + ROUNDING, `lag ${lag} at ${t}`);
+    assert.ok(lag >= -ROUNDING && lag <= 0.05 / progressRunSteps(0.05, 402, 2) + ROUNDING, `lag ${lag} at ${t}`);
   }
   // A slowing correction that ends shortly before the track does: two parts, still ending exactly at the end.
   const slow = corrected(8_000, 500, -100, 10_000);
@@ -229,9 +230,11 @@ test('the action restarts on a new bend and re-steps both parts on resize', () =
   };
   globalThis.devicePixelRatio = 2;
   try {
-    const thumb = element(400);
-    const band = element(1230);
-    const node = { animate() {}, querySelector: (selector) => (selector === '.progress-thumb-mover' ? thumb : band) };
+    const thumb = element(390);
+    const band = element(1200);
+    const track = { offsetWidth: 400 };
+    const elements = { '.progress-thumb-mover': thumb, '.progress-band': band, '.progress-track': track };
+    const node = { animate() {}, querySelector: (selector) => elements[selector] ?? null };
     const action = progressRun(node, { ratio: 0.5, remainingMs: 60_000, key: 'a', via: null });
     assert.equal(made.length, 2);
     assert.equal(made[0].keyframes.length, 2);
@@ -244,19 +247,27 @@ test('the action restarts on a new bend and re-steps both parts on resize', () =
     assert.equal(made[2].keyframes[1].transform, 'translateX(50.5%)');
     assert.equal(made[2].keyframes[1].offset, 750 / 60_000);
     assert.equal(made[2].timing.duration, 60_000);
-    // thumb: 0.5% of 400 px x 2 = 4 device px -> 16 steps; then 49.5% -> 396 device px -> 1584 steps.
-    assert.equal(made[2].keyframes[0].easing, 'steps(16)');
-    assert.equal(made[2].keyframes[1].easing, 'steps(1584)');
+    // From the track (400 CSS px x 2): 0.005 of it = 4 device px -> 8 steps; then 0.495 -> 396 device px -> 792
+    // steps. The band gets exactly the same easings.
+    assert.equal(made[2].keyframes[0].easing, 'steps(8)');
+    assert.equal(made[2].keyframes[1].easing, 'steps(792)');
+    assert.deepEqual(made[3].keyframes.map((k) => [k.easing, k.offset]), made[2].keyframes.map((k) => [k.easing, k.offset]));
     // Re-render with the same bend: untouched.
     action.update({ ratio: 0.5, remainingMs: 60_000, key: 'a', via: { ratio: 0.505, ms: 750 } });
     assert.equal(made.length, 4);
-    // Wider bar: both parts re-stepped in place, keyframe positions and offsets unchanged.
-    thumb.offsetWidth = 800;
+    // Wider bar: both parts of both elements re-stepped in place, together; keyframe positions and offsets unchanged.
+    track.offsetWidth = 800;
     observers[0].callback();
     assert.equal(made[2].set.length, 1);
-    assert.deepEqual(made[2].set[0].map((k) => k.easing), ['steps(32)', 'steps(3168)', undefined]);
+    assert.equal(made[3].set.length, 1);
+    assert.deepEqual(made[2].set[0].map((k) => k.easing), ['steps(16)', 'steps(1584)', undefined]);
+    assert.deepEqual(made[3].set[0].map((k) => k.easing), ['steps(16)', 'steps(1584)', undefined]);
     assert.deepEqual(made[2].set[0].map((k) => [k.transform, k.offset]), made[2].keyframes.map((k) => [k.transform, k.offset]));
-    assert.equal(made[3].set.length, 0, 'the band did not change size');
+    assert.deepEqual(made[3].set[0].map((k) => [k.transform, k.offset]), made[3].keyframes.map((k) => [k.transform, k.offset]));
+    // Only the elements' own widths changing (the track stays): the steps stay.
+    thumb.offsetWidth = 900;
+    observers[0].callback();
+    assert.equal(made[2].set.length, 1);
     assert.equal(made[2].cancelled, false);
     action.destroy();
   } finally {

@@ -115,8 +115,8 @@
   // play state), starts a smooth correction (`convergeId`) or a drag ends; the clock itself never moves back or skips
   // otherwise (ADR 0028). While a correction runs the run has two parts (`via`): at the clock's converging rate until
   // `convergeUntil`, then at rate 1, so the thumb stays on the clock and never jumps when the run is restarted later.
-  // `run.name` alternates so that a restart at identical numbers is still a change. It moves in quarter device pixel
-  // steps (ADR 0028).
+  // `run.name` alternates so that a restart at identical numbers is still a change. It moves in half device pixel
+  // steps of the track, the thumb and the band at the same instants (ADR 0028).
   let run = $state<PlaybackProgressRun & { name: string; at: number }>({ ratio: 0, remainingMs: null, via: null, name: 'playback-progress-run-a', at: 0 });
   $effect(() => {
     const current = clock;
