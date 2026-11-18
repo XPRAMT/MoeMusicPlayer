@@ -329,6 +329,7 @@
     normalizeVisualizerSettings,
     visualizerShownSliderKeys,
     visualizerWaveLayoutIsFixed,
+    visualizerWavePositionFromBottom,
     withVisualizerStyleValues,
   } from './lib/now-playing-visualizer.js';
   import NowPlayingVisualizer from './lib/NowPlayingVisualizer.svelte';
@@ -5545,7 +5546,15 @@
                             oninput={(event) => updateVisualizerStyleValues({ positionPercent: Number(event.currentTarget.value) })}
                             onchange={() => updateVisualizerSettings({}, true)}
                           />
-                          <p class="source-muted-note">{vertical ? tr('0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心') : tr('0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心')}</p>
+                          <p class="source-muted-note">
+                            {#if wave.laneCount === 2}
+                              {vertical ? tr('兩條線的中心：0% 在視窗最左側，100% 在最右側') : tr('兩條線的中心：0% 在視窗最下方，100% 在最上方')}
+                            {:else if visualizerWavePositionFromBottom(wave)}
+                              {vertical ? tr('0% 在視窗最左側，100% 在最右側') : tr('0% 在視窗最下方，100% 在最上方')}
+                            {:else}
+                              {vertical ? tr('0% 在視窗最右側，100% 在最左側') : tr('0% 在視窗最上方，100% 在最下方')}
+                            {/if}
+                          </p>
                         </div>
                       {/if}
                       {#if wave.laneCount === 2 && !visualizerWaveLayoutIsFixed(wave)}

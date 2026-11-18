@@ -1085,13 +1085,13 @@ export interface VisualizerWaveformSettings extends VisualizerRibbonsSettings {
   singleDirection: 'up' | 'down';
   /** Two lanes: peaks away from the centre (`outward`, fill between the lines) or toward it (`inward`, fill from each window edge to its line). */
   pairDirection: 'outward' | 'inward';
-  /** 0..100, the centre: one lane rests on it, two lanes at centre ∓ gap / 2 (share of the window height; 0 = top edge, 100 = bottom edge). */
+  /** 0..100, the centre: one lane rests on it, two lanes at centre ∓ gap / 2 (share of the window height; 0 = the waveform's base, the side opposite its peaks: one lane up or two lanes outward 0 = bottom edge, one lane down 0 = top edge; vertical: bottom / top become left / right; two inward lanes ignore it). */
   positionPercent: number;
   /** 0..100, the distance between the two lanes' rest lines (share of the window height); used only with two lanes. */
   gapPercent: number;
   /** Show the frequency labels (Hz, on the band scale of the drawing) along the bottom of the window (vertical: the left edge). */
   frequencyScale: boolean;
-  /** `horizontal`: bands from left to right, peaks up; `vertical`: bands from top to bottom, peaks right (the horizontal picture turned 90° clockwise; the position is then measured from the right edge). */
+  /** `horizontal`: bands from left to right, peaks up; `vertical`: bands from top to bottom, peaks right (the horizontal picture turned 90° clockwise). */
   orientation: 'horizontal' | 'vertical';
   /** The low bands at the right (vertical: the bottom) instead of the left (the top). */
   flip: boolean;
