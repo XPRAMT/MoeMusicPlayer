@@ -1,0 +1,961 @@
+//! The lighting effects engine (ADR 0066): 流光, 脈衝, 流星 and 頻譜 on every zone's virtual canvas.
+//!
+//! **One shared state, many canvases.** An [`EffectEngine`] holds everything that moves: a clock, the flow phase, the
+//! rainbow drift, the smoothed loudness, a beat flash per onset group and the live beat events (light waves, comets,
+//! sparkles). [`EffectEngine::advance`] steps it once per frame from the frame's spectrum and
+//! [`BeatFrame`]; [`EffectEngine::render_device`] then only *samples* that state at each LED's place on its zone's
+//! canvas. Every device therefore reacts to the same beat at the same moment, and no device has a rule of its own.
+//!
+//! **The virtual canvas.** A zone is drawn on a canvas of its own size ([`crate::lighting::zone_kind`]): a linear
+//! zone is N×1, a matrix W×H (only the cells its map names have an LED), a single light 1×1. The longer side is the
+//! *long axis*. A cell's place is measured in long-axis lengths: `u` runs 0..1 along the long axis (first LED to last),
+//! `v` across it with the same scale and 0 in the middle, so circles are round on a matrix and a strip is the row
+//! `v = 0`. A 1×1 canvas sits at the origin of every event: the centre for 流光 and 脈衝, the launch point for 流星.
+//!
+//! **The effects** (each defined in two dimensions; strips and single lights are special cases):
+//! - [`EffectKind::Flow`] 流光: colour waves travel along the long axis (slanted on a matrix). The waves move faster
+//!   when the music is louder and never stop; every beat brightens the whole canvas for a moment.
+//! - [`EffectKind::Pulse`] 脈衝: every onset launches a ring from the centre outward (to both ends of a strip, a
+//!   circle on a matrix) that fades; low, mid and high onsets have their own colours. Under it a dim ripple keeps
+//!   moving outward.
+//! - [`EffectKind::Comet`] 流星: a low onset launches a comet with a tail along the long axis (on a matrix several, on
+//!   different rows at different speeds); a high onset lights a few small sparkles. Under it a dim flow keeps moving.
+//! - [`EffectKind::Spectrum`] 頻譜: the drawing of [`crate::lighting`], unchanged.
+//!
+//! **Colour** ([`ColorMode`]): the accent alone (onset groups differ only in how much white is mixed in); the palette
+//! (low onsets the accent, high onsets the secondary colour, mid onsets a mix; the flow alternates between the two);
+//! or the rainbow (the hue changes across the canvas and drifts over time; onset groups are a fixed hue step apart).
+//! [`ColorMode::Gradient`] is drawn as the palette, except by 頻譜, which keeps its text → accent gradient.
+//!
+//! **Beats only add light.** A pixel is `floor × (1 − base) + base colour + beat colour`, then the brightness cap and
+//! the fade, exactly where [`crate::lighting`] applies them. `base` is the part that flows without beats; everything
+//! a beat causes is multiplied by the rhythm strength (律動強度) and *added*, so a beat never makes any channel darker
+//! than the same frame without it, and at strength 0 the effect still flows but ignores beats.
+//!
+//! **Properties.** Deterministic: the same inputs give the same frames (sparkle places and comet rows come from a
+//! hash of the event's serial number, not from a random generator). Frame-rate independent: everything is integrated
+//! from `dt` or evaluated from an event's age. Bounded: the events live in a fixed pool of [`EVENT_CAPACITY`] (a new
+//! event replaces the oldest when it is full) and a frame costs at most `LEDs × live events`. Nothing allocates after
+//! the first frame (the engine keeps a copy of the bands for 頻譜 in a buffer that grows once).
+//!
+//! Every fixed number is a field of [`EffectTuning`], which a caller may replace at any frame.
+
+use crate::lighting::{self, zone_kind, ColorMode, Palette, Rgb, Spectrum, ZoneKind};
+use crate::protocol::{Device, Zone, MATRIX_NO_LED};
+use player_visualizer::onset::{BeatFrame, GROUPS};
+
+/// The most beat events (waves, comets, sparkle bursts) alive at once; a new one replaces the oldest beyond that.
+pub const EVENT_CAPACITY: usize = 48;
+/// The most comets one low onset draws on a matrix ([`EffectTuning::comet_lanes`] is clamped to it).
+pub const MAX_COMET_LANES: usize = 8;
+/// The most sparkles one high onset lights on a canvas ([`EffectTuning::sparkle_max`] is clamped to it).
+pub const MAX_SPARKLES: usize = 12;
+/// The longest step one [`EffectEngine::advance`] takes; a longer `dt` (a stall, a resumed app) counts as this.
+pub const MAX_STEP_SECONDS: f32 = 0.5;
+/// An event older than this is dropped whatever the tuning says.
+pub const MAX_EVENT_SECONDS: f32 = 30.0;
+/// An event whose brightness fell under this share is dropped.
+const DEAD_LEVEL: f32 = 1.0 / 512.0;
+
+/// The lighting effect (燈效), one for all devices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EffectKind {
+    /// 流光
+    #[default]
+    Flow,
+    /// 脈衝
+    Pulse,
+    /// 流星
+    Comet,
+    /// 頻譜
+    Spectrum,
+}
+
+impl EffectKind {
+    pub const ALL: [EffectKind; 4] = [
+        EffectKind::Flow,
+        EffectKind::Pulse,
+        EffectKind::Comet,
+        EffectKind::Spectrum,
+    ];
+}
+
+/// The user's settings of the effect. The defaults are provisional (ADR 0066 D5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectConfig {
+    pub kind: EffectKind,
+    /// The colour mode. It decides the colours of every effect; [`Palette::mode`] is not read by the engine.
+    pub color_mode: ColorMode,
+    /// 律動強度 0..1: how strongly beats add light. 0 ignores beats.
+    pub rhythm: f32,
+    /// 流動速度 0..1: scales every motion between [`EffectTuning::speed_scale_min`] and
+    /// [`EffectTuning::speed_scale_max`].
+    pub flow_speed: f32,
+}
+
+impl Default for EffectConfig {
+    fn default() -> Self {
+        Self {
+            kind: EffectKind::Flow,
+            color_mode: ColorMode::Accent,
+            rhythm: 0.7,
+            flow_speed: 0.5,
+        }
+    }
+}
+
+/// One field of [`EffectTuning`]: its name and default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TuningField {
+    pub name: &'static str,
+    pub default: f32,
+}
+
+macro_rules! effect_tuning {
+    ($( $(#[$doc:meta])* $name:ident = $default:expr; )*) => {
+        /// Every fixed number of the effects (not user settings). All fields are `f32`; lengths are in long-axis
+        /// lengths of the canvas unless the name says `_leds`, times in seconds. [`EffectTuning::DEFAULT`] holds the
+        /// defaults; [`EffectTuning::FIELDS`], [`EffectTuning::get`] and [`EffectTuning::set`] reach the fields by
+        /// name for the live tuning command (ADR 0066 D6). The defaults are provisional until judged on real lights.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct EffectTuning {
+            $( $(#[$doc])* pub $name: f32, )*
+        }
+
+        impl EffectTuning {
+            /// The default of every field.
+            pub const DEFAULT: EffectTuning = EffectTuning { $( $name: $default, )* };
+
+            /// Every field with its default, in declaration order.
+            pub const FIELDS: &'static [TuningField] = &[
+                $( TuningField { name: stringify!($name), default: $default }, )*
+            ];
+
+            /// The value of the field called `name`.
+            pub fn get(&self, name: &str) -> Option<f32> {
+                match name {
+                    $( stringify!($name) => Some(self.$name), )*
+                    _ => None,
+                }
+            }
+
+            /// Sets the field called `name`. `false` (and nothing changed) for an unknown name or a non-finite value.
+            pub fn set(&mut self, name: &str, value: f32) -> bool {
+                if !value.is_finite() {
+                    return false;
+                }
+                match name {
+                    $( stringify!($name) => { self.$name = value; true } )*
+                    _ => false,
+                }
+            }
+        }
+    };
+}
+
+effect_tuning! {
+    // ---- shared ----
+    /// Time constant with which the loudness follows the spectrum's mean level.
+    loudness_seconds = 0.35;
+    /// The spectrum's mean level times this (clamped to 1) is the loudness 0..1.
+    loudness_gain = 2.0;
+    /// Motion scale at 流動速度 0.
+    speed_scale_min = 0.3;
+    /// Motion scale at 流動速度 1.
+    speed_scale_max = 2.0;
+    /// Brightness of the weakest onset (strength 0) as a share of the strongest (strength 1).
+    onset_min_amount = 0.55;
+    /// Brightness of the beat-less base light in silence, as a share of its brightness at full loudness.
+    quiet_level = 0.45;
+    /// Wavelengths of the flowing base light across the long axis (all three moving effects).
+    flow_waves = 1.25;
+    /// Wave cycles per second passing a fixed point in silence (at motion scale 1): the flow never stops.
+    flow_cycles_quiet = 0.18;
+    /// Wave cycles per second passing a fixed point at full loudness (at motion scale 1).
+    flow_cycles_loud = 1.2;
+    /// Exponent of the wave shape (1 = a cosine; larger = narrower bright bands).
+    flow_sharpness = 1.6;
+
+    // ---- colour ----
+    /// Rainbow: degrees of hue per second every colour drifts.
+    rainbow_drift_deg_per_s = 15.0;
+    /// Rainbow: degrees of hue across one long-axis length.
+    rainbow_span_deg = 240.0;
+    /// Rainbow: degrees of hue between the low, the mid and the high onset group.
+    rainbow_group_hue_deg = 100.0;
+    /// Accent mode: share of white mixed into the colour of mid onsets.
+    accent_mid_white = 0.15;
+    /// Accent mode: share of white mixed into the colour of high onsets.
+    accent_high_white = 0.35;
+    /// Palette mode: where the colour of mid onsets lies between the accent (0) and the secondary colour (1).
+    palette_mid_mix = 0.5;
+
+    // ---- 流光 ----
+    /// How much a matrix row is shifted along the long axis per long-axis length across it (the slant of the waves).
+    flow_diagonal = 1.0;
+    /// Brightness of the troughs between the waves.
+    flow_base = 0.08;
+    /// Brightness the wave crests add to the troughs.
+    flow_depth = 0.5;
+    /// Brightness a full-strength low onset adds to the whole canvas at 律動強度 1.
+    flow_beat_boost = 0.7;
+    /// Time constant with which that brightening fades.
+    flow_beat_decay_seconds = 0.2;
+    /// Weight of low onsets in the brightening.
+    flow_beat_low = 1.0;
+    /// Weight of mid onsets in the brightening.
+    flow_beat_mid = 0.5;
+    /// Weight of high onsets in the brightening.
+    flow_beat_high = 0.3;
+
+    // ---- 脈衝 ----
+    /// Long-axis lengths per second a ring travels (at motion scale 1); a strip's end is 0.5 from the centre.
+    pulse_speed = 1.1;
+    /// Time constant with which a ring fades.
+    pulse_decay_seconds = 0.45;
+    /// Length of the glow a ring leaves behind it.
+    pulse_trail = 0.13;
+    /// Width of a ring's leading edge in LEDs (it keeps the movement smooth between LEDs).
+    pulse_edge_leds = 1.0;
+    /// Brightness of a ring from a low onset.
+    pulse_low = 1.0;
+    /// Brightness of a ring from a mid onset.
+    pulse_mid = 0.75;
+    /// Brightness of a ring from a high onset.
+    pulse_high = 0.6;
+    /// Brightness of the troughs of the dim ripple under the rings.
+    pulse_base = 0.04;
+    /// Brightness the crests of that ripple add.
+    pulse_base_depth = 0.14;
+
+    // ---- 流星 ----
+    /// Long-axis lengths per second a comet travels (at motion scale 1).
+    comet_speed = 1.5;
+    /// Length over which a comet's tail fades to 1/e.
+    comet_tail = 0.2;
+    /// Width of a comet's leading edge in LEDs.
+    comet_edge_leds = 1.0;
+    /// Share of white mixed into a comet's head (fades along the tail).
+    comet_head_white = 0.5;
+    /// Comets one low onset launches on a matrix, each on its own row (at most [`MAX_COMET_LANES`] and the rows).
+    comet_lanes = 3.0;
+    /// The slowest of those comets is this share slower than the first.
+    comet_lane_slowdown = 0.45;
+    /// Brightness of the troughs of the dim flow under the comets.
+    comet_base = 0.03;
+    /// Brightness the crests of that flow add.
+    comet_base_depth = 0.1;
+    /// Sparkles one high onset lights per LED of the canvas (at least one).
+    sparkle_density = 0.08;
+    /// The most sparkles one high onset lights on a canvas (at most [`MAX_SPARKLES`]).
+    sparkle_max = 6.0;
+    /// Radius of a sparkle in LEDs (1 = one LED; larger also lights the neighbours dimly).
+    sparkle_size_leds = 1.3;
+    /// Time constant with which a sparkle fades.
+    sparkle_decay_seconds = 0.16;
+    /// Share of white mixed into a sparkle.
+    sparkle_white = 0.5;
+    /// Brightness of a sparkle from a full-strength onset.
+    sparkle_amount = 1.0;
+}
+
+impl Default for EffectTuning {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl EffectTuning {
+    /// Every field with its default.
+    pub fn fields() -> &'static [TuningField] {
+        Self::FIELDS
+    }
+}
+
+const LOW: u8 = 0;
+const MID: u8 = 1;
+const HIGH: u8 = 2;
+
+#[derive(Clone, Copy, Debug)]
+struct Event {
+    alive: bool,
+    /// The onset group that caused it.
+    group: u8,
+    /// Seconds since the onset.
+    age: f32,
+    /// The motion scale integrated since the onset (seconds at scale 1).
+    travel: f32,
+    /// Brightness from the onset's strength.
+    amount: f32,
+    /// The event's serial number: the source of its sparkle places and comet rows.
+    seed: u32,
+}
+
+const NO_EVENT: Event = Event {
+    alive: false,
+    group: LOW,
+    age: 0.0,
+    travel: 0.0,
+    amount: 0.0,
+    seed: 0,
+};
+
+/// A well-mixed 32-bit hash of an event's serial number and an index.
+fn hash(seed: u32, index: u32) -> u32 {
+    let mut x = seed
+        .wrapping_mul(0x9E37_79B9)
+        .wrapping_add(index.wrapping_mul(0x85EB_CA6B))
+        .wrapping_add(0x6A09_E667);
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846C_A68B);
+    x ^= x >> 16;
+    x
+}
+
+fn hash_unit(seed: u32, index: u32) -> f32 {
+    (hash(seed, index) >> 8) as f32 / (1u32 << 24) as f32
+}
+
+fn unit(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// What is left after `dt` of a decay with time constant `tau`.
+fn decay(dt: f32, tau: f32) -> f32 {
+    if tau.is_nan() || tau <= 0.0 {
+        0.0
+    } else {
+        (-dt / tau).exp()
+    }
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn add(a: Rgb, b: Rgb, k: f32) -> Rgb {
+    Rgb {
+        r: a.r + b.r * k,
+        g: a.g + b.g * k,
+        b: a.b + b.b * k,
+    }
+}
+
+const WHITE: Rgb = Rgb {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+};
+
+/// The state every device's picture is sampled from. One engine serves all devices.
+#[derive(Clone, Debug)]
+pub struct EffectEngine {
+    /// Seconds advanced since the start or the last reset.
+    time: f64,
+    /// Wave cycles of the flow that passed a fixed point.
+    phase: f64,
+    /// Degrees the rainbow drifted.
+    drift: f64,
+    /// The smoothed loudness 0..1.
+    loudness: f32,
+    /// The level the loudness followed in the last frame.
+    target: f32,
+    /// Whether the loudness took over a first frame.
+    primed: bool,
+    /// The fading brightening of the last onsets per group (流光).
+    flash: [f32; GROUPS],
+    events: [Event; EVENT_CAPACITY],
+    /// Events launched so far (the next event's serial number).
+    launched: u32,
+    /// The effect the live events belong to.
+    kind: EffectKind,
+    /// The last frame's spectrum, for 頻譜.
+    bands: Vec<f32>,
+    mean: f32,
+    bass: f32,
+}
+
+impl Default for EffectEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EffectEngine {
+    pub fn new() -> Self {
+        Self {
+            time: 0.0,
+            phase: 0.0,
+            drift: 0.0,
+            loudness: 0.0,
+            target: 0.0,
+            primed: false,
+            flash: [0.0; GROUPS],
+            events: [NO_EVENT; EVENT_CAPACITY],
+            launched: 0,
+            kind: EffectKind::default(),
+            bands: Vec::with_capacity(128),
+            mean: 0.0,
+            bass: 0.0,
+        }
+    }
+
+    /// Back to the state of [`EffectEngine::new`] (keeps the band buffer's memory).
+    pub fn reset(&mut self) {
+        self.time = 0.0;
+        self.phase = 0.0;
+        self.drift = 0.0;
+        self.loudness = 0.0;
+        self.target = 0.0;
+        self.primed = false;
+        self.flash = [0.0; GROUPS];
+        self.events = [NO_EVENT; EVENT_CAPACITY];
+        self.launched = 0;
+        self.bands.clear();
+        self.mean = 0.0;
+        self.bass = 0.0;
+    }
+
+    /// Seconds advanced so far.
+    pub fn time(&self) -> f64 {
+        self.time
+    }
+
+    /// The smoothed loudness 0..1.
+    pub fn loudness(&self) -> f32 {
+        self.loudness
+    }
+
+    /// Beat events alive now (at most [`EVENT_CAPACITY`]).
+    pub fn live_events(&self) -> usize {
+        self.events.iter().filter(|event| event.alive).count()
+    }
+
+    /// One frame: moves everything by `dt` seconds (clamped to 0..[`MAX_STEP_SECONDS`]; a non-finite `dt` is 0), then
+    /// launches the events of the onsets in `beat`, so a frame rendered right after shows an onset at its origin.
+    /// Call it once per frame, before rendering the devices. Changing [`EffectConfig::kind`] drops the live events.
+    pub fn advance(
+        &mut self,
+        dt: f32,
+        spectrum: &Spectrum<'_>,
+        beat: &BeatFrame,
+        config: &EffectConfig,
+        tuning: &EffectTuning,
+    ) {
+        let dt = if dt.is_finite() {
+            dt.clamp(0.0, MAX_STEP_SECONDS)
+        } else {
+            0.0
+        };
+        self.bands.clear();
+        self.bands.extend_from_slice(spectrum.bands);
+        self.mean = spectrum.mean;
+        self.bass = spectrum.bass;
+        if config.kind != self.kind {
+            self.kind = config.kind;
+            self.events = [NO_EVENT; EVENT_CAPACITY];
+            self.flash = [0.0; GROUPS];
+        }
+
+        // Loudness, then the flow phase from the mean of the speed before and after (so the phase barely depends on
+        // the frame rate while the loudness changes).
+        let target = unit(spectrum.mean * tuning.loudness_gain);
+        let before = self.loudness;
+        if !self.primed {
+            self.loudness = target;
+            self.primed = true;
+        } else if dt > 0.0 {
+            // The level between two frames counts as a straight line from the last frame's to this one's, and the
+            // loudness follows that line exactly: a slow frame rate then lags no more than a fast one.
+            let tau = tuning.loudness_seconds;
+            if tau.is_nan() || tau <= 0.0 {
+                self.loudness = target;
+            } else {
+                let slope = (target - self.target) / dt * tau;
+                self.loudness =
+                    unit(target - slope + (before - self.target + slope) * decay(dt, tau));
+            }
+        }
+        self.target = target;
+        let scale = lerp(
+            tuning.speed_scale_min,
+            tuning.speed_scale_max,
+            unit(config.flow_speed),
+        )
+        .max(0.0);
+        let cycles = |loudness: f32| {
+            lerp(tuning.flow_cycles_quiet, tuning.flow_cycles_loud, loudness).max(0.0)
+        };
+        let dt64 = f64::from(dt);
+        self.phase += dt64 * f64::from(scale * 0.5 * (cycles(before) + cycles(self.loudness)));
+        self.drift =
+            (self.drift + dt64 * f64::from(tuning.rainbow_drift_deg_per_s)).rem_euclid(360.0);
+        self.time += dt64;
+
+        let fade = decay(dt, tuning.flow_beat_decay_seconds);
+        for flash in &mut self.flash {
+            *flash *= fade;
+        }
+        let kind = self.kind;
+        for event in &mut self.events {
+            if !event.alive {
+                continue;
+            }
+            event.age += dt;
+            event.travel += dt * scale;
+            event.alive = event_lives(kind, event, tuning);
+        }
+
+        for (group, state) in beat.groups().iter().enumerate() {
+            if !state.onset {
+                continue;
+            }
+            let amount = lerp(unit(tuning.onset_min_amount), 1.0, unit(state.strength));
+            self.flash[group] = self.flash[group].max(amount);
+            let group = group as u8;
+            let launches = match kind {
+                EffectKind::Pulse => true,
+                EffectKind::Comet => group == LOW || group == HIGH,
+                EffectKind::Flow | EffectKind::Spectrum => false,
+            };
+            if launches {
+                self.launch(group, amount);
+            }
+        }
+    }
+
+    /// Puts a new event into a free place, or in place of the oldest.
+    fn launch(&mut self, group: u8, amount: f32) {
+        let mut place = 0;
+        let mut oldest = f32::NEG_INFINITY;
+        for (index, event) in self.events.iter().enumerate() {
+            if !event.alive {
+                place = index;
+                break;
+            }
+            if event.age > oldest {
+                oldest = event.age;
+                place = index;
+            }
+        }
+        self.events[place] = Event {
+            alive: true,
+            group,
+            age: 0.0,
+            travel: 0.0,
+            amount,
+            seed: self.launched,
+        };
+        self.launched = self.launched.wrapping_add(1);
+    }
+
+    /// One colour per LED of `device` into `out` (the protocol's packed colours, zones one after another in their
+    /// order; LEDs no zone covers get the floor glow). `out` is normally `device.led_count` long; a shorter slice is
+    /// filled as far as it goes. `reversed` flips the long axis of 流光 and 流星 for this device (脈衝 always spreads
+    /// from the centre, 頻譜 is not flipped). `palette.mode` is ignored: the colour mode is `config.color_mode`.
+    /// The floor glow, the brightness cap and `fade` (0..1) apply as in [`crate::lighting`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_device(
+        &self,
+        device: &Device,
+        palette: &Palette,
+        config: &EffectConfig,
+        tuning: &EffectTuning,
+        reversed: bool,
+        fade: f32,
+        out: &mut [u32],
+    ) {
+        let palette = Palette {
+            mode: config.color_mode,
+            ..*palette
+        };
+        if config.kind == EffectKind::Spectrum {
+            let spectrum = Spectrum {
+                bands: &self.bands,
+                mean: self.mean,
+                bass: self.bass,
+            };
+            lighting::render_spectrum_into(device, &spectrum, &palette, fade, out);
+            return;
+        }
+        let painter = Painter::new(self, &palette, config, tuning, reversed, fade);
+        out.fill(painter.pack(Rgb::BLACK, 0.0, Rgb::BLACK));
+        lighting::for_each_zone(device, out, |zone, leds| painter.zone(zone, leds));
+    }
+
+    /// [`EffectEngine::render_device`] for one zone: `out` holds the zone's LEDs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_zone(
+        &self,
+        zone: &Zone,
+        palette: &Palette,
+        config: &EffectConfig,
+        tuning: &EffectTuning,
+        reversed: bool,
+        fade: f32,
+        out: &mut [u32],
+    ) {
+        let palette = Palette {
+            mode: config.color_mode,
+            ..*palette
+        };
+        if config.kind == EffectKind::Spectrum {
+            let spectrum = Spectrum {
+                bands: &self.bands,
+                mean: self.mean,
+                bass: self.bass,
+            };
+            lighting::draw_zone(zone, &spectrum, &palette, fade, out);
+            return;
+        }
+        let painter = Painter::new(self, &palette, config, tuning, reversed, fade);
+        out.fill(painter.pack(Rgb::BLACK, 0.0, Rgb::BLACK));
+        painter.zone(zone, out);
+    }
+}
+
+/// Whether an event can still light anything.
+fn event_lives(kind: EffectKind, event: &Event, tuning: &EffectTuning) -> bool {
+    if event.age > MAX_EVENT_SECONDS {
+        return false;
+    }
+    match (kind, event.group) {
+        (EffectKind::Pulse, _) => {
+            // The farthest cell of a square matrix is 0.71 from the centre.
+            decay(event.age, tuning.pulse_decay_seconds) >= DEAD_LEVEL
+                && event.travel * tuning.pulse_speed <= 0.75 + 6.0 * tuning.pulse_trail.max(0.0)
+        }
+        (EffectKind::Comet, HIGH) => decay(event.age, tuning.sparkle_decay_seconds) >= DEAD_LEVEL,
+        (EffectKind::Comet, _) => {
+            let slowest = (1.0 - unit(tuning.comet_lane_slowdown)).max(0.1);
+            event.travel * tuning.comet_speed * slowest <= 1.0 + 6.0 * tuning.comet_tail.max(0.0)
+        }
+        _ => false,
+    }
+}
+
+/// A canvas: `long` cells along the long axis, `short` across it.
+#[derive(Clone, Copy)]
+struct Canvas {
+    long: usize,
+    short: usize,
+}
+
+/// Everything that is the same for every LED of one device in one frame.
+struct Painter<'a> {
+    engine: &'a EffectEngine,
+    palette: &'a Palette,
+    tuning: &'a EffectTuning,
+    kind: EffectKind,
+    mode: ColorMode,
+    rhythm: f32,
+    reversed: bool,
+    /// The floor glow.
+    floor: Rgb,
+    /// Brightness cap times fade.
+    gain: f32,
+    /// Brightness of the base light from the loudness.
+    level: f32,
+    /// The flow phase modulo 2 cycles (the palette alternates every other wave).
+    phase: f32,
+    /// Rainbow hue at flow coordinate 0: the drift minus what the waves carried away.
+    flow_hue: f32,
+    /// Rainbow hue of the low onset group at position 0.
+    drift_hue: f32,
+    /// 流光: the brightening of the canvas by the beats.
+    flash: f32,
+}
+
+impl<'a> Painter<'a> {
+    fn new(
+        engine: &'a EffectEngine,
+        palette: &'a Palette,
+        config: &EffectConfig,
+        tuning: &'a EffectTuning,
+        reversed: bool,
+        fade: f32,
+    ) -> Self {
+        let rhythm = unit(config.rhythm);
+        let waves = f64::from(tuning.flow_waves.max(0.01));
+        let carried = engine.phase / waves * f64::from(tuning.rainbow_span_deg);
+        let flash = engine.flash[0] * tuning.flow_beat_low
+            + engine.flash[1] * tuning.flow_beat_mid
+            + engine.flash[2] * tuning.flow_beat_high;
+        Self {
+            engine,
+            palette,
+            tuning,
+            kind: config.kind,
+            mode: match config.color_mode {
+                ColorMode::Gradient => ColorMode::Palette,
+                mode => mode,
+            },
+            rhythm,
+            reversed: reversed && matches!(config.kind, EffectKind::Flow | EffectKind::Comet),
+            floor: palette.accent.scale(palette.floor),
+            gain: palette.brightness * unit(fade),
+            level: lerp(unit(tuning.quiet_level), 1.0, engine.loudness),
+            phase: engine.phase.rem_euclid(2.0) as f32,
+            flow_hue: (engine.drift - carried).rem_euclid(360.0) as f32,
+            drift_hue: engine.drift as f32,
+            flash: (flash * tuning.flow_beat_boost * rhythm).max(0.0),
+        }
+    }
+
+    /// The pixel: the floor glow under the base light, the beat light added (each channel at most full), then the
+    /// cap and the fade.
+    fn pack(&self, base: Rgb, base_level: f32, beat: Rgb) -> u32 {
+        let floor = self.floor.scale(1.0 - unit(base_level));
+        let sum = add(add(floor, base, 1.0), beat, 1.0);
+        Rgb {
+            r: sum.r.min(1.0),
+            g: sum.g.min(1.0),
+            b: sum.b.min(1.0),
+        }
+        .scale(self.gain)
+        .packed()
+    }
+
+    /// The colour of onset group `group` at `position` (long-axis lengths; only the rainbow reads it).
+    fn group_color(&self, group: u8, position: f32) -> Rgb {
+        let t = self.tuning;
+        match self.mode {
+            ColorMode::Accent => {
+                let white = match group {
+                    LOW => 0.0,
+                    MID => t.accent_mid_white,
+                    _ => t.accent_high_white,
+                };
+                self.palette.accent.mix(WHITE, white)
+            }
+            ColorMode::Palette | ColorMode::Gradient => {
+                let mix = match group {
+                    LOW => 0.0,
+                    MID => t.palette_mid_mix,
+                    _ => 1.0,
+                };
+                self.palette.accent.mix(self.palette.secondary, mix)
+            }
+            ColorMode::Rainbow => Rgb::hue(
+                self.drift_hue
+                    + t.rainbow_group_hue_deg * f32::from(group)
+                    + t.rainbow_span_deg * position,
+            ),
+        }
+    }
+
+    /// The flowing base light at flow coordinate `s` (long-axis lengths; the waves move toward larger `s`): the wave
+    /// height 0..1 and the colour there.
+    fn flow(&self, s: f32) -> (f32, Rgb) {
+        let t = self.tuning;
+        let p = s * t.flow_waves - self.phase;
+        let wave = (0.5 + 0.5 * (std::f32::consts::TAU * p).cos())
+            .max(0.0)
+            .powf(t.flow_sharpness.max(0.01));
+        let color = match self.mode {
+            ColorMode::Accent => self.palette.accent,
+            // One crest the accent, the next the secondary colour, blending in the troughs between.
+            ColorMode::Palette | ColorMode::Gradient => self.palette.accent.mix(
+                self.palette.secondary,
+                0.5 - 0.5 * (std::f32::consts::PI * p).cos(),
+            ),
+            ColorMode::Rainbow => Rgb::hue(self.flow_hue + t.rainbow_span_deg * s),
+        };
+        (wave, color)
+    }
+
+    fn zone(&self, zone: &Zone, out: &mut [u32]) {
+        match zone_kind(zone) {
+            ZoneKind::Single => {
+                let color = self.cell(Canvas { long: 1, short: 1 }, 0, 0);
+                out.fill(color);
+            }
+            ZoneKind::Linear => {
+                let canvas = Canvas {
+                    long: out.len(),
+                    short: 1,
+                };
+                for (i, led) in out.iter_mut().enumerate() {
+                    *led = self.cell(canvas, i, 0);
+                }
+            }
+            ZoneKind::Matrix => {
+                let Some(matrix) = zone.matrix.as_ref() else {
+                    return;
+                };
+                let width = matrix.width as usize;
+                let height = matrix.height as usize;
+                let wide = width >= height;
+                let canvas = Canvas {
+                    long: width.max(height),
+                    short: width.min(height),
+                };
+                for y in 0..height {
+                    for x in 0..width {
+                        let Some(&cell) = matrix.map.get(y * width + x) else {
+                            continue;
+                        };
+                        if cell == MATRIX_NO_LED {
+                            continue;
+                        }
+                        let Some(led) = out.get_mut(cell as usize) else {
+                            continue;
+                        };
+                        let (along, across) = if wide { (x, y) } else { (y, x) };
+                        *led = self.cell(canvas, along, across);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The colour of the cell `along` (0..long) / `across` (0..short) of `canvas`.
+    fn cell(&self, canvas: Canvas, along: usize, across: usize) -> u32 {
+        let t = self.tuning;
+        let single = canvas.long <= 1;
+        let along = if self.reversed {
+            canvas.long - 1 - along.min(canvas.long - 1)
+        } else {
+            along
+        };
+        // LEDs per long-axis length (1 for a single light, so `_leds` widths stay finite).
+        let pitch = (canvas.long.max(2) - 1) as f32;
+        let (u, v) = if single {
+            (0.5, 0.0)
+        } else {
+            (
+                along as f32 / pitch,
+                (across as f32 - (canvas.short - 1) as f32 * 0.5) / pitch,
+            )
+        };
+        match self.kind {
+            EffectKind::Flow => {
+                let (wave, color) = self.flow(u - 0.5 + v * t.flow_diagonal);
+                let level = unit((t.flow_base + t.flow_depth * wave) * self.level);
+                self.pack(color.scale(level), level, color.scale(self.flash))
+            }
+            EffectKind::Pulse => {
+                let distance = ((u - 0.5) * (u - 0.5) + v * v).sqrt();
+                let (wave, color) = self.flow(distance);
+                let level = unit((t.pulse_base + t.pulse_base_depth * wave) * self.level);
+                let edge = (t.pulse_edge_leds / pitch).max(1e-4);
+                let trail = t.pulse_trail.max(1e-4);
+                let mut beat = Rgb::BLACK;
+                for event in self.engine.events.iter().filter(|event| event.alive) {
+                    let x = distance - event.travel * t.pulse_speed;
+                    let shape = if x > 0.0 {
+                        1.0 - x / edge
+                    } else {
+                        (x / trail).exp()
+                    };
+                    if shape <= DEAD_LEVEL {
+                        continue;
+                    }
+                    let weight = match event.group {
+                        LOW => t.pulse_low,
+                        MID => t.pulse_mid,
+                        _ => t.pulse_high,
+                    };
+                    let amount = event.amount
+                        * weight
+                        * decay(event.age, t.pulse_decay_seconds)
+                        * shape
+                        * self.rhythm;
+                    beat = add(beat, self.group_color(event.group, distance), amount);
+                }
+                self.pack(color.scale(level), level, beat)
+            }
+            EffectKind::Comet => {
+                let (wave, color) = self.flow(u - 0.5 + v * t.flow_diagonal);
+                let level = unit((t.comet_base + t.comet_base_depth * wave) * self.level);
+                // A single light sits where the comets are launched.
+                let at = if single { 0.0 } else { u };
+                let edge = (t.comet_edge_leds / pitch).max(1e-4);
+                let tail = t.comet_tail.max(1e-4);
+                let lanes = if canvas.short > 1 {
+                    (t.comet_lanes.round().max(1.0) as usize)
+                        .min(MAX_COMET_LANES)
+                        .min(canvas.short)
+                } else {
+                    1
+                };
+                let cells = canvas.long * canvas.short;
+                let sparkles = ((cells as f32 * t.sparkle_density).ceil().max(1.0) as usize)
+                    .min(t.sparkle_max.round().max(1.0) as usize)
+                    .min(MAX_SPARKLES);
+                let size = t.sparkle_size_leds.max(1e-3);
+                let mut beat = Rgb::BLACK;
+                for event in self.engine.events.iter().filter(|event| event.alive) {
+                    if event.group == HIGH {
+                        let glow = event.amount
+                            * t.sparkle_amount
+                            * decay(event.age, t.sparkle_decay_seconds)
+                            * self.rhythm;
+                        if glow <= DEAD_LEVEL {
+                            continue;
+                        }
+                        let mut shape = 0.0f32;
+                        if single {
+                            shape = 1.0;
+                        } else {
+                            for k in 0..sparkles as u32 {
+                                let cu = hash(event.seed, 2 * k) as usize % canvas.long;
+                                let cv = hash(event.seed, 2 * k + 1) as usize % canvas.short;
+                                let du = along as f32 - cu as f32;
+                                let dv = across as f32 - cv as f32;
+                                let near = 1.0 - (du * du + dv * dv).sqrt() / size;
+                                shape = shape.max(near);
+                            }
+                        }
+                        if shape > 0.0 {
+                            let color = self.group_color(HIGH, u).mix(WHITE, unit(t.sparkle_white));
+                            beat = add(beat, color, glow * shape);
+                        }
+                        continue;
+                    }
+                    let run = event.travel * t.comet_speed;
+                    let first_row = hash(event.seed, 1000) as usize % canvas.short;
+                    for lane in 0..lanes {
+                        let mut head = run;
+                        if !single {
+                            let row = (first_row + lane * canvas.short / lanes) % canvas.short;
+                            if row != across {
+                                continue;
+                            }
+                            if lane > 0 {
+                                head *= 1.0
+                                    - unit(t.comet_lane_slowdown)
+                                        * hash_unit(event.seed, 2000 + lane as u32);
+                            }
+                        }
+                        let x = at - head;
+                        let (shape, heat) = if x > 0.0 {
+                            (1.0 - x / edge, 1.0)
+                        } else {
+                            ((x / tail).exp(), (4.0 * x / tail).exp())
+                        };
+                        if shape <= DEAD_LEVEL {
+                            continue;
+                        }
+                        let color = self
+                            .group_color(LOW, at)
+                            .mix(WHITE, unit(t.comet_head_white) * heat);
+                        beat = add(beat, color, event.amount * shape * self.rhythm);
+                    }
+                }
+                self.pack(color.scale(level), level, beat)
+            }
+            // Drawn by `lighting`; never reaches here.
+            EffectKind::Spectrum => self.pack(Rgb::BLACK, 0.0, Rgb::BLACK),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

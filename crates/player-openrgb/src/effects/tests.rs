@@ -1,0 +1,973 @@
+use super::*;
+use crate::protocol::{Matrix, ZONE_TYPE_LINEAR, ZONE_TYPE_MATRIX, ZONE_TYPE_SINGLE};
+use player_visualizer::onset::GroupBeat;
+
+const MOVING: [EffectKind; 3] = [EffectKind::Flow, EffectKind::Pulse, EffectKind::Comet];
+const MODES: [ColorMode; 4] = [
+    ColorMode::Accent,
+    ColorMode::Palette,
+    ColorMode::Rainbow,
+    ColorMode::Gradient,
+];
+const ACCENT: (u8, u8, u8) = (40, 80, 255);
+const SECONDARY: (u8, u8, u8) = (255, 120, 20);
+
+fn palette() -> Palette {
+    Palette {
+        mode: ColorMode::Accent,
+        accent: Rgb::from_bytes(ACCENT.0, ACCENT.1, ACCENT.2),
+        secondary: Rgb::from_bytes(SECONDARY.0, SECONDARY.1, SECONDARY.2),
+        text: Rgb::from_bytes(255, 255, 255),
+        brightness: 1.0,
+        floor: 0.1,
+    }
+}
+
+fn config(kind: EffectKind, color_mode: ColorMode) -> EffectConfig {
+    EffectConfig {
+        kind,
+        color_mode,
+        rhythm: 1.0,
+        flow_speed: 0.5,
+    }
+}
+
+fn zone(zone_type: i32, leds: u32, matrix: Option<Matrix>) -> Zone {
+    Zone {
+        name: "z".into(),
+        zone_type,
+        leds_min: leds,
+        leds_max: leds,
+        leds_count: leds,
+        matrix,
+        flags: 0,
+    }
+}
+
+fn strip(leds: u32) -> Zone {
+    zone(ZONE_TYPE_LINEAR, leds, None)
+}
+
+fn single() -> Zone {
+    zone(ZONE_TYPE_SINGLE, 1, None)
+}
+
+/// `width`×`height`, every cell an LED, numbered row by row.
+fn full_matrix(width: u32, height: u32) -> Zone {
+    let matrix = Matrix {
+        height,
+        width,
+        map: (0..width * height).collect(),
+    };
+    zone(ZONE_TYPE_MATRIX, width * height, Some(matrix))
+}
+
+fn device(zones: Vec<Zone>) -> Device {
+    Device {
+        device_type: 0,
+        name: "d".into(),
+        vendor: String::new(),
+        description: String::new(),
+        version: String::new(),
+        serial: String::new(),
+        location: String::new(),
+        active_mode: 0,
+        modes: Vec::new(),
+        led_count: zones.iter().map(|z| z.leds_count as usize).sum(),
+        zones,
+        colors: Vec::new(),
+        flags: 0,
+    }
+}
+
+fn onset(strength: f32) -> GroupBeat {
+    GroupBeat {
+        onset: true,
+        strength,
+        energy: 0.5,
+    }
+}
+
+fn beat(low: bool, mid: bool, high: bool) -> BeatFrame {
+    let group = |on: bool| if on { onset(1.0) } else { GroupBeat::default() };
+    BeatFrame {
+        low: group(low),
+        mid: group(mid),
+        high: group(high),
+    }
+}
+
+const QUIET: BeatFrame = BeatFrame {
+    low: GroupBeat {
+        onset: false,
+        strength: 0.0,
+        energy: 0.0,
+    },
+    mid: GroupBeat {
+        onset: false,
+        strength: 0.0,
+        energy: 0.0,
+    },
+    high: GroupBeat {
+        onset: false,
+        strength: 0.0,
+        energy: 0.0,
+    },
+};
+
+fn level(bands: &[f32; 48]) -> Spectrum<'_> {
+    Spectrum {
+        bands,
+        mean: bands.iter().sum::<f32>() / 48.0,
+        bass: 0.0,
+    }
+}
+
+fn channels(color: u32) -> [i32; 3] {
+    [
+        (color & 0xFF) as i32,
+        ((color >> 8) & 0xFF) as i32,
+        ((color >> 16) & 0xFF) as i32,
+    ]
+}
+
+fn brightness(color: u32) -> i32 {
+    channels(color).iter().sum()
+}
+
+fn draw(engine: &EffectEngine, zone: &Zone, config: &EffectConfig, reversed: bool) -> Vec<u32> {
+    let mut out = vec![0u32; zone.leds_count as usize];
+    engine.render_zone(
+        zone,
+        &palette(),
+        config,
+        &EffectTuning::DEFAULT,
+        reversed,
+        1.0,
+        &mut out,
+    );
+    out
+}
+
+/// A scripted piece of music at `fps`: a low onset every half second, a high onset a sixth of a second after each,
+/// a mid onset every second from one third, and a loudness that changes slowly. `beats` off gives the same music
+/// without onsets. Calls `see` after every frame with the frame's number.
+fn play(
+    engine: &mut EffectEngine,
+    config: &EffectConfig,
+    fps: usize,
+    frames: usize,
+    beats: bool,
+    mut see: impl FnMut(&EffectEngine, usize),
+) {
+    assert_eq!(fps % 6, 0);
+    let dt = 1.0 / fps as f32;
+    for frame in 0..frames {
+        let t = frame as f32 / fps as f32;
+        let bands = [0.2 + 0.15 * (t * 1.3).sin(); 48];
+        let low = frame % (fps / 2) == 0;
+        let high = frame % (fps / 2) == fps / 6;
+        let mid = frame % fps == fps / 3;
+        let frame_beat = if beats { beat(low, mid, high) } else { QUIET };
+        engine.advance(
+            dt,
+            &level(&bands),
+            &frame_beat,
+            config,
+            &EffectTuning::DEFAULT,
+        );
+        see(engine, frame);
+    }
+}
+
+#[test]
+fn tuning_fields_are_reached_by_name() {
+    let mut tuning = EffectTuning::default();
+    assert_eq!(tuning, EffectTuning::DEFAULT);
+    assert_eq!(EffectTuning::fields().len(), EffectTuning::FIELDS.len());
+    assert!(EffectTuning::FIELDS.len() > 30);
+    for (i, field) in EffectTuning::FIELDS.iter().enumerate() {
+        assert_eq!(
+            tuning.get(field.name),
+            Some(field.default),
+            "{}",
+            field.name
+        );
+        assert!(field.default.is_finite());
+        assert!(
+            EffectTuning::FIELDS[..i]
+                .iter()
+                .all(|other| other.name != field.name),
+            "{} twice",
+            field.name
+        );
+        assert!(tuning.set(field.name, 0.25));
+        assert_eq!(tuning.get(field.name), Some(0.25));
+    }
+    assert!(tuning.set("pulse_speed", 3.0));
+    assert_eq!(tuning.pulse_speed, 3.0);
+    assert!(!tuning.set("pulse_speed", f32::NAN));
+    assert!(!tuning.set("pulse_speed", f32::INFINITY));
+    assert_eq!(tuning.pulse_speed, 3.0);
+    assert!(!tuning.set("no_such_field", 1.0));
+    assert_eq!(tuning.get("no_such_field"), None);
+}
+
+#[test]
+fn the_same_inputs_give_the_same_frames() {
+    let zones = [strip(20), single(), full_matrix(21, 6)];
+    for kind in EffectKind::ALL {
+        for mode in MODES {
+            let config = config(kind, mode);
+            let run = || {
+                let mut frames = Vec::new();
+                let mut engine = EffectEngine::new();
+                play(&mut engine, &config, 60, 150, true, |engine, _| {
+                    for zone in &zones {
+                        frames.push(draw(engine, zone, &config, false));
+                    }
+                });
+                frames
+            };
+            assert_eq!(run(), run(), "{kind:?} {mode:?}");
+        }
+    }
+}
+
+#[test]
+fn the_picture_does_not_depend_on_the_frame_rate() {
+    let zones = [strip(20), strip(12), single(), full_matrix(21, 6)];
+    for kind in MOVING {
+        for mode in [ColorMode::Accent, ColorMode::Palette, ColorMode::Rainbow] {
+            let config = config(kind, mode);
+            // The pictures every sixth of a second for three seconds.
+            let shots = |fps: usize| {
+                let mut shots = Vec::new();
+                let mut engine = EffectEngine::new();
+                play(&mut engine, &config, fps, fps * 3, true, |engine, frame| {
+                    if frame % (fps / 6) == 0 {
+                        for zone in &zones {
+                            shots.push(draw(engine, zone, &config, false));
+                        }
+                    }
+                });
+                shots
+            };
+            let reference = shots(60);
+            for fps in [30, 144] {
+                let other = shots(fps);
+                assert_eq!(other.len(), reference.len());
+                let mut worst = 0;
+                for (a, b) in reference.iter().zip(&other) {
+                    for (&a, &b) in a.iter().zip(b) {
+                        for (a, b) in channels(a).into_iter().zip(channels(b)) {
+                            worst = worst.max((a - b).abs());
+                        }
+                    }
+                }
+                assert!(
+                    worst <= 10,
+                    "{kind:?} {mode:?} at {fps} fps differs by {worst}/255"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn reversing_mirrors_flow_and_comet_but_not_pulse() {
+    for mode in MODES {
+        for kind in MOVING {
+            let config = config(kind, mode);
+            let mut engine = EffectEngine::new();
+            let mut asymmetric = false;
+            play(&mut engine, &config, 60, 120, true, |engine, _| {
+                let forward = draw(engine, &strip(20), &config, false);
+                let backward = draw(engine, &strip(20), &config, true);
+                let mirrored: Vec<u32> = forward.iter().rev().copied().collect();
+                if kind == EffectKind::Pulse {
+                    assert_eq!(backward, forward, "{mode:?}: pulse is not reversed");
+                    assert_eq!(mirrored, forward, "{mode:?}: pulse is symmetric");
+                } else {
+                    assert_eq!(backward, mirrored, "{kind:?} {mode:?}");
+                    asymmetric |= mirrored != forward;
+                }
+            });
+            assert!(asymmetric || kind == EffectKind::Pulse, "{kind:?} {mode:?}");
+        }
+    }
+    // A comet starts at the first LED, reversed at the last.
+    let config = config(EffectKind::Comet, ColorMode::Accent);
+    let mut engine = EffectEngine::new();
+    let bands = [0.0f32; 48];
+    engine.advance(
+        0.0,
+        &level(&bands),
+        &beat(true, false, false),
+        &config,
+        &EffectTuning::DEFAULT,
+    );
+    let forward = draw(&engine, &strip(20), &config, false);
+    let backward = draw(&engine, &strip(20), &config, true);
+    assert!(brightness(forward[0]) > brightness(forward[19]) + 300);
+    assert!(brightness(backward[19]) > brightness(backward[0]) + 300);
+}
+
+#[test]
+fn a_single_light_lights_on_the_frame_of_the_onset() {
+    let bands = [0.2f32; 48];
+    let cases = [
+        (EffectKind::Flow, beat(true, false, false)),
+        (EffectKind::Flow, beat(false, false, true)),
+        (EffectKind::Pulse, beat(true, false, false)),
+        (EffectKind::Pulse, beat(false, true, false)),
+        (EffectKind::Pulse, beat(false, false, true)),
+        (EffectKind::Comet, beat(true, false, false)),
+        (EffectKind::Comet, beat(false, false, true)),
+    ];
+    for (kind, onset_frame) in cases {
+        for mode in MODES {
+            let config = config(kind, mode);
+            let tuning = EffectTuning::DEFAULT;
+            let dt = 1.0 / 60.0;
+            // Two engines hear the same music; only one gets the onset on frame 30.
+            let mut with = EffectEngine::new();
+            let mut without = EffectEngine::new();
+            let mut gains = Vec::new();
+            for frame in 0..60 {
+                let frame_beat = if frame == 30 { onset_frame } else { QUIET };
+                with.advance(dt, &level(&bands), &frame_beat, &config, &tuning);
+                without.advance(dt, &level(&bands), &QUIET, &config, &tuning);
+                let lit = brightness(draw(&with, &single(), &config, false)[0]);
+                let plain = brightness(draw(&without, &single(), &config, false)[0]);
+                gains.push(lit - plain);
+            }
+            assert!(
+                gains[..30].iter().all(|&gain| gain == 0),
+                "{kind:?} {mode:?}"
+            );
+            assert!(
+                gains[30] >= 60,
+                "{kind:?} {mode:?}: +{} on the onset",
+                gains[30]
+            );
+            // The light is brightest on the onset frame and fades from there (the flow's own colour changes a
+            // little under it).
+            assert!(
+                gains[30..].windows(2).all(|pair| pair[1] <= pair[0] + 2),
+                "{kind:?} {mode:?}: {:?}",
+                &gains[30..]
+            );
+            assert!(gains[59] < gains[30] / 2, "{kind:?} {mode:?}");
+        }
+    }
+}
+
+#[test]
+fn beats_only_add_light() {
+    let zones = [strip(20), strip(7), single(), full_matrix(21, 6)];
+    for kind in MOVING {
+        for mode in MODES {
+            for rhythm in [0.3, 1.0] {
+                let config = EffectConfig {
+                    rhythm,
+                    ..config(kind, mode)
+                };
+                let mut plain = Vec::new();
+                let mut engine = EffectEngine::new();
+                play(&mut engine, &config, 60, 180, false, |engine, _| {
+                    for zone in &zones {
+                        plain.push(draw(engine, zone, &config, false));
+                    }
+                });
+                let mut lit = Vec::new();
+                let mut engine = EffectEngine::new();
+                play(&mut engine, &config, 60, 180, true, |engine, _| {
+                    for zone in &zones {
+                        lit.push(draw(engine, zone, &config, false));
+                    }
+                });
+                let mut brighter = false;
+                for (plain, lit) in plain.iter().zip(&lit) {
+                    for (&plain, &lit) in plain.iter().zip(lit) {
+                        for (plain, lit) in channels(plain).into_iter().zip(channels(lit)) {
+                            assert!(lit >= plain, "{kind:?} {mode:?}: a beat darkened a channel");
+                            brighter |= lit > plain;
+                        }
+                    }
+                }
+                assert!(brighter, "{kind:?} {mode:?}: the beats show");
+                // The floor glow is the darkest any LED gets (blue is the accent's strongest channel).
+                let floor = channels(palette().accent.scale(0.1).packed())[2];
+                assert!(lit
+                    .iter()
+                    .flatten()
+                    .all(|&color| channels(color)[2] >= floor - 1 || mode != ColorMode::Accent));
+            }
+        }
+    }
+}
+
+#[test]
+fn rhythm_zero_ignores_beats_but_still_flows() {
+    for kind in MOVING {
+        for mode in MODES {
+            let config = EffectConfig {
+                rhythm: 0.0,
+                ..config(kind, mode)
+            };
+            let record = |beats: bool| {
+                let mut frames = Vec::new();
+                let mut engine = EffectEngine::new();
+                play(&mut engine, &config, 60, 120, beats, |engine, _| {
+                    frames.push(draw(engine, &strip(20), &config, false));
+                    frames.push(draw(engine, &full_matrix(21, 6), &config, false));
+                });
+                frames
+            };
+            let with = record(true);
+            assert_eq!(with, record(false), "{kind:?} {mode:?}");
+            assert_ne!(with[0], with[118], "{kind:?} {mode:?}: it still flows");
+        }
+    }
+}
+
+#[test]
+fn silence_still_flows_and_loudness_flows_faster() {
+    let silent = [0.0f32; 48];
+    let loud = [0.5f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    for kind in MOVING {
+        let config = config(kind, ColorMode::Accent);
+        let mut quiet_engine = EffectEngine::new();
+        let mut loud_engine = EffectEngine::new();
+        let mut pictures = Vec::new();
+        for frame in 0..=120 {
+            quiet_engine.advance(1.0 / 60.0, &level(&silent), &QUIET, &config, &tuning);
+            loud_engine.advance(1.0 / 60.0, &level(&loud), &QUIET, &config, &tuning);
+            if frame % 30 == 0 {
+                pictures.push(draw(&quiet_engine, &strip(20), &config, false));
+            }
+        }
+        assert!(quiet_engine.phase > 0.1, "{kind:?}");
+        assert!(loud_engine.phase > quiet_engine.phase * 3.0, "{kind:?}");
+        for pair in pictures.windows(2) {
+            let moved = pair[0]
+                .iter()
+                .zip(&pair[1])
+                .any(|(&a, &b)| (brightness(a) - brightness(b)).abs() >= 4);
+            assert!(moved, "{kind:?}: the silent picture moves");
+        }
+        // And it is not dark.
+        assert!(pictures
+            .iter()
+            .flatten()
+            .all(|&color| brightness(color) > 0));
+    }
+    // The slowest setting of the speed still moves.
+    let config = EffectConfig {
+        flow_speed: 0.0,
+        ..config(EffectKind::Flow, ColorMode::Accent)
+    };
+    let mut engine = EffectEngine::new();
+    for _ in 0..60 {
+        engine.advance(1.0 / 60.0, &level(&silent), &QUIET, &config, &tuning);
+    }
+    assert!(engine.phase > 0.0);
+}
+
+#[test]
+fn the_event_pool_never_overflows_or_allocates() {
+    let bands = [0.3f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    let zones = [strip(20), single(), full_matrix(21, 6)];
+    for kind in EffectKind::ALL {
+        let config = config(kind, ColorMode::Palette);
+        let mut engine = EffectEngine::new();
+        engine.advance(0.001, &level(&bands), &QUIET, &config, &tuning);
+        let buffer = (engine.bands.as_ptr(), engine.bands.capacity());
+        let mut most = 0;
+        // An onset of every group on every frame at 1000 frames per second.
+        for frame in 0..3000 {
+            engine.advance(
+                0.001,
+                &level(&bands),
+                &beat(true, true, true),
+                &config,
+                &tuning,
+            );
+            most = most.max(engine.live_events());
+            assert!(engine.live_events() <= EVENT_CAPACITY);
+            if frame % 500 == 0 {
+                for zone in &zones {
+                    draw(&engine, zone, &config, false);
+                }
+                // The newest onset is still shown although the pool is full.
+                let lit = brightness(draw(&engine, &single(), &config, false)[0]);
+                assert!(lit > 100 || kind == EffectKind::Spectrum, "{kind:?}");
+            }
+        }
+        match kind {
+            EffectKind::Pulse | EffectKind::Comet => assert_eq!(most, EVENT_CAPACITY, "{kind:?}"),
+            _ => assert_eq!(most, 0, "{kind:?}"),
+        }
+        assert_eq!(
+            (engine.bands.as_ptr(), engine.bands.capacity()),
+            buffer,
+            "{kind:?}: the band buffer was not reallocated"
+        );
+        // Without onsets every event ends.
+        for _ in 0..200 {
+            engine.advance(0.25, &level(&bands), &QUIET, &config, &tuning);
+        }
+        assert_eq!(engine.live_events(), 0, "{kind:?}");
+    }
+}
+
+#[test]
+fn odd_time_steps_and_a_changed_effect_are_safe() {
+    let bands = [0.3f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    let pulse = config(EffectKind::Pulse, ColorMode::Accent);
+    let mut engine = EffectEngine::new();
+    for dt in [f32::NAN, f32::INFINITY, -1.0, 0.0, 1e9] {
+        engine.advance(
+            dt,
+            &level(&bands),
+            &beat(true, false, false),
+            &pulse,
+            &tuning,
+        );
+        assert!(engine.time().is_finite() && engine.phase.is_finite());
+        draw(&engine, &strip(20), &pulse, false);
+    }
+    // Only the last step moved the clock, by the longest step.
+    assert!((engine.time() - f64::from(MAX_STEP_SECONDS)).abs() < 1e-6);
+    assert!(engine.live_events() > 0);
+    // Another effect drops the events of the old one.
+    let comet = config(EffectKind::Comet, ColorMode::Accent);
+    engine.advance(0.01, &level(&bands), &QUIET, &comet, &tuning);
+    assert_eq!(engine.live_events(), 0);
+    engine.reset();
+    assert_eq!(engine.time(), 0.0);
+    // Out-of-range settings are clamped, an empty spectrum and an empty zone draw nothing wrong.
+    let wild = EffectConfig {
+        rhythm: f32::NAN,
+        flow_speed: 9.0,
+        ..pulse
+    };
+    let empty = Spectrum {
+        bands: &[],
+        mean: f32::NAN,
+        bass: 0.0,
+    };
+    engine.advance(0.01, &empty, &beat(true, true, true), &wild, &tuning);
+    assert!(engine.loudness().is_finite());
+    draw(&engine, &strip(0), &wild, false);
+    draw(&engine, &strip(1), &wild, false);
+    draw(&engine, &strip(2), &wild, true);
+}
+
+#[test]
+fn a_matrix_lights_only_the_cells_its_map_names() {
+    // 4 columns × 3 rows; two cells have no LED, one names an LED the zone does not have, LED 9 is in no cell.
+    let matrix = Matrix {
+        height: 3,
+        width: 4,
+        map: vec![0, MATRIX_NO_LED, 1, 2, 3, 4, 5, 6, 7, 8, MATRIX_NO_LED, 99],
+    };
+    let zone = zone(ZONE_TYPE_MATRIX, 10, Some(matrix));
+    let floor = palette().accent.scale(0.1).packed();
+    for kind in MOVING {
+        let config = config(kind, ColorMode::Palette);
+        let mut engine = EffectEngine::new();
+        play(&mut engine, &config, 60, 90, true, |engine, _| {
+            let out = draw(engine, &zone, &config, false);
+            assert_eq!(out.len(), 10);
+            assert_eq!(
+                out[9], floor,
+                "{kind:?}: an LED without a cell keeps the floor"
+            );
+        });
+    }
+    // A zone that claims a matrix but has no map is drawn as a strip.
+    let unmapped = zone_without_map();
+    let config = config(EffectKind::Flow, ColorMode::Accent);
+    let mut engine = EffectEngine::new();
+    play(&mut engine, &config, 60, 30, true, |_, _| {});
+    assert_eq!(
+        draw(&engine, &unmapped, &config, false),
+        draw(&engine, &strip(8), &config, false)
+    );
+}
+
+fn zone_without_map() -> Zone {
+    zone(ZONE_TYPE_MATRIX, 8, None)
+}
+
+#[test]
+fn every_effect_is_two_dimensional_on_a_matrix() {
+    let (width, height) = (21usize, 6usize);
+    let keys = full_matrix(width as u32, height as u32);
+    let at = |out: &[u32], x: usize, y: usize| out[y * width + x];
+    let bands = [0.3f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+
+    // 流光: slanted waves — the rows are shifted against each other.
+    let flow = config(EffectKind::Flow, ColorMode::Accent);
+    let mut engine = EffectEngine::new();
+    engine.advance(0.3, &level(&bands), &QUIET, &flow, &tuning);
+    let out = draw(&engine, &keys, &flow, false);
+    let row = |y: usize| -> Vec<u32> { (0..width).map(|x| at(&out, x, y)).collect() };
+    assert_ne!(row(0), row(5));
+    // The middle rows of a strip-like canvas agree with a strip only on the long axis: a 21×1 strip is the row v = 0,
+    // which lies between rows 2 and 3.
+    let line = draw(&engine, &strip(21), &flow, false);
+    for (x, &led) in line.iter().enumerate() {
+        let between = [at(&out, x, 2), at(&out, x, 3)].map(brightness);
+        let lo = between[0].min(between[1]) - 3;
+        let hi = between[0].max(between[1]) + 3;
+        assert!((lo..=hi).contains(&brightness(led)), "column {x}");
+    }
+
+    // 脈衝: a ring around the centre — symmetric left/right and up/down, and after a while brighter away from the
+    // centre than at it.
+    let pulse = config(EffectKind::Pulse, ColorMode::Accent);
+    let mut engine = EffectEngine::new();
+    engine.advance(
+        0.0,
+        &level(&bands),
+        &beat(true, false, false),
+        &pulse,
+        &tuning,
+    );
+    let start = draw(&engine, &keys, &pulse, false);
+    assert!(brightness(at(&start, 10, 2)) > brightness(at(&start, 0, 2)) + 200);
+    engine.advance(0.2, &level(&bands), &QUIET, &pulse, &tuning);
+    let later = draw(&engine, &keys, &pulse, false);
+    for y in 0..height {
+        for x in 0..width {
+            assert_eq!(at(&later, x, y), at(&later, width - 1 - x, y));
+            assert_eq!(at(&later, x, y), at(&later, x, height - 1 - y));
+        }
+    }
+    let ring = (0..width)
+        .max_by_key(|&x| brightness(at(&later, x, 2)))
+        .unwrap();
+    assert!(ring.abs_diff(10) >= 3, "the ring left the centre: {ring}");
+    // A circle: the ring's distance is the same along the row and across it. On column 10 the ring is 4+ cells away,
+    // further than the canvas is tall, so the whole column is inside the ring (trail), all equally bright rows apart.
+    assert!(brightness(at(&later, ring, 2)) > brightness(at(&later, 10, 2)));
+
+    // 流星: one low onset launches comets on `comet_lanes` different rows; the other rows stay as they were.
+    let comet = config(EffectKind::Comet, ColorMode::Accent);
+    let mut engine = EffectEngine::new();
+    engine.advance(0.0, &level(&bands), &QUIET, &comet, &tuning);
+    let before = draw(&engine, &keys, &comet, false);
+    engine.advance(
+        0.0,
+        &level(&bands),
+        &beat(true, false, false),
+        &comet,
+        &tuning,
+    );
+    engine.advance(0.25, &level(&bands), &QUIET, &comet, &tuning);
+    let after = draw(&engine, &keys, &comet, false);
+    // (The flow under the comets moved in that quarter second, so compare with a comet-less engine at the same time.)
+    let mut plain = EffectEngine::new();
+    plain.advance(0.0, &level(&bands), &QUIET, &comet, &tuning);
+    plain.advance(0.0, &level(&bands), &QUIET, &comet, &tuning);
+    plain.advance(0.25, &level(&bands), &QUIET, &comet, &tuning);
+    let plain = draw(&plain, &keys, &comet, false);
+    let lit_rows: Vec<usize> = (0..height)
+        .filter(|&y| (0..width).any(|x| at(&after, x, y) != at(&plain, x, y)))
+        .collect();
+    assert_eq!(lit_rows.len(), tuning.comet_lanes as usize, "{lit_rows:?}");
+    // They run at different speeds: the heads are in different columns.
+    let heads: Vec<usize> = lit_rows
+        .iter()
+        .map(|&y| {
+            (0..width)
+                .max_by_key(|&x| brightness(at(&after, x, y)) - brightness(at(&plain, x, y)))
+                .unwrap()
+        })
+        .collect();
+    assert!(heads.iter().any(|&head| head != heads[0]), "{heads:?}");
+    assert!(heads.iter().all(|&head| head > 0), "{heads:?}");
+    assert_ne!(before, after);
+
+    // A high onset lights a few sparkles: some cells, not all.
+    let mut engine = EffectEngine::new();
+    engine.advance(
+        0.0,
+        &level(&bands),
+        &beat(false, false, true),
+        &comet,
+        &tuning,
+    );
+    let sparkles = draw(&engine, &keys, &comet, false);
+    let mut plain = EffectEngine::new();
+    plain.advance(0.0, &level(&bands), &QUIET, &comet, &tuning);
+    let plain = draw(&plain, &keys, &comet, false);
+    // (A sparkle's neighbours glow dimly; count the bright centres.)
+    let lit = sparkles
+        .iter()
+        .zip(&plain)
+        .filter(|(a, b)| brightness(**a) > brightness(**b) + 300)
+        .count();
+    assert!((1..=tuning.sparkle_max as usize).contains(&lit), "{lit}");
+
+    // A tall matrix takes its long axis downward: a comet starts in the top row.
+    let tall = full_matrix(3, 12);
+    let mut engine = EffectEngine::new();
+    engine.advance(
+        0.0,
+        &level(&bands),
+        &beat(true, false, false),
+        &comet,
+        &tuning,
+    );
+    let out = draw(&engine, &tall, &comet, false);
+    let top: i32 = (0..3).map(|x| brightness(out[x])).sum();
+    let bottom: i32 = (0..3).map(|x| brightness(out[11 * 3 + x])).sum();
+    assert!(top > bottom + 300);
+}
+
+#[test]
+fn the_three_colour_modes_colour_the_onset_groups() {
+    let bands = [0.0f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    let mut dark = palette();
+    dark.floor = 0.0;
+    // The colour a single light shows on the frame of an onset of one group, without any base light.
+    let flash = |mode: ColorMode, onset_frame: BeatFrame, warm_up: f32| {
+        let config = config(EffectKind::Pulse, mode);
+        let still = EffectTuning {
+            pulse_base: 0.0,
+            pulse_base_depth: 0.0,
+            ..tuning
+        };
+        let mut engine = EffectEngine::new();
+        engine.advance(0.0, &level(&bands), &QUIET, &config, &still);
+        engine.advance(warm_up, &level(&bands), &onset_frame, &config, &still);
+        let mut out = [0u32; 1];
+        engine.render_zone(&single(), &dark, &config, &still, false, 1.0, &mut out);
+        channels(out[0])
+    };
+    let low = beat(true, false, false);
+    let mid = beat(false, true, false);
+    let high = beat(false, false, true);
+    let accent = [ACCENT.0, ACCENT.1, ACCENT.2].map(i32::from);
+    let secondary = [SECONDARY.0, SECONDARY.1, SECONDARY.2].map(i32::from);
+    let scaled = |color: [i32; 3], k: f32| color.map(|c| (c as f32 * k).round() as i32);
+
+    // Accent: every group is the accent, the higher groups with some white.
+    assert_eq!(flash(ColorMode::Accent, low, 0.0), accent);
+    let mid_accent = flash(ColorMode::Accent, mid, 0.0);
+    let high_accent = flash(ColorMode::Accent, high, 0.0);
+    assert!(mid_accent[0] > 0 && high_accent[0] > mid_accent[0]);
+    // The hue stays the accent's: red < green < blue.
+    assert!(high_accent[0] < high_accent[1] && high_accent[1] < high_accent[2]);
+
+    // Palette: low the accent, high the secondary colour, mid between; the old gradient mode is the palette.
+    assert_eq!(flash(ColorMode::Palette, low, 0.0), accent);
+    assert_eq!(
+        flash(ColorMode::Palette, high, 0.0),
+        scaled(secondary, tuning.pulse_high)
+    );
+    let mid_palette = flash(ColorMode::Palette, mid, 0.0);
+    assert!(mid_palette[0] > 0 && mid_palette[2] > 0);
+    for group in [low, mid, high] {
+        assert_eq!(
+            flash(ColorMode::Gradient, group, 0.0),
+            flash(ColorMode::Palette, group, 0.0)
+        );
+    }
+
+    // Rainbow: the groups are a fixed hue step apart, and every hue drifts with time.
+    let red = flash(ColorMode::Rainbow, low, 0.0);
+    assert_eq!(red, [255, 0, 0]);
+    let expect = Rgb::hue(tuning.rainbow_group_hue_deg * 2.0).scale(tuning.pulse_high);
+    assert_eq!(
+        flash(ColorMode::Rainbow, high, 0.0),
+        channels(expect.packed())
+    );
+    let drifted = flash(ColorMode::Rainbow, low, 0.5);
+    assert_eq!(
+        drifted,
+        channels(Rgb::hue(tuning.rainbow_drift_deg_per_s * 0.5).packed())
+    );
+
+    // The flow: the accent mode keeps the accent's hue everywhere; the palette shows both colours over time; the
+    // rainbow shows different hues along a strip at one moment.
+    let record = |mode: ColorMode| {
+        let config = config(EffectKind::Flow, mode);
+        let mut pixels = Vec::new();
+        let mut engine = EffectEngine::new();
+        play(&mut engine, &config, 60, 360, false, |engine, frame| {
+            if frame % 20 == 0 {
+                let mut out = [0u32; 20];
+                engine.render_zone(&strip(20), &dark, &config, &tuning, false, 1.0, &mut out);
+                pixels.push(out);
+            }
+        });
+        pixels
+    };
+    for pixel in record(ColorMode::Accent).iter().flatten() {
+        let [r, g, b] = channels(*pixel);
+        // 40 : 80 : 255 within rounding.
+        assert!((g - 2 * r).abs() <= 2 && (b as f32 - r as f32 * 6.375).abs() <= 6.0);
+    }
+    let palette_pixels = record(ColorMode::Palette);
+    let bluish = palette_pixels
+        .iter()
+        .flatten()
+        .any(|&p| channels(p)[2] > 2 * channels(p)[0] && brightness(p) > 60);
+    let orange = palette_pixels
+        .iter()
+        .flatten()
+        .any(|&p| channels(p)[0] > 2 * channels(p)[2] && brightness(p) > 60);
+    assert!(bluish && orange);
+    let rainbow_pixels = record(ColorMode::Rainbow);
+    let strongest = |p: u32| {
+        let c = channels(p);
+        (0..3).max_by_key(|&i| c[i]).unwrap()
+    };
+    let first = &rainbow_pixels[3];
+    assert!(first.iter().any(|&p| strongest(p) != strongest(first[0])));
+    // …and the hue at one LED changes with time.
+    assert!(rainbow_pixels
+        .iter()
+        .any(|frame| strongest(frame[0]) != strongest(rainbow_pixels[0][0])));
+}
+
+#[test]
+fn spectrum_is_the_old_drawing() {
+    let mut bands = [0.0f32; 48];
+    for (i, band) in bands.iter_mut().enumerate() {
+        *band = (i as f32 * 0.37).sin().abs();
+    }
+    let spectrum = Spectrum {
+        bands: &bands,
+        mean: 0.4,
+        bass: 0.3,
+    };
+    let matrix = Matrix {
+        height: 3,
+        width: 2,
+        map: vec![0, MATRIX_NO_LED, 1, 2, 3, 4],
+    };
+    let mut device = device(vec![
+        zone(ZONE_TYPE_SINGLE, 1, None),
+        strip(30),
+        zone(ZONE_TYPE_MATRIX, 5, Some(matrix)),
+    ]);
+    device.led_count += 2; // two LEDs no zone covers
+    let tuning = EffectTuning::DEFAULT;
+    for mode in MODES {
+        for fade in [1.0, 0.4] {
+            let old_palette = Palette {
+                mode,
+                brightness: 0.8,
+                ..palette()
+            };
+            let old = lighting::render_device(&device, &spectrum, &old_palette, fade);
+            let config = config(EffectKind::Spectrum, mode);
+            let mut engine = EffectEngine::new();
+            engine.advance(0.016, &spectrum, &beat(true, true, true), &config, &tuning);
+            // The palette's own mode is not read; reversing does not flip the spectrum.
+            let new_palette = Palette {
+                mode: ColorMode::Accent,
+                ..old_palette
+            };
+            let mut new = vec![0u32; device.led_count];
+            engine.render_device(
+                &device,
+                &new_palette,
+                &config,
+                &tuning,
+                true,
+                fade,
+                &mut new,
+            );
+            assert_eq!(new, old, "{mode:?} fade {fade}");
+            assert_eq!(engine.live_events(), 0);
+        }
+    }
+}
+
+#[test]
+fn the_floor_the_cap_and_the_fade_apply_as_in_the_spectrum_drawing() {
+    let bands = [0.0f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    let device = {
+        let mut device = device(vec![single(), strip(10)]);
+        device.led_count += 3; // LEDs no zone covers
+        device
+    };
+    for kind in MOVING {
+        for mode in MODES {
+            let config = config(kind, mode);
+            let mut engine = EffectEngine::new();
+            engine.advance(
+                0.0,
+                &level(&bands),
+                &beat(true, true, true),
+                &config,
+                &tuning,
+            );
+            let render = |palette: &Palette, fade: f32| {
+                let mut out = vec![0u32; device.led_count];
+                engine.render_device(&device, palette, &config, &tuning, false, fade, &mut out);
+                out
+            };
+            let full = render(&palette(), 1.0);
+            // LEDs outside every zone show the floor glow only.
+            let floor = palette().accent.scale(0.1).packed();
+            assert!(full[11..].iter().all(|&color| color == floor));
+            // Fade 0 is dark; the cap and the fade scale every channel.
+            assert!(render(&palette(), 0.0).iter().all(|&color| color == 0));
+            let capped = Palette {
+                brightness: 0.5,
+                ..palette()
+            };
+            let half = render(&capped, 1.0);
+            assert_eq!(half, render(&palette(), 0.5));
+            for (&full, &half) in full.iter().zip(&half) {
+                for (full, half) in channels(full).into_iter().zip(channels(half)) {
+                    assert!((full - 2 * half).abs() <= 1, "{kind:?} {mode:?}");
+                }
+            }
+            // A short output slice (the server reports fewer LEDs than the zones claim) is filled as far as it
+            // goes: the cut zone draws on the LEDs it got, as in the spectrum drawing.
+            let mut short = vec![0u32; 4];
+            engine.render_device(
+                &device,
+                &palette(),
+                &config,
+                &tuning,
+                false,
+                1.0,
+                &mut short,
+            );
+            assert_eq!(short[0], full[0]);
+            assert!(short.iter().all(|&color| color != 0));
+        }
+    }
+    // Without a beat and at wave height 0 the pixel is exactly the old formula `floor.mix(colour, level)`: the base
+    // light displaces the floor instead of adding to it.
+    let flat = EffectTuning {
+        flow_depth: 0.0,
+        flow_base: 0.5,
+        quiet_level: 1.0,
+        ..tuning
+    };
+    let config = config(EffectKind::Flow, ColorMode::Accent);
+    let mut engine = EffectEngine::new();
+    engine.advance(0.0, &level(&bands), &QUIET, &config, &flat);
+    let mut out = [0u32; 5];
+    engine.render_zone(&strip(5), &palette(), &config, &flat, false, 1.0, &mut out);
+    let accent = palette().accent;
+    let expected = accent.scale(0.1).mix(accent, 0.5).packed();
+    assert!(out.iter().all(|&color| color == expected));
+}
