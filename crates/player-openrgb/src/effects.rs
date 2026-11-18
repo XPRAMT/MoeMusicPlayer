@@ -1,4 +1,4 @@
-//! The lighting effects engine (ADR 0066): 流光, 脈衝, 流星 and 頻譜 on every zone's virtual canvas.
+//! The lighting effects engine (ADR 0066): 表演, 流光, 脈衝, 流星 and 頻譜 on every zone's virtual canvas.
 //!
 //! **One shared state, many canvases.** An [`EffectEngine`] holds everything that moves: a clock, the flow phase, the
 //! rainbow drift, the smoothed loudness, a beat flash per onset group and the live beat events (light waves, comets,
@@ -13,6 +13,11 @@
 //! `v = 0`. A 1×1 canvas sits at the origin of every event: the centre for 流光 and 脈衝, the launch point for 流星.
 //!
 //! **The effects** (each defined in two dimensions; strips and single lights are special cases):
+//! - [`EffectKind::Performance`] 表演: four layers, bottom to top. A very dim, slow flow so the canvas is never dead;
+//!   a soft glow whose place along the long axis follows the pitch of the voice ([`VoiceInput::position`]) and whose
+//!   brightness follows the singing level; fine shimmer from the high onsets and the high energy; and a highlight at
+//!   a pseudo-random place for every drum hit, wide for a kick (low onset), narrower for a snare (mid onset). A
+//!   single light shows only the drum hits over the floor glow.
 //! - [`EffectKind::Flow`] 流光: colour waves travel along the long axis (slanted on a matrix). The waves move faster
 //!   when the music is louder and never stop; every beat brightens the whole canvas for a moment.
 //! - [`EffectKind::Pulse`] 脈衝: every onset launches a ring from the centre outward (to both ends of a strip, a
@@ -25,7 +30,10 @@
 //! **Colour** ([`ColorMode`]): the accent alone (onset groups differ only in how much white is mixed in); the palette
 //! (low onsets the accent, high onsets the secondary colour, mid onsets a mix; the flow alternates between the two);
 //! or the rainbow (the hue changes across the canvas and drifts over time; onset groups are a fixed hue step apart).
-//! 頻譜 keeps its own colouring by spectrum position ([`crate::lighting`]).
+//! 頻譜 keeps its own colouring by spectrum position ([`crate::lighting`]). 表演 never mixes the two palette colours
+//! at low brightness (that gives a muddy brown): its base and voice glow are the accent, the kick the accent, the
+//! snare and the shimmer the secondary colour; in the accent mode the layers differ in how much white is mixed in,
+//! in the rainbow every layer takes the hue of its place and the drum hits are whiter.
 //!
 //! **Beats only add light.** A pixel is `floor × (1 − base) + base colour + beat colour`, then the brightness cap and
 //! the fade, exactly where [`crate::lighting`] applies them. `base` is the part that flows without beats; everything
@@ -60,8 +68,10 @@ const DEAD_LEVEL: f32 = 1.0 / 512.0;
 /// The lighting effect (燈效), one for all devices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EffectKind {
-    /// 流光
+    /// 表演
     #[default]
+    Performance,
+    /// 流光
     Flow,
     /// 脈衝
     Pulse,
@@ -72,7 +82,8 @@ pub enum EffectKind {
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 4] = [
+    pub const ALL: [EffectKind; 5] = [
+        EffectKind::Performance,
         EffectKind::Flow,
         EffectKind::Pulse,
         EffectKind::Comet,
@@ -96,11 +107,38 @@ pub struct EffectConfig {
 impl Default for EffectConfig {
     fn default() -> Self {
         Self {
-            kind: EffectKind::Flow,
+            kind: EffectKind::Performance,
             color_mode: ColorMode::Accent,
             rhythm: 0.7,
             flow_speed: 0.5,
         }
+    }
+}
+
+/// The singing voice (or lead melody) of one frame, for 表演. The estimator lives in the shared analysis; the caller
+/// converts its result to this.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VoiceInput {
+    /// How loud the voice is, 0..1 (0 while breathing).
+    pub level: f32,
+    /// The pitch height, 0 (lowest) ..1 (highest).
+    pub position: f32,
+    /// How sure the estimator is of `position`, 0..1.
+    pub confidence: f32,
+}
+
+impl VoiceInput {
+    /// No voice.
+    pub const SILENT: VoiceInput = VoiceInput {
+        level: 0.0,
+        position: 0.5,
+        confidence: 0.0,
+    };
+}
+
+impl Default for VoiceInput {
+    fn default() -> Self {
+        Self::SILENT
     }
 }
 
@@ -257,6 +295,96 @@ effect_tuning! {
     sparkle_white = 0.5;
     /// Brightness of a sparkle from a full-strength onset.
     sparkle_amount = 1.0;
+
+    // ---- 表演: base ----
+    /// Brightness of the troughs of the dim flow under everything.
+    performance_base = 0.02;
+    /// Brightness the crests of that flow add.
+    performance_base_depth = 0.08;
+    /// Wavelengths of that flow across the long axis.
+    performance_base_waves = 1.0;
+    /// Wave cycles per second passing a fixed point (at motion scale 1); it does not follow the loudness.
+    performance_base_cycles = 0.12;
+
+    // ---- 表演: voice glow ----
+    /// Half width of the glow (where it fell to 1/e).
+    performance_voice_width = 0.09;
+    /// The glow is at least this many LEDs wide (half width), so a short strip still shows it.
+    performance_voice_min_leds = 1.2;
+    /// Brightness of the glow's centre at voice level 1.
+    performance_voice_amount = 1.0;
+    /// Accent and palette mode: share of white mixed into the glow.
+    performance_voice_white = 0.35;
+    /// Time constant of each of the two stages the glow's place glides through (critically damped: no overshoot).
+    performance_voice_glide_seconds = 0.06;
+    /// Time constant with which the glow brightens.
+    performance_voice_attack_seconds = 0.04;
+    /// Time constant with which the glow dims.
+    performance_voice_release_seconds = 0.18;
+    /// Under this confidence the glow keeps its place and is as dim as `performance_voice_unsure_level` says.
+    performance_voice_confidence_min = 0.2;
+    /// From this confidence on the glow has its full brightness.
+    performance_voice_confidence_full = 0.6;
+    /// Brightness of the glow at or under the minimal confidence, as a share of its full brightness.
+    performance_voice_unsure_level = 0.4;
+    /// While the glow is dimmer than this (voice level), a new pitch moves it at once instead of gliding.
+    performance_voice_snap_level = 0.02;
+    /// The glow's centre stays this far from both ends of the long axis.
+    performance_voice_inset = 0.06;
+    /// Matrix: half height of the glow as a share of half the short side.
+    performance_voice_across = 1.2;
+
+    // ---- 表演: shimmer ----
+    /// Twinkle slots per second: every cell may light once per slot.
+    performance_shimmer_rate = 6.0;
+    /// Share of the cells that twinkle in a slot at full high energy.
+    performance_shimmer_density = 0.2;
+    /// The high group's energy times this (clamped to 1) drives the twinkle.
+    performance_shimmer_energy_gain = 2.0;
+    /// Brightness of a twinkle at full high energy.
+    performance_shimmer_amount = 0.25;
+    /// Share of white mixed into the twinkles and the sparkles.
+    performance_shimmer_white = 0.6;
+    /// Sparkles one high onset lights per LED of the canvas (at least one).
+    performance_sparkle_density = 0.1;
+    /// The most sparkles one high onset lights on a canvas (at most [`MAX_SPARKLES`]).
+    performance_sparkle_max = 4.0;
+    /// Radius of a sparkle in LEDs.
+    performance_sparkle_size_leds = 1.0;
+    /// Time constant with which a sparkle fades.
+    performance_sparkle_decay_seconds = 0.12;
+    /// Brightness of a sparkle from a full-strength onset.
+    performance_sparkle_amount = 0.5;
+
+    // ---- 表演: drums ----
+    /// Half width of a kick's highlight (where it fell to 1/e).
+    performance_kick_width = 0.12;
+    /// Half width of a snare's highlight.
+    performance_snare_width = 0.08;
+    /// A drum highlight is at least this many LEDs wide (half width).
+    performance_hit_min_leds = 1.0;
+    /// Brightness of a full-strength kick.
+    performance_kick_amount = 1.0;
+    /// Brightness of a full-strength snare.
+    performance_snare_amount = 1.0;
+    /// Time constant with which a kick fades.
+    performance_kick_decay_seconds = 0.14;
+    /// Time constant with which a snare fades.
+    performance_snare_decay_seconds = 0.11;
+    /// A high onset in the same frame adds this share of its brightness to the snare.
+    performance_snare_high_boost = 0.3;
+    /// Two consecutive drum hits are at least this far apart along the long axis (at most 0.45).
+    performance_hit_min_distance = 0.25;
+    /// A drum highlight's centre stays this far from both ends of the long axis.
+    performance_hit_inset = 0.08;
+    /// Accent mode: share of white mixed into a snare (the kick is the pure accent).
+    performance_accent_snare_white = 0.8;
+    /// Rainbow: share of white mixed into a kick.
+    performance_rainbow_kick_white = 0.45;
+    /// Rainbow: share of white mixed into a snare.
+    performance_rainbow_snare_white = 0.75;
+    /// Rainbow: degrees of hue a snare is away from the hue of its place.
+    performance_rainbow_snare_hue_deg = 0.0;
 }
 
 impl Default for EffectTuning {
@@ -289,6 +417,9 @@ struct Event {
     amount: f32,
     /// The event's serial number: the source of its sparkle places and comet rows.
     seed: u32,
+    /// 表演: the place of a drum hit along the long axis and across it, both 0..1.
+    u: f32,
+    v: f32,
 }
 
 const NO_EVENT: Event = Event {
@@ -298,6 +429,8 @@ const NO_EVENT: Event = Event {
     travel: 0.0,
     amount: 0.0,
     seed: 0,
+    u: 0.5,
+    v: 0.5,
 };
 
 /// A well-mixed 32-bit hash of an event's serial number and an index.
@@ -333,6 +466,16 @@ fn decay(dt: f32, tau: f32) -> f32 {
     } else {
         (-dt / tau).exp()
     }
+}
+
+/// Where `value` is after following, for `dt` (> 0) with time constant `tau`, a level that went in a straight line
+/// `from` → `to`. Exact for that line, so a slow frame rate lags no more than a fast one.
+fn follow_line(value: f32, from: f32, to: f32, dt: f32, tau: f32) -> f32 {
+    if tau.is_nan() || tau <= 0.0 {
+        return to;
+    }
+    let slope = (to - from) / dt * tau;
+    to - slope + (value - from + slope) * decay(dt, tau)
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -379,6 +522,20 @@ pub struct EffectEngine {
     bands: Vec<f32>,
     mean: f32,
     bass: f32,
+    /// 表演: wave cycles of the base flow that passed a fixed point.
+    base_phase: f64,
+    /// 表演: the smoothed voice level and the level it followed in the last frame.
+    voice_level: f32,
+    voice_level_target: f32,
+    /// 表演: the glow's place 0..1, the stage before it, and the pitch they followed in the last frame.
+    voice_place: f32,
+    voice_stage: f32,
+    voice_target: f32,
+    voice_primed: bool,
+    /// 表演: the high group's energy of the last frame.
+    high_energy: f32,
+    /// 表演: where the last drum hit was placed along the long axis.
+    last_hit: f32,
 }
 
 impl Default for EffectEngine {
@@ -403,6 +560,15 @@ impl EffectEngine {
             bands: Vec::with_capacity(128),
             mean: 0.0,
             bass: 0.0,
+            base_phase: 0.0,
+            voice_level: 0.0,
+            voice_level_target: 0.0,
+            voice_place: 0.5,
+            voice_stage: 0.5,
+            voice_target: 0.5,
+            voice_primed: false,
+            high_energy: 0.0,
+            last_hit: 0.5,
         }
     }
 
@@ -420,6 +586,15 @@ impl EffectEngine {
         self.bands.clear();
         self.mean = 0.0;
         self.bass = 0.0;
+        self.base_phase = 0.0;
+        self.voice_level = 0.0;
+        self.voice_level_target = 0.0;
+        self.voice_place = 0.5;
+        self.voice_stage = 0.5;
+        self.voice_target = 0.5;
+        self.voice_primed = false;
+        self.high_energy = 0.0;
+        self.last_hit = 0.5;
     }
 
     /// Seconds advanced so far.
@@ -437,14 +612,33 @@ impl EffectEngine {
         self.events.iter().filter(|event| event.alive).count()
     }
 
-    /// One frame: moves everything by `dt` seconds (clamped to 0..[`MAX_STEP_SECONDS`]; a non-finite `dt` is 0), then
-    /// launches the events of the onsets in `beat`, so a frame rendered right after shows an onset at its origin.
-    /// Call it once per frame, before rendering the devices. Changing [`EffectConfig::kind`] drops the live events.
+    /// The smoothed voice level 0..1 and the place 0..1 of the voice glow (表演).
+    pub fn voice(&self) -> (f32, f32) {
+        (self.voice_level, self.voice_place)
+    }
+
+    /// [`EffectEngine::advance_with_voice`] without a voice ([`VoiceInput::SILENT`]).
     pub fn advance(
         &mut self,
         dt: f32,
         spectrum: &Spectrum<'_>,
         beat: &BeatFrame,
+        config: &EffectConfig,
+        tuning: &EffectTuning,
+    ) {
+        self.advance_with_voice(dt, spectrum, beat, &VoiceInput::SILENT, config, tuning);
+    }
+
+    /// One frame: moves everything by `dt` seconds (clamped to 0..[`MAX_STEP_SECONDS`]; a non-finite `dt` is 0), then
+    /// launches the events of the onsets in `beat`, so a frame rendered right after shows an onset at its origin.
+    /// Call it once per frame, before rendering the devices. Changing [`EffectConfig::kind`] drops the live events.
+    /// `voice` moves the glow of 表演; the other effects do not read it.
+    pub fn advance_with_voice(
+        &mut self,
+        dt: f32,
+        spectrum: &Spectrum<'_>,
+        beat: &BeatFrame,
+        voice: &VoiceInput,
         config: &EffectConfig,
         tuning: &EffectTuning,
     ) {
@@ -473,14 +667,13 @@ impl EffectEngine {
         } else if dt > 0.0 {
             // The level between two frames counts as a straight line from the last frame's to this one's, and the
             // loudness follows that line exactly: a slow frame rate then lags no more than a fast one.
-            let tau = tuning.loudness_seconds;
-            if tau.is_nan() || tau <= 0.0 {
-                self.loudness = target;
-            } else {
-                let slope = (target - self.target) / dt * tau;
-                self.loudness =
-                    unit(target - slope + (before - self.target + slope) * decay(dt, tau));
-            }
+            self.loudness = unit(follow_line(
+                before,
+                self.target,
+                target,
+                dt,
+                tuning.loudness_seconds,
+            ));
         }
         self.target = target;
         let scale = lerp(
@@ -496,7 +689,10 @@ impl EffectEngine {
         self.phase += dt64 * f64::from(scale * 0.5 * (cycles(before) + cycles(self.loudness)));
         self.drift =
             (self.drift + dt64 * f64::from(tuning.rainbow_drift_deg_per_s)).rem_euclid(360.0);
+        self.base_phase += dt64 * f64::from(scale * tuning.performance_base_cycles.max(0.0));
         self.time += dt64;
+        self.follow_voice(dt, voice, tuning);
+        self.high_energy = unit(beat.high.energy);
 
         let fade = decay(dt, tuning.flow_beat_decay_seconds);
         for flash in &mut self.flash {
@@ -512,26 +708,95 @@ impl EffectEngine {
             event.alive = event_lives(kind, event, tuning);
         }
 
-        for (group, state) in beat.groups().iter().enumerate() {
+        let groups = beat.groups();
+        for (group, state) in groups.iter().enumerate() {
             if !state.onset {
                 continue;
             }
-            let amount = lerp(unit(tuning.onset_min_amount), 1.0, unit(state.strength));
+            let mut amount = lerp(unit(tuning.onset_min_amount), 1.0, unit(state.strength));
             self.flash[group] = self.flash[group].max(amount);
             let group = group as u8;
-            let launches = match kind {
-                EffectKind::Pulse => true,
-                EffectKind::Comet => group == LOW || group == HIGH,
-                EffectKind::Flow | EffectKind::Spectrum => false,
-            };
-            if launches {
-                self.launch(group, amount);
+            match kind {
+                EffectKind::Pulse => self.launch(group, amount, 0.5, 0.5),
+                EffectKind::Comet if group != MID => self.launch(group, amount, 0.5, 0.5),
+                EffectKind::Performance if group == HIGH => self.launch(group, amount, 0.5, 0.5),
+                EffectKind::Performance => {
+                    // A snare is a mid onset; highs that start in the same frame belong to it and strengthen it.
+                    if group == MID && groups[usize::from(HIGH)].onset {
+                        let high = lerp(
+                            unit(tuning.onset_min_amount),
+                            1.0,
+                            unit(groups[usize::from(HIGH)].strength),
+                        );
+                        amount = unit(amount + tuning.performance_snare_high_boost.max(0.0) * high);
+                    }
+                    // A pseudo-random place that is never near the previous hit's.
+                    let apart = tuning.performance_hit_min_distance.clamp(0.0, 0.45);
+                    let step = apart + hash_unit(self.launched, 3000) * (1.0 - 2.0 * apart);
+                    let u = (self.last_hit + step).rem_euclid(1.0);
+                    self.last_hit = u;
+                    self.launch(group, amount, u, hash_unit(self.launched, 3001));
+                }
+                EffectKind::Comet | EffectKind::Flow | EffectKind::Spectrum => {}
             }
         }
     }
 
+    /// 表演: the glow's brightness follows the voice level, its place glides to the pitch.
+    fn follow_voice(&mut self, dt: f32, voice: &VoiceInput, tuning: &EffectTuning) {
+        let low = unit(tuning.performance_voice_confidence_min);
+        let full = unit(tuning.performance_voice_confidence_full).max(low + 1e-3);
+        let confidence = unit(voice.confidence);
+        let sure = unit((confidence - low) / (full - low));
+        let level =
+            unit(voice.level) * lerp(unit(tuning.performance_voice_unsure_level), 1.0, sure);
+        // An unsure pitch does not move the glow.
+        let target = if confidence >= low && voice.position.is_finite() {
+            unit(voice.position)
+        } else {
+            self.voice_target
+        };
+        if !self.voice_primed {
+            self.voice_primed = true;
+            self.voice_level = level;
+            self.voice_place = target;
+            self.voice_stage = target;
+        } else if dt > 0.0 {
+            if self.voice_level < tuning.performance_voice_snap_level {
+                // Nothing to see yet: the glow appears where the voice is instead of gliding there.
+                self.voice_place = target;
+                self.voice_stage = target;
+            } else {
+                let tau = tuning.performance_voice_glide_seconds;
+                let stage = follow_line(self.voice_stage, self.voice_target, target, dt, tau);
+                self.voice_place = unit(follow_line(
+                    self.voice_place,
+                    self.voice_stage,
+                    stage,
+                    dt,
+                    tau,
+                ));
+                self.voice_stage = stage;
+            }
+            let tau = if level > self.voice_level {
+                tuning.performance_voice_attack_seconds
+            } else {
+                tuning.performance_voice_release_seconds
+            };
+            self.voice_level = unit(follow_line(
+                self.voice_level,
+                self.voice_level_target,
+                level,
+                dt,
+                tau,
+            ));
+        }
+        self.voice_level_target = level;
+        self.voice_target = target;
+    }
+
     /// Puts a new event into a free place, or in place of the oldest.
-    fn launch(&mut self, group: u8, amount: f32) {
+    fn launch(&mut self, group: u8, amount: f32, u: f32, v: f32) {
         let mut place = 0;
         let mut oldest = f32::NEG_INFINITY;
         for (index, event) in self.events.iter().enumerate() {
@@ -551,13 +816,15 @@ impl EffectEngine {
             travel: 0.0,
             amount,
             seed: self.launched,
+            u,
+            v,
         };
         self.launched = self.launched.wrapping_add(1);
     }
 
     /// One colour per LED of `device` into `out` (the protocol's packed colours, zones one after another in their
     /// order; LEDs no zone covers get the floor glow). `out` is normally `device.led_count` long; a shorter slice is
-    /// filled as far as it goes. `reversed` flips the long axis of 流光 and 流星 for this device (脈衝 always spreads
+    /// filled as far as it goes. `reversed` flips the long axis of 表演, 流光 and 流星 for this device (脈衝 always spreads
     /// from the centre, 頻譜 is not flipped). `palette.mode` is ignored: the colour mode is `config.color_mode`.
     /// The floor glow, the brightness cap and `fade` (0..1) apply as in [`crate::lighting`].
     #[allow(clippy::too_many_arguments)]
@@ -632,11 +899,23 @@ fn event_lives(kind: EffectKind, event: &Event, tuning: &EffectTuning) -> bool {
                 && event.travel * tuning.pulse_speed <= 0.75 + 6.0 * tuning.pulse_trail.max(0.0)
         }
         (EffectKind::Comet, HIGH) => decay(event.age, tuning.sparkle_decay_seconds) >= DEAD_LEVEL,
+        (EffectKind::Performance, group) => {
+            decay(event.age, performance_decay_seconds(group, tuning)) >= DEAD_LEVEL
+        }
         (EffectKind::Comet, _) => {
             let slowest = (1.0 - unit(tuning.comet_lane_slowdown)).max(0.1);
             event.travel * tuning.comet_speed * slowest <= 1.0 + 6.0 * tuning.comet_tail.max(0.0)
         }
         _ => false,
+    }
+}
+
+/// 表演: the time constant with which the light of an event of `group` fades.
+fn performance_decay_seconds(group: u8, tuning: &EffectTuning) -> f32 {
+    match group {
+        LOW => tuning.performance_kick_decay_seconds,
+        MID => tuning.performance_snare_decay_seconds,
+        _ => tuning.performance_sparkle_decay_seconds,
     }
 }
 
@@ -670,6 +949,10 @@ struct Painter<'a> {
     drift_hue: f32,
     /// 流光: the brightening of the canvas by the beats.
     flash: f32,
+    /// 表演: the base flow's phase modulo one cycle.
+    base_phase: f32,
+    /// 表演: the clock in twinkle slots.
+    twinkle: f64,
 }
 
 impl<'a> Painter<'a> {
@@ -694,7 +977,7 @@ impl<'a> Painter<'a> {
             kind: config.kind,
             mode: config.color_mode,
             rhythm,
-            reversed: reversed && matches!(config.kind, EffectKind::Flow | EffectKind::Comet),
+            reversed: reversed && config.kind != EffectKind::Pulse,
             floor: palette.accent.scale(palette.floor),
             gain: palette.brightness * unit(fade),
             level: lerp(unit(tuning.quiet_level), 1.0, engine.loudness),
@@ -702,6 +985,8 @@ impl<'a> Painter<'a> {
             flow_hue: (engine.drift - carried).rem_euclid(360.0) as f32,
             drift_hue: engine.drift as f32,
             flash: (flash * tuning.flow_beat_boost * rhythm).max(0.0),
+            base_phase: engine.base_phase.rem_euclid(1.0) as f32,
+            twinkle: engine.time * f64::from(tuning.performance_shimmer_rate.max(0.0)),
         }
     }
 
@@ -948,9 +1233,172 @@ impl<'a> Painter<'a> {
                 }
                 self.pack(color.scale(level), level, beat)
             }
+            EffectKind::Performance => self.performance(canvas, along, across, u, v),
             // Drawn by `lighting`; never reaches here.
             EffectKind::Spectrum => self.pack(Rgb::BLACK, 0.0, Rgb::BLACK),
         }
+    }
+
+    /// 表演: the colour of a drum hit of `group` (kick or snare) at long-axis place `u`.
+    fn hit_color(&self, group: u8, u: f32) -> Rgb {
+        let t = self.tuning;
+        match (self.mode, group) {
+            (ColorMode::Accent, LOW) | (ColorMode::Palette, LOW) => self.palette.accent,
+            (ColorMode::Accent, _) => self
+                .palette
+                .accent
+                .mix(WHITE, unit(t.performance_accent_snare_white)),
+            (ColorMode::Palette, _) => self.palette.secondary,
+            (ColorMode::Rainbow, LOW) => Rgb::hue(self.drift_hue + t.rainbow_span_deg * u)
+                .mix(WHITE, unit(t.performance_rainbow_kick_white)),
+            (ColorMode::Rainbow, _) => Rgb::hue(
+                self.drift_hue + t.rainbow_span_deg * u + t.performance_rainbow_snare_hue_deg,
+            )
+            .mix(WHITE, unit(t.performance_rainbow_snare_white)),
+        }
+    }
+
+    /// 表演: the brightness of a drum hit's centre now.
+    fn hit_amount(&self, event: &Event) -> f32 {
+        let t = self.tuning;
+        let weight = match event.group {
+            LOW => t.performance_kick_amount,
+            _ => t.performance_snare_amount,
+        };
+        (event.amount
+            * weight
+            * decay(event.age, performance_decay_seconds(event.group, t))
+            * self.rhythm)
+            .max(0.0)
+    }
+
+    /// 表演 at the cell `along` / `across` (already reversed), which lies at `u` / `v`.
+    fn performance(&self, canvas: Canvas, along: usize, across: usize, u: f32, v: f32) -> u32 {
+        let t = self.tuning;
+        let engine = self.engine;
+        if canvas.long <= 1 {
+            // A single light: only the drum hits over the floor glow.
+            let mut beat = Rgb::BLACK;
+            for event in engine.events.iter().filter(|event| event.alive) {
+                if event.group != HIGH {
+                    beat = add(
+                        beat,
+                        self.hit_color(event.group, 0.5),
+                        self.hit_amount(event),
+                    );
+                }
+            }
+            return self.pack(Rgb::BLACK, 0.0, beat);
+        }
+        let pitch = (canvas.long - 1) as f32;
+        let across_scale = (canvas.short - 1) as f32 / pitch;
+
+        // 1. The base: a dim wave of one hue (never a mix of the two palette colours).
+        let p = (u - 0.5 + v * t.flow_diagonal) * t.performance_base_waves - self.base_phase;
+        let wave = (0.5 + 0.5 * (std::f32::consts::TAU * p).cos())
+            .max(0.0)
+            .powf(t.flow_sharpness.max(0.01));
+        let level = unit((t.performance_base + t.performance_base_depth * wave) * self.level);
+        let place_color = match self.mode {
+            ColorMode::Accent | ColorMode::Palette => self.palette.accent,
+            ColorMode::Rainbow => Rgb::hue(self.drift_hue + t.rainbow_span_deg * u),
+        };
+        let mut light = Rgb::BLACK;
+
+        // 2. The voice glow.
+        if engine.voice_level > DEAD_LEVEL {
+            let width = t
+                .performance_voice_width
+                .max(t.performance_voice_min_leds / pitch)
+                .max(1e-4);
+            let inset = t.performance_voice_inset.clamp(0.0, 0.45);
+            let du = (u - (inset + engine.voice_place * (1.0 - 2.0 * inset))) / width;
+            let mut shape = (-du * du).exp();
+            if canvas.short > 1 {
+                let dv = v / (0.5 * across_scale * t.performance_voice_across).max(1e-4);
+                shape *= (-dv * dv).exp();
+            }
+            let glow = engine.voice_level * t.performance_voice_amount * shape;
+            if glow > DEAD_LEVEL {
+                let color = match self.mode {
+                    ColorMode::Rainbow => place_color,
+                    _ => place_color.mix(WHITE, unit(t.performance_voice_white)),
+                };
+                light = add(light, color, glow);
+            }
+        }
+
+        // 3. The shimmer: twinkles from the high energy (every cell has its own slots), sparkles from high onsets.
+        let shimmer_color = match self.mode {
+            ColorMode::Palette => self.palette.secondary,
+            _ => place_color,
+        }
+        .mix(WHITE, unit(t.performance_shimmer_white));
+        let cell = (across * canvas.long + along) as u32;
+        let energy = unit(engine.high_energy * t.performance_shimmer_energy_gain) * self.rhythm;
+        if energy > DEAD_LEVEL {
+            let clock = self.twinkle + f64::from(hash_unit(cell, 4000));
+            let slot = clock.floor();
+            if hash_unit(cell, 5000u32.wrapping_add(slot as u32))
+                < t.performance_shimmer_density * energy
+            {
+                let rise = (std::f32::consts::PI * (clock - slot) as f32).sin();
+                let twinkle = energy * t.performance_shimmer_amount * rise * rise;
+                if twinkle > DEAD_LEVEL {
+                    light = add(light, shimmer_color, twinkle);
+                }
+            }
+        }
+
+        // 4. The drums (and the sparkles of the high onsets).
+        let cells = canvas.long * canvas.short;
+        let sparkles = ((cells as f32 * t.performance_sparkle_density)
+            .ceil()
+            .max(1.0) as usize)
+            .min(t.performance_sparkle_max.round().max(1.0) as usize)
+            .min(MAX_SPARKLES);
+        let size = t.performance_sparkle_size_leds.max(1e-3);
+        let inset = t.performance_hit_inset.clamp(0.0, 0.45);
+        for event in engine.events.iter().filter(|event| event.alive) {
+            if event.group == HIGH {
+                let glow = (event.amount
+                    * t.performance_sparkle_amount
+                    * decay(event.age, t.performance_sparkle_decay_seconds)
+                    * self.rhythm)
+                    .max(0.0);
+                if glow <= DEAD_LEVEL {
+                    continue;
+                }
+                let mut shape = 0.0f32;
+                for k in 0..sparkles as u32 {
+                    let du = along as f32 - (hash(event.seed, 2 * k) as usize % canvas.long) as f32;
+                    let dv = across as f32
+                        - (hash(event.seed, 2 * k + 1) as usize % canvas.short) as f32;
+                    shape = shape.max(1.0 - (du * du + dv * dv).sqrt() / size);
+                }
+                if shape > 0.0 {
+                    light = add(light, shimmer_color, glow * shape);
+                }
+                continue;
+            }
+            let amount = self.hit_amount(event);
+            if amount <= DEAD_LEVEL {
+                continue;
+            }
+            let width = match event.group {
+                LOW => t.performance_kick_width,
+                _ => t.performance_snare_width,
+            }
+            .max(t.performance_hit_min_leds / pitch)
+            .max(1e-4);
+            let du = u - (inset + event.u * (1.0 - 2.0 * inset));
+            let dv = v - (event.v - 0.5) * across_scale;
+            let shape = (-(du * du + dv * dv) / (width * width)).exp();
+            if shape > DEAD_LEVEL {
+                light = add(light, self.hit_color(event.group, u), amount * shape);
+            }
+        }
+        self.pack(place_color.scale(level), level, light)
     }
 }
 
