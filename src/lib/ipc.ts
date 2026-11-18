@@ -1211,9 +1211,10 @@ export interface OpenRgbStatus {
 }
 /** One tunable of the live tuning entry (ADR 0066 D6; no interface shows it, memory only, defaults again after a restart). */
 export interface OpenRgbTuningField {
-  /** effect: Rust `EffectTuning`; onset: Rust `OnsetParams`; accent: the secondary colour's minimum hue distance. */
-  group: 'effect' | 'onset' | 'accent';
-  /** The full name: `effect.<field>`, `onset.<field>` or `accent.secondaryMinHueDistanceDeg`. */
+  /** effect: Rust `EffectTuning`; onset: Rust `OnsetParams`; melody: Rust `MelodyParams` (the voice estimator);
+   * accent: the secondary colour's minimum hue distance. */
+  group: 'effect' | 'onset' | 'melody' | 'accent';
+  /** The full name: `effect.<field>`, `onset.<field>`, `melody.<field>` or `accent.secondaryMinHueDistanceDeg`. */
   name: string;
   value: number;
   default: number;
@@ -1250,10 +1251,27 @@ export interface OpenRgbDebugStatus {
   framesPerSecond: number;
   /** Beat events per group the effects got in the last ten seconds. */
   beatCounts: { low: number; mid: number; high: number };
+  /** Drum hits (kick = low onset, snare = broadband burst) the effects got in the last ten seconds. */
+  drumCounts: { kick: number; snare: number };
   /** The effects' smoothed loudness 0..1. */
   loudness: number;
   /** Light waves, comets and sparkle bursts alive now. */
   liveEvents: number;
+  /** The voice the 表演 effect follows. */
+  voice: {
+    /** Smoothed singing level 0..1. */
+    level: number;
+    /** Smoothed place 0..1 of the voice glow. */
+    position: number;
+    /** The estimate's confidence 0..1. */
+    confidence: number;
+    /** The estimate's pitch of its last frame, unsmoothed (0 before the first one). */
+    pitchHz: number;
+    /** The estimate's level 0..1. */
+    rawLevel: number;
+    /** The estimate's pitch height 0..1. */
+    rawPosition: number;
+  };
   /** `#RRGGBB`: the accent in use and its secondary colour. */
   palette: { primary: string; secondary: string };
 }

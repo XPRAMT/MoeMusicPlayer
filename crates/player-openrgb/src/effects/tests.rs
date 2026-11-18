@@ -1,6 +1,6 @@
 use super::*;
 use crate::protocol::{Matrix, ZONE_TYPE_LINEAR, ZONE_TYPE_MATRIX, ZONE_TYPE_SINGLE};
-use player_visualizer::onset::GroupBeat;
+use player_visualizer::onset::{DrumFrame, GroupBeat};
 
 const MOVING: [EffectKind; 3] = [EffectKind::Flow, EffectKind::Pulse, EffectKind::Comet];
 const MODES: [ColorMode; 3] = [ColorMode::Accent, ColorMode::Palette, ColorMode::Rainbow];
@@ -1011,6 +1011,7 @@ fn perform(
             dt,
             &level(&bands),
             &frame_beat,
+            &drums_of(&frame_beat),
             &voice,
             config,
             &EffectTuning::DEFAULT,
@@ -1052,6 +1053,7 @@ fn performance_is_the_default_effect_and_silent_is_the_default_voice() {
             0.016,
             &level(&bands),
             &frame_beat,
+            &drums_of(&frame_beat),
             &VoiceInput::SILENT,
             &config,
             &tuning,
@@ -1075,7 +1077,15 @@ fn performance_on_a_single_light_shows_only_the_drum_hits() {
         let mut engine = EffectEngine::new();
         for frame in 0..120 {
             let high = beat(false, false, frame % 10 == 0);
-            engine.advance_with_voice(dt, &level(&loud), &high, &sung(1.0, 0.5), &config, &tuning);
+            engine.advance_with_voice(
+                dt,
+                &level(&loud),
+                &high,
+                &drums_of(&high),
+                &sung(1.0, 0.5),
+                &config,
+                &tuning,
+            );
             assert_eq!(
                 draw(&engine, &single(), &config, false)[0],
                 floor,
@@ -1087,7 +1097,15 @@ fn performance_on_a_single_light_shows_only_the_drum_hits() {
             (beat(true, false, false), "kick"),
             (beat(false, true, false), "snare"),
         ] {
-            engine.advance_with_voice(dt, &level(&loud), &hit, &sung(1.0, 0.5), &config, &tuning);
+            engine.advance_with_voice(
+                dt,
+                &level(&loud),
+                &hit,
+                &drums_of(&hit),
+                &sung(1.0, 0.5),
+                &config,
+                &tuning,
+            );
             let lit = draw(&engine, &single(), &config, false)[0];
             assert!(brightness(lit) > brightness(floor) + 200, "{mode:?} {name}");
             let mut last = brightness(lit);
@@ -1096,6 +1114,7 @@ fn performance_on_a_single_light_shows_only_the_drum_hits() {
                     dt,
                     &level(&loud),
                     &QUIET,
+                    &drums_of(&QUIET),
                     &VoiceInput::SILENT,
                     &config,
                     &tuning,
@@ -1153,7 +1172,15 @@ fn the_voice_glow_follows_the_pitch_and_the_level() {
         };
         let shot = |voice: VoiceInput, reversed: bool, zone: &Zone| {
             let mut engine = EffectEngine::new();
-            engine.advance_with_voice(0.0, &level(&silent), &QUIET, &voice, &config, &tuning);
+            engine.advance_with_voice(
+                0.0,
+                &level(&silent),
+                &QUIET,
+                &drums_of(&QUIET),
+                &voice,
+                &config,
+                &tuning,
+            );
             draw(&engine, zone, &config, reversed)
         };
         let gain = |lit: &[u32], plain: &[u32]| -> Vec<u32> {
@@ -1213,7 +1240,15 @@ fn the_voice_glow_glides_and_fades() {
     let dt = 1.0 / 60.0;
     let mut engine = EffectEngine::new();
     let step = |engine: &mut EffectEngine, voice: VoiceInput| {
-        engine.advance_with_voice(dt, &level(&silent), &QUIET, &voice, &config, &tuning);
+        engine.advance_with_voice(
+            dt,
+            &level(&silent),
+            &QUIET,
+            &drums_of(&QUIET),
+            &voice,
+            &config,
+            &tuning,
+        );
         engine.voice()
     };
     for _ in 0..30 {
@@ -1530,4 +1565,83 @@ fn performance_on_a_matrix_lights_only_mapped_cells_and_is_two_dimensional() {
     rows.sort_unstable();
     rows.dedup();
     assert!(rows.len() >= 3, "{rows:?}");
+}
+
+#[test]
+fn performance_takes_its_kicks_and_snares_from_the_drums_and_the_others_ignore_them() {
+    let tuning = EffectTuning::DEFAULT;
+    let silent = [0.0f32; 48];
+    let events = |kind: EffectKind, frame_beat: BeatFrame, drums: DrumFrame| {
+        let config = config(kind, ColorMode::Palette);
+        let mut engine = EffectEngine::new();
+        engine.advance_with_voice(
+            0.0,
+            &level(&silent),
+            &frame_beat,
+            &drums,
+            &VoiceInput::SILENT,
+            &config,
+            &tuning,
+        );
+        engine.live_events()
+    };
+    let snare = DrumFrame {
+        snare: onset(1.0),
+        ..DrumFrame::default()
+    };
+    let kick = DrumFrame {
+        kick: onset(1.0),
+        ..DrumFrame::default()
+    };
+    let none = DrumFrame::default();
+    // 表演: a mid onset alone is no snare; the drums' snare and kick are hits; a high onset is the shimmer.
+    assert_eq!(
+        events(EffectKind::Performance, beat(false, true, false), none),
+        0
+    );
+    assert_eq!(
+        events(EffectKind::Performance, beat(true, false, false), none),
+        0
+    );
+    assert_eq!(events(EffectKind::Performance, QUIET, snare), 1);
+    assert_eq!(events(EffectKind::Performance, QUIET, kick), 1);
+    assert_eq!(
+        events(EffectKind::Performance, beat(false, false, true), none),
+        1
+    );
+    // The other effects launch from the beat groups only.
+    assert_eq!(events(EffectKind::Pulse, QUIET, snare), 0);
+    assert_eq!(events(EffectKind::Pulse, beat(false, true, false), none), 1);
+    assert_eq!(events(EffectKind::Comet, QUIET, kick), 0);
+    // `advance` reads the drums from the groups: kick = low, snare = mid.
+    assert_eq!(
+        drums_of(&beat(true, true, false)),
+        DrumFrame {
+            kick: onset(1.0),
+            snare: onset(1.0)
+        }
+    );
+    let config = config(EffectKind::Performance, ColorMode::Palette);
+    let mut old = EffectEngine::new();
+    let mut new = EffectEngine::new();
+    old.advance(
+        0.0,
+        &level(&silent),
+        &beat(false, true, false),
+        &config,
+        &tuning,
+    );
+    new.advance_with_voice(
+        0.0,
+        &level(&silent),
+        &QUIET,
+        &snare,
+        &VoiceInput::SILENT,
+        &config,
+        &tuning,
+    );
+    assert_eq!(
+        draw(&old, &strip(20), &config, false),
+        draw(&new, &strip(20), &config, false)
+    );
 }

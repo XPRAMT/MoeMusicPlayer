@@ -5,17 +5,18 @@
 //! - **Inputs** reach the one worker thread (`moe-openrgb`) through a mutex that is only ever held for a few field
 //!   writes: the settings (`settings.json` `openrgb`), whether audio plays ([`set_playing`], fed by each platform's
 //!   playback state), the accent the page really uses (the `lyrics-accent-color` event) with its secondary colour,
-//!   and the newest band frame with its beat events ([`offer_frame`], from the visualizer emitter, a one-slot
-//!   mailbox: an older frame is overwritten, never queued; an unread frame's onsets move to the frame that replaces
-//!   it). Nothing that feeds it ever waits for the network.
+//!   and the newest band frame with its beat events, drum hits and voice estimate ([`offer_frame`], from the
+//!   visualizer emitter, a one-slot mailbox: an older frame is overwritten, never queued; an unread frame's onsets
+//!   and hits move to the frame that replaces it, the voice is the newest). Nothing that feeds it ever waits for the network.
 //! - **The worker** owns the TCP client and the one [`EffectEngine`]. While the lighting is on, connected and audio
 //!   plays, the visualizer analyses in the background ([`crate::visualizer::set_lights_active`]); each frame moves
 //!   the shared follower (the page's smoothing, at [`OPENRGB_SENSITIVITY_PERCENT`] and the lighting's own smoothing),
-//!   advances the engine once (the frame's spectrum and beat events, the effect settings, the live tuning of
+//!   advances the engine once (the frame's spectrum, beat events, drum hits and voice, the effect settings, the live
+//!   tuning of
 //!   [`crate::openrgb_tuning`]) and every checked device gets one `UpdateLEDs` sampled from that one state.
 //! - **One clock**: the engine is advanced to a frame's arrival time, or, when the worker draws without a new frame
 //!   (the 60 fps fade timer after pause/stop, a changed setting or colour), to the time of that draw with the
-//!   follower's last levels and no beat. When the last device is released the engine is reset.
+//!   follower's last levels, the last voice and no beat. When the last device is released the engine is reset.
 //! - **Engage / release**: a checked device is engaged when playing starts: its data is read again, its active mode and
 //!   colours are kept, and a mode without per-LED colour gets `SetCustomMode`. It fades in over [`FADE`]. Pause, stop,
 //!   unchecking, switching the lighting off, another host and closing the app fade it out over [`FADE`], then
@@ -30,12 +31,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use player_openrgb::client::{Client, ClientError};
-use player_openrgb::effects::{EffectConfig, EffectEngine, EffectKind};
+use player_openrgb::effects::{EffectConfig, EffectEngine, EffectKind, VoiceInput};
 use player_openrgb::lighting::{self, ColorMode, Palette, Rgb, Spectrum, ZoneKind};
 use player_openrgb::protocol::{Device, Mode};
 use player_output_rules::{Action, FailureClass, RetryTracker, Trigger};
 use player_visualizer::follower::Follower;
-use player_visualizer::onset::{BeatFrame, GROUPS};
+use player_visualizer::melody::MelodyFrame;
+use player_visualizer::onset::{BeatFrame, DrumFrame, GROUPS};
 use player_visualizer::STEREO_BANDS;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Listener, State};
@@ -123,11 +125,31 @@ impl OpenRgbStatus {
     }
 }
 
-/// One analysis frame for the lighting: the 96 band bytes, the beat events of the same frame and when it arrived.
+/// One analysis frame for the lighting: the 96 band bytes, the beat events, drum hits and voice estimate of the same
+/// frame and when it arrived.
 struct LightFrame {
     bands: [u8; STEREO_BANDS],
     beat: BeatFrame,
+    drums: DrumFrame,
+    melody: MelodyFrame,
     at: Instant,
+}
+
+/// What the engine reads of a new analysis frame besides the spectrum and the voice.
+#[derive(Clone, Copy)]
+struct FrameEvents {
+    beat: BeatFrame,
+    drums: DrumFrame,
+    at: Instant,
+}
+
+/// The engine's view of the voice estimate.
+fn voice_input(melody: &MelodyFrame) -> VoiceInput {
+    VoiceInput {
+        level: melody.level,
+        position: melody.position,
+        confidence: melody.confidence,
+    }
 }
 
 /// What the worker is told.
@@ -157,6 +179,8 @@ struct Outputs {
     finished: bool,
 }
 
+/// Counted per bucket: the low, mid and high onsets, then the kicks and the snares.
+const COUNTED: usize = GROUPS + 2;
 /// How many one-second buckets the beat counts keep.
 const BEAT_SECONDS: usize = 10;
 /// A frame rate older than this reads as 0 (nothing is drawn any more).
@@ -185,13 +209,18 @@ struct Debug {
     secondary: Rgb,
     loudness: f32,
     live_events: usize,
+    /// The engine's smoothed voice level and glow place.
+    voice: (f32, f32),
+    /// The newest voice estimate the worker got.
+    melody: MelodyFrame,
     devices: Vec<DebugDevice>,
     /// Frames drawn in the running one-second window and when it started.
     window: Option<(Instant, u32)>,
     /// Frames per second of the last full window and when it ended.
     rate: Option<(Instant, f32)>,
-    /// Onsets per group in one-second buckets: the second (since `started`) a bucket holds and its counts.
-    beats: [(u64, [u32; GROUPS]); BEAT_SECONDS],
+    /// Onsets per group and drum hits ([`COUNTED`]) in one-second buckets: the second (since `started`) a bucket
+    /// holds and its counts.
+    beats: [(u64, [u32; COUNTED]); BEAT_SECONDS],
 }
 
 impl Debug {
@@ -207,15 +236,17 @@ impl Debug {
             secondary: Rgb::BLACK,
             loudness: 0.0,
             live_events: 0,
+            voice: (0.0, 0.0),
+            melody: MelodyFrame::default(),
             devices: Vec::new(),
             window: None,
             rate: None,
-            beats: [(u64::MAX, [0; GROUPS]); BEAT_SECONDS],
+            beats: [(u64::MAX, [0; COUNTED]); BEAT_SECONDS],
         }
     }
 
-    /// One drawn frame at `now`, with the beat events it showed (if it had a new analysis frame).
-    fn count_frame(&mut self, now: Instant, beat: Option<&BeatFrame>) {
+    /// One drawn frame at `now`, with the beat events and drum hits it showed (if it had a new analysis frame).
+    fn count_frame(&mut self, now: Instant, events: Option<(&BeatFrame, &DrumFrame)>) {
         // The frame that opens a window is the edge of the count, not part of it.
         match &mut self.window {
             None => self.window = Some((now, 0)),
@@ -228,16 +259,21 @@ impl Debug {
                 }
             }
         }
-        let Some(beat) = beat else {
+        let Some((beat, drums)) = events else {
             return;
         };
         let second = now.saturating_duration_since(self.started).as_secs();
         let bucket = &mut self.beats[(second % BEAT_SECONDS as u64) as usize];
         if bucket.0 != second {
-            *bucket = (second, [0; GROUPS]);
+            *bucket = (second, [0; COUNTED]);
         }
-        for (count, group) in bucket.1.iter_mut().zip(beat.groups()) {
-            *count += u32::from(group.onset);
+        let [low, mid, high] = beat.groups();
+        for (count, hit) in bucket
+            .1
+            .iter_mut()
+            .zip([low, mid, high, drums.kick, drums.snare])
+        {
+            *count += u32::from(hit.onset);
         }
     }
 
@@ -266,7 +302,7 @@ impl Debug {
 
     fn status(&self, now: Instant) -> OpenRgbDebugStatus {
         let second = now.saturating_duration_since(self.started).as_secs();
-        let mut beats = [0u32; GROUPS];
+        let mut beats = [0u32; COUNTED];
         for (at, counts) in &self.beats {
             if *at <= second && second - *at < BEAT_SECONDS as u64 {
                 for (sum, count) in beats.iter_mut().zip(counts) {
@@ -307,8 +343,20 @@ impl Debug {
                 mid: beats[1],
                 high: beats[2],
             },
+            drum_counts: OpenRgbDebugDrums {
+                kick: beats[GROUPS],
+                snare: beats[GROUPS + 1],
+            },
             loudness: self.loudness,
             live_events: self.live_events,
+            voice: OpenRgbDebugVoice {
+                level: self.voice.0,
+                position: self.voice.1,
+                confidence: self.melody.confidence,
+                pitch_hz: self.melody.pitch_hz,
+                raw_level: self.melody.level,
+                raw_position: self.melody.position,
+            },
             palette: OpenRgbDebugPalette {
                 primary: hex(self.accent),
                 secondary: hex(self.secondary),
@@ -354,6 +402,32 @@ pub struct OpenRgbDebugBeats {
     pub high: u32,
 }
 
+/// Drum hits ([`DrumFrame`]) the engine got in the last ten seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct OpenRgbDebugDrums {
+    pub kick: u32,
+    pub snare: u32,
+}
+
+/// The voice the engine follows: its smoothed level and glow place ([`EffectEngine::voice`]) and the newest raw
+/// estimate ([`MelodyFrame`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRgbDebugVoice {
+    /// Smoothed singing level 0..1 (the glow's brightness before the rhythm and the colours).
+    pub level: f32,
+    /// Smoothed place 0..1 of the voice glow.
+    pub position: f32,
+    /// The estimate's confidence 0..1.
+    pub confidence: f32,
+    /// The estimate's pitch of its last frame, unsmoothed (0 before the first one).
+    pub pitch_hz: f32,
+    /// The estimate's level 0..1.
+    pub raw_level: f32,
+    /// The estimate's pitch height 0..1.
+    pub raw_position: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct OpenRgbDebugPalette {
     /// `#RRGGBB`: the accent in use.
@@ -377,10 +451,13 @@ pub struct OpenRgbDebugStatus {
     pub frames_per_second: f32,
     /// Onsets per group the engine got in the last ten seconds.
     pub beat_counts: OpenRgbDebugBeats,
+    /// Kicks and snares the engine got in the last ten seconds.
+    pub drum_counts: OpenRgbDebugDrums,
     /// The engine's smoothed loudness 0..1.
     pub loudness: f32,
     /// Beat events (light waves, comets, sparkle bursts) alive in the engine.
     pub live_events: usize,
+    pub voice: OpenRgbDebugVoice,
     pub palette: OpenRgbDebugPalette,
 }
 
@@ -505,17 +582,25 @@ pub fn set_playing(playing: bool) {
     });
 }
 
-/// The visualizer emitter hands each frame's 96 band bytes (left 48, right 48) and the beat events of the same frame
-/// here: one slot, the newest wins. A frame that replaces one the worker has not read yet keeps that frame's onsets,
-/// so a beat is never lost to the mailbox.
-pub fn offer_frame(bands: &[u8; STEREO_BANDS], mut beat: BeatFrame) {
+/// The visualizer emitter hands each frame's 96 band bytes (left 48, right 48), the beat events and drum hits of the
+/// same frame and its voice estimate here: one slot, the newest wins. A frame that replaces one the worker has not
+/// read yet keeps that frame's onsets and hits, so a beat is never lost to the mailbox; the voice is the newest.
+pub fn offer_frame(
+    bands: &[u8; STEREO_BANDS],
+    mut beat: BeatFrame,
+    mut drums: DrumFrame,
+    melody: MelodyFrame,
+) {
     with_inputs(|inputs| {
         if let Some(unread) = &inputs.frame {
             beat.keep_onsets_of(&unread.beat);
+            drums.keep_onsets_of(&unread.drums);
         }
         inputs.frame = Some(LightFrame {
             bands: *bands,
             beat,
+            drums,
+            melody,
             at: Instant::now(),
         });
     });
@@ -610,8 +695,7 @@ fn color_mode(mode: OpenRgbColorMode) -> ColorMode {
 
 fn effect_kind(kind: OpenRgbEffectKind) -> EffectKind {
     match kind {
-        // wired in the next step: the engine has no performance effect yet, so it is drawn as the flow until then.
-        OpenRgbEffectKind::Performance => EffectKind::Flow,
+        OpenRgbEffectKind::Performance => EffectKind::Performance,
         OpenRgbEffectKind::Flow => EffectKind::Flow,
         OpenRgbEffectKind::Pulse => EffectKind::Pulse,
         OpenRgbEffectKind::Comet => EffectKind::Comet,
@@ -674,6 +758,8 @@ struct Worker {
     engine: EffectEngine,
     /// The time the engine was advanced to (`None` = it is reset and its next step is its first).
     engine_at: Option<Instant>,
+    /// The newest voice estimate (a draw without a new frame keeps it, like the follower's last levels).
+    melody: MelodyFrame,
     last_frame_at: Option<Instant>,
     last_tick: Option<Instant>,
     /// Failure of the last connection attempt (or of the connection), for the shared retry rule.
@@ -706,6 +792,7 @@ impl Worker {
             follower: Follower::default(),
             engine: EffectEngine::new(),
             engine_at: None,
+            melody: MelodyFrame::default(),
             last_frame_at: None,
             last_tick: None,
             failure: FailureClass::None,
@@ -750,6 +837,7 @@ impl Worker {
         if self.engine_at.take().is_some() {
             self.engine.reset();
         }
+        self.melody = MelodyFrame::default();
     }
 
     fn run(mut self) {
@@ -853,10 +941,18 @@ impl Worker {
         if self.client.is_some() {
             self.refresh_devices_if_changed();
         }
-        let mut beat_frame = None;
-        if let Some(LightFrame { bands, beat, at }) = frame {
+        let mut events = None;
+        if let Some(LightFrame {
+            bands,
+            beat,
+            drums,
+            melody,
+            at,
+        }) = frame
+        {
             if self.playing {
-                beat_frame = Some((beat, at));
+                events = Some(FrameEvents { beat, drums, at });
+                self.melody = melody;
                 let dt = self
                     .last_frame_at
                     .map_or(0.0, |last| at.saturating_duration_since(last).as_secs_f64())
@@ -872,7 +968,7 @@ impl Worker {
             }
         }
         self.engage_wanted();
-        self.draw(beat_frame);
+        self.draw(events);
         if self.client.is_some()
             && self.engaged.is_empty()
             && (!self.settings.enabled || !self.target_is_current())
@@ -899,6 +995,8 @@ impl Worker {
         debug.secondary = self.secondary;
         debug.loudness = self.engine.loudness();
         debug.live_events = self.engine.live_events();
+        debug.voice = self.engine.voice();
+        debug.melody = self.melody;
         for device in &mut debug.devices {
             device.active = self.engaged.contains_key(&device.key);
         }
@@ -1071,9 +1169,10 @@ impl Worker {
     }
 
     /// Advances the fades and the effect engine, sends one frame to each engaged device and restores the ones that
-    /// finished fading out. `frame` is a new analysis frame's beat events and arrival time; without one (the fade
-    /// timer, a changed setting or colour) the engine moves on to now with the follower's last levels and no beat.
-    fn draw(&mut self, frame: Option<(BeatFrame, Instant)>) {
+    /// finished fading out. `frame` is a new analysis frame's beat events, drum hits and arrival time; without one (the
+    /// fade timer, a changed setting or colour) the engine moves on to now with the follower's last levels, the last
+    /// voice and no beat.
+    fn draw(&mut self, frame: Option<FrameEvents>) {
         let now = Instant::now();
         let dt = self.last_tick.map_or(0.0, |last| {
             now.saturating_duration_since(last).as_secs_f32()
@@ -1086,9 +1185,9 @@ impl Worker {
         self.last_tick = Some(now);
         let step = (dt / FADE.as_secs_f32()).min(1.0);
 
-        let (to, beat) = match &frame {
-            Some((beat, at)) => (*at, *beat),
-            None => (now, BeatFrame::default()),
+        let (to, beat, drums) = match &frame {
+            Some(events) => (events.at, events.beat, events.drums),
+            None => (now, BeatFrame::default(), DrumFrame::default()),
         };
         let engine_dt = self
             .engine_at
@@ -1102,8 +1201,10 @@ impl Worker {
             mean: self.follower.mean,
             bass: self.follower.bass,
         };
-        self.engine
-            .advance(engine_dt, &spectrum, &beat, &config, &tuning);
+        let voice = voice_input(&self.melody);
+        self.engine.advance_with_voice(
+            engine_dt, &spectrum, &beat, &drums, &voice, &config, &tuning,
+        );
 
         let lit = self.lit();
         let mut released: Vec<Key> = Vec::new();
@@ -1161,7 +1262,10 @@ impl Worker {
         if let Some(error) = failed {
             return self.disconnect(Some(error));
         }
-        lock(&self.shared.debug).count_frame(now, frame.as_ref().map(|(beat, _)| beat));
+        lock(&self.shared.debug).count_frame(
+            now,
+            frame.as_ref().map(|events| (&events.beat, &events.drums)),
+        );
         for key in released {
             if let Some(engaged) = self.engaged.remove(&key) {
                 if let Err(error) = self.restore(&engaged) {
@@ -1394,8 +1498,7 @@ mod tests {
             }
         );
         let kinds = [
-            // wired in the next step (the engine's performance effect).
-            (OpenRgbEffectKind::Performance, EffectKind::Flow),
+            (OpenRgbEffectKind::Performance, EffectKind::Performance),
             (OpenRgbEffectKind::Flow, EffectKind::Flow),
             (OpenRgbEffectKind::Pulse, EffectKind::Pulse),
             (OpenRgbEffectKind::Comet, EffectKind::Comet),
@@ -1421,12 +1524,22 @@ mod tests {
             },
             ..BeatFrame::default()
         };
+        let snare = DrumFrame {
+            snare: player_visualizer::onset::GroupBeat {
+                onset: true,
+                strength: 1.0,
+                energy: 0.5,
+            },
+            ..DrumFrame::default()
+        };
+        let no_drums = DrumFrame::default();
         let key: Key = ("Strip".into(), "HID: 1".into());
         // 60 frames a second for 2.5 seconds; a low onset every half second; every other draw has no new frame.
         for frame in 0..=150u64 {
             let now = at(frame * 1000 / 60);
-            let beat = (frame % 30 == 0).then_some(&low);
-            debug.count_frame(now, beat);
+            let drums = if frame % 60 == 0 { &snare } else { &no_drums };
+            let events = (frame % 30 == 0).then_some((&low, drums));
+            debug.count_frame(now, events);
             debug.count_send(&key, 20, frame >= 100, now, Duration::from_micros(250));
         }
         let status = debug.status(at(2500));
@@ -1443,6 +1556,7 @@ mod tests {
                 high: 0
             }
         );
+        assert_eq!(status.drum_counts, OpenRgbDebugDrums { kick: 0, snare: 3 });
         assert_eq!(status.devices.len(), 1);
         let device = &status.devices[0];
         assert_eq!((device.name.as_str(), device.leds), ("Strip", 20));
@@ -1454,6 +1568,7 @@ mod tests {
         let later = debug.status(at(2500 + 12_000));
         assert_eq!(later.frames_per_second, 0.0);
         assert_eq!(later.beat_counts.low, 0);
+        assert_eq!(later.drum_counts.snare, 0);
         assert_eq!(later.devices[0].frames_sent, 151);
         let json = serde_json::to_value(&status).unwrap();
         for key in [
@@ -1467,11 +1582,25 @@ mod tests {
             "beatCounts",
             "loudness",
             "liveEvents",
+            "drumCounts",
+            "voice",
             "palette",
         ] {
             assert!(json.get(key).is_some(), "{key}");
         }
         assert_eq!(json["effectKind"], "performance");
+        for key in [
+            "level",
+            "position",
+            "confidence",
+            "pitchHz",
+            "rawLevel",
+            "rawPosition",
+        ] {
+            assert!(json["voice"].get(key).is_some(), "voice.{key}");
+        }
+        assert!(json["drumCounts"].get("kick").is_some());
+        assert!(json["drumCounts"].get("snare").is_some());
         assert_eq!(json["palette"]["primary"], "#000000");
         assert!(json["devices"][0].get("framesSent").is_some());
         assert!(json["devices"][0].get("lastSendMs").is_some());
