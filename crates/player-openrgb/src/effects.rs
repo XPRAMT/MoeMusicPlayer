@@ -17,7 +17,9 @@
 //!   a soft glow whose place along the long axis follows the pitch of the voice ([`VoiceInput::position`]) and whose
 //!   brightness follows the singing level; fine shimmer from the high onsets and the high energy; and a highlight at
 //!   a pseudo-random place for every drum hit ([`DrumFrame`]), wide for a kick, narrower for a snare. A single light
-//!   shows only the drum hits over the floor glow, each hit in the colour of its own place.
+//!   shows only the drum hits over the floor glow, each hit in the colour of its own place, and only the strong ones
+//!   ([`EffectTuning::performance_single_min_strength`]), at most one per
+//!   [`EffectTuning::performance_single_min_gap_seconds`].
 //! - [`EffectKind::Flow`] 流光: colour waves travel along the long axis (slanted on a matrix). The waves move faster
 //!   when the music is louder and never stop; every beat brightens the whole canvas for a moment.
 //! - [`EffectKind::Pulse`] 脈衝: every onset launches a ring from the centre outward (to both ends of a strip, a
@@ -388,6 +390,11 @@ effect_tuning! {
     performance_rainbow_snare_white = 0.35;
     /// Rainbow: degrees of hue a snare is away from the hue of its place.
     performance_rainbow_snare_hue_deg = 0.0;
+    /// A single light (1×1 canvas) takes a drum hit only when the onset strength (0..1) is at least this; weaker
+    /// hits light only strips and matrices.
+    performance_single_min_strength = 0.2;
+    /// After a drum hit lit a single light, it takes no other hit for this long (0 = no gap).
+    performance_single_min_gap_seconds = 0.2;
 }
 
 impl Default for EffectTuning {
@@ -423,6 +430,8 @@ struct Event {
     /// 表演: the place of a drum hit along the long axis and across it, both 0..1.
     u: f32,
     v: f32,
+    /// 表演: whether a drum hit also lights single lights (strong enough and not within the gap after the last one).
+    single: bool,
 }
 
 const NO_EVENT: Event = Event {
@@ -434,6 +443,7 @@ const NO_EVENT: Event = Event {
     seed: 0,
     u: 0.5,
     v: 0.5,
+    single: false,
 };
 
 /// 表演: the centre of a drum hit along the long axis (its place `u` kept `performance_hit_inset` from both ends).
@@ -554,6 +564,8 @@ pub struct EffectEngine {
     high_energy: f32,
     /// 表演: where the last drum hit was placed along the long axis.
     last_hit: f32,
+    /// 表演: the clock when a drum hit last lit single lights.
+    single_hit_at: f64,
 }
 
 impl Default for EffectEngine {
@@ -587,6 +599,7 @@ impl EffectEngine {
             voice_primed: false,
             high_energy: 0.0,
             last_hit: 0.5,
+            single_hit_at: f64::NEG_INFINITY,
         }
     }
 
@@ -613,6 +626,7 @@ impl EffectEngine {
         self.voice_primed = false;
         self.high_energy = 0.0;
         self.last_hit = 0.5;
+        self.single_hit_at = f64::NEG_INFINITY;
     }
 
     /// Seconds advanced so far.
@@ -762,9 +776,15 @@ impl EffectEngine {
             let mut amount = lerp(unit(tuning.onset_min_amount), 1.0, unit(state.strength));
             let group = group as u8;
             match kind {
-                EffectKind::Pulse => self.launch(group, amount, 0.5, 0.5),
-                EffectKind::Comet if group != MID => self.launch(group, amount, 0.5, 0.5),
-                EffectKind::Performance if group == HIGH => self.launch(group, amount, 0.5, 0.5),
+                EffectKind::Pulse => {
+                    self.launch(group, amount, 0.5, 0.5);
+                }
+                EffectKind::Comet if group != MID => {
+                    self.launch(group, amount, 0.5, 0.5);
+                }
+                EffectKind::Performance if group == HIGH => {
+                    self.launch(group, amount, 0.5, 0.5);
+                }
                 EffectKind::Performance => {
                     // Highs that start with a snare belong to it and strengthen it.
                     if group == MID && beat.high.onset {
@@ -777,7 +797,15 @@ impl EffectEngine {
                     let step = apart + hash_unit(self.launched, 3000) * (1.0 - 2.0 * apart);
                     let u = (self.last_hit + step).rem_euclid(1.0);
                     self.last_hit = u;
-                    self.launch(group, amount, u, hash_unit(self.launched, 3001));
+                    // Single lights take only the strong hits, at most one per gap (kick and snare alike).
+                    let gap = f64::from(tuning.performance_single_min_gap_seconds.max(0.0));
+                    let single = unit(state.strength) >= tuning.performance_single_min_strength
+                        && self.time - self.single_hit_at >= gap - 1e-6;
+                    if single {
+                        self.single_hit_at = self.time;
+                    }
+                    let place = self.launch(group, amount, u, hash_unit(self.launched, 3001));
+                    self.events[place].single = single;
                 }
                 EffectKind::Comet | EffectKind::Flow | EffectKind::Spectrum => {}
             }
@@ -838,7 +866,8 @@ impl EffectEngine {
     }
 
     /// Puts a new event into a free place, or in place of the oldest.
-    fn launch(&mut self, group: u8, amount: f32, u: f32, v: f32) {
+    /// Starts an event in a free slot (or the oldest one's) and returns the slot.
+    fn launch(&mut self, group: u8, amount: f32, u: f32, v: f32) -> usize {
         let mut place = 0;
         let mut oldest = f32::NEG_INFINITY;
         for (index, event) in self.events.iter().enumerate() {
@@ -860,8 +889,10 @@ impl EffectEngine {
             seed: self.launched,
             u,
             v,
+            single: false,
         };
         self.launched = self.launched.wrapping_add(1);
+        place
     }
 
     /// One colour per LED of `device` into `out` (the protocol's packed colours, zones one after another in their
@@ -1347,12 +1378,12 @@ impl<'a> Painter<'a> {
         let t = self.tuning;
         let engine = self.engine;
         if canvas.long <= 1 {
-            // A single light: only the drum hits over the floor glow (in the colour at the centre). Each hit
-            // takes the colour of its own place, as its centre has on a strip, so in the rainbow successive hits
-            // differ in hue.
+            // A single light: only the drum hits over the floor glow (in the colour at the centre), and of those only
+            // the ones marked `single` (strong enough, not within the gap after the last one). Each hit takes the
+            // colour of its own place, as its centre has on a strip, so in the rainbow successive hits differ in hue.
             let mut beat = Rgb::BLACK;
             for event in engine.events.iter().filter(|event| event.alive) {
-                if event.group != HIGH {
+                if event.group != HIGH && event.single {
                     beat = add(
                         beat,
                         self.hit_color(event.group, hit_centre(event, t)),
