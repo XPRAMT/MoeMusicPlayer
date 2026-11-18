@@ -1734,24 +1734,39 @@ fn deserialize_visualizer<'de, D: serde::Deserializer<'de>>(
     Ok(lenient_visualizer(value.as_ref()))
 }
 
-/// How the OpenRGB lighting colours the LEDs (ADR 0061): the accent (the one the page really uses, automatic accent
-/// included); a gradient from the text colour (low) to the accent (high), the same mix as the page's effect; or a
-/// rainbow hue from red (low) to violet (high).
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+/// Which lighting effect is drawn (ADR 0066 D1): colour flowing along the strip, a wave from the centre on every
+/// beat, comets fired by the bass, or the band spectrum of ADR 0061.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OpenRgbEffectKind {
+    Flow,
+    Pulse,
+    Comet,
+    Spectrum,
+}
+
+/// How the OpenRGB lighting colours the LEDs (ADR 0066 D4): the accent only (the one the page really uses, automatic
+/// accent included); the palette (the accent and its secondary colour); or a rainbow whose hue drifts with time.
+/// `gradient` (ADR 0061, replaced by the palette) is read as `palette` and saved as `palette` from then on.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OpenRgbColorMode {
-    #[default]
     Accent,
-    Gradient,
+    #[serde(alias = "gradient")]
+    Palette,
     Rainbow,
 }
 
-/// The lighting's own response (not the page effect's): brightness cap, sensitivity, smoothing (the page's follower
-/// with these values) and the floor glow kept while quiet.
+/// The lighting's own look and response (not the page effect's): the effect and its colours, how strongly beats show
+/// and how fast colour moves, the brightness cap, sensitivity, smoothing (the page's follower with these values) and
+/// the floor glow kept while quiet.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct OpenRgbEffect {
+    pub kind: OpenRgbEffectKind,
     pub color_mode: OpenRgbColorMode,
+    pub rhythm_percent: u8,
+    pub flow_speed_percent: u8,
     pub brightness_percent: u8,
     pub sensitivity_percent: u8,
     pub smoothing_percent: u8,
@@ -1763,11 +1778,21 @@ impl OpenRgbEffect {
     pub const SENSITIVITY_PERCENT_RANGE: (u8, u8) = (1, 100);
     pub const SMOOTHING_PERCENT_RANGE: (u8, u8) = VisualizerSettings::SMOOTHING_PERCENT_RANGE;
     pub const FLOOR_PERCENT_RANGE: (u8, u8) = (0, 100);
+    pub const RHYTHM_PERCENT_RANGE: (u8, u8) = (0, 100);
+    pub const FLOW_SPEED_PERCENT_RANGE: (u8, u8) = (0, 100);
+    // Provisional defaults (ADR 0066 D5): the owner fixes them after seeing the real lights.
+    pub const DEFAULT_KIND: OpenRgbEffectKind = OpenRgbEffectKind::Flow;
+    pub const DEFAULT_COLOR_MODE: OpenRgbColorMode = OpenRgbColorMode::Palette;
+    pub const DEFAULT_RHYTHM_PERCENT: u8 = 70;
+    pub const DEFAULT_FLOW_SPEED_PERCENT: u8 = 50;
 
     pub fn normalized(self) -> Self {
         let within = |value: u8, (low, high): (u8, u8)| value.clamp(low, high);
         Self {
+            kind: self.kind,
             color_mode: self.color_mode,
+            rhythm_percent: within(self.rhythm_percent, Self::RHYTHM_PERCENT_RANGE),
+            flow_speed_percent: within(self.flow_speed_percent, Self::FLOW_SPEED_PERCENT_RANGE),
             brightness_percent: within(self.brightness_percent, Self::BRIGHTNESS_PERCENT_RANGE),
             sensitivity_percent: within(self.sensitivity_percent, Self::SENSITIVITY_PERCENT_RANGE),
             smoothing_percent: within(self.smoothing_percent, Self::SMOOTHING_PERCENT_RANGE),
@@ -1781,7 +1806,10 @@ impl Default for OpenRgbEffect {
     fn default() -> Self {
         let visualizer = VisualizerParticles::default();
         Self {
-            color_mode: OpenRgbColorMode::Accent,
+            kind: Self::DEFAULT_KIND,
+            color_mode: Self::DEFAULT_COLOR_MODE,
+            rhythm_percent: Self::DEFAULT_RHYTHM_PERCENT,
+            flow_speed_percent: Self::DEFAULT_FLOW_SPEED_PERCENT,
             brightness_percent: 100,
             sensitivity_percent: 100,
             smoothing_percent: visualizer.smoothing_percent,
@@ -1790,13 +1818,17 @@ impl Default for OpenRgbEffect {
     }
 }
 
-/// One device's check box, keyed by the device's name and location (OpenRGB's index changes after a rescan).
+/// One device's choices, keyed by the device's name and location (OpenRGB's index changes after a rescan): its check
+/// box and whether moving effects run from its last LED to its first (ADR 0066 D5; an entry without it is not
+/// reversed).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenRgbDeviceChoice {
     pub name: String,
     pub location: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub reversed: bool,
 }
 
 /// OpenRGB music lighting (ADR 0061). A device that is not in `devices` is checked.
@@ -1824,6 +1856,14 @@ impl OpenRgbSettings {
             .iter()
             .find(|choice| choice.name == name && choice.location == location)
             .is_none_or(|choice| choice.enabled)
+    }
+
+    /// Whether the device `name` at `location` runs its moving effects backwards (a new device does not).
+    #[allow(dead_code)] // The lighting thread reads it once the new effects are wired in (ADR 0066, next step).
+    pub fn device_reversed(&self, name: &str, location: &str) -> bool {
+        self.devices
+            .iter()
+            .any(|choice| choice.name == name && choice.location == location && choice.reversed)
     }
 }
 
@@ -1892,9 +1932,14 @@ pub fn lenient_openrgb(value: Option<&serde_json::Value>) -> OpenRgbSettings {
         port,
         devices,
         effect: OpenRgbEffect {
+            kind: field(effect, "kind")
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or(d.kind),
             color_mode: field(effect, "colorMode")
                 .and_then(|value| serde_json::from_value(value).ok())
                 .unwrap_or(d.color_mode),
+            rhythm_percent: percent(effect, "rhythmPercent", d.rhythm_percent),
+            flow_speed_percent: percent(effect, "flowSpeedPercent", d.flow_speed_percent),
             brightness_percent: percent(effect, "brightnessPercent", d.brightness_percent),
             sensitivity_percent: percent(effect, "sensitivityPercent", d.sensitivity_percent),
             smoothing_percent: percent(effect, "smoothingPercent", d.smoothing_percent),
@@ -5354,7 +5399,39 @@ mod tests {
             range("floorPercent"),
             wide(OpenRgbEffect::FLOOR_PERCENT_RANGE)
         );
+        assert_eq!(
+            range("rhythmPercent"),
+            wide(OpenRgbEffect::RHYTHM_PERCENT_RANGE)
+        );
+        assert_eq!(
+            range("flowSpeedPercent"),
+            wide(OpenRgbEffect::FLOW_SPEED_PERCENT_RANGE)
+        );
         assert_eq!(range("port"), (1, 65535));
+        let names = |name: &str, values: Vec<serde_json::Value>| {
+            assert_eq!(fixture[name], serde_json::Value::Array(values), "{name}");
+        };
+        names(
+            "effectKinds",
+            [
+                OpenRgbEffectKind::Flow,
+                OpenRgbEffectKind::Pulse,
+                OpenRgbEffectKind::Comet,
+                OpenRgbEffectKind::Spectrum,
+            ]
+            .map(|kind| serde_json::to_value(kind).unwrap())
+            .to_vec(),
+        );
+        names(
+            "colorModes",
+            [
+                OpenRgbColorMode::Accent,
+                OpenRgbColorMode::Palette,
+                OpenRgbColorMode::Rainbow,
+            ]
+            .map(|mode| serde_json::to_value(mode).unwrap())
+            .to_vec(),
+        );
         let visualizer = VisualizerSettings::default();
         assert_eq!(
             OpenRgbEffect::default().sensitivity_percent,
@@ -5410,7 +5487,7 @@ mod tests {
         })));
         assert_eq!(bad.host, OpenRgbSettings::DEFAULT_HOST);
         assert_eq!(bad.port, OpenRgbSettings::DEFAULT_PORT);
-        assert_eq!(bad.effect.color_mode, OpenRgbColorMode::Accent);
+        assert_eq!(bad.effect.color_mode, OpenRgbEffect::DEFAULT_COLOR_MODE);
         // An old settings file without the key reads the defaults; a saved value comes back.
         let directory = test_directory("openrgb");
         let path = directory.join("settings.json");
@@ -5427,6 +5504,103 @@ mod tests {
             .unwrap();
         let reopened = SettingsStore::open(&path, AppSettings::default()).unwrap();
         assert_eq!(reopened.snapshot().unwrap().openrgb, read);
+    }
+
+    #[test]
+    fn openrgb_lighting_effect_settings_migrate_and_clamp() {
+        let defaults = OpenRgbEffect::default();
+        // A settings file written before the named effects: `gradient` is the palette, the new fields take their
+        // defaults and a device entry without `reversed` is not reversed.
+        let old = lenient_openrgb(Some(&serde_json::json!({
+            "devices": [{ "name": "Strip", "location": "HID: 1", "enabled": true }],
+            "effect": { "colorMode": "gradient", "brightnessPercent": 80, "sensitivityPercent": 100,
+                        "smoothingPercent": 60, "floorPercent": 10 }
+        })));
+        assert_eq!(old.effect.color_mode, OpenRgbColorMode::Palette);
+        assert_eq!(old.effect.kind, OpenRgbEffect::DEFAULT_KIND);
+        assert_eq!(
+            old.effect.rhythm_percent,
+            OpenRgbEffect::DEFAULT_RHYTHM_PERCENT
+        );
+        assert_eq!(
+            old.effect.flow_speed_percent,
+            OpenRgbEffect::DEFAULT_FLOW_SPEED_PERCENT
+        );
+        assert_eq!(old.effect.brightness_percent, 80);
+        assert_eq!(old.devices.len(), 1);
+        assert!(!old.devices[0].reversed);
+        assert!(!old.device_reversed("Strip", "HID: 1"));
+        let saved = serde_json::to_value(&old).unwrap();
+        assert_eq!(
+            saved["effect"]["colorMode"], "palette",
+            "saved as palette afterwards"
+        );
+        assert_eq!(saved["devices"][0]["reversed"], false);
+        // The same through the settings file itself.
+        let directory = test_directory("openrgb-effects");
+        let path = directory.join("settings.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "openrgb": { "effect": { "colorMode": "gradient" } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let store = SettingsStore::open(&path, AppSettings::default()).unwrap();
+        assert_eq!(
+            store.snapshot().unwrap().openrgb.effect,
+            OpenRgbEffect {
+                color_mode: OpenRgbColorMode::Palette,
+                ..defaults
+            }
+        );
+        // Stored values come back; percentages are clamped; an unknown effect or a malformed number is the default.
+        let read = lenient_openrgb(Some(&serde_json::json!({
+            "devices": [
+                { "name": "Strip", "location": "HID: 1", "enabled": false, "reversed": true },
+                { "name": "Fan", "location": "HID: 2", "enabled": true, "reversed": "yes" }
+            ],
+            "effect": { "kind": "comet", "colorMode": "accent", "rhythmPercent": 500, "flowSpeedPercent": -3 }
+        })));
+        assert_eq!(read.effect.kind, OpenRgbEffectKind::Comet);
+        assert_eq!(read.effect.color_mode, OpenRgbColorMode::Accent);
+        assert_eq!(read.effect.rhythm_percent, 100);
+        assert_eq!(read.effect.flow_speed_percent, 0);
+        assert_eq!(read.devices.len(), 1, "a malformed entry is dropped");
+        assert!(read.device_reversed("Strip", "HID: 1"));
+        assert!(!read.device_enabled("Strip", "HID: 1"));
+        assert!(
+            !read.device_reversed("Fan", "HID: 2"),
+            "a device that is not listed is not reversed"
+        );
+        for kind in ["flow", "pulse", "comet", "spectrum"] {
+            let effect =
+                lenient_openrgb(Some(&serde_json::json!({ "effect": { "kind": kind } }))).effect;
+            assert_eq!(serde_json::to_value(effect.kind).unwrap(), kind);
+        }
+        let bad = lenient_openrgb(Some(&serde_json::json!({
+            "effect": { "kind": "strobe", "rhythmPercent": "loud", "flowSpeedPercent": 49.6 }
+        })));
+        assert_eq!(bad.effect.kind, OpenRgbEffect::DEFAULT_KIND);
+        assert_eq!(
+            bad.effect.rhythm_percent,
+            OpenRgbEffect::DEFAULT_RHYTHM_PERCENT
+        );
+        assert_eq!(bad.effect.flow_speed_percent, 50);
+        assert_eq!(
+            OpenRgbEffect {
+                rhythm_percent: 255,
+                flow_speed_percent: 255,
+                ..defaults
+            }
+            .normalized(),
+            OpenRgbEffect {
+                rhythm_percent: 100,
+                flow_speed_percent: 100,
+                ..defaults
+            }
+        );
     }
 
     #[test]

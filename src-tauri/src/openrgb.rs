@@ -363,7 +363,8 @@ fn zone_status(zone: &player_openrgb::protocol::Zone) -> OpenRgbZoneStatus {
 fn color_mode(mode: OpenRgbColorMode) -> ColorMode {
     match mode {
         OpenRgbColorMode::Accent => ColorMode::Accent,
-        OpenRgbColorMode::Gradient => ColorMode::Gradient,
+        // Wired in the next step (ADR 0066): until the new effects are drawn, the palette keeps the old gradient.
+        OpenRgbColorMode::Palette => ColorMode::Gradient,
         OpenRgbColorMode::Rainbow => ColorMode::Rainbow,
     }
 }

@@ -1,21 +1,34 @@
-// OpenRGB music lighting settings (settings.json `openrgb`, ADR 0061): the front-end copy of the Rust defaults
-// (`OpenRgbSettings` in src-tauri/src/settings.rs); both match tests/fixtures/openrgb-settings-defaults.json.
+// OpenRGB music lighting settings (settings.json `openrgb`, ADR 0061 and 0066): the front-end copy of the Rust
+// defaults (`OpenRgbSettings` in src-tauri/src/settings.rs); both match tests/fixtures/openrgb-settings-defaults.json.
 
-export const OPENRGB_COLOR_MODES = Object.freeze(/** @type {const} */ (['accent', 'gradient', 'rainbow']));
+export const OPENRGB_EFFECT_KINDS = Object.freeze(/** @type {const} */ (['flow', 'pulse', 'comet', 'spectrum']));
+export const OPENRGB_COLOR_MODES = Object.freeze(/** @type {const} */ (['accent', 'palette', 'rainbow']));
 export const OPENRGB_PORT_RANGE = Object.freeze([1, 65535]);
 export const OPENRGB_BRIGHTNESS_PERCENT_RANGE = Object.freeze([1, 100]);
 export const OPENRGB_SENSITIVITY_PERCENT_RANGE = Object.freeze([1, 100]);
 export const OPENRGB_SMOOTHING_PERCENT_RANGE = Object.freeze([0, 100]);
 export const OPENRGB_FLOOR_PERCENT_RANGE = Object.freeze([0, 100]);
+export const OPENRGB_RHYTHM_PERCENT_RANGE = Object.freeze([0, 100]);
+export const OPENRGB_FLOW_SPEED_PERCENT_RANGE = Object.freeze([0, 100]);
+
+// Provisional defaults of the lighting effects (ADR 0066 D5; the owner fixes them after seeing the real lights). The
+// same values as `OpenRgbEffect::DEFAULT_*` in settings.rs.
+export const DEFAULT_OPENRGB_EFFECT_KIND = /** @type {'flow' | 'pulse' | 'comet' | 'spectrum'} */ ('flow');
+export const DEFAULT_OPENRGB_COLOR_MODE = /** @type {'accent' | 'palette' | 'rainbow'} */ ('palette');
+export const DEFAULT_OPENRGB_RHYTHM_PERCENT = 70;
+export const DEFAULT_OPENRGB_FLOW_SPEED_PERCENT = 50;
 
 export const DEFAULT_OPENRGB_SETTINGS = Object.freeze({
   enabled: false,
   host: '127.0.0.1',
   port: 6742,
-  /** `{ name, location, enabled }` per device; a device that is not listed is checked. */
+  /** `{ name, location, enabled, reversed }` per device; a device that is not listed is checked and not reversed. */
   devices: Object.freeze([]),
   effect: Object.freeze({
-    colorMode: /** @type {'accent' | 'gradient' | 'rainbow'} */ ('accent'),
+    kind: DEFAULT_OPENRGB_EFFECT_KIND,
+    colorMode: DEFAULT_OPENRGB_COLOR_MODE,
+    rhythmPercent: DEFAULT_OPENRGB_RHYTHM_PERCENT,
+    flowSpeedPercent: DEFAULT_OPENRGB_FLOW_SPEED_PERCENT,
     brightnessPercent: 100,
     sensitivityPercent: 100,
     smoothingPercent: 60,
@@ -66,14 +79,36 @@ export function isOpenRgbDeviceChecked(choices, device) {
 }
 
 /**
- * The device list with one device's check box set (its entry replaced or added, the others kept).
- * @param {readonly { name: string, location: string, enabled: boolean }[]} choices
+ * Whether a device's 反轉方向 box is on: a device that settings.json does not list (or an entry from before the
+ * setting existed) is not reversed.
+ * @param {readonly { name: string, location: string, reversed?: boolean }[]} choices
  * @param {{ name: string, location: string }} device
- * @param {boolean} enabled
  */
-export function withOpenRgbDeviceChoice(choices, device, enabled) {
-  const rest = choices.filter((entry) => !(entry.name === device.name && entry.location === device.location));
-  return [...rest, { name: device.name, location: device.location, enabled }];
+export function isOpenRgbDeviceReversed(choices, device) {
+  const choice = choices.find((entry) => entry.name === device.name && entry.location === device.location);
+  return choice?.reversed === true;
+}
+
+/**
+ * The device list with one device's choices changed (its entry replaced or added, the others kept; what the patch
+ * does not name keeps its value: checked and not reversed for a device that was not listed).
+ * @param {readonly { name: string, location: string, enabled: boolean, reversed?: boolean }[]} choices
+ * @param {{ name: string, location: string }} device
+ * @param {{ enabled?: boolean, reversed?: boolean }} patch
+ * @returns {{ name: string, location: string, enabled: boolean, reversed: boolean }[]}
+ */
+export function withOpenRgbDeviceChoice(choices, device, patch) {
+  const same = (/** @type {{ name: string, location: string }} */ entry) => entry.name === device.name && entry.location === device.location;
+  const rest = choices.filter((entry) => !same(entry)).map((entry) => ({ ...entry, reversed: entry.reversed === true }));
+  return [
+    ...rest,
+    {
+      name: device.name,
+      location: device.location,
+      enabled: patch.enabled ?? isOpenRgbDeviceChecked(choices, device),
+      reversed: patch.reversed ?? isOpenRgbDeviceReversed(choices, device),
+    },
+  ];
 }
 
 /**
