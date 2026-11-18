@@ -17,7 +17,9 @@
 //!   ([`set_lights_active`], ADR 0061) asks for the analysis too while it draws (lighting on, connected, playing),
 //!   whether or not the page is open. The analysis runs while either wants it; the page gets [`BANDS_EVENT`] only
 //!   while it asked, the lighting gets every frame whose playhead moved ([`crate::openrgb::offer_frame`], a one-slot
-//!   mailbox that never waits for the network). Deactivating both also clears the analyzer, so a later activation
+//!   mailbox that never waits for the network) together with that frame's beat events (the shared
+//!   `player_visualizer::onset` detector, stepped on the emitter thread with the time since the lighting's previous
+//!   frame; the page's event does not carry them). Deactivating both also clears the analyzer, so a later activation
 //!   never shows stale audio.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +27,8 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, TryLockError};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
+use player_visualizer::follower::mixed_targets;
+use player_visualizer::onset::{OnsetDetector, OnsetParams};
 use player_visualizer::{BandAnalyzer, STEREO_BANDS, WAVEFORM_BYTES};
 use serde::Serialize;
 use tauri::{ipc::Response, AppHandle, Emitter, Runtime, State};
@@ -189,11 +193,17 @@ fn run_emitter<R: Runtime>(app: &AppHandle<R>) {
     let mut gate = FrameGate::default();
     let mut last_tick: Option<Instant> = None;
     let mut lights_cursor: Option<u64> = None;
+    // The beat events for the lighting: stepped once per frame it gets, with the time since its previous frame.
+    let mut onsets = OnsetDetector::new();
+    let onset_params = OnsetParams::default();
+    let mut lights_tick: Option<Instant> = None;
     loop {
         if !ACTIVE.load(Ordering::SeqCst) {
             gate = FrameGate::default();
             last_tick = None;
             lights_cursor = None;
+            lights_tick = None;
+            onsets.reset();
             // An unpark between the check and here makes this return at once.
             std::thread::park();
             continue;
@@ -221,8 +231,18 @@ fn run_emitter<R: Runtime>(app: &AppHandle<R>) {
             };
             (frame, light_frame, analyzer.high_hz())
         };
+        if !lights {
+            lights_tick = None;
+            onsets.reset();
+        }
         if let Some(bands) = light_frame {
-            crate::openrgb::offer_frame(&bands);
+            // Outside the analyzer's lock (the audio thread pushes under it). The detection reads the levels as
+            // analysed, not scaled by the effect's sensitivity.
+            let dt = lights_tick.map_or(0.0, |last| (now - last).as_secs_f32());
+            lights_tick = Some(now);
+            let levels = mixed_targets(&bands, 100.0);
+            let beat = onsets.step(&levels, dt, &onset_params);
+            crate::openrgb::offer_frame(&bands, beat);
         }
         if let Some(bands) = frame {
             let _ = app.emit(
