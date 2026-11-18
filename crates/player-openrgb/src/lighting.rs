@@ -8,8 +8,9 @@
 //!
 //! Colour ([`ColorMode`]): the accent; the palette, from the accent (low) to the secondary colour (high); or a rainbow
 //! hue from red (low) to violet (high). A single LED takes its position or hue from the spectrum's centroid. Every
-//! LED keeps at least the floor glow (the accent at `floor`), the whole result is scaled by the brightness cap and by
-//! the fade.
+//! LED keeps at least the floor glow: its own colour (the colour it has at full level) at `floor`, so raising the
+//! floor brightens without whitening; LEDs no zone covers take the colour of the spectrum's middle. The whole result
+//! is scaled by the brightness cap and by the fade.
 
 use crate::protocol::{Device, Zone, MATRIX_NO_LED, ZONE_TYPE_MATRIX, ZONE_TYPE_SINGLE};
 
@@ -107,7 +108,7 @@ pub struct Palette {
     pub secondary: Rgb,
     /// Brightness cap 0..1.
     pub brightness: f32,
-    /// Floor glow 0..1 (of the accent).
+    /// Floor glow 0..1 (of each LED's own colour at that place).
     pub floor: f32,
 }
 
@@ -121,11 +122,12 @@ impl Palette {
         }
     }
 
-    /// One LED: the floor glow, rising to the spectrum colour at `intensity`, then the cap and the fade.
+    /// One LED: the floor glow in its own colour, rising to that colour at `intensity`, then the cap and the fade.
     fn led(&self, x: f32, intensity: f32, fade: f32) -> u32 {
-        let floor = self.accent.scale(self.floor);
-        floor
-            .mix(self.color_at(x), intensity)
+        let color = self.color_at(x);
+        color
+            .scale(self.floor)
+            .mix(color, intensity)
             .scale(self.brightness * fade.clamp(0.0, 1.0))
             .packed()
     }
@@ -251,7 +253,7 @@ pub(crate) fn draw_zone(
             };
             let width = matrix.width as usize;
             let height = matrix.height as usize;
-            let floor_only = palette.led(0.0, 0.0, fade);
+            let floor_only = palette.led(0.5, 0.0, fade);
             out.iter_mut().for_each(|led| *led = floor_only);
             for x in 0..width {
                 let lit = spectrum.part(x, width) * height as f32;
@@ -293,7 +295,7 @@ pub(crate) fn for_each_zone(
     }
 }
 
-/// The spectrum drawing into `colors` (one per LED): LEDs no zone covers keep the floor glow.
+/// The spectrum drawing into `colors` (one per LED): LEDs no zone covers keep the floor glow (the middle's colour).
 pub(crate) fn render_spectrum_into(
     device: &Device,
     spectrum: &Spectrum<'_>,
@@ -301,7 +303,7 @@ pub(crate) fn render_spectrum_into(
     fade: f32,
     colors: &mut [u32],
 ) {
-    colors.fill(palette.led(0.0, 0.0, fade));
+    colors.fill(palette.led(0.5, 0.0, fade));
     for_each_zone(device, colors, |zone, out| {
         draw_zone(zone, spectrum, palette, fade, out);
     });
@@ -431,18 +433,75 @@ mod tests {
             mean: 0.0,
             bass: 0.0,
         };
-        let mut p = palette(ColorMode::Rainbow);
+        let d = device(vec![zone(ZONE_TYPE_LINEAR, 3, None)]);
+        let mut p = palette(ColorMode::Accent);
         p.floor = 0.1;
         p.brightness = 0.5;
-        let colors = render_device(
-            &device(vec![zone(ZONE_TYPE_LINEAR, 3, None)]),
-            &spectrum,
-            &p,
-            1.0,
-        );
+        let colors = render_device(&d, &spectrum, &p, 1.0);
         assert!(colors
             .iter()
             .all(|&c| c == Rgb::from_bytes(0, 0, 255).scale(0.05).packed()));
+        // In the rainbow each LED's floor is its own hue, not the accent.
+        p.mode = ColorMode::Rainbow;
+        let colors = render_device(&d, &spectrum, &p, 1.0);
+        for (i, &c) in colors.iter().enumerate() {
+            let hue = Rgb::hue(position(i, 3) * RAINBOW_HIGH_HUE);
+            assert_eq!(c, hue.scale(0.1).scale(0.5).packed());
+        }
+    }
+
+    #[test]
+    fn the_floor_glow_is_each_leds_own_colour() {
+        // Silent with the floor at full: every LED shows the colour it has at full level (no whitening).
+        let silent = [0.0f32; 48];
+        let loud = [1.0f32; 48];
+        let quiet = Spectrum {
+            bands: &silent,
+            mean: 0.0,
+            bass: 0.0,
+        };
+        let full = Spectrum {
+            bands: &loud,
+            mean: 1.0,
+            bass: 0.0,
+        };
+        let mut matrix_map: Vec<u32> = (0..12).collect();
+        matrix_map[5] = MATRIX_NO_LED;
+        let d = device(vec![
+            zone(ZONE_TYPE_LINEAR, 8, None),
+            zone(
+                ZONE_TYPE_MATRIX,
+                12,
+                Some(Matrix {
+                    height: 3,
+                    width: 4,
+                    map: matrix_map,
+                }),
+            ),
+        ]);
+        for mode in [ColorMode::Accent, ColorMode::Palette, ColorMode::Rainbow] {
+            let mut p = palette(mode);
+            let lit = render_device(&d, &full, &p, 1.0);
+            p.floor = 1.0;
+            let floor_only = render_device(&d, &quiet, &p, 1.0);
+            // LED 13 has no cell: it keeps the middle's colour.
+            for (i, (&a, &b)) in lit.iter().zip(&floor_only).enumerate() {
+                if i != 13 {
+                    assert_eq!(a, b, "{mode:?} LED {i}");
+                }
+            }
+            assert_eq!(floor_only[13], p.color_at(0.5).packed(), "{mode:?}");
+        }
+        // A single LED keeps the colour of its centroid.
+        let mut p = palette(ColorMode::Rainbow);
+        p.floor = 0.5;
+        let single = render_device(
+            &device(vec![zone(ZONE_TYPE_SINGLE, 1, None)]),
+            &quiet,
+            &p,
+            1.0,
+        );
+        assert_eq!(single[0], p.color_at(0.5).scale(0.5).packed());
     }
 
     #[test]

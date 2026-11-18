@@ -129,6 +129,18 @@ fn brightness(color: u32) -> i32 {
     channels(color).iter().sum()
 }
 
+/// 表演 on a single light without hits: the floor glow in the colour of the canvas centre (the accent, or the
+/// rainbow hue at the centre, which drifts).
+fn performance_single_floor(engine: &EffectEngine, mode: ColorMode) -> u32 {
+    let color = match mode {
+        ColorMode::Rainbow => {
+            Rgb::hue(engine.drift as f32 + EffectTuning::DEFAULT.rainbow_span_deg * 0.5)
+        }
+        _ => palette().accent,
+    };
+    color.scale(0.1).scale(1.0).packed()
+}
+
 fn draw(engine: &EffectEngine, zone: &Zone, config: &EffectConfig, reversed: bool) -> Vec<u32> {
     let mut out = vec![0u32; zone.leds_count as usize];
     engine.render_zone(
@@ -235,13 +247,30 @@ fn the_picture_does_not_depend_on_the_frame_rate() {
         for mode in [ColorMode::Accent, ColorMode::Palette, ColorMode::Rainbow] {
             let config = config(kind, mode);
             // The pictures every sixth of a second for three seconds.
+            // In the palette the floor glow switches between the two colours in the trough between two crests (it
+            // never blends them), so a pixel at that switch may change colour a frame earlier or later; everything
+            // else is compared without the floor there.
+            let colors = Palette {
+                floor: if mode == ColorMode::Palette { 0.0 } else { 0.1 },
+                ..palette()
+            };
             let shots = |fps: usize| {
                 let mut shots = Vec::new();
                 let mut engine = EffectEngine::new();
                 play(&mut engine, &config, fps, fps * 3, true, |engine, frame| {
                     if frame % (fps / 6) == 0 {
                         for zone in &zones {
-                            shots.push(draw(engine, zone, &config, false));
+                            let mut out = vec![0u32; zone.leds_count as usize];
+                            engine.render_zone(
+                                zone,
+                                &colors,
+                                &config,
+                                &EffectTuning::DEFAULT,
+                                false,
+                                1.0,
+                                &mut out,
+                            );
+                            shots.push(out);
                         }
                     }
                 });
@@ -573,15 +602,19 @@ fn a_matrix_lights_only_the_cells_its_map_names() {
         map: vec![0, MATRIX_NO_LED, 1, 2, 3, 4, 5, 6, 7, 8, MATRIX_NO_LED, 99],
     };
     let zone = zone(ZONE_TYPE_MATRIX, 10, Some(matrix));
-    let floor = palette().accent.scale(0.1).packed();
+    // The floor at the centre: one of the two palette colours, never a blend.
+    let floors = [
+        palette().accent.scale(0.1).packed(),
+        palette().secondary.scale(0.1).packed(),
+    ];
     for kind in MOVING {
         let config = config(kind, ColorMode::Palette);
         let mut engine = EffectEngine::new();
         play(&mut engine, &config, 60, 90, true, |engine, _| {
             let out = draw(engine, &zone, &config, false);
             assert_eq!(out.len(), 10);
-            assert_eq!(
-                out[9], floor,
+            assert!(
+                floors.contains(&out[9]),
                 "{kind:?}: an LED without a cell keeps the floor"
             );
         });
@@ -912,9 +945,22 @@ fn the_floor_the_cap_and_the_fade_apply_as_in_the_spectrum_drawing() {
                 out
             };
             let full = render(&palette(), 1.0);
-            // LEDs outside every zone show the floor glow only.
-            let floor = palette().accent.scale(0.1).packed();
-            assert!(full[11..].iter().all(|&color| color == floor));
+            // LEDs outside every zone show the floor glow only, in the colour at the canvas centre: the accent; one of
+            // the two palette colours; a rainbow hue at the floor's brightness.
+            assert!(full[11..].iter().all(|&color| color == full[11]));
+            let floor = full[11];
+            match mode {
+                ColorMode::Accent => assert_eq!(floor, palette().accent.scale(0.1).packed()),
+                ColorMode::Palette => assert!(
+                    floor == palette().accent.scale(0.1).packed()
+                        || floor == palette().secondary.scale(0.1).packed()
+                ),
+                ColorMode::Rainbow => {
+                    let c = channels(floor);
+                    assert_eq!(c.iter().max(), Some(&26), "{kind:?}: {c:?}");
+                    assert_eq!(c.iter().min(), Some(&0), "{kind:?}: {c:?}");
+                }
+            }
             // Fade 0 is dark; the cap and the fade scale every channel.
             assert!(render(&palette(), 0.0).iter().all(|&color| color == 0));
             let capped = Palette {
@@ -1070,7 +1116,6 @@ fn performance_on_a_single_light_shows_only_the_drum_hits() {
     let loud = [0.6f32; 48];
     let tuning = EffectTuning::DEFAULT;
     let dt = 1.0 / 60.0;
-    let floor = palette().accent.scale(0.1).packed();
     for mode in MODES {
         let config = config(EffectKind::Performance, mode);
         // Loud music, a loud voice and high onsets: the single light stays at the floor glow.
@@ -1088,7 +1133,7 @@ fn performance_on_a_single_light_shows_only_the_drum_hits() {
             );
             assert_eq!(
                 draw(&engine, &single(), &config, false)[0],
-                floor,
+                performance_single_floor(&engine, mode),
                 "{mode:?}"
             );
         }
@@ -1107,8 +1152,11 @@ fn performance_on_a_single_light_shows_only_the_drum_hits() {
                 &tuning,
             );
             let lit = draw(&engine, &single(), &config, false)[0];
+            let floor = performance_single_floor(&engine, mode);
             assert!(brightness(lit) > brightness(floor) + 200, "{mode:?} {name}");
-            let mut last = brightness(lit);
+            // The light above the floor glow (whose rainbow hue drifts) only fades.
+            let lit = brightness(lit) - brightness(floor);
+            let mut last = lit;
             for frame in 0..90 {
                 engine.advance_with_voice(
                     dt,
@@ -1119,17 +1167,18 @@ fn performance_on_a_single_light_shows_only_the_drum_hits() {
                     &config,
                     &tuning,
                 );
-                let now = brightness(draw(&engine, &single(), &config, false)[0]);
-                assert!(now <= last, "{mode:?} {name}: it only fades");
+                let now = brightness(draw(&engine, &single(), &config, false)[0])
+                    - brightness(performance_single_floor(&engine, mode));
+                assert!(now <= last + 1, "{mode:?} {name}: it only fades");
                 last = now;
                 if frame == 17 {
                     // 0.3 s later most of it is gone.
-                    assert!(now - brightness(floor) < (brightness(lit) - brightness(floor)) / 5);
+                    assert!(now < lit / 5);
                 }
             }
             assert_eq!(
                 draw(&engine, &single(), &config, false)[0],
-                floor,
+                performance_single_floor(&engine, mode),
                 "{mode:?} {name}"
             );
         }
@@ -1141,7 +1190,7 @@ fn performance_on_a_single_light_shows_only_the_drum_hits() {
         let silent = [0.0f32; 48];
         engine.advance(0.0, &level(&silent), &frame_beat, &config, &tuning);
         let lit = channels(draw(&engine, &single(), &config, false)[0]);
-        let floor = channels(floor);
+        let floor = channels(performance_single_floor(&engine, mode));
         [lit[0] - floor[0], lit[1] - floor[1], lit[2] - floor[2]]
     };
     let kick = hit(ColorMode::Palette, beat(true, false, false));
@@ -1181,7 +1230,14 @@ fn the_voice_glow_follows_the_pitch_and_the_level() {
                 &config,
                 &tuning,
             );
-            draw(&engine, zone, &config, reversed)
+            // Without the floor glow: in the rainbow it has the glow's own hue, and its clipping would skew the shape.
+            let mut out = vec![0u32; zone.leds_count as usize];
+            let dark = Palette {
+                floor: 0.0,
+                ..palette()
+            };
+            engine.render_zone(zone, &dark, &config, &tuning, reversed, 1.0, &mut out);
+            out
         };
         let gain = |lit: &[u32], plain: &[u32]| -> Vec<u32> {
             lit.iter()
@@ -1644,4 +1700,80 @@ fn performance_takes_its_kicks_and_snares_from_the_drums_and_the_others_ignore_t
         draw(&old, &strip(20), &config, false),
         draw(&new, &strip(20), &config, false)
     );
+}
+
+#[test]
+fn the_floor_glow_takes_the_colour_of_its_place_not_the_accent() {
+    // No music, no beats, no voice, the floor at full: every LED shows only its own colour, as bright as it goes.
+    let silent = [0.0f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    let full = Palette {
+        floor: 1.0,
+        ..palette()
+    };
+    let shoot = |kind: EffectKind, mode: ColorMode, zone: &Zone| {
+        let config = config(kind, mode);
+        let mut engine = EffectEngine::new();
+        for _ in 0..30 {
+            engine.advance(1.0 / 60.0, &level(&silent), &QUIET, &config, &tuning);
+        }
+        let mut out = vec![0u32; zone.leds_count as usize];
+        engine.render_zone(zone, &full, &config, &tuning, false, 1.0, &mut out);
+        (engine, out)
+    };
+    let zones = [strip(20), single(), full_matrix(21, 6)];
+    let mut kinds = MOVING.to_vec();
+    kinds.push(EffectKind::Performance);
+    for kind in kinds.iter().copied() {
+        for zone in &zones {
+            // Rainbow: a pure hue at full brightness everywhere (no white from an accent floor).
+            let (_, out) = shoot(kind, ColorMode::Rainbow, zone);
+            for &color in &out {
+                let c = channels(color);
+                assert_eq!(c.iter().max(), Some(&255), "{kind:?} rainbow: {c:?}");
+                assert!(*c.iter().min().unwrap() <= 1, "{kind:?} rainbow: {c:?}");
+            }
+            // Palette: every LED stays near one of the two colours; 表演's base is the accent alone.
+            let (_, out) = shoot(kind, ColorMode::Palette, zone);
+            let near = |color: u32, target: (u8, u8, u8)| {
+                let c = channels(color);
+                let t = [target.0, target.1, target.2].map(i32::from);
+                c.iter().zip(t).all(|(&c, t)| (c - t).abs() <= 80)
+            };
+            for &color in &out {
+                if kind == EffectKind::Performance {
+                    assert_eq!(color, palette().accent.packed(), "{kind:?} palette");
+                } else {
+                    assert!(
+                        near(color, ACCENT) || near(color, SECONDARY),
+                        "{kind:?} palette: {:?}",
+                        channels(color)
+                    );
+                }
+            }
+            // The accent: the accent everywhere (unchanged).
+            let (_, out) = shoot(kind, ColorMode::Accent, zone);
+            assert!(out.iter().all(|&color| color == palette().accent.packed()));
+        }
+    }
+    // 表演 in the rainbow on a strip: each LED is exactly the rainbow hue of its place.
+    let (engine, out) = shoot(EffectKind::Performance, ColorMode::Rainbow, &strip(20));
+    for (i, &color) in out.iter().enumerate() {
+        let u = i as f32 / 19.0;
+        let hue = Rgb::hue(engine.drift as f32 + tuning.rainbow_span_deg * u);
+        let want = channels(hue.packed());
+        let got = channels(color);
+        assert!(
+            got.iter().zip(want).all(|(&g, w)| (g - w).abs() <= 1),
+            "LED {i}: {got:?} vs {want:?}"
+        );
+    }
+    // The palette flow shows both colours in its floor (the old accent floor turned every LED blue).
+    let (_, out) = shoot(EffectKind::Flow, ColorMode::Palette, &strip(20));
+    assert!(out
+        .iter()
+        .any(|&color| channels(color)[0] > channels(color)[2]));
+    assert!(out
+        .iter()
+        .any(|&color| channels(color)[2] > channels(color)[0]));
 }
