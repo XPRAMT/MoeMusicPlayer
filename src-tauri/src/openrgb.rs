@@ -10,8 +10,8 @@
 //!   it). Nothing that feeds it ever waits for the network.
 //! - **The worker** owns the TCP client and the one [`EffectEngine`]. While the lighting is on, connected and audio
 //!   plays, the visualizer analyses in the background ([`crate::visualizer::set_lights_active`]); each frame moves
-//!   the shared follower (the page's smoothing, with the lighting's own sensitivity and smoothing), advances the
-//!   engine once (the frame's spectrum and beat events, the effect settings, the live tuning of
+//!   the shared follower (the page's smoothing, at [`OPENRGB_SENSITIVITY_PERCENT`] and the lighting's own smoothing),
+//!   advances the engine once (the frame's spectrum and beat events, the effect settings, the live tuning of
 //!   [`crate::openrgb_tuning`]) and every checked device gets one `UpdateLEDs` sampled from that one state.
 //! - **One clock**: the engine is advanced to a frame's arrival time, or, when the worker draws without a new frame
 //!   (the 60 fps fade timer after pause/stop, a changed setting or colour), to the time of that draw with the
@@ -57,6 +57,9 @@ pub const FADE: Duration = Duration::from_millis(500);
 const FADE_FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 /// The longest gap one follower step covers (after a pause the old levels must not jump).
 const MAX_FRAME_STEP: f64 = 0.1;
+/// The gain the lighting applies to the bands (100 % = none). The sound sensitivity setting was removed (the owner's
+/// decision), like the page effect's (`VISUALIZER_SENSITIVITY_PERCENT`).
+const OPENRGB_SENSITIVITY_PERCENT: f64 = 100.0;
 /// How long the status command waits for the worker to read a changed device list.
 const STATUS_REFRESH_WAIT: Duration = Duration::from_millis(500);
 /// The most the app's exit waits for the lights to be put back.
@@ -607,6 +610,8 @@ fn color_mode(mode: OpenRgbColorMode) -> ColorMode {
 
 fn effect_kind(kind: OpenRgbEffectKind) -> EffectKind {
     match kind {
+        // wired in the next step: the engine has no performance effect yet, so it is drawn as the flow until then.
+        OpenRgbEffectKind::Performance => EffectKind::Flow,
         OpenRgbEffectKind::Flow => EffectKind::Flow,
         OpenRgbEffectKind::Pulse => EffectKind::Pulse,
         OpenRgbEffectKind::Comet => EffectKind::Comet,
@@ -861,7 +866,7 @@ impl Worker {
                 self.follower.step(
                     &bands,
                     dt,
-                    f64::from(effect.sensitivity_percent),
+                    OPENRGB_SENSITIVITY_PERCENT,
                     f64::from(effect.smoothing_percent),
                 );
             }
@@ -1389,6 +1394,8 @@ mod tests {
             }
         );
         let kinds = [
+            // wired in the next step (the engine's performance effect).
+            (OpenRgbEffectKind::Performance, EffectKind::Flow),
             (OpenRgbEffectKind::Flow, EffectKind::Flow),
             (OpenRgbEffectKind::Pulse, EffectKind::Pulse),
             (OpenRgbEffectKind::Comet, EffectKind::Comet),
@@ -1464,7 +1471,7 @@ mod tests {
         ] {
             assert!(json.get(key).is_some(), "{key}");
         }
-        assert_eq!(json["effectKind"], "flow");
+        assert_eq!(json["effectKind"], "performance");
         assert_eq!(json["palette"]["primary"], "#000000");
         assert!(json["devices"][0].get("framesSent").is_some());
         assert!(json["devices"][0].get("lastSendMs").is_some());

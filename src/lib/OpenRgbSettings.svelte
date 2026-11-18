@@ -113,9 +113,9 @@
     OPENRGB_FLOOR_PERCENT_RANGE,
     OPENRGB_FLOW_SPEED_PERCENT_RANGE,
     OPENRGB_RHYTHM_PERCENT_RANGE,
-    OPENRGB_SENSITIVITY_PERCENT_RANGE,
     OPENRGB_SMOOTHING_PERCENT_RANGE,
     describeOpenRgbDevice,
+    isOpenRgbEffectKindHidden,
     isOpenRgbDeviceChecked,
     isOpenRgbDeviceReversed,
     parseOpenRgbHost,
@@ -136,10 +136,10 @@
   attach(instance);
   onDestroy(() => detach(instance));
 
+  // The effects the page offers (`OPENRGB_SHOWN_EFFECT_KINDS`): flow, pulse and comet are hidden for now (the owner's
+  // decision). A stored hidden effect keeps being drawn; no choice is selected then and a note says so.
   const EFFECT_CHOICES = [
-    ['flow', tr('流光'), tr('顏色沿著燈條流動，音樂越大聲流得越快，節拍時整條變亮')],
-    ['pulse', tr('脈衝'), tr('每個節拍從中央向兩端發出一道光波，再逐漸淡出')],
-    ['comet', tr('流星'), tr('低音發射帶尾巴的流星，高音觸發小閃光')],
+    ['performance', tr('表演'), tr('柔光跟著人聲的音高移動，鼓點打亮燈光，高音帶來細碎閃爍')],
     ['spectrum', tr('頻譜'), tr('每顆燈的亮度跟著對應頻率的音量，由低音排到高音')],
   ] as const;
   const COLOR_CHOICES = [
@@ -151,7 +151,6 @@
     { key: 'rhythmPercent', label: tr('律動強度'), hint: tr('節拍讓燈光變亮的幅度，疊加在底光之上；0% 時不隨節拍變化'), range: OPENRGB_RHYTHM_PERCENT_RANGE },
     { key: 'flowSpeedPercent', label: tr('流動速度'), hint: tr('顏色與光點移動的快慢'), range: OPENRGB_FLOW_SPEED_PERCENT_RANGE },
     { key: 'brightnessPercent', label: tr('亮度'), hint: tr('燈光最亮時的亮度'), range: OPENRGB_BRIGHTNESS_PERCENT_RANGE },
-    { key: 'sensitivityPercent', label: tr('聲音靈敏度'), hint: tr('越高，小聲也有明顯的變化'), range: OPENRGB_SENSITIVITY_PERCENT_RANGE },
     { key: 'smoothingPercent', label: tr('回落柔和度'), hint: tr('0% 立刻跟著聲音，越高回落越慢、越柔和'), range: OPENRGB_SMOOTHING_PERCENT_RANGE },
     { key: 'floorPercent', label: tr('底光'), hint: tr('安靜時保留的亮度，0% 時沒有聲音就全暗'), range: OPENRGB_FLOOR_PERCENT_RANGE },
   ] as const;
@@ -341,6 +340,9 @@
         </button>
       {/each}
     </div>
+    {#if isOpenRgbEffectKindHidden(s.settings.effect.kind)}
+      <p class="source-muted-note">{tr("目前使用的燈效暫時不在選單中，仍會照常運作；選擇上方任一種即可切換。")}</p>
+    {/if}
   </div>
   <div class="cover-corner-setting" role="group" aria-label={tr("RGB 燈效顏色")}>
     <span class="cover-corner-setting-label"><strong>{tr("顏色")}</strong></span>

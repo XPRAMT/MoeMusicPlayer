@@ -1146,7 +1146,8 @@ export interface VisualizerBandsEvent {
 }
 
 /** OpenRGB music lighting (settings.json `openrgb`, ADR 0061 and 0066; defaults in `openrgb-settings.js` equal the Rust ones). */
-export type OpenRgbEffectKind = 'flow' | 'pulse' | 'comet' | 'spectrum';
+/** Every stored value; the settings page offers only performance and spectrum (`OPENRGB_SHOWN_EFFECT_KINDS`). */
+export type OpenRgbEffectKind = 'performance' | 'flow' | 'pulse' | 'comet' | 'spectrum';
 export type OpenRgbColorMode = 'accent' | 'palette' | 'rainbow';
 export interface OpenRgbEffectSettings {
   /** Which effect is drawn (ADR 0066 D1). */
@@ -1159,8 +1160,6 @@ export interface OpenRgbEffectSettings {
   flowSpeedPercent: number;
   /** 1..100: brightness cap. */
   brightnessPercent: number;
-  /** 1..100. */
-  sensitivityPercent: number;
   /** 0..100: the page effect's follower with this value. */
   smoothingPercent: number;
   /** 0..100: accent glow kept while quiet. */

@@ -1734,11 +1734,14 @@ fn deserialize_visualizer<'de, D: serde::Deserializer<'de>>(
     Ok(lenient_visualizer(value.as_ref()))
 }
 
-/// Which lighting effect is drawn (ADR 0066 D1): colour flowing along the strip, a wave from the centre on every
-/// beat, comets fired by the bass, or the band spectrum of ADR 0061.
+/// Which lighting effect is drawn (ADR 0066 D1): the performance (the default), colour flowing along the strip, a
+/// wave from the centre on every beat, comets fired by the bass, or the band spectrum of ADR 0061. The settings page
+/// offers only the performance and the spectrum (the owner's decision); a stored `flow`, `pulse` or `comet` stays
+/// valid and is drawn as that effect.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OpenRgbEffectKind {
+    Performance,
     Flow,
     Pulse,
     Comet,
@@ -1758,8 +1761,9 @@ pub enum OpenRgbColorMode {
 }
 
 /// The lighting's own look and response (not the page effect's): the effect and its colours, how strongly beats show
-/// and how fast colour moves, the brightness cap, sensitivity, smoothing (the page's follower with these values) and
-/// the floor glow kept while quiet.
+/// and how fast colour moves, the brightness cap, smoothing (the page's follower with this value) and the floor glow
+/// kept while quiet. There is no sound sensitivity (removed, the owner's decision): the lighting reacts at 100 %
+/// (`OPENRGB_SENSITIVITY_PERCENT` in openrgb.rs); a stored `sensitivityPercent` is ignored and not written back.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct OpenRgbEffect {
@@ -1768,20 +1772,19 @@ pub struct OpenRgbEffect {
     pub rhythm_percent: u8,
     pub flow_speed_percent: u8,
     pub brightness_percent: u8,
-    pub sensitivity_percent: u8,
     pub smoothing_percent: u8,
     pub floor_percent: u8,
 }
 
 impl OpenRgbEffect {
     pub const BRIGHTNESS_PERCENT_RANGE: (u8, u8) = (1, 100);
-    pub const SENSITIVITY_PERCENT_RANGE: (u8, u8) = (1, 100);
     pub const SMOOTHING_PERCENT_RANGE: (u8, u8) = VisualizerSettings::SMOOTHING_PERCENT_RANGE;
     pub const FLOOR_PERCENT_RANGE: (u8, u8) = (0, 100);
     pub const RHYTHM_PERCENT_RANGE: (u8, u8) = (0, 100);
     pub const FLOW_SPEED_PERCENT_RANGE: (u8, u8) = (0, 100);
-    // Provisional defaults (ADR 0066 D5): the owner fixes them after seeing the real lights.
-    pub const DEFAULT_KIND: OpenRgbEffectKind = OpenRgbEffectKind::Flow;
+    // Provisional defaults (ADR 0066 D5): the owner fixes them after seeing the real lights. The performance is the
+    // default effect (the owner's decision).
+    pub const DEFAULT_KIND: OpenRgbEffectKind = OpenRgbEffectKind::Performance;
     pub const DEFAULT_COLOR_MODE: OpenRgbColorMode = OpenRgbColorMode::Palette;
     pub const DEFAULT_RHYTHM_PERCENT: u8 = 70;
     pub const DEFAULT_FLOW_SPEED_PERCENT: u8 = 50;
@@ -1794,7 +1797,6 @@ impl OpenRgbEffect {
             rhythm_percent: within(self.rhythm_percent, Self::RHYTHM_PERCENT_RANGE),
             flow_speed_percent: within(self.flow_speed_percent, Self::FLOW_SPEED_PERCENT_RANGE),
             brightness_percent: within(self.brightness_percent, Self::BRIGHTNESS_PERCENT_RANGE),
-            sensitivity_percent: within(self.sensitivity_percent, Self::SENSITIVITY_PERCENT_RANGE),
             smoothing_percent: within(self.smoothing_percent, Self::SMOOTHING_PERCENT_RANGE),
             floor_percent: within(self.floor_percent, Self::FLOOR_PERCENT_RANGE),
         }
@@ -1802,7 +1804,7 @@ impl OpenRgbEffect {
 }
 
 impl Default for OpenRgbEffect {
-    /// Smoothing starts at the visual effect's default; sensitivity at 100 % (no gain, what the effect always uses).
+    /// Smoothing starts at the visual effect's default.
     fn default() -> Self {
         let visualizer = VisualizerParticles::default();
         Self {
@@ -1811,7 +1813,6 @@ impl Default for OpenRgbEffect {
             rhythm_percent: Self::DEFAULT_RHYTHM_PERCENT,
             flow_speed_percent: Self::DEFAULT_FLOW_SPEED_PERCENT,
             brightness_percent: 100,
-            sensitivity_percent: 100,
             smoothing_percent: visualizer.smoothing_percent,
             floor_percent: 10,
         }
@@ -1940,7 +1941,6 @@ pub fn lenient_openrgb(value: Option<&serde_json::Value>) -> OpenRgbSettings {
             rhythm_percent: percent(effect, "rhythmPercent", d.rhythm_percent),
             flow_speed_percent: percent(effect, "flowSpeedPercent", d.flow_speed_percent),
             brightness_percent: percent(effect, "brightnessPercent", d.brightness_percent),
-            sensitivity_percent: percent(effect, "sensitivityPercent", d.sensitivity_percent),
             smoothing_percent: percent(effect, "smoothingPercent", d.smoothing_percent),
             floor_percent: percent(effect, "floorPercent", d.floor_percent),
         }
@@ -5386,9 +5386,9 @@ mod tests {
             range("brightnessPercent"),
             wide(OpenRgbEffect::BRIGHTNESS_PERCENT_RANGE)
         );
-        assert_eq!(
-            range("sensitivityPercent"),
-            wide(OpenRgbEffect::SENSITIVITY_PERCENT_RANGE)
+        assert!(
+            fixture["ranges"].get("sensitivityPercent").is_none(),
+            "the lighting has no sound sensitivity setting"
         );
         assert_eq!(
             range("smoothingPercent"),
@@ -5413,6 +5413,7 @@ mod tests {
         names(
             "effectKinds",
             [
+                OpenRgbEffectKind::Performance,
                 OpenRgbEffectKind::Flow,
                 OpenRgbEffectKind::Pulse,
                 OpenRgbEffectKind::Comet,
@@ -5433,9 +5434,9 @@ mod tests {
         );
         let visualizer = VisualizerSettings::default();
         assert_eq!(
-            OpenRgbEffect::default().sensitivity_percent,
-            100,
-            "the lighting starts at 100 % like the page effect, which has no sensitivity setting"
+            OpenRgbEffect::default().kind,
+            OpenRgbEffectKind::Performance,
+            "the performance is the default effect"
         );
         assert_eq!(
             OpenRgbEffect::default().smoothing_percent,
@@ -5478,7 +5479,10 @@ mod tests {
         );
         assert_eq!(read.effect.color_mode, OpenRgbColorMode::Rainbow);
         assert_eq!(read.effect.brightness_percent, 1);
-        assert_eq!(read.effect.sensitivity_percent, 100);
+        // The removed sound sensitivity is ignored when read and not written back.
+        let saved = serde_json::to_value(&read).unwrap();
+        assert!(saved["effect"].get("sensitivityPercent").is_none());
+        assert_eq!(saved["effect"]["brightnessPercent"], 1);
         assert_eq!(read.effect.smoothing_percent, 0);
         assert_eq!(read.effect.floor_percent, 33);
         let bad = lenient_openrgb(Some(&serde_json::json!({
@@ -5554,6 +5558,35 @@ mod tests {
                 ..defaults
             }
         );
+        // A file from before the sound sensitivity was removed, on an effect the settings page no longer offers: it
+        // loads, the effect stays (no migration) and the next save drops the key.
+        let directory = test_directory("openrgb-old-sensitivity");
+        let path = directory.join("settings.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "openrgb": { "effect": { "kind": "pulse", "sensitivityPercent": 40, "floorPercent": 25 } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let store = SettingsStore::open(&path, AppSettings::default()).unwrap();
+        assert_eq!(
+            store.snapshot().unwrap().openrgb.effect,
+            OpenRgbEffect {
+                kind: OpenRgbEffectKind::Pulse,
+                floor_percent: 25,
+                ..defaults
+            }
+        );
+        store.update(|_| Ok(())).unwrap();
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted["openrgb"]["effect"]["kind"], "pulse");
+        assert_eq!(persisted["openrgb"]["effect"]["floorPercent"], 25);
+        assert!(persisted["openrgb"]["effect"]
+            .get("sensitivityPercent")
+            .is_none());
         // Stored values come back; percentages are clamped; an unknown effect or a malformed number is the default.
         let read = lenient_openrgb(Some(&serde_json::json!({
             "devices": [
@@ -5573,7 +5606,8 @@ mod tests {
             !read.device_reversed("Fan", "HID: 2"),
             "a device that is not listed is not reversed"
         );
-        for kind in ["flow", "pulse", "comet", "spectrum"] {
+        // Every kind is a valid stored value, the ones the settings page does not offer included (no migration).
+        for kind in ["performance", "flow", "pulse", "comet", "spectrum"] {
             let effect =
                 lenient_openrgb(Some(&serde_json::json!({ "effect": { "kind": kind } }))).effect;
             assert_eq!(serde_json::to_value(effect.kind).unwrap(), kind);

@@ -927,7 +927,7 @@ test('every new string is in the English, Japanese and Simplified catalogs and n
     '形狀', '曲線', '階梯', '填色',
     '波形高度', '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣（2 條向內時是兩條線的中心）之間空間的百分比', '光暈',
     '兩條時：頻帶滿刻度時的高度是視窗高度的一半乘以這個百分比，兩條高度相同；空間不夠時以空間較小的那條為準',
-    '不透明度', '流動速度', '動畫速度', '聲音靈敏度', '回落柔和度',
+    '不透明度', '流動速度', '動畫速度', '回落柔和度',
   ];
   const removed = ['兩條都開時，第 1 條畫左聲道、第 2 條畫右聲道；只開一條時畫混合聲道。', '關閉時只畫一條細線', '填滿方向', '中心填色', '邊緣到中間', '波形 1', '波形 2', '波形上下擺動的幅度，占視窗高度的百分比',
     '填色方向', '水平波形', '橫向的一到兩條波形，跟著音樂擺動', '從視窗上下邊緣填到兩條線，中間留空', '波形線以上，填到視窗最上緣', '波形線以下，填到視窗最下緣', '波形 1（左聲道）', '波形 2（右聲道）', '頻帶滿刻度時，波形離基準線的高度，占視窗高度的百分比',
@@ -937,7 +937,8 @@ test('every new string is in the English, Japanese and Simplified catalogs and n
     // The position hints from when 0 % was always the top (vertical: the right) edge.
     '0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心', '0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心',
     // The big cards' hints, the 填滿 switch and the hints of the two checkboxes and of the sliders only this tab used
-    // (聲音靈敏度 and 回落柔和度 keep their hint strings: the RGB tab still shows them).
+    // (回落柔和度 keeps its hint string: the RGB tab still shows it; the RGB tab's own 聲音靈敏度 was removed later).
+    '聲音靈敏度', '越高，小聲也有明顯的變化',
     '頻率由左到右排列，波峰朝上', '頻率由上到下排列，波峰朝右', '翻轉', '關閉時低頻在左（水平）或上（垂直）；打開後低頻改在右或下', '2 條', '畫左右混合的一條波形', '第 1 條畫左聲道、第 2 條畫右聲道',
     '填滿', '關閉時只畫細線', '填色方式', '邊緣到中心', '中心', '靠視窗邊緣最濃，往波形線漸淡', '靠波形線最濃，往視窗邊緣漸淡', '從視窗兩側邊緣填到兩條線，中間留空', '兩條線之間填色',
     '波形線上方填色，填到視窗最上緣', '波形線下方填色，填到視窗最下緣', '波形線右側填色，填到視窗最右緣', '波形線左側填色，填到視窗最左緣',

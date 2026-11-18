@@ -1,19 +1,25 @@
 // OpenRGB music lighting settings (settings.json `openrgb`, ADR 0061 and 0066): the front-end copy of the Rust
 // defaults (`OpenRgbSettings` in src-tauri/src/settings.rs); both match tests/fixtures/openrgb-settings-defaults.json.
 
-export const OPENRGB_EFFECT_KINDS = Object.freeze(/** @type {const} */ (['flow', 'pulse', 'comet', 'spectrum']));
+/** Every effect a settings file may hold. */
+export const OPENRGB_EFFECT_KINDS = Object.freeze(/** @type {const} */ (['performance', 'flow', 'pulse', 'comet', 'spectrum']));
+/**
+ * The effects the settings page offers (the owner's decision: flow, pulse and comet are hidden for now). A stored
+ * hidden effect stays valid and keeps being drawn; the page then shows no choice as selected.
+ */
+export const OPENRGB_SHOWN_EFFECT_KINDS = Object.freeze(/** @type {const} */ (['performance', 'spectrum']));
 export const OPENRGB_COLOR_MODES = Object.freeze(/** @type {const} */ (['accent', 'palette', 'rainbow']));
 export const OPENRGB_PORT_RANGE = Object.freeze([1, 65535]);
 export const OPENRGB_BRIGHTNESS_PERCENT_RANGE = Object.freeze([1, 100]);
-export const OPENRGB_SENSITIVITY_PERCENT_RANGE = Object.freeze([1, 100]);
 export const OPENRGB_SMOOTHING_PERCENT_RANGE = Object.freeze([0, 100]);
 export const OPENRGB_FLOOR_PERCENT_RANGE = Object.freeze([0, 100]);
 export const OPENRGB_RHYTHM_PERCENT_RANGE = Object.freeze([0, 100]);
 export const OPENRGB_FLOW_SPEED_PERCENT_RANGE = Object.freeze([0, 100]);
 
 // Provisional defaults of the lighting effects (ADR 0066 D5; the owner fixes them after seeing the real lights). The
-// same values as `OpenRgbEffect::DEFAULT_*` in settings.rs.
-export const DEFAULT_OPENRGB_EFFECT_KIND = /** @type {'flow' | 'pulse' | 'comet' | 'spectrum'} */ ('flow');
+// same values as `OpenRgbEffect::DEFAULT_*` in settings.rs. There is no sound sensitivity (removed, the owner's
+// decision): the backend reacts at a fixed 100 % (`OPENRGB_SENSITIVITY_PERCENT` in src-tauri/src/openrgb.rs).
+export const DEFAULT_OPENRGB_EFFECT_KIND = /** @type {'performance' | 'flow' | 'pulse' | 'comet' | 'spectrum'} */ ('performance');
 export const DEFAULT_OPENRGB_COLOR_MODE = /** @type {'accent' | 'palette' | 'rainbow'} */ ('palette');
 export const DEFAULT_OPENRGB_RHYTHM_PERCENT = 70;
 export const DEFAULT_OPENRGB_FLOW_SPEED_PERCENT = 50;
@@ -30,11 +36,18 @@ export const DEFAULT_OPENRGB_SETTINGS = Object.freeze({
     rhythmPercent: DEFAULT_OPENRGB_RHYTHM_PERCENT,
     flowSpeedPercent: DEFAULT_OPENRGB_FLOW_SPEED_PERCENT,
     brightnessPercent: 100,
-    sensitivityPercent: 100,
     smoothingPercent: 60,
     floorPercent: 10,
   }),
 });
+
+/**
+ * Whether the stored effect is one the settings page does not offer (then no choice is selected and the page says so).
+ * @param {unknown} kind
+ */
+export function isOpenRgbEffectKindHidden(kind) {
+  return !OPENRGB_SHOWN_EFFECT_KINDS.some((shown) => shown === kind);
+}
 
 /** Same limit as settings.rs `OpenRgbSettings::HOST_MAX_CHARS`. */
 export const OPENRGB_HOST_MAX_CHARS = 253;

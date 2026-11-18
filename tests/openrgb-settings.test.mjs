@@ -14,10 +14,11 @@ import {
   OPENRGB_FLOW_SPEED_PERCENT_RANGE,
   OPENRGB_PORT_RANGE,
   OPENRGB_RHYTHM_PERCENT_RANGE,
-  OPENRGB_SENSITIVITY_PERCENT_RANGE,
+  OPENRGB_SHOWN_EFFECT_KINDS,
   OPENRGB_SMOOTHING_PERCENT_RANGE,
   OUTPUT_SETTINGS_TABS,
   describeOpenRgbDevice,
+  isOpenRgbEffectKindHidden,
   isOpenRgbDeviceChecked,
   isOpenRgbDeviceReversed,
   normalizeOutputSettingsTab,
@@ -35,10 +36,10 @@ test('the page defaults of the OpenRGB lighting match the shared fixture', () =>
   assert.deepEqual([...OPENRGB_COLOR_MODES], fixture.colorModes);
   assert.deepEqual([...OPENRGB_PORT_RANGE], fixture.ranges.port);
   assert.deepEqual([...OPENRGB_BRIGHTNESS_PERCENT_RANGE], fixture.ranges.brightnessPercent);
-  assert.deepEqual([...OPENRGB_SENSITIVITY_PERCENT_RANGE], fixture.ranges.sensitivityPercent);
   assert.deepEqual([...OPENRGB_SMOOTHING_PERCENT_RANGE], fixture.ranges.smoothingPercent);
   assert.deepEqual([...OPENRGB_FLOOR_PERCENT_RANGE], fixture.ranges.floorPercent);
   assert.deepEqual([...OPENRGB_EFFECT_KINDS], fixture.effectKinds);
+  assert.deepEqual([...OPENRGB_SHOWN_EFFECT_KINDS], fixture.shownEffectKinds);
   assert.deepEqual([...OPENRGB_RHYTHM_PERCENT_RANGE], fixture.ranges.rhythmPercent);
   assert.deepEqual([...OPENRGB_FLOW_SPEED_PERCENT_RANGE], fixture.ranges.flowSpeedPercent);
 });
@@ -56,19 +57,52 @@ test('the lighting effect defaults are named constants on both sides (provisiona
     assert.match(settingsRs, new RegExp(`pub const ${name}: `), name);
   }
   assert.match(settingsRs, /#\[serde\(alias = "gradient"\)\]\s*Palette,/);
-  assert.match(ipc, /export type OpenRgbEffectKind = 'flow' \| 'pulse' \| 'comet' \| 'spectrum';/);
+  assert.match(ipc, /export type OpenRgbEffectKind = 'performance' \| 'flow' \| 'pulse' \| 'comet' \| 'spectrum';/);
   assert.match(ipc, /export type OpenRgbColorMode = 'accent' \| 'palette' \| 'rainbow';/);
 });
 
-test('the lighting starts at 100 % sensitivity (what the page effect always uses) and the visual effect smoothing', () => {
-  assert.equal(DEFAULT_OPENRGB_SETTINGS.effect.sensitivityPercent, 100);
+test('the lighting has no sound sensitivity (fixed at 100 % in the backend) and starts at the visual effect smoothing', () => {
+  // Removed (the owner's decision), like the page effect's: nothing stores, types or shows it.
+  assert.ok(!('sensitivityPercent' in DEFAULT_OPENRGB_SETTINGS.effect));
+  assert.ok(!('sensitivityPercent' in fixture.defaults.effect) && !('sensitivityPercent' in fixture.ranges));
+  const effectType = ipc.slice(ipc.indexOf('export interface OpenRgbEffectSettings'), ipc.indexOf('export interface OpenRgbDeviceChoice'));
+  assert.ok(effectType.length > 0 && !/sensitivity/i.test(effectType), 'the IPC type has no sensitivity');
+  assert.ok(!/sensitivity/i.test(component) && !component.includes('聲音靈敏度'), 'no sensitivity slider');
+  const struct = settingsRs.match(/pub struct OpenRgbEffect \{[^}]*\}/)?.[0];
+  assert.ok(struct && !/sensitivity_percent/.test(struct), 'Rust OpenRgbEffect has no sensitivity');
+  assert.ok(!/OpenRgbEffect::SENSITIVITY_PERCENT_RANGE|pub const SENSITIVITY_PERCENT_RANGE/.test(settingsRs), 'Rust has no sensitivity range');
+  // The fixed 100 % is a named constant where the bands are scaled.
+  assert.match(openrgbRs, /const OPENRGB_SENSITIVITY_PERCENT: f64 = 100\.0;/);
+  assert.match(openrgbRs, /self\.follower\.step\(\s*&bands,\s*dt,\s*OPENRGB_SENSITIVITY_PERCENT,/);
   assert.equal(DEFAULT_OPENRGB_SETTINGS.effect.smoothingPercent, DEFAULT_VISUALIZER_SETTINGS.particles.smoothingPercent);
+});
+
+test('the performance is the default effect; the page offers only the performance and the spectrum', () => {
+  assert.equal(DEFAULT_OPENRGB_EFFECT_KIND, 'performance');
+  assert.deepEqual([...OPENRGB_SHOWN_EFFECT_KINDS], ['performance', 'spectrum']);
+  assert.ok(OPENRGB_SHOWN_EFFECT_KINDS.every((kind) => OPENRGB_EFFECT_KINDS.includes(kind)));
+  // Hidden effects stay valid stored values (no migration) on both sides.
+  for (const kind of ['flow', 'pulse', 'comet']) {
+    assert.ok(OPENRGB_EFFECT_KINDS.includes(kind), kind);
+    assert.equal(isOpenRgbEffectKindHidden(kind), true, kind);
+  }
+  for (const kind of OPENRGB_SHOWN_EFFECT_KINDS) assert.equal(isOpenRgbEffectKindHidden(kind), false, kind);
+  assert.match(settingsRs, /pub enum OpenRgbEffectKind \{\s*Performance,\s*Flow,\s*Pulse,\s*Comet,\s*Spectrum,\s*\}/);
+  assert.match(settingsRs, /pub const DEFAULT_KIND: OpenRgbEffectKind = OpenRgbEffectKind::Performance;/);
+  // The row lists exactly the shown effects, in order, and nothing names the hidden ones.
+  const row = component.slice(component.indexOf('const EFFECT_CHOICES = ['), component.indexOf('] as const;', component.indexOf('const EFFECT_CHOICES = [')));
+  assert.deepEqual([...row.matchAll(/^\s*\['(\w+)', tr\(/gm)].map((match) => match[1]), [...OPENRGB_SHOWN_EFFECT_KINDS]);
+  for (const gone of ['流光', '脈衝', '流星']) assert.ok(!component.includes(`tr('${gone}')`), gone);
+  // A stored hidden effect: no button is pressed (each compares with its own kind) and one shared-class note says so.
+  assert.match(component, /aria-pressed=\{s\.settings\.effect\.kind === kind\}/);
+  assert.match(component, /\{#if isOpenRgbEffectKindHidden\(s\.settings\.effect\.kind\)\}\s*<p class="source-muted-note">\{tr\("目前使用的燈效暫時不在選單中，仍會照常運作；選擇上方任一種即可切換。"\)\}<\/p>\s*\{\/if\}/);
 });
 
 const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const component = readFileSync(new URL('../src/lib/OpenRgbSettings.svelte', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const ipc = readFileSync(new URL('../src/lib/ipc.ts', import.meta.url), 'utf8');
 const settingsRs = readFileSync(new URL('../src-tauri/src/settings.rs', import.meta.url), 'utf8');
+const openrgbRs = readFileSync(new URL('../src-tauri/src/openrgb.rs', import.meta.url), 'utf8');
 /** Reads tr('…') as its text. */
 const plain = (text, values = []) => text.replace(/\{(\d+)\}/g, (_, index) => String(values[Number(index)]));
 
@@ -122,7 +156,7 @@ test('反轉方向 is kept per device and does not touch the check box', () => {
 
 test('the RGB pages have a control for every stored key', () => {
   // Effect page: one choice row per enumerated key, one slider per percentage.
-  assert.match(component, /const EFFECT_CHOICES = \[\s*\['flow', tr\('流光'\)[^\n]*\n\s*\['pulse', tr\('脈衝'\)[^\n]*\n\s*\['comet', tr\('流星'\)[^\n]*\n\s*\['spectrum', tr\('頻譜'\)/);
+  assert.match(component, /const EFFECT_CHOICES = \[\s*\['performance', tr\('表演'\)[^\n]*\n\s*\['spectrum', tr\('頻譜'\)/);
   assert.match(component, /const COLOR_CHOICES = \[\s*\['accent', tr\('主色'\)[^\n]*\n\s*\['palette', tr\('色盤'\)[^\n]*\n\s*\['rainbow', tr\('彩虹'\)/);
   assert.match(component, /onclick=\{\(\) => saveEffect\(\{ kind \}, true\)\}/);
   assert.match(component, /onclick=\{\(\) => saveEffect\(\{ colorMode \}, true\)\}/);

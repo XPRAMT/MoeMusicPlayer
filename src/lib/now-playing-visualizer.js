@@ -73,7 +73,7 @@ export const VISUALIZER_STYLE_KEYS = Object.freeze({
 
 /**
  * The gain every page effect applies to the bands (100 % = none). The sound sensitivity setting was removed (the owner's
- * decision); the OpenRGB lighting keeps its own `openrgb.effect.sensitivityPercent`.
+ * decision), and so was the OpenRGB lighting's own (Rust `OPENRGB_SENSITIVITY_PERCENT`, also 100).
  */
 export const VISUALIZER_SENSITIVITY_PERCENT = 100;
 
@@ -498,8 +498,8 @@ export function visualizerCoverCenter(rect, windowWidth, windowHeight) {
 
 /**
  * Event payload bands (0..255) scaled by the sensitivity, written as 0..1 targets into `out`. The page effects pass
- * `VISUALIZER_SENSITIVITY_PERCENT`; the sensitivity stays a parameter because the shared test vectors also cover the
- * OpenRGB lighting's own sensitivity (Rust `mixed_targets`).
+ * `VISUALIZER_SENSITIVITY_PERCENT`; the sensitivity stays a parameter because the shared test vectors cover other
+ * gains too (Rust `mixed_targets`, which the OpenRGB lighting calls with its fixed `OPENRGB_SENSITIVITY_PERCENT`).
  * Missing or malformed values count as 0.
  * @param {unknown} bands
  * @param {number} sensitivityPercent
