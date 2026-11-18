@@ -7,13 +7,16 @@
 //!
 //! `name=value` sets a field of `EffectTuning`, or `rhythm` / `flow_speed` of the user settings.
 //!
-//! The input is six seconds of synthetic music at 60 frames per second: a 120 BPM kick (low bands), a snare on every
-//! second beat (mid bands), a hi-hat between the beats (high bands), and a loudness swell from quiet to loud and
-//! back. The band levels go through the real onset detector, so the beat events are the ones the app would get.
+//! The input is eight seconds of synthetic music at 60 frames per second: a 120 BPM kick (low bands), a snare on
+//! every second beat (mid bands), a hi-hat between the beats (high bands), a loudness swell from quiet to loud and
+//! back, and a sung melody (three phrases with breaths between them, the pitch moving in steps, one long held note).
+//! The band levels go through the real onset detector, so the beat events are the ones the app would get; the
+//! melody is given to the engine as its voice input directly (no estimator).
 //!
 //! Files, per effect and colour mode:
 //! - `<effect>-<mode>-strips.png`: time runs downward, one row per frame. Left: three marker columns for the low
-//!   (red), mid (green) and high (blue) onsets. Then a 20-LED strip, a 12-LED strip and a single light.
+//!   (red), mid (green) and high (blue) onsets, then the melody as given (a white mark at the pitch height, as
+//!   bright as the voice level). Then a 20-LED strip, a 12-LED strip and a single light.
 //! - `<effect>-<mode>-matrix.png`: a 21×6 matrix (a few cells without an LED, drawn purple) every 50 ms, left to
 //!   right, top to bottom.
 //! - `<effect>-strips.png`: the three strips pictures of one effect side by side (accent, palette, rainbow).
@@ -25,7 +28,7 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::time::Instant;
 
-use player_openrgb::effects::{EffectConfig, EffectEngine, EffectKind, EffectTuning};
+use player_openrgb::effects::{EffectConfig, EffectEngine, EffectKind, EffectTuning, VoiceInput};
 use player_openrgb::lighting::{ColorMode, Palette, Rgb, Spectrum};
 use player_openrgb::protocol::{
     Matrix, Zone, MATRIX_NO_LED, ZONE_TYPE_LINEAR, ZONE_TYPE_MATRIX, ZONE_TYPE_SINGLE,
@@ -34,7 +37,7 @@ use player_visualizer::onset::{BeatFrame, OnsetDetector, OnsetParams};
 use player_visualizer::BANDS;
 
 const FPS: usize = 60;
-const SECONDS: usize = 6;
+const SECONDS: usize = 8;
 const FRAMES: usize = FPS * SECONDS;
 
 /// Pixels per LED, per frame row, between the strips and per onset marker in the strips pictures.
@@ -42,6 +45,8 @@ const LED: usize = 10;
 const ROW: usize = 2;
 const GAP: usize = 12;
 const MARK: usize = 6;
+/// Width of the picture of the melody as given.
+const VOICE: usize = 60;
 /// Pixels per matrix cell and matrix pictures per row in the contact sheet.
 const CELL: usize = 5;
 const SHEET_COLUMNS: usize = 6;
@@ -110,18 +115,68 @@ fn music(t: f32) -> [f32; BANDS] {
     let kick = hit(0.5, 0.0, 0.12);
     let snare = hit(1.0, 0.5, 0.08);
     let hat = hit(0.25, 0.125, 0.04);
+    let sung = voice(t).level;
     let mut bands = [0.0f32; BANDS];
     for (i, band) in bands.iter_mut().enumerate() {
         let level = if i < 12 {
             0.15 + 0.8 * kick
         } else if i < 29 {
-            0.2 + 0.6 * snare
+            0.2 + 0.6 * snare + 0.12 * sung
         } else {
             0.08 + 0.5 * hat
         };
         *band = (level * swell).clamp(0.0, 1.0);
     }
     bands
+}
+
+/// The sung melody at `t` seconds: `(from, to, pitch height)` per note; between the phrases the singer breathes.
+const NOTES: [(f32, f32, f32); 15] = [
+    (0.4, 0.7, 0.30),
+    (0.7, 1.0, 0.40),
+    (1.0, 1.3, 0.50),
+    (1.3, 1.6, 0.40),
+    (1.6, 1.9, 0.55),
+    (1.9, 2.2, 0.65),
+    (2.2, 2.6, 0.55),
+    (3.1, 3.4, 0.60),
+    (3.4, 3.7, 0.70),
+    (3.7, 4.0, 0.80),
+    (4.0, 6.1, 0.90),
+    (6.7, 7.0, 0.50),
+    (7.0, 7.3, 0.35),
+    (7.3, 7.6, 0.20),
+    (7.6, 7.9, 0.30),
+];
+
+fn voice(t: f32) -> VoiceInput {
+    let mut out = VoiceInput::SILENT;
+    for (index, &(from, to, position)) in NOTES.iter().enumerate() {
+        if t < from || t >= to {
+            continue;
+        }
+        // A phrase starts and ends softly; a note inside a phrase starts with a small dip. The long note fades.
+        let starts_phrase = index == 0 || NOTES[index - 1].1 < from;
+        let ends_phrase = index + 1 == NOTES.len() || NOTES[index + 1].0 > to;
+        let rise = ((t - from) / 0.05).min(1.0);
+        let fall = if ends_phrase {
+            ((to - t) / 0.12).min(1.0)
+        } else {
+            1.0
+        };
+        let attack = if starts_phrase {
+            rise
+        } else {
+            0.7 + 0.3 * rise
+        };
+        let held = 1.0 - 0.45 * ((t - from) / 2.1).clamp(0.0, 1.0) * f32::from(to - from > 1.0);
+        out = VoiceInput {
+            level: 0.85 * attack * fall * held,
+            position,
+            confidence: 1.0,
+        };
+    }
+    out
 }
 
 fn zone(name: &str, zone_type: i32, leds: u32, matrix: Option<Matrix>) -> Zone {
@@ -193,7 +248,7 @@ fn main() {
     let dt = 1.0 / FPS as f32;
     let mut detector = OnsetDetector::new();
     let params = OnsetParams::default();
-    let mut frames: Vec<([f32; BANDS], BeatFrame)> = Vec::with_capacity(FRAMES);
+    let mut frames: Vec<([f32; BANDS], BeatFrame, VoiceInput)> = Vec::with_capacity(FRAMES);
     let mut counts = [0usize; 3];
     for frame in 0..FRAMES {
         let bands = music(frame as f32 * dt);
@@ -201,7 +256,7 @@ fn main() {
         for (count, group) in counts.iter_mut().zip(beat.groups()) {
             *count += usize::from(group.onset);
         }
-        frames.push((bands, beat));
+        frames.push((bands, beat, voice(frame as f32 * dt)));
     }
     println!(
         "[{:>7.3}s] music: {FRAMES} frames, onsets low {} mid {} high {}",
@@ -223,13 +278,14 @@ fn main() {
     let single = zone("single", ZONE_TYPE_SINGLE, 1, None);
     let (keys, matrix) = keyboard();
 
-    let strips_width = 3 * MARK + GAP + 20 * LED + GAP + 12 * LED + GAP + 2 * LED;
+    let strips_width = 3 * MARK + GAP + VOICE + GAP + 20 * LED + GAP + 12 * LED + GAP + 2 * LED;
     let every = FPS / 20; // 50 ms
     let shots = FRAMES / every;
     let tile = (MATRIX_WIDTH * CELL + 6, MATRIX_HEIGHT * CELL + 6);
     let sheet_rows = shots.div_ceil(SHEET_COLUMNS);
 
     let effects = [
+        (EffectKind::Performance, "performance"),
         (EffectKind::Flow, "flow"),
         (EffectKind::Pulse, "pulse"),
         (EffectKind::Comet, "comet"),
@@ -259,13 +315,13 @@ fn main() {
             let mut leds12 = [0u32; 12];
             let mut led1 = [0u32; 1];
             let mut cells = vec![0u32; keys.leds_count as usize];
-            for (frame, (bands, beat)) in frames.iter().enumerate() {
+            for (frame, (bands, beat, voice)) in frames.iter().enumerate() {
                 let spectrum = Spectrum {
                     bands,
                     mean: bands.iter().sum::<f32>() / BANDS as f32,
                     bass: bands[..12].iter().sum::<f32>() / 12.0,
                 };
-                engine.advance(dt, &spectrum, beat, &config, &tuning);
+                engine.advance_with_voice(dt, &spectrum, beat, voice, &config, &tuning);
                 let draw = |zone: &Zone, out: &mut [u32]| {
                     engine.render_zone(zone, &palette, &config, &tuning, false, 1.0, out);
                 };
@@ -282,6 +338,11 @@ fn main() {
                     }
                 }
                 let mut x = 3 * MARK + GAP;
+                strips.rect(x, y, VOICE, ROW, [0, 0, 0]);
+                let shade = (voice.level.clamp(0.0, 1.0) * 255.0) as u8;
+                let at = (voice.position.clamp(0.0, 1.0) * (VOICE - 4) as f32) as usize;
+                strips.rect(x + at, y, 4, ROW, [shade, shade, shade]);
+                x += VOICE + GAP;
                 let lights: [(&[u32], usize); 3] =
                     [(&leds20, LED), (&leds12, LED), (&led1, 2 * LED)];
                 for (leds, width) in lights {

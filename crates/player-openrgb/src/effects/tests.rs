@@ -502,7 +502,9 @@ fn the_event_pool_never_overflows_or_allocates() {
             }
         }
         match kind {
-            EffectKind::Pulse | EffectKind::Comet => assert_eq!(most, EVENT_CAPACITY, "{kind:?}"),
+            EffectKind::Performance | EffectKind::Pulse | EffectKind::Comet => {
+                assert_eq!(most, EVENT_CAPACITY, "{kind:?}")
+            }
             _ => assert_eq!(most, 0, "{kind:?}"),
         }
         assert_eq!(
@@ -958,4 +960,574 @@ fn the_floor_the_cap_and_the_fade_apply_as_in_the_spectrum_drawing() {
     let accent = palette().accent;
     let expected = accent.scale(0.1).mix(accent, 0.5).packed();
     assert!(out.iter().all(|&color| color == expected));
+}
+
+// ---- 表演 ----
+
+fn sung(level: f32, position: f32) -> VoiceInput {
+    VoiceInput {
+        level,
+        position,
+        confidence: 1.0,
+    }
+}
+
+/// The melody of [`perform`] at `t` seconds: phrases with breaths, a pitch that moves smoothly.
+fn melody(t: f32) -> VoiceInput {
+    let phrase = (0.5 + 0.5 * (t * 2.1).sin()).powi(2);
+    sung(
+        ((phrase - 0.15) / 0.85).max(0.0),
+        0.5 + 0.4 * (t * 1.7).sin(),
+    )
+}
+
+/// The music of [`play`] with a sung melody (`voiced`) for 表演. Unlike [`play`], the music is a function of the
+/// engine's time after the frame, so two frame rates show the same moment whenever their clocks agree. `see` gets
+/// the number of frames played so far.
+fn perform(
+    engine: &mut EffectEngine,
+    config: &EffectConfig,
+    fps: usize,
+    frames: usize,
+    beats: bool,
+    voiced: bool,
+    mut see: impl FnMut(&EffectEngine, usize),
+) {
+    assert_eq!(fps % 6, 0);
+    let dt = 1.0 / fps as f32;
+    for frame in 1..=frames {
+        let t = frame as f32 / fps as f32;
+        let bands = [0.2 + 0.15 * (t * 1.3).sin(); 48];
+        let low = frame % (fps / 2) == 0;
+        let high = frame % (fps / 2) == fps / 6;
+        let mid = frame % fps == fps / 3;
+        let frame_beat = if beats { beat(low, mid, high) } else { QUIET };
+        let voice = if voiced {
+            melody(t)
+        } else {
+            VoiceInput::SILENT
+        };
+        engine.advance_with_voice(
+            dt,
+            &level(&bands),
+            &frame_beat,
+            &voice,
+            config,
+            &EffectTuning::DEFAULT,
+        );
+        see(engine, frame);
+    }
+}
+
+fn brightest(leds: &[u32]) -> usize {
+    (0..leds.len())
+        .max_by_key(|&i| (brightness(leds[i]), std::cmp::Reverse(i)))
+        .unwrap()
+}
+
+/// The index of the largest value (the first of equals).
+fn peak(values: &[u32]) -> usize {
+    (0..values.len())
+        .max_by_key(|&i| (values[i], std::cmp::Reverse(i)))
+        .unwrap()
+}
+
+#[test]
+fn performance_is_the_default_effect_and_silent_is_the_default_voice() {
+    assert_eq!(EffectKind::default(), EffectKind::Performance);
+    assert_eq!(EffectConfig::default().kind, EffectKind::Performance);
+    assert_eq!(EffectKind::ALL[0], EffectKind::Performance);
+    assert_eq!(VoiceInput::default(), VoiceInput::SILENT);
+    assert_eq!(VoiceInput::SILENT.level, 0.0);
+    // The old entry is the new one without a voice.
+    let config = config(EffectKind::Performance, ColorMode::Palette);
+    let mut old = EffectEngine::new();
+    let mut new = EffectEngine::new();
+    let bands = [0.3f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    for frame in 0..90 {
+        let frame_beat = beat(frame % 30 == 0, frame % 30 == 15, frame % 10 == 5);
+        old.advance(0.016, &level(&bands), &frame_beat, &config, &tuning);
+        new.advance_with_voice(
+            0.016,
+            &level(&bands),
+            &frame_beat,
+            &VoiceInput::SILENT,
+            &config,
+            &tuning,
+        );
+    }
+    assert_eq!(
+        draw(&old, &strip(20), &config, false),
+        draw(&new, &strip(20), &config, false)
+    );
+}
+
+#[test]
+fn performance_on_a_single_light_shows_only_the_drum_hits() {
+    let loud = [0.6f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    let dt = 1.0 / 60.0;
+    let floor = palette().accent.scale(0.1).packed();
+    for mode in MODES {
+        let config = config(EffectKind::Performance, mode);
+        // Loud music, a loud voice and high onsets: the single light stays at the floor glow.
+        let mut engine = EffectEngine::new();
+        for frame in 0..120 {
+            let high = beat(false, false, frame % 10 == 0);
+            engine.advance_with_voice(dt, &level(&loud), &high, &sung(1.0, 0.5), &config, &tuning);
+            assert_eq!(
+                draw(&engine, &single(), &config, false)[0],
+                floor,
+                "{mode:?}"
+            );
+        }
+        // A kick and a snare light it at once and fade quickly back to the floor glow.
+        for (hit, name) in [
+            (beat(true, false, false), "kick"),
+            (beat(false, true, false), "snare"),
+        ] {
+            engine.advance_with_voice(dt, &level(&loud), &hit, &sung(1.0, 0.5), &config, &tuning);
+            let lit = draw(&engine, &single(), &config, false)[0];
+            assert!(brightness(lit) > brightness(floor) + 200, "{mode:?} {name}");
+            let mut last = brightness(lit);
+            for frame in 0..90 {
+                engine.advance_with_voice(
+                    dt,
+                    &level(&loud),
+                    &QUIET,
+                    &VoiceInput::SILENT,
+                    &config,
+                    &tuning,
+                );
+                let now = brightness(draw(&engine, &single(), &config, false)[0]);
+                assert!(now <= last, "{mode:?} {name}: it only fades");
+                last = now;
+                if frame == 17 {
+                    // 0.3 s later most of it is gone.
+                    assert!(now - brightness(floor) < (brightness(lit) - brightness(floor)) / 5);
+                }
+            }
+            assert_eq!(
+                draw(&engine, &single(), &config, false)[0],
+                floor,
+                "{mode:?} {name}"
+            );
+        }
+    }
+    // The colours: a kick is the primary colour, a snare the secondary colour (palette) or a whiter accent.
+    let hit = |mode: ColorMode, frame_beat: BeatFrame| {
+        let config = config(EffectKind::Performance, mode);
+        let mut engine = EffectEngine::new();
+        let silent = [0.0f32; 48];
+        engine.advance(0.0, &level(&silent), &frame_beat, &config, &tuning);
+        let lit = channels(draw(&engine, &single(), &config, false)[0]);
+        let floor = channels(floor);
+        [lit[0] - floor[0], lit[1] - floor[1], lit[2] - floor[2]]
+    };
+    let kick = hit(ColorMode::Palette, beat(true, false, false));
+    let snare = hit(ColorMode::Palette, beat(false, true, false));
+    // The accent is blue (40, 80, 255), the secondary colour orange (255, 120, 20).
+    assert!(kick[2] > 200 && kick[0] < 60, "{kick:?}");
+    assert!(snare[0] > 200 && snare[2] < 40, "{snare:?}");
+    let kick = hit(ColorMode::Accent, beat(true, false, false));
+    let snare = hit(ColorMode::Accent, beat(false, true, false));
+    assert!(kick[0] < 60 && kick[2] > 200, "{kick:?}");
+    assert!(snare[0] > kick[0] + 100 && snare[2] > 200, "{snare:?}");
+    let kick = hit(ColorMode::Rainbow, beat(true, false, false));
+    let snare = hit(ColorMode::Rainbow, beat(false, true, false));
+    assert!(
+        snare.iter().min() > kick.iter().min(),
+        "the rainbow snare is whiter: {kick:?} {snare:?}"
+    );
+}
+
+#[test]
+fn the_voice_glow_follows_the_pitch_and_the_level() {
+    let silent = [0.0f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    for mode in MODES {
+        let config = EffectConfig {
+            rhythm: 0.0,
+            ..config(EffectKind::Performance, mode)
+        };
+        let shot = |voice: VoiceInput, reversed: bool, zone: &Zone| {
+            let mut engine = EffectEngine::new();
+            engine.advance_with_voice(0.0, &level(&silent), &QUIET, &voice, &config, &tuning);
+            draw(&engine, zone, &config, reversed)
+        };
+        let gain = |lit: &[u32], plain: &[u32]| -> Vec<u32> {
+            lit.iter()
+                .zip(plain)
+                .map(|(&lit, &plain)| (brightness(lit) - brightness(plain)).max(0) as u32)
+                .collect()
+        };
+        let plain = shot(VoiceInput::SILENT, false, &strip(20));
+        // Low notes toward the first LED, high notes toward the last; reversed the other way round.
+        let low = shot(sung(1.0, 0.1), false, &strip(20));
+        let high = shot(sung(1.0, 0.9), false, &strip(20));
+        assert!((1..=3).contains(&peak(&gain(&low, &plain))), "{mode:?}");
+        assert!((16..=18).contains(&peak(&gain(&high, &plain))), "{mode:?}");
+        let flipped = shot(sung(1.0, 0.1), true, &strip(20));
+        let mirrored: Vec<u32> = low.iter().rev().copied().collect();
+        assert_eq!(flipped, mirrored, "{mode:?}");
+        // A few LEDs wide with soft edges: the neighbours glow less than the centre, far LEDs not at all.
+        let plain = shot(VoiceInput::SILENT, false, &strip(21));
+        let glow = gain(&shot(sung(1.0, 0.5), false, &strip(21)), &plain);
+        assert!(glow[10] > 200, "{mode:?}: {glow:?}");
+        assert!(
+            glow[9] < glow[10] && glow[9] > glow[8] && glow[8] > glow[7],
+            "{mode:?}: {glow:?}"
+        );
+        assert!(
+            glow[8] > 20 && glow[3] == 0 && glow[17] == 0,
+            "{mode:?}: {glow:?}"
+        );
+        // The brightness follows the level; no level, no glow.
+        let half = gain(&shot(sung(0.5, 0.5), false, &strip(21)), &plain);
+        assert!(half[10] > 100 && half[10] < glow[10] * 2 / 3, "{mode:?}");
+        assert_eq!(shot(sung(0.0, 0.5), false, &strip(21)), plain);
+        // An unsure pitch is dimmer than a sure one.
+        let unsure = VoiceInput {
+            confidence: 0.0,
+            ..sung(1.0, 0.5)
+        };
+        let dim = gain(&shot(unsure, false, &strip(21)), &plain);
+        assert!(dim[10] > 0 && dim[10] < glow[10], "{mode:?}");
+        // On a matrix the glow is a blob on the long axis, brightest in the middle rows.
+        let keys = full_matrix(21, 6);
+        let plain = shot(VoiceInput::SILENT, false, &keys);
+        let blob = shot(sung(1.0, 0.5), false, &keys);
+        let lift =
+            |x: usize, y: usize| brightness(blob[y * 21 + x]) - brightness(plain[y * 21 + x]);
+        assert!(lift(10, 2) > lift(10, 0) && lift(10, 0) > 0, "{mode:?}");
+        assert!(lift(10, 2) > lift(7, 2) && lift(1, 2) == 0, "{mode:?}");
+    }
+}
+
+#[test]
+fn the_voice_glow_glides_and_fades() {
+    let silent = [0.0f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    let config = config(EffectKind::Performance, ColorMode::Accent);
+    let dt = 1.0 / 60.0;
+    let mut engine = EffectEngine::new();
+    let step = |engine: &mut EffectEngine, voice: VoiceInput| {
+        engine.advance_with_voice(dt, &level(&silent), &QUIET, &voice, &config, &tuning);
+        engine.voice()
+    };
+    for _ in 0..30 {
+        step(&mut engine, sung(1.0, 0.2));
+    }
+    let (held, place) = engine.voice();
+    assert!((held - 1.0).abs() < 0.01 && (place - 0.2).abs() < 1e-3);
+    // The pitch jumps; the glow glides there without a jump and without overshooting.
+    let mut last = place;
+    let mut biggest = 0.0f32;
+    for frame in 0..40 {
+        let (_, place) = step(&mut engine, sung(1.0, 0.8));
+        assert!(place >= last - 1e-6 && place <= 0.8 + 1e-4, "frame {frame}");
+        biggest = biggest.max(place - last);
+        last = place;
+    }
+    assert!(biggest < 0.1, "the largest step was {biggest}");
+    assert!((last - 0.8).abs() < 0.01, "it arrives: {last}");
+    // An unsure pitch does not move it.
+    let unsure = VoiceInput {
+        level: 1.0,
+        position: 0.1,
+        confidence: 0.05,
+    };
+    for _ in 0..30 {
+        step(&mut engine, unsure);
+    }
+    assert!((engine.voice().1 - 0.8).abs() < 0.01);
+    // A breath: the glow fades to nothing where it was, and the next phrase starts at its own pitch at once.
+    let mut level_before = engine.voice().0;
+    for _ in 0..120 {
+        let (now, place) = step(&mut engine, VoiceInput::SILENT);
+        assert!(now <= level_before && (place - 0.8).abs() < 0.01);
+        level_before = now;
+    }
+    assert!(level_before < 0.002);
+    let mut plain = EffectEngine::new();
+    for _ in 0..(30 + 40 + 30 + 120) {
+        plain.advance(dt, &level(&silent), &QUIET, &config, &tuning);
+    }
+    assert_eq!(
+        draw(&engine, &strip(20), &config, false),
+        draw(&plain, &strip(20), &config, false)
+    );
+    let (_, place) = step(&mut engine, sung(0.8, 0.3));
+    assert!((place - 0.3).abs() < 1e-6);
+}
+
+#[test]
+fn a_kick_is_wider_than_a_snare_and_hits_move_around() {
+    let silent = [0.0f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    for mode in MODES {
+        let config = config(EffectKind::Performance, mode);
+        for zone in [strip(20), strip(12), strip(60), full_matrix(21, 6)] {
+            let lit = |frame_beat: BeatFrame| {
+                let mut engine = EffectEngine::new();
+                engine.advance(0.0, &level(&silent), &QUIET, &config, &tuning);
+                let plain = draw(&engine, &zone, &config, false);
+                engine.advance(0.0, &level(&silent), &frame_beat, &config, &tuning);
+                draw(&engine, &zone, &config, false)
+                    .iter()
+                    .zip(&plain)
+                    .filter(|(&lit, &plain)| brightness(lit) > brightness(plain) + 40)
+                    .count()
+            };
+            let kick = lit(beat(true, false, false));
+            let snare = lit(beat(false, true, false));
+            assert!(snare >= 1, "{mode:?} {}: snare {snare}", zone.leds_count);
+            assert!(
+                kick > snare,
+                "{mode:?} {}: kick {kick}, snare {snare}",
+                zone.leds_count
+            );
+        }
+    }
+    // Forty hits, each a second after the last: never twice at the same spot, and all over the strip.
+    let config = config(EffectKind::Performance, ColorMode::Accent);
+    let hits = || {
+        let mut engine = EffectEngine::new();
+        let mut places = Vec::new();
+        for hit in 0..40 {
+            for _ in 0..2 {
+                engine.advance(0.5, &level(&silent), &QUIET, &config, &tuning);
+            }
+            let frame_beat = beat(hit % 2 == 0, hit % 2 == 1, false);
+            engine.advance(0.0, &level(&silent), &frame_beat, &config, &tuning);
+            assert_eq!(engine.live_events(), 1);
+            places.push(brightest(&draw(&engine, &strip(30), &config, false)) as i32);
+        }
+        places
+    };
+    let places = hits();
+    for pair in places.windows(2) {
+        assert!((pair[0] - pair[1]).abs() >= 5, "{places:?}");
+    }
+    let mut distinct = places.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert!(distinct.len() >= 12, "{places:?}");
+    assert!(
+        distinct[0] <= 6 && distinct[distinct.len() - 1] >= 23,
+        "{places:?}"
+    );
+    // The same hits again give the same places.
+    assert_eq!(hits(), places);
+    // Highs that start with a mid onset strengthen the snare.
+    let weak = |high: bool| {
+        let mut engine = EffectEngine::new();
+        let mut frame_beat = QUIET;
+        frame_beat.mid = onset(0.0);
+        if high {
+            frame_beat.high = onset(1.0);
+        }
+        let palette_mode = EffectConfig {
+            color_mode: ColorMode::Palette,
+            ..config
+        };
+        engine.advance(0.0, &level(&silent), &frame_beat, &palette_mode, &tuning);
+        // The red of the secondary colour on a single light (sparkles do not show there).
+        channels(draw(&engine, &single(), &palette_mode, false)[0])[0]
+    };
+    assert!(weak(true) > weak(false) + 30);
+}
+
+#[test]
+fn performance_beats_only_add_light_and_rhythm_zero_leaves_base_and_glow() {
+    let zones = [strip(20), strip(7), single(), full_matrix(21, 6)];
+    for mode in MODES {
+        let record = |rhythm: f32, beats: bool, voiced: bool| {
+            let config = EffectConfig {
+                rhythm,
+                ..config(EffectKind::Performance, mode)
+            };
+            let mut frames = Vec::new();
+            let mut engine = EffectEngine::new();
+            perform(&mut engine, &config, 60, 180, beats, voiced, |engine, _| {
+                for zone in &zones {
+                    frames.push(draw(engine, zone, &config, false));
+                }
+            });
+            frames
+        };
+        let plain = record(1.0, false, true);
+        for rhythm in [0.3, 1.0] {
+            let lit = record(rhythm, true, true);
+            let mut brighter = false;
+            for (plain, lit) in plain.iter().zip(&lit) {
+                for (&plain, &lit) in plain.iter().zip(lit) {
+                    for (plain, lit) in channels(plain).into_iter().zip(channels(lit)) {
+                        assert!(lit >= plain, "{mode:?}: a beat darkened a channel");
+                        brighter |= lit > plain;
+                    }
+                }
+            }
+            assert!(brighter, "{mode:?}: the beats show");
+        }
+        // The voice only adds light too.
+        let unsung = record(1.0, true, false);
+        let full = record(1.0, true, true);
+        for (unsung, full) in unsung.iter().zip(&full) {
+            for (&unsung, &full) in unsung.iter().zip(full) {
+                for (unsung, full) in channels(unsung).into_iter().zip(channels(full)) {
+                    assert!(full >= unsung, "{mode:?}: the voice darkened a channel");
+                }
+            }
+        }
+        // 律動強度 0: the drums and the shimmer are gone, the base and the glow stay.
+        let still = record(0.0, true, true);
+        assert_eq!(still, record(0.0, false, true), "{mode:?}");
+        assert_eq!(
+            still, plain,
+            "{mode:?}: without beats the rhythm strength changes nothing"
+        );
+        assert_ne!(
+            still,
+            record(0.0, false, false),
+            "{mode:?}: the glow is there"
+        );
+        assert_ne!(still[0], still[4 * 170], "{mode:?}: it still moves");
+    }
+}
+
+#[test]
+fn performance_still_flows_in_silence() {
+    let silent = [0.0f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    for speed in [0.0, 0.5, 1.0] {
+        let config = EffectConfig {
+            flow_speed: speed,
+            ..config(EffectKind::Performance, ColorMode::Accent)
+        };
+        let mut engine = EffectEngine::new();
+        let mut pictures = Vec::new();
+        for frame in 0..=480 {
+            engine.advance(1.0 / 60.0, &level(&silent), &QUIET, &config, &tuning);
+            if frame % 120 == 0 {
+                pictures.push([
+                    draw(&engine, &strip(20), &config, false),
+                    draw(&engine, &full_matrix(21, 6), &config, false),
+                ]);
+            }
+        }
+        for pair in pictures.windows(2) {
+            for (before, after) in pair[0].iter().zip(&pair[1]) {
+                let moved = before
+                    .iter()
+                    .zip(after)
+                    .any(|(&a, &b)| (brightness(a) - brightness(b)).abs() >= 2);
+                assert!(moved, "speed {speed}: the silent picture moves");
+            }
+        }
+        // Never dark, never bright: the base is a dim glow.
+        assert!(pictures
+            .iter()
+            .flatten()
+            .flatten()
+            .all(|&color| brightness(color) > 0 && brightness(color) < 120));
+    }
+}
+
+#[test]
+fn performance_does_not_depend_on_the_frame_rate() {
+    let zones = [strip(20), strip(12), single(), full_matrix(21, 6)];
+    for mode in MODES {
+        let config = config(EffectKind::Performance, mode);
+        let shots = |fps: usize| {
+            let mut shots = Vec::new();
+            let mut engine = EffectEngine::new();
+            perform(
+                &mut engine,
+                &config,
+                fps,
+                fps * 4,
+                true,
+                true,
+                |engine, frame| {
+                    if frame % (fps / 6) == 0 {
+                        for zone in &zones {
+                            shots.push(draw(engine, zone, &config, false));
+                        }
+                    }
+                },
+            );
+            shots
+        };
+        let reference = shots(60);
+        for fps in [30, 144] {
+            let other = shots(fps);
+            assert_eq!(other.len(), reference.len());
+            let mut worst = 0;
+            for (a, b) in reference.iter().zip(&other) {
+                for (&a, &b) in a.iter().zip(b) {
+                    for (a, b) in channels(a).into_iter().zip(channels(b)) {
+                        worst = worst.max((a - b).abs());
+                    }
+                }
+            }
+            assert!(worst <= 10, "{mode:?} at {fps} fps differs by {worst}/255");
+        }
+    }
+}
+
+#[test]
+fn performance_on_a_matrix_lights_only_mapped_cells_and_is_two_dimensional() {
+    let matrix = Matrix {
+        height: 3,
+        width: 4,
+        map: vec![0, MATRIX_NO_LED, 1, 2, 3, 4, 5, 6, 7, 8, MATRIX_NO_LED, 99],
+    };
+    let zone = zone(ZONE_TYPE_MATRIX, 10, Some(matrix));
+    let floor = palette().accent.scale(0.1).packed();
+    let config = config(EffectKind::Performance, ColorMode::Palette);
+    let mut engine = EffectEngine::new();
+    perform(&mut engine, &config, 60, 120, true, true, |engine, _| {
+        let out = draw(engine, &zone, &config, false);
+        assert_eq!(out.len(), 10);
+        assert_eq!(out[9], floor, "an LED without a cell keeps the floor");
+    });
+    // A drum hit is a round patch somewhere, not a full column; the hits land in different rows.
+    let silent = [0.0f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    let keys = full_matrix(21, 6);
+    let mut rows = Vec::new();
+    let mut engine = EffectEngine::new();
+    for _ in 0..12 {
+        for _ in 0..2 {
+            engine.advance(0.5, &level(&silent), &QUIET, &config, &tuning);
+        }
+        let plain = draw(&engine, &keys, &config, false);
+        engine.advance(
+            0.0,
+            &level(&silent),
+            &beat(false, true, false),
+            &config,
+            &tuning,
+        );
+        let out = draw(&engine, &keys, &config, false);
+        let gain: Vec<u32> = out
+            .iter()
+            .zip(&plain)
+            .map(|(&lit, &plain)| (brightness(lit) - brightness(plain)).max(0) as u32)
+            .collect();
+        let centre = peak(&gain);
+        let (x, y) = (centre % 21, centre / 21);
+        rows.push(y);
+        // It fades in both directions from its centre.
+        let far_x = if x >= 10 { x - 6 } else { x + 6 };
+        let far_y = if y >= 3 { y - 3 } else { y + 3 };
+        assert!(gain[centre] > 200);
+        assert_eq!(gain[y * 21 + far_x], 0);
+        assert!(gain[far_y * 21 + x] < gain[centre] / 4, "{x} {y} {gain:?}");
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    assert!(rows.len() >= 3, "{rows:?}");
 }
