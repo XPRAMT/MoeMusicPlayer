@@ -4,8 +4,9 @@
 //! - **Inputs** reach the one worker thread (`moe-openrgb`) through a mutex that is only ever held for a few field
 //!   writes: the settings (`settings.json` `openrgb`), whether audio plays ([`set_playing`], fed by each platform's
 //!   playback state), the accent and text colours the page really uses (the `lyrics-accent-color` / `theme-text-rgb`
-//!   events) and the newest band frame ([`offer_frame`], from the visualizer emitter, a one-slot mailbox: an older
-//!   frame is overwritten, never queued). Nothing that feeds it ever waits for the network.
+//!   events) and the newest band frame with its beat events ([`offer_frame`], from the visualizer emitter, a one-slot
+//!   mailbox: an older frame is overwritten, never queued; an unread frame's onsets move to the frame that replaces
+//!   it). Nothing that feeds it ever waits for the network.
 //! - **The worker** owns the TCP client. While the lighting is on, connected and audio plays, the visualizer analyses
 //!   in the background ([`crate::visualizer::set_lights_active`]); each frame moves the shared follower (the page's
 //!   smoothing, with the lighting's own sensitivity and smoothing) and every checked device gets one `UpdateLEDs`.
@@ -27,6 +28,7 @@ use player_openrgb::lighting::{self, ColorMode, Palette, Rgb, Spectrum, ZoneKind
 use player_openrgb::protocol::{Device, Mode};
 use player_output_rules::{Action, FailureClass, RetryTracker, Trigger};
 use player_visualizer::follower::Follower;
+use player_visualizer::onset::BeatFrame;
 use player_visualizer::STEREO_BANDS;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Listener, State};
@@ -109,6 +111,14 @@ impl OpenRgbStatus {
     }
 }
 
+/// One analysis frame for the lighting: the 96 band bytes, the beat events of the same frame and when it arrived.
+struct LightFrame {
+    bands: [u8; STEREO_BANDS],
+    /// Not drawn yet (the effects read only the bands for now).
+    beat: BeatFrame,
+    at: Instant,
+}
+
 /// What the worker is told.
 struct Inputs {
     settings: OpenRgbSettings,
@@ -118,7 +128,7 @@ struct Inputs {
     resumes: u64,
     accent: Rgb,
     text: Rgb,
-    frame: Option<([u8; STEREO_BANDS], Instant)>,
+    frame: Option<LightFrame>,
     /// Counts the requests to try connecting again ([`openrgb_reconnect`]).
     reconnects: u64,
     /// Counts the status refresh requests.
@@ -238,9 +248,20 @@ pub fn set_playing(playing: bool) {
     });
 }
 
-/// The visualizer emitter hands each frame's 96 band bytes (left 48, right 48) here: one slot, the newest wins.
-pub fn offer_frame(bands: &[u8; STEREO_BANDS]) {
-    with_inputs(|inputs| inputs.frame = Some((*bands, Instant::now())));
+/// The visualizer emitter hands each frame's 96 band bytes (left 48, right 48) and the beat events of the same frame
+/// here: one slot, the newest wins. A frame that replaces one the worker has not read yet keeps that frame's onsets,
+/// so a beat is never lost to the mailbox.
+pub fn offer_frame(bands: &[u8; STEREO_BANDS], mut beat: BeatFrame) {
+    with_inputs(|inputs| {
+        if let Some(unread) = &inputs.frame {
+            beat.keep_onsets_of(&unread.beat);
+        }
+        inputs.frame = Some(LightFrame {
+            bands: *bands,
+            beat,
+            at: Instant::now(),
+        });
+    });
 }
 
 /// Settings were saved: applied at once (another host reconnects, an unchecked device fades out and is restored).
@@ -454,7 +475,7 @@ impl Worker {
     }
 
     /// Blocks until something changed (or the next fade frame / deferred retry is due), then copies the inputs.
-    fn wait_for_inputs(&mut self) -> (Option<([u8; STEREO_BANDS], Instant)>, bool) {
+    fn wait_for_inputs(&mut self) -> (Option<LightFrame>, bool) {
         let shared = Arc::clone(&self.shared);
         let mut inputs = lock(&shared.inputs);
         loop {
@@ -530,12 +551,12 @@ impl Worker {
         (frame, refresh)
     }
 
-    fn step(&mut self, frame: Option<([u8; STEREO_BANDS], Instant)>) {
+    fn step(&mut self, frame: Option<LightFrame>) {
         self.manage_connection();
         if self.client.is_some() {
             self.refresh_devices_if_changed();
         }
-        if let Some((bands, at)) = frame {
+        if let Some(LightFrame { bands, at, .. }) = frame {
             if self.playing {
                 let dt = self
                     .last_frame_at

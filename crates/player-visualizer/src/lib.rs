@@ -32,10 +32,13 @@
 //! [`BandAnalyzer::waveform`] returns the [`WAVEFORM_BYTES`] bytes of three [`WAVEFORM_SAMPLES`]-sample time-domain
 //! arrays (mixed, left, right) as the 44.1 kHz-equivalent window ending at the playhead.
 //!
+//! Beat events (onsets of the low, mid and high bands) are derived from the band levels in [`onset`].
+//!
 //! Everything is allocated in [`BandAnalyzer::new`]; pushing, advancing and computing allocate nothing, so the push may
 //! run on an audio thread (a reset only rewinds counters, it does not clear the ring).
 
 pub mod follower;
+pub mod onset;
 
 use std::sync::Arc;
 use std::time::Duration;
