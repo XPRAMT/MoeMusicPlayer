@@ -288,8 +288,11 @@ fn the_picture_does_not_depend_on_the_frame_rate() {
                         }
                     }
                 }
+                // The loudness a frame sees depends on when it samples the music, so the flow phase differs a
+                // little between frame rates; the rainbow spans the whole hue wheel across one long-axis length,
+                // which turns that phase difference into the largest colour difference (流光 in the rainbow).
                 assert!(
-                    worst <= 10,
+                    worst <= 12,
                     "{kind:?} {mode:?} at {fps} fps differs by {worst}/255"
                 );
             }
@@ -1208,6 +1211,99 @@ fn performance_on_a_single_light_shows_only_the_drum_hits() {
         snare.iter().min() > kick.iter().min(),
         "the rainbow snare is whiter: {kick:?} {snare:?}"
     );
+}
+
+/// The hue (degrees, 0..360) of an RGB difference.
+fn hue_of(rgb: [i32; 3]) -> f32 {
+    let [r, g, b] = rgb.map(|c| c as f32);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let range = (max - min).max(1e-6);
+    let hue = if max == r {
+        (g - b) / range
+    } else if max == g {
+        2.0 + (b - r) / range
+    } else {
+        4.0 + (r - g) / range
+    };
+    (hue * 60.0).rem_euclid(360.0)
+}
+
+#[test]
+fn a_single_light_takes_each_drum_hit_in_the_colour_of_its_place() {
+    let silent = [0.0f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    // Ten hits of `frame_beat` half a second apart on a single light: the light on the frame of each hit, and the
+    // colour the hit's centre has on a strip.
+    let hits = |mode: ColorMode, frame_beat: BeatFrame| {
+        let config = config(EffectKind::Performance, mode);
+        let mut engine = EffectEngine::new();
+        let mut shots = Vec::new();
+        for _ in 0..10 {
+            engine.advance(0.5, &level(&silent), &QUIET, &config, &tuning);
+            engine.advance(1.0 / 60.0, &level(&silent), &frame_beat, &config, &tuning);
+            // Without the floor glow, so the light is the hit alone (no channel clipped).
+            let colors = Palette {
+                floor: 0.0,
+                ..palette()
+            };
+            let mut out = [0u32];
+            engine.render_zone(&single(), &colors, &config, &tuning, false, 1.0, &mut out);
+            let event = engine
+                .events
+                .iter()
+                .filter(|event| event.alive && event.group != HIGH)
+                .min_by(|a, b| a.age.total_cmp(&b.age))
+                .copied()
+                .expect("the hit");
+            let painter = Painter::new(&engine, &colors, &config, &tuning, false, 1.0);
+            let place = painter.hit_color(event.group, hit_centre(&event, &tuning));
+            shots.push((channels(out[0]), place));
+        }
+        shots
+    };
+
+    // The rainbow: every kick in the hue of its own place, successive kicks far apart round the wheel.
+    let kicks = hits(ColorMode::Rainbow, beat(true, false, false));
+    let hues: Vec<f32> = kicks.iter().map(|(rgb, _)| hue_of(*rgb)).collect();
+    for ((rgb, place), hue) in kicks.iter().zip(&hues) {
+        let expected = hue_of(channels(place.packed()));
+        let off = (hue - expected).rem_euclid(360.0);
+        assert!(off.min(360.0 - off) < 6.0, "{rgb:?} {hue} vs {expected}");
+    }
+    for pair in hues.windows(2) {
+        let step = (pair[1] - pair[0]).rem_euclid(360.0);
+        assert!(step.min(360.0 - step) > 45.0, "{hues:?}");
+    }
+    let mut sixths = [false; 6];
+    for hue in &hues {
+        sixths[(*hue / 60.0) as usize % 6] = true;
+    }
+    assert!(
+        sixths.iter().filter(|&&lit| lit).count() >= 4,
+        "the hits spread over the wheel: {hues:?}"
+    );
+
+    // The accent and the palette: every kick and every snare in the same colour as before.
+    for mode in [ColorMode::Accent, ColorMode::Palette] {
+        for frame_beat in [beat(true, false, false), beat(false, true, false)] {
+            let shots = hits(mode, frame_beat);
+            let first = shots[0].0;
+            for (rgb, place) in &shots {
+                for c in 0..3 {
+                    assert!((rgb[c] - first[c]).abs() <= 3, "{mode:?} {rgb:?} {first:?}");
+                }
+                let expected = match (mode, frame_beat.low.onset) {
+                    (_, true) => palette().accent,
+                    (ColorMode::Palette, false) => palette().secondary,
+                    _ => palette()
+                        .accent
+                        .mix(WHITE, unit(tuning.performance_accent_snare_white)),
+                };
+                assert_eq!(place.packed(), expected.packed(), "{mode:?}");
+            }
+        }
+    }
 }
 
 #[test]
