@@ -28,8 +28,13 @@ another app on the phone could otherwise inspect the WebView.
 overrides, no AAB), signed with the same key as the fast and full builds, so debug, fast and release APKs install over
 each other and the app data survives. Written as release\moemusicplayer-android-arm64-debug.apk (with "-debugkey"
 suffix when MOE_ANDROID_DEBUG_KEY=1).
+-SkipFrontendBuild: the frontend (dist\) is already built; the same --config file turns Tauri's build.beforeBuildCommand
+(npm run build) off. build-all builds the frontend once before the Windows and Android builds start, so they never
+rewrite dist\ under each other (a rewritten dist\ made Gradle's android-studio-script cargo call compile the main
+crate a second time). The android-studio-script call never runs the hook itself; it reads this merged config.
+Without the switch the build packs the frontend itself as before.
 #>
-param([switch]$Fast, [switch]$Debuggable)
+param([switch]$Fast, [switch]$Debuggable, [switch]$SkipFrontendBuild)
 $ErrorActionPreference = 'Stop'
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 
@@ -64,7 +69,10 @@ try {
     if ($version -notmatch '^(?<y>\d{1,4})\.(?<m>\d{1,2})\.(?<d>\d{1,2})$') { throw "Invalid build version: $version" }
     $versionCode = [int]$Matches['y'] * 10000 + [int]$Matches['m'] * 100 + [int]$Matches['d']
     $configPath = Join-Path ([System.IO.Path]::GetTempPath()) ("moe-android-version-" + [Guid]::NewGuid().ToString('N') + '.json')
-    [System.IO.File]::WriteAllText($configPath, (@{ version = $version; bundle = @{ android = @{ versionCode = $versionCode } } } | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
+    $configPatch = @{ version = $version; bundle = @{ android = @{ versionCode = $versionCode } } }
+    # Tauri skips a hook whose script is an empty string (helpers::run_hook in tauri-cli).
+    if ($SkipFrontendBuild) { $configPatch['build'] = @{ beforeBuildCommand = '' }; Write-Output 'Frontend already built: beforeBuildCommand is off for this build.' }
+    [System.IO.File]::WriteAllText($configPath, ($configPatch | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
 
     # ---- signing key from the environment (or the maintainer's defaults)
     $suffix = ''

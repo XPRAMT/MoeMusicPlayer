@@ -1,7 +1,11 @@
 ﻿# -Fast: for everyday small changes. Opt-level 1, 256 codegen units and incremental compilation in its own target
 # folder (targetast, so it never disturbs the full build's cache), and no update zip. The full optimized build is
 # the default and is what gets uploaded.
-param([switch]$Fast)
+# -SkipFrontendBuild: the frontend (dist/) is already built, so Tauri's build.beforeBuildCommand (npm run build) is
+# turned off for this build with a --config override. build-all builds the frontend once before the Windows and
+# Android builds start, so the two builds never rewrite dist/ under each other. Without it, the build packs the
+# frontend itself as before.
+param([switch]$Fast, [switch]$SkipFrontendBuild)
 $ErrorActionPreference = 'Stop'
 
 function Get-Sha256Hex([string]$Path) {
@@ -31,6 +35,7 @@ $previousCargoTargetDir = if ($hadCargoTargetDir) { $env:CARGO_TARGET_DIR } else
 $previousBuildTimestamp = $env:MOE_BUILD_TIMESTAMP_UTC
 $stagingExe = $null
 $backupExe = $null
+$frontendConfigPath = $null
 $locationPushed = $false
 
 Push-Location -LiteralPath $repoRoot
@@ -47,6 +52,13 @@ try {
     }
     $npmPath = $npmCommands[0].Source
     $buildArguments = @('run', 'tauri', '--', 'build', '--no-bundle', '--ci')
+    if ($SkipFrontendBuild) {
+        # Tauri skips a hook whose script is an empty string (helpers::run_hook in tauri-cli).
+        $frontendConfigPath = Join-Path ([System.IO.Path]::GetTempPath()) ('moe-windows-config-' + [Guid]::NewGuid().ToString('N') + '.json')
+        [System.IO.File]::WriteAllText($frontendConfigPath, '{"build":{"beforeBuildCommand":""}}', [System.Text.UTF8Encoding]::new($false))
+        $buildArguments += @('--config', $frontendConfigPath)
+        Write-Output 'Frontend already built: beforeBuildCommand is off for this build.'
+    }
     & $npmPath @buildArguments
     $buildExitCode = $LASTEXITCODE
     if ($buildExitCode -ne 0) {
@@ -154,6 +166,9 @@ finally {
     }
     if ($null -ne $stagingExe -and (Test-Path -LiteralPath $stagingExe -PathType Leaf)) {
         Remove-Item -LiteralPath $stagingExe -Force -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $frontendConfigPath -and (Test-Path -LiteralPath $frontendConfigPath -PathType Leaf)) {
+        Remove-Item -LiteralPath $frontendConfigPath -Force -ErrorAction SilentlyContinue
     }
     if ($hadCargoTargetDir) {
         $env:CARGO_TARGET_DIR = $previousCargoTargetDir

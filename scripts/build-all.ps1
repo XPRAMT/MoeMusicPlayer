@@ -1,4 +1,7 @@
-<# One command: clean old build data, fast Windows build/deploy/CDP restart, fast Android build/deploy.
+<# One command: clean old build data, build the frontend once, fast Windows build/deploy/CDP restart, fast Android
+build/deploy. The frontend (npm run build -> dist/) is built once before the two builds start and both builds run with
+-SkipFrontendBuild (Tauri's beforeBuildCommand off): two builds rewriting dist/ at the same time made the Android
+build compile the main crate twice and could embed a half-written frontend.
 -InstallOnly: skip cleaning and both builds; install the existing fast APK on the Android devices.
 -DryRun: like -InstallOnly, but only find each device and report which transport it would use (no install, no history). #>
 param([switch]$SkipWindows, [switch]$SkipAndroid, [switch]$DeepClean, [switch]$InstallOnly, [switch]$DryRun)
@@ -52,13 +55,42 @@ function Invoke-Step([string]$Name, [scriptblock]$Action) {
     }
 }
 
+# Builds the frontend (npm run build -> dist/) once for both builds. Output goes to files, not a pipeline.
+function Invoke-FrontendBuild {
+    $log = Join-Path $logDirectory 'frontend.log'
+    $npm = (@(Get-Command 'npm.cmd' -CommandType Application -ErrorAction Stop))[0].Source
+    Write-Host "Frontend build: npm run build; log $log"
+    $build = Start-Process -FilePath $npm -ArgumentList 'run build' -WorkingDirectory $repoRoot -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.stderr.log"
+    $null = $build.Handle # Cache the handle before exit (Windows PowerShell 5 ExitCode).
+    $build.WaitForExit()
+    if ($build.ExitCode -ne 0) {
+        foreach ($file in @($log, "$log.stderr.log")) { Get-Content -LiteralPath $file -Encoding UTF8 | Select-Object -Last 35 | ForEach-Object { Write-Host $_ } }
+        throw "npm run build exited $($build.ExitCode); see $log"
+    }
+}
+
+# How many times cargo compiled the main crate in a build log (ANSI colour codes removed first). 1 is expected; more
+# means something (for example a rewritten dist/) made Gradle's second cargo call compile it again.
+function Get-MainCrateCompileCount($Build) {
+    $count = 0
+    foreach ($file in @($Build.Log, $Build.StdErr)) {
+        if (-not (Test-Path -LiteralPath $file)) { continue }
+        # A Gradle daemon started by the build can keep the log open for writing after the build exits, so share it.
+        $stream = New-Object IO.FileStream($file, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        try { $text = (New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $stream.Dispose() }
+        $text = $text -replace '\x1b\[[0-9;?]*[A-Za-z]', ''
+        $count += ([regex]::Matches($text, 'Compiling moemusicplayer v')).Count
+    }
+    return $count
+}
+
 # Starts a build without waiting, so Windows and Android can run at the same time. Output goes to files: no pipeline,
 # because a Gradle daemon can retain pipe handles after the build exits.
 function Start-Build([string]$Script, [string]$LogName) {
     $log = Join-Path $logDirectory $LogName
     $stderr = "$log.stderr.log"
     Write-Host "Build started: $Script; log $log"
-    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $PSScriptRoot $Script) + '" -Fast'
+    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $PSScriptRoot $Script) + '" -Fast -SkipFrontendBuild'
     $build = Start-Process -FilePath $powershell -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError $stderr
     $null = $build.Handle # Cache the handle before exit (Windows PowerShell 5 ExitCode).
     return [pscustomobject]@{ Process = $build; Log = $log; StdErr = $stderr; Script = $Script; Started = Get-Date }
@@ -321,7 +353,10 @@ function Start-DeviceInstall($Device, [string]$Apk, [string]$Adb) {
 }
 
 $planned = @()
-if (-not $InstallOnly) { $planned += 'Clean old build data', 'Builds: Windows + Android in parallel' }
+$buildsFrontend = -not $InstallOnly -and -not ($SkipWindows -and $SkipAndroid)
+if (-not $InstallOnly) { $planned += 'Clean old build data' }
+if ($buildsFrontend) { $planned += 'Frontend build (once, shared)' }
+if (-not $InstallOnly) { $planned += 'Builds: Windows + Android in parallel' }
 if (-not $SkipWindows) { $planned += 'Windows fast build + verified deploy', 'Windows restart + CDP 9222' }
 # A device is identified by its model (ro.product.model), never by an address alone: an address can be reused by
 # another device. Addresses lists every place it is known to answer; add more as they appear.
@@ -340,6 +375,8 @@ if (-not $SkipAndroid) {
 Push-Location -LiteralPath $repoRoot
 try {
     if (-not $InstallOnly) { Invoke-Step 'Clean old build data' { Clear-OldBuildData } }
+    # The frontend is built once here; both builds below skip Tauri's beforeBuildCommand (-SkipFrontendBuild).
+    if ($buildsFrontend) { Invoke-Step 'Frontend build (once, shared)' { Invoke-FrontendBuild } }
     # Windows and Android build at the same time (they use different target directories); the player restart happens as
     # soon as the Windows build is done, while the Android build keeps running.
     if (-not $InstallOnly) { Invoke-Step 'Builds: Windows + Android in parallel' {
@@ -362,7 +399,16 @@ try {
             }
             if ($script:androidBuild) {
                 $seconds = Wait-Build $script:androidBuild
-                $results.Add([pscustomobject]@{ Step = 'Android fast build'; Result = 'OK'; Seconds = $seconds; Detail = 'built in parallel with Windows' })
+                # Only reported, never a failure: the count must not stop the run.
+                $compiles = $null
+                try { $compiles = [int](Get-MainCrateCompileCount $script:androidBuild) } catch { Write-Host "  could not count main crate compiles: $($_.Exception.Message)" -ForegroundColor Yellow }
+                $detail = if ($SkipWindows) { 'built alone' } else { 'built in parallel with Windows' }
+                $detail += if ($null -eq $compiles) { '; main crate compiled ?x (log unreadable)' } else { "; main crate compiled ${compiles}x" }
+                if ($null -ne $compiles -and $compiles -gt 1) {
+                    $detail += ' (expected 1x)'
+                    Write-Host ("  NOTE: the Android build compiled the main crate {0} times (expected 1); see {1}" -f $compiles, $script:androidBuild.Log) -ForegroundColor Yellow
+                }
+                $results.Add([pscustomobject]@{ Step = 'Android fast build'; Result = 'OK'; Seconds = $seconds; Detail = $detail })
                 Write-Host ("--- Android fast build done in {0:N1} s ---" -f $seconds)
             }
         }

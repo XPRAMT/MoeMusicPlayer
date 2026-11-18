@@ -48,7 +48,12 @@ public class FakeAdb {
       string model = ModelOf(args[1]);
       if (args[2] == "shell") { Console.WriteLine(model); return 0; }
       if (args[2] == "install") {
-        File.AppendAllText(Env("FAKE_ADB_CALLS"), model + "@" + args[1] + "\n");
+        // The three device processes install at the same moment: serialize the append, or one of them can hit a
+        // sharing violation, crash and leave no result file (a flaky "no result file" in the success scenario).
+        using (var gate = new System.Threading.Mutex(false, "MoeBuildAllTestsFakeAdbCalls")) {
+          gate.WaitOne();
+          try { File.AppendAllText(Env("FAKE_ADB_CALLS"), model + "@" + args[1] + "\n"); } finally { gate.ReleaseMutex(); }
+        }
         if (Env("FAKE_ADB_FAIL") == "1" && model == "NX809J") { Console.WriteLine("Failure [TEST]"); return 1; }
         Console.WriteLine("Success"); return 0;
       }
@@ -64,9 +69,17 @@ Write-Host "PASS: detached native launch with clean environment and no inherited
 $script = [IO.File]::ReadAllText($source).Replace('$script:adb = Find-Adb', ('$script:adb = ''' + $fakeAdb + ''''))
 [IO.File]::WriteAllText((Join-Path $fixture 'scripts/build-all.ps1'), $script, [Text.UTF8Encoding]::new($true))
 Copy-Item -LiteralPath (Join-Path $repo 'scripts/android-device-install.ps1') -Destination (Join-Path $fixture 'scripts/android-device-install.ps1')
+# build-all builds the frontend once (npm run build in the repo root) before the builds; the fixture's build script
+# leaves a marker, or fails when FAKE_FRONTEND_FAIL=1.
+$frontendScript = 'node -e "if (process.env.FAKE_FRONTEND_FAIL === ''1'') process.exit(3); require(''fs'').writeFileSync(''frontend-built.txt'', ''x'')"'
+$packageJson = [pscustomobject]@{ name = 'moe-build-all-fixture'; private = $true; scripts = [pscustomobject]@{ build = $frontendScript } } | ConvertTo-Json -Depth 4
+[IO.File]::WriteAllText((Join-Path $fixture 'package.json'), $packageJson, [Text.UTF8Encoding]::new($false))
 $fakeBuild = @(
-    'param([switch]$Fast)',
+    'param([switch]$Fast, [switch]$SkipFrontendBuild)',
     'if (-not $Fast) { throw "Expected -Fast" }',
+    'if (-not $SkipFrontendBuild) { throw "Expected -SkipFrontendBuild: build-all builds the frontend once" }',
+    'if (-not (Test-Path (Join-Path $PSScriptRoot "../frontend-built.txt"))) { throw "The frontend was not built before the build started" }',
+    '[IO.File]::WriteAllText((Join-Path $PSScriptRoot "../android-build-ran.txt"), "x")',
     'if ($env:FAKE_BUILD_FAIL -eq "1") { exit 7 }',
     '$apk = Join-Path $PSScriptRoot "../src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk"',
     'New-Item -ItemType Directory -Path (Split-Path $apk) -Force | Out-Null',
@@ -83,13 +96,16 @@ try {
         'dry-run' = @{ Exit = 0; Models = ''; Args = @('-DryRun') }
         'install-failure' = @{ Exit = 1; Models = '23046RP50C,G8142,NX809J'; Args = @('-InstallOnly') }
         'build-failure' = @{ Exit = 1; Models = ''; Args = @() }
+        'frontend-failure' = @{ Exit = 1; Models = ''; Args = @() }
     }
-    foreach ($scenario in @('success', 'usb-transport', 'address-reused', 'dry-run', 'install-failure', 'build-failure')) {
+    foreach ($scenario in @('success', 'usb-transport', 'address-reused', 'dry-run', 'install-failure', 'build-failure', 'frontend-failure')) {
         $env:FAKE_ADB_FAIL = if ($scenario -eq 'install-failure') { '1' } else { '0' }
         $env:FAKE_BUILD_FAIL = if ($scenario -eq 'build-failure') { '1' } else { '0' }
         $env:FAKE_ADB_USB = if ($scenario -eq 'usb-transport') { '1' } else { '0' }
         $env:FAKE_ADB_REUSE = if ($scenario -eq 'address-reused') { '1' } else { '0' }
+        $env:FAKE_FRONTEND_FAIL = if ($scenario -eq 'frontend-failure') { '1' } else { '0' }
         if (Test-Path $env:FAKE_ADB_CALLS) { Remove-Item $env:FAKE_ADB_CALLS }
+        foreach ($marker in @('frontend-built.txt', 'android-build-ran.txt')) { Remove-Item -LiteralPath (Join-Path $fixture $marker) -ErrorAction SilentlyContinue }
         $extra = $expect[$scenario].Args
         $timer = [Diagnostics.Stopwatch]::StartNew()
         & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $fixture 'scripts/build-all.ps1') -SkipWindows @extra
@@ -100,9 +116,22 @@ try {
         if ($models -ne $expect[$scenario].Models) { throw "$scenario installed on [$($calls -join ', ')], expected models [$($expect[$scenario].Models)]" }
         if ($scenario -eq 'usb-transport' -and -not ($calls -contains 'G8142@USBSER123')) { throw "USB transport not used: $calls" }
         if ($scenario -eq 'address-reused' -and ($calls -match '192\.168\.1\.35')) { throw "Installed on a reused address: $calls" }
+        # The frontend is built once before any build; install-only runs build nothing; a failed frontend stops the run.
+        $frontendBuilt = Test-Path -LiteralPath (Join-Path $fixture 'frontend-built.txt')
+        $buildRan = Test-Path -LiteralPath (Join-Path $fixture 'android-build-ran.txt')
+        $expectBuild = $scenario -in @('success', 'build-failure')
+        if ($frontendBuilt -ne ($scenario -in @('success', 'build-failure'))) { throw "$scenario frontend built: $frontendBuilt" }
+        if ($buildRan -ne $expectBuild) { throw "$scenario Android build ran: $buildRan" }
+        if ($scenario -eq 'success') {
+            $history = @(Get-Content -LiteralPath (Join-Path $fixture 'release/build-all-timings.jsonl') -Encoding UTF8)[-1] | ConvertFrom-Json
+            $steps = @($history.steps | ForEach-Object { $_.step })
+            if ($steps[0] -ne 'Clean old build data' -or $steps[1] -ne 'Frontend build (once, shared)') { throw "Unexpected step order: $($steps -join ', ')" }
+            $androidStep = @($history.steps | Where-Object step -eq 'Android fast build')[0]
+            if ($androidStep.detail -notmatch 'main crate compiled 0x') { throw "Missing main crate compile count: $($androidStep.detail)" }
+        }
         Write-Host ("PASS: {0} (exit {1}, {2:N1} s) {3}" -f $scenario, $exit, $timer.Elapsed.TotalSeconds, ($calls -join ', '))
         Start-Sleep -Seconds 1
     }} finally {
-    foreach ($name in @('FAKE_ADB_CALLS', 'FAKE_ADB_FAIL', 'FAKE_BUILD_FAIL', 'FAKE_ADB_USB', 'FAKE_ADB_REUSE')) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+    foreach ($name in @('FAKE_ADB_CALLS', 'FAKE_ADB_FAIL', 'FAKE_BUILD_FAIL', 'FAKE_ADB_USB', 'FAKE_ADB_REUSE', 'FAKE_FRONTEND_FAIL')) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }
