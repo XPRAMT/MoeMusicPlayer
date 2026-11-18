@@ -1,14 +1,16 @@
 //! The live tuning entry of the OpenRGB lighting (ADR 0066 D6): every fixed number of the effects, of the beat (onset)
-//! detection and of the secondary colour, readable and changeable by name while the lights run.
+//! detection, of the voice (melody) estimator and of the secondary colour, readable and changeable by name while the
+//! lights run.
 //!
 //! - **Not a setting.** No interface shows it; it is in every build; the values live only in this process's memory
 //!   (never `settings.json` or any other storage) and are the defaults again after a restart.
-//! - **One flat list of names** in three groups: `effect.<field>` = every field of
+//! - **One flat list of names** in four groups: `effect.<field>` = every field of
 //!   [`EffectTuning`] (`player_openrgb::effects`), `onset.<field>` = every field of [`OnsetParams`]
-//!   (`player_visualizer::onset`), and [`ACCENT_DISTANCE`] = the secondary colour's minimum hue distance
+//!   (`player_visualizer::onset`), `melody.<field>` = every field of [`MelodyParams`]
+//!   (`player_visualizer::melody`), and [`ACCENT_DISTANCE`] = the secondary colour's minimum hue distance
 //!   (`player_accent`).
 //! - **Readers copy once per frame**: the lighting worker ([`effect`]) and the visualizer's emitter thread
-//!   ([`onset`]) take a short read lock; the audio thread never touches it. The hue distance is handed to the accent
+//!   ([`onset`], [`melody`]) take a short read lock; the audio thread never touches it. The hue distance is handed to the accent
 //!   service, which keeps every picked image's hue vote, so the secondary colour of the accent in use is taken again
 //!   at once ([`crate::openrgb::refresh_secondary`]) without decoding an image.
 //! - **A change is all or nothing**: [`openrgb_tuning_set`] with an unknown name, a value that is not a finite
@@ -18,6 +20,7 @@ use std::sync::{LazyLock, RwLock};
 
 use player_accent::SECONDARY_MIN_HUE_DISTANCE_DEG;
 use player_openrgb::effects::EffectTuning;
+use player_visualizer::melody::MelodyParams;
 use player_visualizer::onset::OnsetParams;
 use serde::Serialize;
 
@@ -25,6 +28,8 @@ use serde::Serialize;
 const EFFECT_PREFIX: &str = "effect.";
 /// Prefix of the [`OnsetParams`] fields.
 const ONSET_PREFIX: &str = "onset.";
+/// Prefix of the [`MelodyParams`] fields.
+const MELODY_PREFIX: &str = "melody.";
 /// The secondary colour's minimum hue distance in degrees.
 pub const ACCENT_DISTANCE: &str = "accent.secondaryMinHueDistanceDeg";
 /// The hue distance is a circular distance.
@@ -35,6 +40,7 @@ const ACCENT_DISTANCE_RANGE: (f32, f32) = (0.0, 180.0);
 pub struct LiveTuning {
     pub effect: EffectTuning,
     pub onset: OnsetParams,
+    pub melody: MelodyParams,
     pub secondary_min_hue_distance_deg: f32,
 }
 
@@ -43,6 +49,7 @@ impl Default for LiveTuning {
         Self {
             effect: EffectTuning::DEFAULT,
             onset: OnsetParams::default(),
+            melody: MelodyParams::default(),
             secondary_min_hue_distance_deg: SECONDARY_MIN_HUE_DISTANCE_DEG as f32,
         }
     }
@@ -66,11 +73,16 @@ pub fn onset() -> OnsetParams {
     current().onset
 }
 
+/// The voice estimator's numbers in use (the visualizer's emitter thread copies them once per frame).
+pub fn melody() -> MelodyParams {
+    current().melody
+}
+
 /// One tunable as the commands list it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TuningFieldValue {
-    /// `effect` | `onset` | `accent`.
+    /// `effect` | `onset` | `melody` | `accent`.
     pub group: &'static str,
     /// The full name, e.g. `effect.pulse_speed`.
     pub name: String,
@@ -85,7 +97,9 @@ pub struct TuningListing {
 }
 
 fn listing(tuning: &LiveTuning) -> TuningListing {
-    let mut fields = Vec::with_capacity(EffectTuning::FIELDS.len() + OnsetParams::FIELDS.len() + 1);
+    let mut fields = Vec::with_capacity(
+        EffectTuning::FIELDS.len() + OnsetParams::FIELDS.len() + MelodyParams::FIELDS.len() + 1,
+    );
     for field in EffectTuning::FIELDS {
         fields.push(TuningFieldValue {
             group: "effect",
@@ -99,6 +113,14 @@ fn listing(tuning: &LiveTuning) -> TuningListing {
             group: "onset",
             name: format!("{ONSET_PREFIX}{name}"),
             value: tuning.onset.get(name).unwrap_or(default),
+            default,
+        });
+    }
+    for &(name, default) in MelodyParams::FIELDS {
+        fields.push(TuningFieldValue {
+            group: "melody",
+            name: format!("{MELODY_PREFIX}{name}"),
+            value: tuning.melody.get(name).unwrap_or(default),
             default,
         });
     }
@@ -129,6 +151,8 @@ fn applied(
             next.effect.get(field).is_some()
         } else if let Some(field) = name.strip_prefix(ONSET_PREFIX) {
             next.onset.get(field).is_some()
+        } else if let Some(field) = name.strip_prefix(MELODY_PREFIX) {
+            next.melody.get(field).is_some()
         } else {
             name == ACCENT_DISTANCE
         };
@@ -144,6 +168,8 @@ fn applied(
             next.effect.set(field, number);
         } else if let Some(field) = name.strip_prefix(ONSET_PREFIX) {
             next.onset.set(field, number);
+        } else if let Some(field) = name.strip_prefix(MELODY_PREFIX) {
+            next.melody.set(field, number);
         } else if (ACCENT_DISTANCE_RANGE.0..=ACCENT_DISTANCE_RANGE.1).contains(&number) {
             next.secondary_min_hue_distance_deg = number;
         } else {
@@ -217,11 +243,12 @@ mod tests {
     }
 
     #[test]
-    fn the_listing_names_every_field_of_the_three_groups_once() {
+    fn the_listing_names_every_field_of_the_four_groups_once() {
         let listing = listing(&LiveTuning::default());
         let count = |group: &str| listing.fields.iter().filter(|f| f.group == group).count();
         assert_eq!(count("effect"), EffectTuning::FIELDS.len());
         assert_eq!(count("onset"), OnsetParams::FIELDS.len());
+        assert_eq!(count("melody"), MelodyParams::FIELDS.len());
         assert_eq!(count("accent"), 1);
         let mut names: Vec<&str> = listing.fields.iter().map(|f| f.name.as_str()).collect();
         names.sort_unstable();
@@ -233,6 +260,7 @@ mod tests {
         }
         assert!(names.contains(&"effect.pulse_speed"));
         assert!(names.contains(&"onset.threshold_factor"));
+        assert!(names.contains(&"melody.pitch_low_hz"));
         assert!(names.contains(&ACCENT_DISTANCE));
         let json = serde_json::to_value(&listing).unwrap();
         let first = &json["fields"][0];
@@ -269,6 +297,8 @@ mod tests {
                 "pulse_speed": 1.0,
                 "onset.lag_seconds": "0.1",
                 "onset.mean_seconds": 1e300,
+                "melody.nope": 1.0,
+                "melody.harmonics": null,
                 ACCENT_DISTANCE: 200,
             })),
         )
@@ -278,6 +308,8 @@ mod tests {
             "pulse_speed",
             "onset.lag_seconds",
             "onset.mean_seconds",
+            "melody.nope",
+            "melody.harmonics",
             ACCENT_DISTANCE,
         ] {
             assert!(error.contains(name), "{name}: {error}");
@@ -289,12 +321,14 @@ mod tests {
             &values(json!({
                 "effect.pulse_speed": 2.0,
                 "onset.threshold_factor": 1.25,
+                "melody.stay_ratio": 0.3,
                 ACCENT_DISTANCE: 45,
             })),
         )
         .unwrap();
         assert_eq!(next.effect.pulse_speed, 2.0);
         assert_eq!(next.onset.threshold_factor, 1.25);
+        assert_eq!(next.melody.stay_ratio, 0.3);
         assert_eq!(next.secondary_min_hue_distance_deg, 45.0);
         assert_eq!(applied(&defaults, &values(json!({}))), Ok(defaults));
     }

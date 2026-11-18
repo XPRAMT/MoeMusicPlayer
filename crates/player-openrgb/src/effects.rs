@@ -16,8 +16,8 @@
 //! - [`EffectKind::Performance`] 表演: four layers, bottom to top. A very dim, slow flow so the canvas is never dead;
 //!   a soft glow whose place along the long axis follows the pitch of the voice ([`VoiceInput::position`]) and whose
 //!   brightness follows the singing level; fine shimmer from the high onsets and the high energy; and a highlight at
-//!   a pseudo-random place for every drum hit, wide for a kick (low onset), narrower for a snare (mid onset). A
-//!   single light shows only the drum hits over the floor glow.
+//!   a pseudo-random place for every drum hit ([`DrumFrame`]), wide for a kick, narrower for a snare. A single light
+//!   shows only the drum hits over the floor glow.
 //! - [`EffectKind::Flow`] 流光: colour waves travel along the long axis (slanted on a matrix). The waves move faster
 //!   when the music is louder and never stop; every beat brightens the whole canvas for a moment.
 //! - [`EffectKind::Pulse`] 脈衝: every onset launches a ring from the centre outward (to both ends of a strip, a
@@ -50,7 +50,7 @@
 
 use crate::lighting::{self, zone_kind, ColorMode, Palette, Rgb, Spectrum, ZoneKind};
 use crate::protocol::{Device, Zone, MATRIX_NO_LED};
-use player_visualizer::onset::{BeatFrame, GROUPS};
+use player_visualizer::onset::{BeatFrame, DrumFrame, GROUPS};
 
 /// The most beat events (waves, comets, sparkle bursts) alive at once; a new one replaces the oldest beyond that.
 pub const EVENT_CAPACITY: usize = 48;
@@ -434,6 +434,15 @@ const NO_EVENT: Event = Event {
 };
 
 /// A well-mixed 32-bit hash of an event's serial number and an index.
+/// The drums as the beat groups give them: kick = low onset, snare = mid onset (what [`EffectEngine::advance`] uses;
+/// the app passes the detector's own [`DrumFrame`], whose snare is a broadband burst).
+pub fn drums_of(beat: &BeatFrame) -> DrumFrame {
+    DrumFrame {
+        kick: beat.low,
+        snare: beat.mid,
+    }
+}
+
 fn hash(seed: u32, index: u32) -> u32 {
     let mut x = seed
         .wrapping_mul(0x9E37_79B9)
@@ -617,7 +626,8 @@ impl EffectEngine {
         (self.voice_level, self.voice_place)
     }
 
-    /// [`EffectEngine::advance_with_voice`] without a voice ([`VoiceInput::SILENT`]).
+    /// [`EffectEngine::advance_with_voice`] without a voice ([`VoiceInput::SILENT`]) and with the drums read from the
+    /// beat groups ([`drums_of`]: kick = low onset, snare = mid onset).
     pub fn advance(
         &mut self,
         dt: f32,
@@ -626,18 +636,30 @@ impl EffectEngine {
         config: &EffectConfig,
         tuning: &EffectTuning,
     ) {
-        self.advance_with_voice(dt, spectrum, beat, &VoiceInput::SILENT, config, tuning);
+        let drums = drums_of(beat);
+        self.advance_with_voice(
+            dt,
+            spectrum,
+            beat,
+            &drums,
+            &VoiceInput::SILENT,
+            config,
+            tuning,
+        );
     }
 
     /// One frame: moves everything by `dt` seconds (clamped to 0..[`MAX_STEP_SECONDS`]; a non-finite `dt` is 0), then
     /// launches the events of the onsets in `beat`, so a frame rendered right after shows an onset at its origin.
     /// Call it once per frame, before rendering the devices. Changing [`EffectConfig::kind`] drops the live events.
-    /// `voice` moves the glow of 表演; the other effects do not read it.
+    /// `drums` (the frame's [`DrumFrame`], from the same detector as `beat`) are the kicks and snares of 表演, and
+    /// `voice` moves its glow; the other effects read neither (their low, mid and high come from `beat`).
+    #[allow(clippy::too_many_arguments)]
     pub fn advance_with_voice(
         &mut self,
         dt: f32,
         spectrum: &Spectrum<'_>,
         beat: &BeatFrame,
+        drums: &DrumFrame,
         voice: &VoiceInput,
         config: &EffectConfig,
         tuning: &EffectTuning,
@@ -709,25 +731,36 @@ impl EffectEngine {
         }
 
         let groups = beat.groups();
-        for (group, state) in groups.iter().enumerate() {
+        for (flash, state) in self.flash.iter_mut().zip(&groups) {
+            if state.onset {
+                *flash = flash.max(lerp(
+                    unit(tuning.onset_min_amount),
+                    1.0,
+                    unit(state.strength),
+                ));
+            }
+        }
+        // 表演's low and mid are the drums (kick, snare); every other effect launches from the beat groups.
+        let hits = if kind == EffectKind::Performance {
+            [drums.kick, drums.snare, beat.high]
+        } else {
+            groups
+        };
+        for (group, state) in hits.iter().enumerate() {
             if !state.onset {
                 continue;
             }
             let mut amount = lerp(unit(tuning.onset_min_amount), 1.0, unit(state.strength));
-            self.flash[group] = self.flash[group].max(amount);
             let group = group as u8;
             match kind {
                 EffectKind::Pulse => self.launch(group, amount, 0.5, 0.5),
                 EffectKind::Comet if group != MID => self.launch(group, amount, 0.5, 0.5),
                 EffectKind::Performance if group == HIGH => self.launch(group, amount, 0.5, 0.5),
                 EffectKind::Performance => {
-                    // A snare is a mid onset; highs that start in the same frame belong to it and strengthen it.
-                    if group == MID && groups[usize::from(HIGH)].onset {
-                        let high = lerp(
-                            unit(tuning.onset_min_amount),
-                            1.0,
-                            unit(groups[usize::from(HIGH)].strength),
-                        );
+                    // Highs that start with a snare belong to it and strengthen it.
+                    if group == MID && beat.high.onset {
+                        let high =
+                            lerp(unit(tuning.onset_min_amount), 1.0, unit(beat.high.strength));
                         amount = unit(amount + tuning.performance_snare_high_boost.max(0.0) * high);
                     }
                     // A pseudo-random place that is never near the previous hit's.

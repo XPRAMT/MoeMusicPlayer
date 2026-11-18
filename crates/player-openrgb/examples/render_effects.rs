@@ -10,7 +10,8 @@
 //! The input is eight seconds of synthetic music at 60 frames per second: a 120 BPM kick (low bands), a snare on
 //! every second beat (mid bands), a hi-hat between the beats (high bands), a loudness swell from quiet to loud and
 //! back, and a sung melody (three phrases with breaths between them, the pitch moving in steps, one long held note).
-//! The band levels go through the real onset detector, so the beat events are the ones the app would get; the
+//! The band levels go through the real onset detector, so the beat events and drum hits are the ones the app would
+//! get; the
 //! melody is given to the engine as its voice input directly (no estimator).
 //!
 //! Files, per effect and colour mode:
@@ -33,7 +34,7 @@ use player_openrgb::lighting::{ColorMode, Palette, Rgb, Spectrum};
 use player_openrgb::protocol::{
     Matrix, Zone, MATRIX_NO_LED, ZONE_TYPE_LINEAR, ZONE_TYPE_MATRIX, ZONE_TYPE_SINGLE,
 };
-use player_visualizer::onset::{BeatFrame, OnsetDetector, OnsetParams};
+use player_visualizer::onset::{BeatFrame, DrumFrame, OnsetDetector, OnsetParams};
 use player_visualizer::BANDS;
 
 const FPS: usize = 60;
@@ -248,7 +249,8 @@ fn main() {
     let dt = 1.0 / FPS as f32;
     let mut detector = OnsetDetector::new();
     let params = OnsetParams::default();
-    let mut frames: Vec<([f32; BANDS], BeatFrame, VoiceInput)> = Vec::with_capacity(FRAMES);
+    let mut frames: Vec<([f32; BANDS], BeatFrame, DrumFrame, VoiceInput)> =
+        Vec::with_capacity(FRAMES);
     let mut counts = [0usize; 3];
     for frame in 0..FRAMES {
         let bands = music(frame as f32 * dt);
@@ -256,7 +258,7 @@ fn main() {
         for (count, group) in counts.iter_mut().zip(beat.groups()) {
             *count += usize::from(group.onset);
         }
-        frames.push((bands, beat, voice(frame as f32 * dt)));
+        frames.push((bands, beat, detector.drums(), voice(frame as f32 * dt)));
     }
     println!(
         "[{:>7.3}s] music: {FRAMES} frames, onsets low {} mid {} high {}",
@@ -315,13 +317,13 @@ fn main() {
             let mut leds12 = [0u32; 12];
             let mut led1 = [0u32; 1];
             let mut cells = vec![0u32; keys.leds_count as usize];
-            for (frame, (bands, beat, voice)) in frames.iter().enumerate() {
+            for (frame, (bands, beat, drums, voice)) in frames.iter().enumerate() {
                 let spectrum = Spectrum {
                     bands,
                     mean: bands.iter().sum::<f32>() / BANDS as f32,
                     bass: bands[..12].iter().sum::<f32>() / 12.0,
                 };
-                engine.advance_with_voice(dt, &spectrum, beat, voice, &config, &tuning);
+                engine.advance_with_voice(dt, &spectrum, beat, drums, voice, &config, &tuning);
                 let draw = |zone: &Zone, out: &mut [u32]| {
                     engine.render_zone(zone, &palette, &config, &tuning, false, 1.0, out);
                 };

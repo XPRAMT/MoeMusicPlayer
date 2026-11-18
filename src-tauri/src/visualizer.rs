@@ -17,11 +17,13 @@
 //!   ([`set_lights_active`], ADR 0061) asks for the analysis too while it draws (lighting on, connected, playing),
 //!   whether or not the page is open. The analysis runs while either wants it; the page gets [`BANDS_EVENT`] only
 //!   while it asked, the lighting gets every frame whose playhead moved ([`crate::openrgb::offer_frame`], a one-slot
-//!   mailbox that never waits for the network) together with that frame's beat events (the shared
-//!   `player_visualizer::onset` detector, stepped on the emitter thread with the time since the lighting's previous
-//!   frame and the detection numbers in use that frame, [`crate::openrgb_tuning::onset`]; the page's event does not
-//!   carry them). Deactivating both also clears the analyzer, so a later activation
-//!   never shows stale audio.
+//!   mailbox that never waits for the network) together with that frame's beat events and drum hits (the shared
+//!   `player_visualizer::onset` detector) and its voice estimate (the shared `player_visualizer::melody` tracker,
+//!   fed by the voice spectrum that [`BandAnalyzer::stereo_bands_with_voice`] reads from the same FFTs while the
+//!   lighting draws). Both are stepped on the emitter thread, outside the analyzer's lock, with the time since the
+//!   lighting's previous frame and the numbers in use that frame ([`crate::openrgb_tuning::onset`],
+//!   [`crate::openrgb_tuning::melody`]); the page's event does not carry them and the audio thread does nothing
+//!   more. Deactivating both also clears the analyzer, so a later activation never shows stale audio.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, TryLockError};
@@ -29,8 +31,9 @@ use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 use player_visualizer::follower::mixed_targets;
+use player_visualizer::melody::MelodyTracker;
 use player_visualizer::onset::OnsetDetector;
-use player_visualizer::{BandAnalyzer, STEREO_BANDS, WAVEFORM_BYTES};
+use player_visualizer::{BandAnalyzer, VoiceSpectrum, STEREO_BANDS, WAVEFORM_BYTES};
 use serde::Serialize;
 use tauri::{ipc::Response, AppHandle, Emitter, Runtime, State};
 
@@ -194,8 +197,11 @@ fn run_emitter<R: Runtime>(app: &AppHandle<R>) {
     let mut gate = FrameGate::default();
     let mut last_tick: Option<Instant> = None;
     let mut lights_cursor: Option<u64> = None;
-    // The beat events for the lighting: stepped once per frame it gets, with the time since its previous frame.
+    // The beat events, drum hits and voice for the lighting: stepped once per frame it gets, with the time since its
+    // previous frame.
     let mut onsets = OnsetDetector::new();
+    let mut melody = MelodyTracker::new();
+    let mut voice = VoiceSpectrum::ZERO;
     let mut lights_tick: Option<Instant> = None;
     loop {
         if !ACTIVE.load(Ordering::SeqCst) {
@@ -204,6 +210,7 @@ fn run_emitter<R: Runtime>(app: &AppHandle<R>) {
             lights_cursor = None;
             lights_tick = None;
             onsets.reset();
+            melody.reset();
             // An unpark between the check and here makes this return at once.
             std::thread::park();
             continue;
@@ -218,7 +225,12 @@ fn run_emitter<R: Runtime>(app: &AppHandle<R>) {
             let mut analyzer = lock_analyzer();
             analyzer.advance(elapsed);
             let cursor = analyzer.cursor();
-            let bands = analyzer.stereo_bands();
+            // The voice spectrum comes from the same FFTs; only the lighting reads it.
+            let bands = if lights {
+                analyzer.stereo_bands_with_voice(&mut voice)
+            } else {
+                analyzer.stereo_bands()
+            };
             // The lighting smooths by time, so it gets every moved frame, silent ones included.
             let light_frame = bands.filter(|_| lights && lights_cursor != Some(cursor));
             if light_frame.is_some() {
@@ -234,6 +246,7 @@ fn run_emitter<R: Runtime>(app: &AppHandle<R>) {
         if !lights {
             lights_tick = None;
             onsets.reset();
+            melody.reset();
         }
         if let Some(bands) = light_frame {
             // Outside the analyzer's lock (the audio thread pushes under it). The detection reads the levels as
@@ -241,10 +254,13 @@ fn run_emitter<R: Runtime>(app: &AppHandle<R>) {
             let dt = lights_tick.map_or(0.0, |last| (now - last).as_secs_f32());
             lights_tick = Some(now);
             let levels = mixed_targets(&bands, 100.0);
-            // The live tuning (ADR 0066 D6) may change the detection's numbers on any frame.
+            // The live tuning (ADR 0066 D6) may change the detection's and the estimator's numbers on any frame.
             let onset_params = crate::openrgb_tuning::onset();
             let beat = onsets.step(&levels, dt, &onset_params);
-            crate::openrgb::offer_frame(&bands, beat);
+            let drums = onsets.drums();
+            let melody_params = crate::openrgb_tuning::melody();
+            let sung = melody.step(&voice, dt, &melody_params);
+            crate::openrgb::offer_frame(&bands, beat, drums, sung);
         }
         if let Some(bands) = frame {
             let _ = app.emit(
