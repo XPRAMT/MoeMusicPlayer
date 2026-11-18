@@ -113,3 +113,20 @@ _Avoid_: automatic match.
 
 **Automatic lyrics cache (自動歌詞快取)**: A provider result saved after the track match meets the automatic-selection policy. It is replaceable cache data and does not represent an explicit user choice.
 _Avoid_: manual selection.
+
+## Music lighting
+
+**Lighting effect（燈效）**: A named way of turning the playing music into light on RGB devices. The user picks one for all devices: 流光 (colour flows along the lights), 脈衝 (each beat event launches a light wave from the centre), 流星 (comets with tails and small sparkles) or 頻譜 (brightness per frequency band).
+_Avoid_: visual effect or visualizer style, which name the Now Playing page's on-screen effects.
+
+**Virtual canvas（虛擬畫布）**: The grid a lighting effect draws on for one device zone, with the zone's own size: a strip is N×1, a matrix is W×H, a single light is 1×1. Every lighting effect is defined in two dimensions; strips and single lights are special cases, and no device has its own drawing rule.
+
+**Beat event（節拍事件）**: The moment the energy of the low, mid or high part of the playing music rises suddenly. It belongs to the shared music analysis, not to the lighting, and every device receives the same beat events.
+_Avoid_: tempo or BPM; a beat event is one detected onset, not a measured tempo.
+
+**Secondary colour（次要顏色）**: The one colour that accompanies the accent colour: the next most common hue of the image the accent came from that is clearly different from the accent's hue, or the accent's complement when the image has no such hue or there is no image.
+
+**Colour palette（色盤）**: The lighting colour mode that uses the accent colour together with the secondary colour. The other colour modes are 主色 (the accent alone) and 彩虹 (the hue drifts over time).
+_Avoid_: gradient（漸層）, the earlier text-colour-to-accent mode that 色盤 replaces.
+
+**Beat response strength（律動強度）**: How strongly a lighting effect reacts to beat events. The reaction is added on top of the quiet floor glow and never darkens the lights to black.
