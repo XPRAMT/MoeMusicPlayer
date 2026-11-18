@@ -127,6 +127,8 @@ struct Inputs {
     /// Counts the starts of playing (each one is a `resume` trigger).
     resumes: u64,
     accent: Rgb,
+    /// The secondary colour that goes with `accent` ([`accent_pair`]).
+    secondary: Rgb,
     text: Rgb,
     frame: Option<LightFrame>,
     /// Counts the requests to try connecting again ([`openrgb_reconnect`]).
@@ -158,18 +160,32 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The accent in use (`#RRGGBB`, whatever chose it: an image pick, the fixed accent or the fallback) and the secondary
+/// colour that goes with it: the second hue of the image the accent was picked from, otherwise the accent's
+/// complement (`AccentService::secondary_for`). The page's published accent stays the one source of truth.
+fn accent_pair(hex: &str) -> Option<(Rgb, Rgb)> {
+    let accent = player_accent::parse_hex(hex)?;
+    let secondary = crate::accent_service().secondary_for(accent);
+    let rgb = |[r, g, b]: [u8; 3]| Rgb::from_bytes(r, g, b);
+    Some((rgb(accent), rgb(secondary)))
+}
+
 /// Starts the worker (once) with the stored settings and the stored accent; listens for the page's colours.
 pub fn start(app: &AppHandle, settings: OpenRgbSettings, accent_hex: &str) {
     if SHARED.get().is_some() {
         return;
     }
+    let (accent, secondary) = accent_pair(accent_hex)
+        .or_else(|| accent_pair("#A9C3FE"))
+        .unwrap_or_default();
     let shared = Arc::new(Shared {
         inputs: Mutex::new(Inputs {
             settings: settings.clone(),
             settings_rev: 1,
             playing: false,
             resumes: 0,
-            accent: Rgb::parse_hex(accent_hex).unwrap_or(Rgb::from_bytes(0xA9, 0xC3, 0xFE)),
+            accent,
+            secondary,
             text: Rgb::from_bytes(255, 255, 255),
             frame: None,
             reconnects: 0,
@@ -188,11 +204,14 @@ pub fn start(app: &AppHandle, settings: OpenRgbSettings, accent_hex: &str) {
         return;
     }
     app.listen_any("lyrics-accent-color", |event| {
-        if let Some(rgb) = serde_json::from_str::<String>(event.payload())
+        if let Some((accent, secondary)) = serde_json::from_str::<String>(event.payload())
             .ok()
-            .and_then(|hex| Rgb::parse_hex(&hex))
+            .and_then(|hex| accent_pair(&hex))
         {
-            with_inputs(|inputs| inputs.accent = rgb);
+            with_inputs(|inputs| {
+                inputs.accent = accent;
+                inputs.secondary = secondary;
+            });
         }
     });
     app.listen_any("theme-text-rgb", |event| {
@@ -383,6 +402,7 @@ struct Worker {
     seen_refreshes: u64,
     playing: bool,
     accent: Rgb,
+    secondary: Rgb,
     text: Rgb,
     client: Option<Client>,
     /// The host and port `client` (or the last attempt) belongs to.
@@ -414,6 +434,7 @@ impl Worker {
             seen_refreshes: 0,
             playing: false,
             accent: Rgb::BLACK,
+            secondary: Rgb::BLACK,
             text: Rgb::BLACK,
             client: None,
             target: None,
@@ -486,7 +507,9 @@ impl Worker {
                 || inputs.playing != self.playing
                 || inputs.frame.is_some()
                 || inputs.shutdown;
-            let colours_changed = inputs.accent != self.accent || inputs.text != self.text;
+            let colours_changed = inputs.accent != self.accent
+                || inputs.secondary != self.secondary
+                || inputs.text != self.text;
             let deadline = if self.animating() {
                 Some(self.last_tick.unwrap_or_else(Instant::now) + FADE_FRAME)
             } else {
@@ -535,6 +558,7 @@ impl Worker {
             self.last_frame_at = None;
         }
         self.accent = inputs.accent;
+        self.secondary = inputs.secondary;
         self.text = inputs.text;
         let refresh = inputs.refreshes != self.seen_refreshes;
         self.seen_refreshes = inputs.refreshes;
@@ -743,6 +767,7 @@ impl Worker {
         Palette {
             mode: color_mode(effect.color_mode),
             accent: self.accent,
+            secondary: self.secondary,
             text: self.text,
             brightness: f32::from(effect.brightness_percent) / 100.0,
             floor: f32::from(effect.floor_percent) / 100.0,
