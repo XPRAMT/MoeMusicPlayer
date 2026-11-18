@@ -3,6 +3,10 @@ name = "player-openrgb"
 version = "0.1.0"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
-description = "OpenRGB SDK client (written from the public protocol document, no OpenRGB code) and the music lighting drawn from the spectrum bands (ADR 0061)"
+description = "OpenRGB SDK client (written from the public protocol document, no OpenRGB code) and the music lighting effects drawn from the spectrum bands and the beat events (ADR 0061, 0066)"
 
 [dependencies]
+player-visualizer = { path = "../player-visualizer" }
+
+[dev-dependencies]
+png = "0.18"

@@ -4168,6 +4168,10 @@ dependencies = [
 [[package]]
 name = "player-openrgb"
 version = "0.1.0"
+dependencies = [
+ "player-visualizer",
+ "png",
+]
 
 [[package]]
 name = "player-opus"

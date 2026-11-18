@@ -6,9 +6,10 @@
 //! - **Matrix** (W×H with a map): each column one part of the spectrum, a bar from the bottom row up (the top lit row
 //!   partly lit); only cells the map names get a colour. A matrix zone without a map is drawn as linear.
 //!
-//! Colour ([`ColorMode`]): the accent; a gradient from the text colour (low) to the accent (high) mixed like the page's
-//! effect (`mix(cText, cAccent, x)`); or a rainbow hue from red (low) to violet (high). A single LED takes its
-//! gradient position or hue from the spectrum's centroid. Every LED keeps at least the floor glow (the accent at
+//! Colour ([`ColorMode`]): the accent; the palette, from the accent (low) to the secondary colour (high); the earlier
+//! gradient from the text colour (low) to the accent (high) mixed like the page's effect (`mix(cText, cAccent, x)`);
+//! or a rainbow hue from red (low) to violet (high). A single LED takes its position or hue from the spectrum's
+//! centroid. Every LED keeps at least the floor glow (the accent at
 //! `floor`), the whole result is scaled by the brightness cap and by the fade.
 
 use crate::protocol::{Device, Zone, MATRIX_NO_LED, ZONE_TYPE_MATRIX, ZONE_TYPE_SINGLE};
@@ -90,9 +91,16 @@ impl Rgb {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ColorMode {
     #[default]
+    /// The accent alone.
     Accent,
+    /// The earlier text colour → accent gradient. The palette replaces it (ADR 0066 D4); it stays so that a caller
+    /// that still names it compiles. The spectrum drawing still draws it as before; the other effects
+    /// ([`crate::effects`]) draw it as [`ColorMode::Palette`].
     Gradient,
+    /// The rainbow.
     Rainbow,
+    /// The accent together with the secondary colour (色盤).
+    Palette,
 }
 
 /// Everything a frame is drawn from.
@@ -100,8 +108,7 @@ pub enum ColorMode {
 pub struct Palette {
     pub mode: ColorMode,
     pub accent: Rgb,
-    /// The secondary colour that goes with the accent (the image's second hue, or the accent's complement). No effect
-    /// draws with it yet.
+    /// The secondary colour that goes with the accent (the image's second hue, or the accent's complement).
     pub secondary: Rgb,
     pub text: Rgb,
     /// Brightness cap 0..1.
@@ -112,10 +119,11 @@ pub struct Palette {
 
 impl Palette {
     /// The colour at spectrum position `x` (0 = lowest band, 1 = highest).
-    fn color_at(&self, x: f32) -> Rgb {
+    pub(crate) fn color_at(&self, x: f32) -> Rgb {
         match self.mode {
             ColorMode::Accent => self.accent,
             ColorMode::Gradient => self.text.mix(self.accent, x),
+            ColorMode::Palette => self.accent.mix(self.secondary, x),
             ColorMode::Rainbow => Rgb::hue(x.clamp(0.0, 1.0) * RAINBOW_HIGH_HUE),
         }
     }
@@ -225,7 +233,13 @@ fn position(i: usize, count: usize) -> f32 {
     }
 }
 
-fn draw_zone(zone: &Zone, spectrum: &Spectrum<'_>, palette: &Palette, fade: f32, out: &mut [u32]) {
+pub(crate) fn draw_zone(
+    zone: &Zone,
+    spectrum: &Spectrum<'_>,
+    palette: &Palette,
+    fade: f32,
+    out: &mut [u32],
+) {
     match zone_kind(zone) {
         ZoneKind::Single => {
             let intensity = (spectrum.mean + spectrum.bass).clamp(0.0, 1.0);
@@ -267,14 +281,13 @@ fn draw_zone(zone: &Zone, spectrum: &Spectrum<'_>, palette: &Palette, fade: f32,
     }
 }
 
-/// One colour per LED of `device` (its `led_count`), zones laid out one after another in their order.
-pub fn render_device(
+/// Calls `draw` with every zone of `device` and its part of `colors` (zones one after another in their order; a
+/// zone that reaches past `colors` gets what is left, later zones nothing).
+pub(crate) fn for_each_zone(
     device: &Device,
-    spectrum: &Spectrum<'_>,
-    palette: &Palette,
-    fade: f32,
-) -> Vec<u32> {
-    let mut colors = vec![palette.led(0.0, 0.0, fade); device.led_count];
+    colors: &mut [u32],
+    mut draw: impl FnMut(&Zone, &mut [u32]),
+) {
     let mut start = 0usize;
     for zone in &device.zones {
         let len = zone.leds_count as usize;
@@ -282,9 +295,35 @@ pub fn render_device(
         if start >= end {
             break;
         }
-        draw_zone(zone, spectrum, palette, fade, &mut colors[start..end]);
+        draw(zone, &mut colors[start..end]);
         start = end;
     }
+}
+
+/// The spectrum drawing into `colors` (one per LED): LEDs no zone covers keep the floor glow.
+pub(crate) fn render_spectrum_into(
+    device: &Device,
+    spectrum: &Spectrum<'_>,
+    palette: &Palette,
+    fade: f32,
+    colors: &mut [u32],
+) {
+    colors.fill(palette.led(0.0, 0.0, fade));
+    for_each_zone(device, colors, |zone, out| {
+        draw_zone(zone, spectrum, palette, fade, out);
+    });
+}
+
+/// The 頻譜 effect: one colour per LED of `device` (its `led_count`), zones laid out one after another in their
+/// order. The other effects are drawn by [`crate::effects::EffectEngine`].
+pub fn render_device(
+    device: &Device,
+    spectrum: &Spectrum<'_>,
+    palette: &Palette,
+    fade: f32,
+) -> Vec<u32> {
+    let mut colors = vec![0; device.led_count];
+    render_spectrum_into(device, spectrum, palette, fade, &mut colors);
     colors
 }
 
