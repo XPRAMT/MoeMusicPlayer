@@ -66,6 +66,7 @@ mod fonts;
 #[cfg(target_os = "windows")]
 mod native_lyrics;
 mod openrgb;
+mod openrgb_tuning;
 mod playback_volume;
 mod settings;
 mod sleep_timer;
@@ -13454,6 +13455,10 @@ pub fn run() {
             openrgb::openrgb_set_settings,
             openrgb::openrgb_get_status,
             openrgb::openrgb_reconnect,
+            openrgb::openrgb_debug_status,
+            openrgb_tuning::openrgb_tuning_get,
+            openrgb_tuning::openrgb_tuning_set,
+            openrgb_tuning::openrgb_tuning_reset,
             milkdrop_presets::milkdrop_online_list,
             milkdrop_presets::milkdrop_online_fetch,
             milkdrop_presets::milkdrop_installed,

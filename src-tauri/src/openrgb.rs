@@ -1,15 +1,21 @@
-//! OpenRGB music lighting (ADR 0061): the spectrum of what is playing, drawn on the RGB devices that an OpenRGB server
-//! manages. One implementation for Windows and Android (Android connects to the OpenRGB of a PC on the LAN; plain TCP).
+//! OpenRGB music lighting (ADR 0061, effects ADR 0066): what is playing, drawn on the RGB devices that an OpenRGB
+//! server manages. One implementation for Windows and Android (Android connects to the OpenRGB of a PC on the LAN;
+//! plain TCP).
 //!
 //! - **Inputs** reach the one worker thread (`moe-openrgb`) through a mutex that is only ever held for a few field
 //!   writes: the settings (`settings.json` `openrgb`), whether audio plays ([`set_playing`], fed by each platform's
-//!   playback state), the accent and text colours the page really uses (the `lyrics-accent-color` / `theme-text-rgb`
-//!   events) and the newest band frame with its beat events ([`offer_frame`], from the visualizer emitter, a one-slot
+//!   playback state), the accent the page really uses (the `lyrics-accent-color` event) with its secondary colour,
+//!   and the newest band frame with its beat events ([`offer_frame`], from the visualizer emitter, a one-slot
 //!   mailbox: an older frame is overwritten, never queued; an unread frame's onsets move to the frame that replaces
 //!   it). Nothing that feeds it ever waits for the network.
-//! - **The worker** owns the TCP client. While the lighting is on, connected and audio plays, the visualizer analyses
-//!   in the background ([`crate::visualizer::set_lights_active`]); each frame moves the shared follower (the page's
-//!   smoothing, with the lighting's own sensitivity and smoothing) and every checked device gets one `UpdateLEDs`.
+//! - **The worker** owns the TCP client and the one [`EffectEngine`]. While the lighting is on, connected and audio
+//!   plays, the visualizer analyses in the background ([`crate::visualizer::set_lights_active`]); each frame moves
+//!   the shared follower (the page's smoothing, with the lighting's own sensitivity and smoothing), advances the
+//!   engine once (the frame's spectrum and beat events, the effect settings, the live tuning of
+//!   [`crate::openrgb_tuning`]) and every checked device gets one `UpdateLEDs` sampled from that one state.
+//! - **One clock**: the engine is advanced to a frame's arrival time, or, when the worker draws without a new frame
+//!   (the 60 fps fade timer after pause/stop, a changed setting or colour), to the time of that draw with the
+//!   follower's last levels and no beat. When the last device is released the engine is reset.
 //! - **Engage / release**: a checked device is engaged when playing starts: its data is read again, its active mode and
 //!   colours are kept, and a mode without per-LED colour gets `SetCustomMode`. It fades in over [`FADE`]. Pause, stop,
 //!   unchecking, switching the lighting off, another host and closing the app fade it out over [`FADE`], then
@@ -24,16 +30,19 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use player_openrgb::client::{Client, ClientError};
+use player_openrgb::effects::{EffectConfig, EffectEngine, EffectKind};
 use player_openrgb::lighting::{self, ColorMode, Palette, Rgb, Spectrum, ZoneKind};
 use player_openrgb::protocol::{Device, Mode};
 use player_output_rules::{Action, FailureClass, RetryTracker, Trigger};
 use player_visualizer::follower::Follower;
-use player_visualizer::onset::BeatFrame;
+use player_visualizer::onset::{BeatFrame, GROUPS};
 use player_visualizer::STEREO_BANDS;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Listener, State};
 
-use crate::settings::{lenient_openrgb, OpenRgbColorMode, OpenRgbSettings};
+use crate::settings::{
+    lenient_openrgb, OpenRgbColorMode, OpenRgbEffect, OpenRgbEffectKind, OpenRgbSettings,
+};
 use crate::AppState;
 
 /// Event with the [`OpenRgbStatus`] whenever it changes.
@@ -114,7 +123,6 @@ impl OpenRgbStatus {
 /// One analysis frame for the lighting: the 96 band bytes, the beat events of the same frame and when it arrived.
 struct LightFrame {
     bands: [u8; STEREO_BANDS],
-    /// Not drawn yet (the effects read only the bands for now).
     beat: BeatFrame,
     at: Instant,
 }
@@ -127,9 +135,10 @@ struct Inputs {
     /// Counts the starts of playing (each one is a `resume` trigger).
     resumes: u64,
     accent: Rgb,
+    /// `accent` as the page published it (the key of its secondary colour).
+    accent_bytes: [u8; 3],
     /// The secondary colour that goes with `accent` ([`accent_pair`]).
     secondary: Rgb,
-    text: Rgb,
     frame: Option<LightFrame>,
     /// Counts the requests to try connecting again ([`openrgb_reconnect`]).
     reconnects: u64,
@@ -145,11 +154,239 @@ struct Outputs {
     finished: bool,
 }
 
+/// How many one-second buckets the beat counts keep.
+const BEAT_SECONDS: usize = 10;
+/// A frame rate older than this reads as 0 (nothing is drawn any more).
+const FRAME_RATE_STALE: Duration = Duration::from_secs(2);
+
+/// A device's counters for [`openrgb_debug_status`], kept since the app started.
+struct DebugDevice {
+    key: Key,
+    leds: usize,
+    reversed: bool,
+    active: bool,
+    frames_sent: u64,
+    /// When the last `UpdateLEDs` was written and how long the write took.
+    last_send: Option<(Instant, Duration)>,
+}
+
+/// What the worker counts for [`openrgb_debug_status`]: a few field writes per frame, nothing logged.
+struct Debug {
+    started: Instant,
+    connected: bool,
+    playing: bool,
+    lights_active: bool,
+    kind: OpenRgbEffectKind,
+    color_mode: OpenRgbColorMode,
+    accent: Rgb,
+    secondary: Rgb,
+    loudness: f32,
+    live_events: usize,
+    devices: Vec<DebugDevice>,
+    /// Frames drawn in the running one-second window and when it started.
+    window: Option<(Instant, u32)>,
+    /// Frames per second of the last full window and when it ended.
+    rate: Option<(Instant, f32)>,
+    /// Onsets per group in one-second buckets: the second (since `started`) a bucket holds and its counts.
+    beats: [(u64, [u32; GROUPS]); BEAT_SECONDS],
+}
+
+impl Debug {
+    fn new(settings: &OpenRgbSettings) -> Self {
+        Self {
+            started: Instant::now(),
+            connected: false,
+            playing: false,
+            lights_active: false,
+            kind: settings.effect.kind,
+            color_mode: settings.effect.color_mode,
+            accent: Rgb::BLACK,
+            secondary: Rgb::BLACK,
+            loudness: 0.0,
+            live_events: 0,
+            devices: Vec::new(),
+            window: None,
+            rate: None,
+            beats: [(u64::MAX, [0; GROUPS]); BEAT_SECONDS],
+        }
+    }
+
+    /// One drawn frame at `now`, with the beat events it showed (if it had a new analysis frame).
+    fn count_frame(&mut self, now: Instant, beat: Option<&BeatFrame>) {
+        // The frame that opens a window is the edge of the count, not part of it.
+        match &mut self.window {
+            None => self.window = Some((now, 0)),
+            Some((since, count)) => {
+                *count += 1;
+                let elapsed = now.saturating_duration_since(*since);
+                if elapsed >= Duration::from_secs(1) {
+                    self.rate = Some((now, *count as f32 / elapsed.as_secs_f32()));
+                    self.window = Some((now, 0));
+                }
+            }
+        }
+        let Some(beat) = beat else {
+            return;
+        };
+        let second = now.saturating_duration_since(self.started).as_secs();
+        let bucket = &mut self.beats[(second % BEAT_SECONDS as u64) as usize];
+        if bucket.0 != second {
+            *bucket = (second, [0; GROUPS]);
+        }
+        for (count, group) in bucket.1.iter_mut().zip(beat.groups()) {
+            *count += u32::from(group.onset);
+        }
+    }
+
+    /// One `UpdateLEDs` written to the device `key`.
+    fn count_send(&mut self, key: &Key, leds: usize, reversed: bool, at: Instant, took: Duration) {
+        let index = match self.devices.iter().position(|device| &device.key == key) {
+            Some(index) => index,
+            None => {
+                self.devices.push(DebugDevice {
+                    key: key.clone(),
+                    leds,
+                    reversed,
+                    active: true,
+                    frames_sent: 0,
+                    last_send: None,
+                });
+                self.devices.len() - 1
+            }
+        };
+        let device = &mut self.devices[index];
+        device.leds = leds;
+        device.reversed = reversed;
+        device.frames_sent += 1;
+        device.last_send = Some((at, took));
+    }
+
+    fn status(&self, now: Instant) -> OpenRgbDebugStatus {
+        let second = now.saturating_duration_since(self.started).as_secs();
+        let mut beats = [0u32; GROUPS];
+        for (at, counts) in &self.beats {
+            if *at <= second && second - *at < BEAT_SECONDS as u64 {
+                for (sum, count) in beats.iter_mut().zip(counts) {
+                    *sum += count;
+                }
+            }
+        }
+        OpenRgbDebugStatus {
+            connected: self.connected,
+            playing: self.playing,
+            lights_active: self.lights_active,
+            effect_kind: self.kind,
+            color_mode: self.color_mode,
+            devices: self
+                .devices
+                .iter()
+                .map(|device| OpenRgbDebugDevice {
+                    name: device.key.0.clone(),
+                    location: device.key.1.clone(),
+                    leds: device.leds,
+                    reversed: device.reversed,
+                    active: device.active,
+                    frames_sent: device.frames_sent,
+                    last_send_ms: device
+                        .last_send
+                        .map(|(_, took)| took.as_micros() as f32 / 1000.0),
+                    since_last_send_ms: device
+                        .last_send
+                        .map(|(at, _)| now.saturating_duration_since(at).as_millis() as u64),
+                })
+                .collect(),
+            frames_per_second: self
+                .rate
+                .filter(|(at, _)| now.saturating_duration_since(*at) < FRAME_RATE_STALE)
+                .map_or(0.0, |(_, rate)| rate),
+            beat_counts: OpenRgbDebugBeats {
+                low: beats[0],
+                mid: beats[1],
+                high: beats[2],
+            },
+            loudness: self.loudness,
+            live_events: self.live_events,
+            palette: OpenRgbDebugPalette {
+                primary: hex(self.accent),
+                secondary: hex(self.secondary),
+            },
+        }
+    }
+}
+
+/// `#RRGGBB`.
+fn hex(color: Rgb) -> String {
+    let packed = color.packed();
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        packed & 0xFF,
+        (packed >> 8) & 0xFF,
+        (packed >> 16) & 0xFF
+    )
+}
+
+/// A device in [`OpenRgbDebugStatus`]: every device the lighting sent a frame to since the app started.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRgbDebugDevice {
+    pub name: String,
+    pub location: String,
+    pub leds: usize,
+    /// The setting in use when its last frame was drawn.
+    pub reversed: bool,
+    /// The lighting drives it now.
+    pub active: bool,
+    /// `UpdateLEDs` packets written to it since the app started.
+    pub frames_sent: u64,
+    /// How long writing the last `UpdateLEDs` took.
+    pub last_send_ms: Option<f32>,
+    /// How long ago the last `UpdateLEDs` was written.
+    pub since_last_send_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct OpenRgbDebugBeats {
+    pub low: u32,
+    pub mid: u32,
+    pub high: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OpenRgbDebugPalette {
+    /// `#RRGGBB`: the accent in use.
+    pub primary: String,
+    /// `#RRGGBB`: its secondary colour.
+    pub secondary: String,
+}
+
+/// What the lighting does right now, for checking it without seeing the lights (ADR 0066 D6/D7).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRgbDebugStatus {
+    pub connected: bool,
+    pub playing: bool,
+    pub lights_active: bool,
+    /// The effect and the colour mode the worker draws with.
+    pub effect_kind: OpenRgbEffectKind,
+    pub color_mode: OpenRgbColorMode,
+    pub devices: Vec<OpenRgbDebugDevice>,
+    /// Frames drawn per second in the last full second (0 when nothing was drawn for two seconds).
+    pub frames_per_second: f32,
+    /// Onsets per group the engine got in the last ten seconds.
+    pub beat_counts: OpenRgbDebugBeats,
+    /// The engine's smoothed loudness 0..1.
+    pub loudness: f32,
+    /// Beat events (light waves, comets, sparkle bursts) alive in the engine.
+    pub live_events: usize,
+    pub palette: OpenRgbDebugPalette,
+}
+
 struct Shared {
     inputs: Mutex<Inputs>,
     wake: Condvar,
     outputs: Mutex<Outputs>,
     outputs_changed: Condvar,
+    debug: Mutex<Debug>,
 }
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
@@ -163,11 +400,32 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The accent in use (`#RRGGBB`, whatever chose it: an image pick, the fixed accent or the fallback) and the secondary
 /// colour that goes with it: the second hue of the image the accent was picked from, otherwise the accent's
 /// complement (`AccentService::secondary_for`). The page's published accent stays the one source of truth.
-fn accent_pair(hex: &str) -> Option<(Rgb, Rgb)> {
+fn accent_pair(hex: &str) -> Option<([u8; 3], Rgb, Rgb)> {
     let accent = player_accent::parse_hex(hex)?;
-    let secondary = crate::accent_service().secondary_for(accent);
-    let rgb = |[r, g, b]: [u8; 3]| Rgb::from_bytes(r, g, b);
-    Some((rgb(accent), rgb(secondary)))
+    Some((accent, rgb_of(accent), secondary_of(accent)))
+}
+
+fn rgb_of([r, g, b]: [u8; 3]) -> Rgb {
+    Rgb::from_bytes(r, g, b)
+}
+
+fn secondary_of(accent: [u8; 3]) -> Rgb {
+    rgb_of(crate::accent_service().secondary_for(accent))
+}
+
+/// The rule for the secondary colour changed (the live tuning's minimum hue distance): take the secondary colour of
+/// the accent in use again. The accent service is asked outside the inputs' lock.
+pub fn refresh_secondary() {
+    let Some(shared) = SHARED.get() else {
+        return;
+    };
+    let accent = lock(&shared.inputs).accent_bytes;
+    let secondary = secondary_of(accent);
+    with_inputs(|inputs| {
+        if inputs.accent_bytes == accent {
+            inputs.secondary = secondary;
+        }
+    });
 }
 
 /// Starts the worker (once) with the stored settings and the stored accent; listens for the page's colours.
@@ -175,7 +433,7 @@ pub fn start(app: &AppHandle, settings: OpenRgbSettings, accent_hex: &str) {
     if SHARED.get().is_some() {
         return;
     }
-    let (accent, secondary) = accent_pair(accent_hex)
+    let (accent_bytes, accent, secondary) = accent_pair(accent_hex)
         .or_else(|| accent_pair("#A9C3FE"))
         .unwrap_or_default();
     let shared = Arc::new(Shared {
@@ -185,8 +443,8 @@ pub fn start(app: &AppHandle, settings: OpenRgbSettings, accent_hex: &str) {
             playing: false,
             resumes: 0,
             accent,
+            accent_bytes,
             secondary,
-            text: Rgb::from_bytes(255, 255, 255),
             frame: None,
             reconnects: 0,
             refreshes: 0,
@@ -199,27 +457,22 @@ pub fn start(app: &AppHandle, settings: OpenRgbSettings, accent_hex: &str) {
             finished: false,
         }),
         outputs_changed: Condvar::new(),
+        debug: Mutex::new(Debug::new(&settings)),
     });
     if SHARED.set(Arc::clone(&shared)).is_err() {
         return;
     }
     app.listen_any("lyrics-accent-color", |event| {
-        if let Some((accent, secondary)) = serde_json::from_str::<String>(event.payload())
-            .ok()
-            .and_then(|hex| accent_pair(&hex))
+        if let Some((accent_bytes, accent, secondary)) =
+            serde_json::from_str::<String>(event.payload())
+                .ok()
+                .and_then(|hex| accent_pair(&hex))
         {
             with_inputs(|inputs| {
                 inputs.accent = accent;
+                inputs.accent_bytes = accent_bytes;
                 inputs.secondary = secondary;
             });
-        }
-    });
-    app.listen_any("theme-text-rgb", |event| {
-        if let Some(rgb) = serde_json::from_str::<String>(event.payload())
-            .ok()
-            .and_then(|token| parse_rgb_token(&token))
-        {
-            with_inputs(|inputs| inputs.text = rgb);
         }
     });
     let app = app.clone();
@@ -229,24 +482,6 @@ pub fn start(app: &AppHandle, settings: OpenRgbSettings, accent_hex: &str) {
     if let Err(error) = spawned {
         eprintln!("OpenRGB 燈效無法啟動：{error}");
     }
-}
-
-/// An `--*-rgb` token (`"245, 251, 255"`) of the page.
-fn parse_rgb_token(token: &str) -> Option<Rgb> {
-    let parts: Vec<f32> = token
-        .split(',')
-        .map(|part| part.trim().parse::<f32>())
-        .collect::<Result<_, _>>()
-        .ok()?;
-    if parts.len() < 3 || parts.iter().any(|v| !v.is_finite()) {
-        return None;
-    }
-    let channel = |v: f32| v.clamp(0.0, 255.0) / 255.0;
-    Some(Rgb {
-        r: channel(parts[0]),
-        g: channel(parts[1]),
-        b: channel(parts[2]),
-    })
 }
 
 fn with_inputs(change: impl FnOnce(&mut Inputs)) {
@@ -335,6 +570,8 @@ struct Engaged {
     mode_switched: bool,
     /// 0 = dark (released when the target is off), 1 = full.
     fade: f32,
+    /// The colours of the frame being sent, one per LED (kept between frames).
+    frame: Vec<u32>,
 }
 
 fn zone_status(zone: &player_openrgb::protocol::Zone) -> OpenRgbZoneStatus {
@@ -363,9 +600,27 @@ fn zone_status(zone: &player_openrgb::protocol::Zone) -> OpenRgbZoneStatus {
 fn color_mode(mode: OpenRgbColorMode) -> ColorMode {
     match mode {
         OpenRgbColorMode::Accent => ColorMode::Accent,
-        // Wired in the next step (ADR 0066): until the new effects are drawn, the palette keeps the old gradient.
-        OpenRgbColorMode::Palette => ColorMode::Gradient,
+        OpenRgbColorMode::Palette => ColorMode::Palette,
         OpenRgbColorMode::Rainbow => ColorMode::Rainbow,
+    }
+}
+
+fn effect_kind(kind: OpenRgbEffectKind) -> EffectKind {
+    match kind {
+        OpenRgbEffectKind::Flow => EffectKind::Flow,
+        OpenRgbEffectKind::Pulse => EffectKind::Pulse,
+        OpenRgbEffectKind::Comet => EffectKind::Comet,
+        OpenRgbEffectKind::Spectrum => EffectKind::Spectrum,
+    }
+}
+
+/// The engine's view of the effect settings.
+fn effect_config(effect: &OpenRgbEffect) -> EffectConfig {
+    EffectConfig {
+        kind: effect_kind(effect.kind),
+        color_mode: color_mode(effect.color_mode),
+        rhythm: f32::from(effect.rhythm_percent) / 100.0,
+        flow_speed: f32::from(effect.flow_speed_percent) / 100.0,
     }
 }
 
@@ -404,13 +659,16 @@ struct Worker {
     playing: bool,
     accent: Rgb,
     secondary: Rgb,
-    text: Rgb,
     client: Option<Client>,
     /// The host and port `client` (or the last attempt) belongs to.
     target: Option<(String, u16)>,
     devices: Vec<Device>,
     engaged: HashMap<Key, Engaged>,
     follower: Follower,
+    /// The one effect state every device's frame is sampled from.
+    engine: EffectEngine,
+    /// The time the engine was advanced to (`None` = it is reset and its next step is its first).
+    engine_at: Option<Instant>,
     last_frame_at: Option<Instant>,
     last_tick: Option<Instant>,
     /// Failure of the last connection attempt (or of the connection), for the shared retry rule.
@@ -436,12 +694,13 @@ impl Worker {
             playing: false,
             accent: Rgb::BLACK,
             secondary: Rgb::BLACK,
-            text: Rgb::BLACK,
             client: None,
             target: None,
             devices: Vec::new(),
             engaged: HashMap::new(),
             follower: Follower::default(),
+            engine: EffectEngine::new(),
+            engine_at: None,
             last_frame_at: None,
             last_tick: None,
             failure: FailureClass::None,
@@ -465,17 +724,27 @@ impl Worker {
         })
     }
 
+    /// Whether the checked devices should be lit now.
+    fn lit(&self) -> bool {
+        self.settings.enabled && self.playing && !self.shutdown && self.target_is_current()
+    }
+
     /// Whether `key` should be lit now.
     fn wants(&self, key: &Key) -> bool {
-        self.settings.enabled
-            && self.playing
-            && !self.shutdown
-            && self.target_is_current()
-            && self.settings.device_enabled(&key.0, &key.1)
+        self.lit() && self.settings.device_enabled(&key.0, &key.1)
     }
 
     fn target_is_current(&self) -> bool {
-        self.target.as_ref() == Some(&(self.settings.host.clone(), self.settings.port))
+        self.target
+            .as_ref()
+            .is_some_and(|(host, port)| *host == self.settings.host && *port == self.settings.port)
+    }
+
+    /// The lighting stopped (no device is driven any more): the next start begins a fresh effect.
+    fn stop_engine(&mut self) {
+        if self.engine_at.take().is_some() {
+            self.engine.reset();
+        }
     }
 
     fn run(mut self) {
@@ -508,9 +777,8 @@ impl Worker {
                 || inputs.playing != self.playing
                 || inputs.frame.is_some()
                 || inputs.shutdown;
-            let colours_changed = inputs.accent != self.accent
-                || inputs.secondary != self.secondary
-                || inputs.text != self.text;
+            let colours_changed =
+                inputs.accent != self.accent || inputs.secondary != self.secondary;
             let deadline = if self.animating() {
                 Some(self.last_tick.unwrap_or_else(Instant::now) + FADE_FRAME)
             } else {
@@ -560,7 +828,6 @@ impl Worker {
         }
         self.accent = inputs.accent;
         self.secondary = inputs.secondary;
-        self.text = inputs.text;
         let refresh = inputs.refreshes != self.seen_refreshes;
         self.seen_refreshes = inputs.refreshes;
         self.shutdown = inputs.shutdown;
@@ -581,8 +848,10 @@ impl Worker {
         if self.client.is_some() {
             self.refresh_devices_if_changed();
         }
-        if let Some(LightFrame { bands, at, .. }) = frame {
+        let mut beat_frame = None;
+        if let Some(LightFrame { bands, beat, at }) = frame {
             if self.playing {
+                beat_frame = Some((beat, at));
                 let dt = self
                     .last_frame_at
                     .map_or(0.0, |last| at.saturating_duration_since(last).as_secs_f64())
@@ -598,7 +867,7 @@ impl Worker {
             }
         }
         self.engage_wanted();
-        self.draw();
+        self.draw(beat_frame);
         if self.client.is_some()
             && self.engaged.is_empty()
             && (!self.settings.enabled || !self.target_is_current())
@@ -610,6 +879,24 @@ impl Worker {
         }
         self.update_lights_active();
         self.publish_status();
+        self.publish_debug();
+    }
+
+    /// The scalar part of [`openrgb_debug_status`] (the per-frame counters are written by [`Self::draw`]).
+    fn publish_debug(&self) {
+        let mut debug = lock(&self.shared.debug);
+        debug.connected = self.client.is_some();
+        debug.playing = self.playing;
+        debug.lights_active = self.lights_active;
+        debug.kind = self.settings.effect.kind;
+        debug.color_mode = self.settings.effect.color_mode;
+        debug.accent = self.accent;
+        debug.secondary = self.secondary;
+        debug.loudness = self.engine.loudness();
+        debug.live_events = self.engine.live_events();
+        for device in &mut debug.devices {
+            device.active = self.engaged.contains_key(&device.key);
+        }
     }
 
     /// Connects when wanted (first attempt at once, later ones by the shared retry rule); lets go of a connection
@@ -672,6 +959,7 @@ impl Worker {
     fn disconnect(&mut self, error: Option<ClientError>) {
         self.client = None;
         self.engaged.clear();
+        self.stop_engine();
         self.devices.clear();
         if let Some(error) = error {
             self.failure = FailureClass::Transient;
@@ -701,6 +989,7 @@ impl Worker {
                         Some(index) => {
                             engaged.index = index as u32;
                             engaged.device = devices[index].clone();
+                            engaged.frame.resize(engaged.device.led_count, 0);
                             true
                         }
                         None => false,
@@ -748,6 +1037,7 @@ impl Worker {
                 }
             }
             let colors = device.colors.clone();
+            let frame = vec![0; device.led_count];
             self.engaged.insert(
                 key,
                 Engaged {
@@ -758,6 +1048,7 @@ impl Worker {
                     colors,
                     mode_switched,
                     fade: 0.0,
+                    frame,
                 },
             );
         }
@@ -769,57 +1060,103 @@ impl Worker {
             mode: color_mode(effect.color_mode),
             accent: self.accent,
             secondary: self.secondary,
-            text: self.text,
             brightness: f32::from(effect.brightness_percent) / 100.0,
             floor: f32::from(effect.floor_percent) / 100.0,
         }
     }
 
-    /// Advances the fades, sends one frame to each engaged device and restores the ones that finished fading out.
-    fn draw(&mut self) {
+    /// Advances the fades and the effect engine, sends one frame to each engaged device and restores the ones that
+    /// finished fading out. `frame` is a new analysis frame's beat events and arrival time; without one (the fade
+    /// timer, a changed setting or colour) the engine moves on to now with the follower's last levels and no beat.
+    fn draw(&mut self, frame: Option<(BeatFrame, Instant)>) {
         let now = Instant::now();
         let dt = self.last_tick.map_or(0.0, |last| {
             now.saturating_duration_since(last).as_secs_f32()
         });
-        self.last_tick = if self.engaged.is_empty() {
-            None
-        } else {
-            Some(now)
-        };
         if self.engaged.is_empty() {
+            self.last_tick = None;
+            self.stop_engine();
             return;
         }
+        self.last_tick = Some(now);
         let step = (dt / FADE.as_secs_f32()).min(1.0);
+
+        let (to, beat) = match &frame {
+            Some((beat, at)) => (*at, *beat),
+            None => (now, BeatFrame::default()),
+        };
+        let engine_dt = self
+            .engine_at
+            .map_or(0.0, |last| to.saturating_duration_since(last).as_secs_f32());
+        self.engine_at = Some(self.engine_at.map_or(to, |last| last.max(to)));
+        let tuning = crate::openrgb_tuning::effect();
+        let config = effect_config(&self.settings.effect);
         let palette = self.palette();
         let spectrum = Spectrum {
             bands: &self.follower.shown,
             mean: self.follower.mean,
             bass: self.follower.bass,
         };
-        let keys: Vec<Key> = self.engaged.keys().cloned().collect();
-        let mut released = Vec::new();
-        for key in keys {
-            let target = if self.wants(&key) { 1.0f32 } else { 0.0 };
-            let Some(engaged) = self.engaged.get_mut(&key) else {
-                continue;
-            };
-            engaged.fade = if engaged.fade < target {
-                (engaged.fade + step).min(target)
-            } else {
-                (engaged.fade - step).max(target)
-            };
-            let colors =
-                lighting::render_device(&engaged.device, &spectrum, &palette, engaged.fade);
-            let Some(client) = self.client.as_mut() else {
+        self.engine
+            .advance(engine_dt, &spectrum, &beat, &config, &tuning);
+
+        let lit = self.lit();
+        let mut released: Vec<Key> = Vec::new();
+        let mut failed = None;
+        {
+            let Self {
+                engaged,
+                settings,
+                client,
+                engine,
+                shared,
+                ..
+            } = self;
+            let Some(client) = client.as_mut() else {
                 return;
             };
-            if let Err(error) = client.update_leds(engaged.index, &colors) {
-                return self.disconnect(Some(error));
-            }
-            if target == 0.0 && engaged.fade <= 0.0 {
-                released.push(key);
+            for (key, engaged) in engaged.iter_mut() {
+                let target = if lit && settings.device_enabled(&key.0, &key.1) {
+                    1.0f32
+                } else {
+                    0.0
+                };
+                engaged.fade = if engaged.fade < target {
+                    (engaged.fade + step).min(target)
+                } else {
+                    (engaged.fade - step).max(target)
+                };
+                let reversed = settings.device_reversed(&key.0, &key.1);
+                engine.render_device(
+                    &engaged.device,
+                    &palette,
+                    &config,
+                    &tuning,
+                    reversed,
+                    engaged.fade,
+                    &mut engaged.frame,
+                );
+                let began = Instant::now();
+                if let Err(error) = client.update_leds(engaged.index, &engaged.frame) {
+                    failed = Some(error);
+                    break;
+                }
+                lock(&shared.debug).count_send(
+                    key,
+                    engaged.frame.len(),
+                    reversed,
+                    began,
+                    began.elapsed(),
+                );
+                if target == 0.0 && engaged.fade <= 0.0 {
+                    released.push(key.clone());
+                }
             }
         }
+        if let Some(error) = failed {
+            return self.disconnect(Some(error));
+        }
+        lock(&self.shared.debug).count_frame(now, frame.as_ref().map(|(beat, _)| beat));
         for key in released {
             if let Some(engaged) = self.engaged.remove(&key) {
                 if let Err(error) = self.restore(&engaged) {
@@ -829,6 +1166,7 @@ impl Worker {
         }
         if self.engaged.is_empty() {
             self.last_tick = None;
+            self.stop_engine();
         }
     }
 
@@ -864,7 +1202,7 @@ impl Worker {
             self.last_tick = Some(Instant::now());
             while !self.engaged.is_empty() && Instant::now() < end + FADE_FRAME {
                 std::thread::sleep(FADE_FRAME);
-                self.draw();
+                self.draw(None);
             }
             let left: Vec<Key> = self.engaged.keys().cloned().collect();
             for key in left {
@@ -879,6 +1217,8 @@ impl Worker {
             self.lights_active = false;
             crate::visualizer::set_lights_active(&self.app, false);
         }
+        self.stop_engine();
+        self.publish_debug();
         let mut outputs = lock(&self.shared.outputs);
         outputs.finished = true;
         drop(outputs);
@@ -1015,22 +1355,120 @@ pub(crate) fn openrgb_reconnect() {
     with_inputs(|inputs| inputs.reconnects += 1);
 }
 
+/// What the lighting does right now (counters the worker keeps; reading them never waits for the worker or the
+/// network): for checking the effects without seeing the lights.
+#[tauri::command]
+pub(crate) fn openrgb_debug_status() -> Result<OpenRgbDebugStatus, String> {
+    let shared = SHARED
+        .get()
+        .ok_or_else(|| "OpenRGB 燈效尚未啟動。".to_owned())?;
+    let status = lock(&shared.debug).status(Instant::now());
+    Ok(status)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_page_rgb_token_parses_like_the_page() {
+    fn the_effect_settings_become_the_engine_config() {
+        let effect = OpenRgbEffect {
+            kind: OpenRgbEffectKind::Comet,
+            color_mode: OpenRgbColorMode::Palette,
+            rhythm_percent: 40,
+            flow_speed_percent: 100,
+            ..OpenRgbEffect::default()
+        };
         assert_eq!(
-            parse_rgb_token("255, 0, 51"),
-            Some(Rgb {
-                r: 1.0,
-                g: 0.0,
-                b: 0.2
-            })
+            effect_config(&effect),
+            EffectConfig {
+                kind: EffectKind::Comet,
+                color_mode: ColorMode::Palette,
+                rhythm: 0.4,
+                flow_speed: 1.0,
+            }
         );
-        assert_eq!(parse_rgb_token("x"), None);
-        assert_eq!(parse_rgb_token("1, 2"), None);
+        let kinds = [
+            (OpenRgbEffectKind::Flow, EffectKind::Flow),
+            (OpenRgbEffectKind::Pulse, EffectKind::Pulse),
+            (OpenRgbEffectKind::Comet, EffectKind::Comet),
+            (OpenRgbEffectKind::Spectrum, EffectKind::Spectrum),
+        ];
+        for (setting, kind) in kinds {
+            assert_eq!(effect_kind(setting), kind);
+        }
+        assert_eq!(color_mode(OpenRgbColorMode::Accent), ColorMode::Accent);
+        assert_eq!(color_mode(OpenRgbColorMode::Rainbow), ColorMode::Rainbow);
+    }
+
+    #[test]
+    fn the_debug_counters_give_the_rate_the_beats_and_the_devices() {
+        let mut debug = Debug::new(&OpenRgbSettings::default());
+        let start = debug.started;
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let low = BeatFrame {
+            low: player_visualizer::onset::GroupBeat {
+                onset: true,
+                strength: 1.0,
+                energy: 0.5,
+            },
+            ..BeatFrame::default()
+        };
+        let key: Key = ("Strip".into(), "HID: 1".into());
+        // 60 frames a second for 2.5 seconds; a low onset every half second; every other draw has no new frame.
+        for frame in 0..=150u64 {
+            let now = at(frame * 1000 / 60);
+            let beat = (frame % 30 == 0).then_some(&low);
+            debug.count_frame(now, beat);
+            debug.count_send(&key, 20, frame >= 100, now, Duration::from_micros(250));
+        }
+        let status = debug.status(at(2500));
+        assert!(
+            (status.frames_per_second - 60.0).abs() < 0.01,
+            "{}",
+            status.frames_per_second
+        );
+        assert_eq!(
+            status.beat_counts,
+            OpenRgbDebugBeats {
+                low: 6,
+                mid: 0,
+                high: 0
+            }
+        );
+        assert_eq!(status.devices.len(), 1);
+        let device = &status.devices[0];
+        assert_eq!((device.name.as_str(), device.leds), ("Strip", 20));
+        assert!(device.reversed);
+        assert_eq!(device.frames_sent, 151);
+        assert_eq!(device.last_send_ms, Some(0.25));
+        assert_eq!(device.since_last_send_ms, Some(0));
+        // Nothing drawn for a while: the rate reads 0 and the old beats leave the ten-second window.
+        let later = debug.status(at(2500 + 12_000));
+        assert_eq!(later.frames_per_second, 0.0);
+        assert_eq!(later.beat_counts.low, 0);
+        assert_eq!(later.devices[0].frames_sent, 151);
+        let json = serde_json::to_value(&status).unwrap();
+        for key in [
+            "connected",
+            "playing",
+            "lightsActive",
+            "effectKind",
+            "colorMode",
+            "devices",
+            "framesPerSecond",
+            "beatCounts",
+            "loudness",
+            "liveEvents",
+            "palette",
+        ] {
+            assert!(json.get(key).is_some(), "{key}");
+        }
+        assert_eq!(json["effectKind"], "flow");
+        assert_eq!(json["palette"]["primary"], "#000000");
+        assert!(json["devices"][0].get("framesSent").is_some());
+        assert!(json["devices"][0].get("lastSendMs").is_some());
+        assert_eq!(hex(Rgb::from_bytes(0xA9, 0xC3, 0xFE)), "#A9C3FE");
     }
 
     fn engaged(flags: u32, mode_switched: bool) -> Engaged {
@@ -1062,6 +1500,7 @@ mod tests {
             mode,
             mode_switched,
             fade: 0.0,
+            frame: Vec::new(),
         }
     }
 

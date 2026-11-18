@@ -1,6 +1,6 @@
 ﻿# OpenRGB 燈效：四種具名燈效、虛擬畫布、節拍事件與次要顏色
 
-狀態：已採納（2026-11-18 使用者決定）；實作進行中，實機燈光全部未驗證
+狀態：已採納（2026-11-18 使用者決定）；四種燈效、設定與即時調整入口已實作（名稱與實作偏差見 §3），實機燈光全部未驗證
 
 日期：2026-11-18（Asia/Taipei）
 
@@ -90,7 +90,52 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 - 矩陣燈效：目前沒有可逐顆控制的矩陣裝置，無法在真實硬體上驗證，改以算出的幀序列驗證。
 - Android：Windows 調整完成後做基本驗收——連得上、跟著音樂動、暫停時淡出並還原、量一次 CPU。
 
-## 3. 未驗證
+## 3. 實作對照
+
+數值（預設值、範圍、各燈效的固定參數）一律以程式與設定檔為準，本節只記名稱與位置。
+
+### 名稱與位置
+
+| 內容 | 位置 |
+|---|---|
+| 燈效引擎（一個狀態、每個區域一張畫布） | `crates/player-openrgb/src/effects.rs`：`EffectEngine`（`advance` 每幀一次、`render_device` 每台一次、`reset`）、`EffectConfig`、`EffectKind`、固定參數 `EffectTuning`（`FIELDS`／`get`／`set`） |
+| 頻譜畫法與顏色型別 | `crates/player-openrgb/src/lighting.rs`：`ColorMode`（`Accent`／`Palette`／`Rainbow`）、`Palette`、`Spectrum` |
+| 節拍事件（D3） | `crates/player-visualizer/src/onset.rs`：`OnsetDetector`、參數 `OnsetParams`（`FIELDS`／`get`／`set`）、結果 `BeatFrame`；在 `src-tauri/src/visualizer.rs` 的 `moe-visualizer` 執行緒逐幀執行 |
+| 次要顏色（D4） | `crates/player-accent`：`pick_palette_rgba_with`、`AccentService::secondary_for`、`AccentService::set_secondary_min_hue_distance`，預設距離 `SECONDARY_MIN_HUE_DISTANCE_DEG`，互補色 `complement_accent` |
+| 燈效執行緒 | `src-tauri/src/openrgb.rs`（`moe-openrgb`）：設定轉引擎參數 `effect_config`、每幀 `draw` |
+| 設定（D5），`settings.json` 的 `openrgb` | `effect.kind`（`flow`／`pulse`／`comet`／`spectrum`）、`effect.colorMode`（`accent`／`palette`／`rainbow`；舊值 `gradient` 讀成 `palette`）、`effect.rhythmPercent`、`effect.flowSpeedPercent`，以及原有的 `brightnessPercent`／`sensitivityPercent`／`smoothingPercent`／`floorPercent`；每台裝置 `devices[].reversed`。預設值與範圍：`src-tauri/src/settings.rs` 的 `OpenRgbEffect`、`src/lib/openrgb-settings.js`，由 `tests/fixtures/openrgb-settings-defaults.json` 鎖定 |
+| 即時調整入口（D6） | `src-tauri/src/openrgb_tuning.rs`：指令 `openrgb_tuning_get`、`openrgb_tuning_set`、`openrgb_tuning_reset` |
+| 不看燈光的檢查（D7） | `src-tauri/src/openrgb.rs`：指令 `openrgb_debug_status` |
+
+### 色相的算法（D4）
+
+- 「相差至少 30 度」量的是**投票用的 HSV 色相**（圖片像素的 HSV 色相直方圖，與挑主色的同一份投票），取環狀距離；不是 HCT 色相。
+- 互補色是**主色的 HCT 色相 + 180°**，再用與主色相同的規則（同一段明度範圍內彩度最高的 sRGB 顏色）做成顏色。
+- 兩者用的色相空間不同是現況，不是刻意的設計；HSV 的 30° 與 HCT 的 30° 在不同色相上差距不一樣。
+
+### 即時調整入口（D6）
+
+- 一個扁平的名稱清單，三組：`effect.<欄位>`＝`EffectTuning` 的每個欄位、`onset.<欄位>`＝`OnsetParams` 的每個欄位（欄位名與 Rust 相同）、`accent.secondaryMinHueDistanceDeg`＝次要顏色的最小色相距離。
+- `openrgb_tuning_get()` 回傳 `{ fields: [{ group, name, value, default }] }`；`openrgb_tuning_set({ values: { 名稱: 數字, … } })` 與 `openrgb_tuning_reset()` 回傳同一種清單。
+- 名稱不存在、值不是有限數字、或色相距離不在 0–180 之間時整筆拒絕：錯誤訊息列出每個有問題的名稱，一個值都不套用。
+- 只在記憶體：一個共用結構，燈效執行緒與視覺分析執行緒每幀各複製一次（短暫讀鎖），音訊執行緒不碰；不寫任何儲存位置，重新啟動即回到預設值。
+- 色相距離改變後不需要重新解碼圖片：主色服務保存每張已挑過的圖的色相投票，`secondary_for` 每次都用目前的距離從投票重算，所以目前主色的次要顏色立刻更新（`openrgb::refresh_secondary`）。
+- `openrgb_debug_status()` 回傳目前連線與播放狀態、使用中的燈效與顏色模式、每台裝置（LED 數、是否反轉、已送幀數、最後一次送出花了多久與距今多久）、最近一秒的幀率、最近十秒低／中／高的節拍數、響度、存活的節拍事件數、主色與次要顏色。計數由燈效執行緒順手更新，不逐幀寫日誌。
+
+### 執行緒與時鐘
+
+- 燈效執行緒擁有唯一一個 `EffectEngine`：每幀 `advance` 一次，再對每台勾選的裝置 `render_device` 一次（每台自己的顏色緩衝區重複使用）。
+- 時間基準是幀的到達時間。沒有新幀時（暫停／停止後的淡出以執行緒自己的 60 fps 計時器推進，或設定、顏色改變）以當下時間推進，不帶節拍。最後一台裝置放開時 `reset`。
+
+### 實作與原決定的偏差
+
+- **主色模式會在中、高頻的節拍光裡混入白色**（D4 寫「只用主色」）：三組節拍在主色模式下只有白色比例不同，否則低、中、高的光波分不出來。底光與低頻節拍仍是純主色。
+- **頻譜燈效的彩虹不隨時間漂移**（D4 寫「色相隨時間緩慢漂移」）：頻譜原樣保留 ADR 0061 的畫法，彩虹是依頻譜位置由紅到紫的固定色相。其餘三種燈效的彩虹會漂移。
+- **流動速度 0 是最慢，不是停止**：滑桿對應到一段固定的速度倍率範圍，最小值仍大於零；安靜時流動也不會停。
+- **淡出期間沿用最後的頻譜**：沒有新幀時引擎讀的是平滑器停住的最後一組音量（頻譜燈效的柱子因此和以前一樣停在原處淡出），不是靜音。
+- **`gradient` 已從燈效程式移除**：文字顏色不再送給燈效（事件 `theme-text-rgb` 與它的監聽都已移除）；舊設定值在讀取時轉成 `palette`。
+
+## 4. 未驗證
 
 - 所有真實硬體上的結果：四種燈效的外觀、延遲、各裝置可達幀率（ADR 0061 已註明從未對真實裝置送過顏色）。
 - 起音門檻（節拍事件在不同曲風下是否太多或太少）。

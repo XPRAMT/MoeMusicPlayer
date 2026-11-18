@@ -1548,16 +1548,10 @@
   // The accent the page really uses (automatic modes pick it from the cover or the background, so it is not
   // `themePreferences.accentHex`) goes to the native lyrics windows' word highlight (ADR 0041; 「無」 mode lights the
   // word being sung), so every lyrics surface shows the same colour as the page. The OpenRGB lighting (ADR 0061, every
-  // platform) listens to the same event, and to the text colour for its gradient mode.
-  let publishedTextRgb: string | null = null;
+  // platform) listens to the same event.
   function publishLyricsAccent(hex: string | null): void {
     if (!hex || !isTauri()) return;
     void emit('lyrics-accent-color', hex).catch(() => {});
-    const textRgb = getComputedStyle(document.documentElement).getPropertyValue('--text-rgb').trim();
-    if (textRgb && textRgb !== publishedTextRgb) {
-      publishedTextRgb = textRgb;
-      void emit('theme-text-rgb', textRgb).catch(() => {});
-    }
     if (isAndroidPlatform) void invokeCommand('floating_lyrics_android', { command: 'floatingLyricsUpdate', payload: { accentColor: hex } }).catch(() => {});
   }
 

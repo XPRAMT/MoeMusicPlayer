@@ -25,7 +25,7 @@
 //! **Colour** ([`ColorMode`]): the accent alone (onset groups differ only in how much white is mixed in); the palette
 //! (low onsets the accent, high onsets the secondary colour, mid onsets a mix; the flow alternates between the two);
 //! or the rainbow (the hue changes across the canvas and drifts over time; onset groups are a fixed hue step apart).
-//! [`ColorMode::Gradient`] is drawn as the palette, except by 頻譜, which keeps its text → accent gradient.
+//! 頻譜 keeps its own colouring by spectrum position ([`crate::lighting`]).
 //!
 //! **Beats only add light.** A pixel is `floor × (1 − base) + base colour + beat colour`, then the brightness cap and
 //! the fade, exactly where [`crate::lighting`] applies them. `base` is the part that flows without beats; everything
@@ -692,10 +692,7 @@ impl<'a> Painter<'a> {
             palette,
             tuning,
             kind: config.kind,
-            mode: match config.color_mode {
-                ColorMode::Gradient => ColorMode::Palette,
-                mode => mode,
-            },
+            mode: config.color_mode,
             rhythm,
             reversed: reversed && matches!(config.kind, EffectKind::Flow | EffectKind::Comet),
             floor: palette.accent.scale(palette.floor),
@@ -734,7 +731,7 @@ impl<'a> Painter<'a> {
                 };
                 self.palette.accent.mix(WHITE, white)
             }
-            ColorMode::Palette | ColorMode::Gradient => {
+            ColorMode::Palette => {
                 let mix = match group {
                     LOW => 0.0,
                     MID => t.palette_mid_mix,
@@ -761,7 +758,7 @@ impl<'a> Painter<'a> {
         let color = match self.mode {
             ColorMode::Accent => self.palette.accent,
             // One crest the accent, the next the secondary colour, blending in the troughs between.
-            ColorMode::Palette | ColorMode::Gradient => self.palette.accent.mix(
+            ColorMode::Palette => self.palette.accent.mix(
                 self.palette.secondary,
                 0.5 - 0.5 * (std::f32::consts::PI * p).cos(),
             ),

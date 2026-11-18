@@ -3,12 +3,7 @@ use crate::protocol::{Matrix, ZONE_TYPE_LINEAR, ZONE_TYPE_MATRIX, ZONE_TYPE_SING
 use player_visualizer::onset::GroupBeat;
 
 const MOVING: [EffectKind; 3] = [EffectKind::Flow, EffectKind::Pulse, EffectKind::Comet];
-const MODES: [ColorMode; 4] = [
-    ColorMode::Accent,
-    ColorMode::Palette,
-    ColorMode::Rainbow,
-    ColorMode::Gradient,
-];
+const MODES: [ColorMode; 3] = [ColorMode::Accent, ColorMode::Palette, ColorMode::Rainbow];
 const ACCENT: (u8, u8, u8) = (40, 80, 255);
 const SECONDARY: (u8, u8, u8) = (255, 120, 20);
 
@@ -17,7 +12,6 @@ fn palette() -> Palette {
         mode: ColorMode::Accent,
         accent: Rgb::from_bytes(ACCENT.0, ACCENT.1, ACCENT.2),
         secondary: Rgb::from_bytes(SECONDARY.0, SECONDARY.1, SECONDARY.2),
-        text: Rgb::from_bytes(255, 255, 255),
         brightness: 1.0,
         floor: 0.1,
     }
@@ -769,7 +763,7 @@ fn the_three_colour_modes_colour_the_onset_groups() {
     // The hue stays the accent's: red < green < blue.
     assert!(high_accent[0] < high_accent[1] && high_accent[1] < high_accent[2]);
 
-    // Palette: low the accent, high the secondary colour, mid between; the old gradient mode is the palette.
+    // Palette: low the accent, high the secondary colour, mid between.
     assert_eq!(flash(ColorMode::Palette, low, 0.0), accent);
     assert_eq!(
         flash(ColorMode::Palette, high, 0.0),
@@ -777,12 +771,6 @@ fn the_three_colour_modes_colour_the_onset_groups() {
     );
     let mid_palette = flash(ColorMode::Palette, mid, 0.0);
     assert!(mid_palette[0] > 0 && mid_palette[2] > 0);
-    for group in [low, mid, high] {
-        assert_eq!(
-            flash(ColorMode::Gradient, group, 0.0),
-            flash(ColorMode::Palette, group, 0.0)
-        );
-    }
 
     // Rainbow: the groups are a fixed hue step apart, and every hue drifts with time.
     let red = flash(ColorMode::Rainbow, low, 0.0);

@@ -215,7 +215,6 @@ fn main() {
         mode: ColorMode::Accent,
         accent: Rgb::parse_hex("#4C8DFF").unwrap(),
         secondary: Rgb::parse_hex("#FF7A3D").unwrap(),
-        text: Rgb::parse_hex("#FFFFFF").unwrap(),
         brightness: 1.0,
         floor: 0.08,
     };
