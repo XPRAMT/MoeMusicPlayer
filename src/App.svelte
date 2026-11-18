@@ -183,6 +183,7 @@
     shortcutTargetIsSeekBar,
     shortcutTargetIsScrollable,
   } from './lib/shortcuts.js';
+  import { createGamepadPoller } from './lib/gamepad-poll.js';
   import type { ShortcutAction, ShortcutBinding, ShortcutSettings } from './lib/ipc';
   import TrackList from './lib/TrackList.svelte';
   import ArtistIndex from './lib/ArtistIndex.svelte';
@@ -2136,7 +2137,8 @@
     window.addEventListener('keydown', handleShortcutKeydown, true);
     window.addEventListener('mousedown', handleShortcutMouseDown, true);
     window.addEventListener('wheel', handleShortcutWheel, { capture: true, passive: false });
-    gamepadFrame = requestAnimationFrame(pollGamepads);
+    window.addEventListener('gamepadconnected', startGamepadPolling);
+    gamepadPoller.start();
     applyAndroidInsets();
     if (isTauri()) {
       // Backstop sample (ADR 0028): the clock advances the bar between samples; commands, focus, visibility and
@@ -2254,6 +2256,8 @@
     window.removeEventListener('keydown', handleShortcutKeydown, true);
     window.removeEventListener('mousedown', handleShortcutMouseDown, true);
     window.removeEventListener('wheel', handleShortcutWheel, true);
+    window.removeEventListener('gamepadconnected', startGamepadPolling);
+    gamepadPoller.stop();
     mainBackgroundReadRevision += 1;
     if (mainBackgroundObjectUrl) URL.revokeObjectURL(mainBackgroundObjectUrl);
   });
@@ -3011,16 +3015,24 @@
   }
 
   const gamepadPressed = new Map<string, boolean>();
-  let gamepadFrame = 0;
+  // The rAF poll runs only while a pad is exposed (gamepad-poll.js): started at mount and on `gamepadconnected`
+  // (polling at once, so the press that exposed the pad counts), it ends on the first frame that finds no pad.
+  const gamepadPoller = createGamepadPoller<Gamepad>({
+    getGamepads: () => navigator.getGamepads?.() ?? null,
+    requestFrame: (callback) => requestAnimationFrame(callback),
+    cancelFrame: (handle) => cancelAnimationFrame(handle),
+    onFrame: pollGamepads,
+    onIdle: () => gamepadPressed.clear(),
+  });
 
-  function pollGamepads(): void {
-    if (document.querySelector('.update-dialog[open]')) {
-      gamepadFrame = requestAnimationFrame(pollGamepads);
-      return;
-    }
-    const pads = navigator.getGamepads?.() ?? [];
+  function startGamepadPolling(): void {
+    gamepadPoller.start();
+  }
+
+  function pollGamepads(pads: ArrayLike<Gamepad | null>): void {
+    if (document.querySelector('.update-dialog[open]')) return;
     let captured = false;
-    for (const pad of pads) {
+    for (const pad of Array.from(pads)) {
       if (!pad || captured) continue;
       for (let index = 0; index < pad.buttons.length && index <= 15; index += 1) {
         const button = pad.buttons[index];
@@ -3063,7 +3075,6 @@
         }
       }
     }
-    gamepadFrame = requestAnimationFrame(pollGamepads);
   }
 
   function handleShortcutWheel(event: WheelEvent): void {
@@ -5506,7 +5517,7 @@
                     />
                     <span class="settings-check-copy">
                       <strong>{tr("啟用特效")}</strong>
-                      <small>{tr("只在播放頁開著且正在播放時繪製；暫停或離開播放頁時停止。")}</small>
+                      <small>{tr("只在播放頁開著時繪製；暫停時以靜音繼續動，關閉播放頁或視窗隱藏時停止。")}</small>
                     </span>
                   </label>
                   <div class="cover-corner-setting" role="group" aria-label={tr("特效樣式")}>

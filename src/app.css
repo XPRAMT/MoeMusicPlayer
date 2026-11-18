@@ -473,6 +473,14 @@ input:focus-visible {
   display: none;
 }
 
+/* The open Now Playing page covers the whole workspace (already inert then). Chromium keeps rendering covered
+   same-document content, so its animations (loop marquees in library rows, loaders) would keep the page producing
+   frames; skipping its contents stops that while keeping their layout, scroll positions and state for the return.
+   The box keeps its grid-stretched size (size containment does not change a stretched item in a definite track). */
+.app-shell.has-now-playing-backdrop > .workspace {
+  content-visibility: hidden;
+}
+
 .now-playing-overlay-topbar {
   justify-content: flex-start;
   padding-right: clamp(var(--space-16), 3vw, 40px);
