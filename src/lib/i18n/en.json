@@ -1080,7 +1080,7 @@
   "無法讀取播放頁特效：{0}": "Could not load the Now Playing effect: {0}",
   "播放頁特效": "Now Playing effect",
   "瀏覽器預覽不會保存播放頁特效設定。": "The browser preview does not save Now Playing effect settings.",
-  "只在播放頁開著且正在播放時繪製；暫停或離開播放頁時停止。": "Drawn only while Now Playing is open and music is playing; stops when paused or when you leave Now Playing.",
+  "只在播放頁開著時繪製；暫停時以靜音繼續動，關閉播放頁或視窗隱藏時停止。": "Drawn only while Now Playing is open; keeps moving as silence while paused, and stops when Now Playing is closed or the window is hidden.",
   "由內向外": "Outward",
   "由外向內": "Inward",
   "特效樣式": "Effect style",

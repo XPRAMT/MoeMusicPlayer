@@ -109,6 +109,8 @@
     if (fitFull !== artistsFull) { artistFits.clear(); fitFull = artistsFull; }
     // Read before any write this run: the cut depends on this width (the box spans the content width).
     const width = box.clientWidth;
+    // No width (not laid out): keep the current cut rather than cutting against zero.
+    if (!(width > 0)) return;
     const summaryStyle = getComputedStyle(summaryElement);
     const fontKey = canvasFontKey(getComputedStyle(span));
     if (!lineHeightPx || fontKey !== measuredFontKey) {
