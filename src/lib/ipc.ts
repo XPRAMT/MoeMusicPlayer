@@ -1145,11 +1145,18 @@ export interface VisualizerBandsEvent {
   highHz: number;
 }
 
-/** OpenRGB music lighting (settings.json `openrgb`, ADR 0061; defaults in `openrgb-settings.js` equal the Rust ones). */
-export type OpenRgbColorMode = 'accent' | 'gradient' | 'rainbow';
+/** OpenRGB music lighting (settings.json `openrgb`, ADR 0061 and 0066; defaults in `openrgb-settings.js` equal the Rust ones). */
+export type OpenRgbEffectKind = 'flow' | 'pulse' | 'comet' | 'spectrum';
+export type OpenRgbColorMode = 'accent' | 'palette' | 'rainbow';
 export interface OpenRgbEffectSettings {
-  /** accent: the accent the page uses; gradient: text colour (low) to accent (high); rainbow: red (low) to violet (high). */
+  /** Which effect is drawn (ADR 0066 D1). */
+  kind: OpenRgbEffectKind;
+  /** accent: only the accent the page uses; palette: the accent and its secondary colour; rainbow: a hue that drifts with time. */
   colorMode: OpenRgbColorMode;
+  /** 0..100: how strongly beats show on top of the floor glow. */
+  rhythmPercent: number;
+  /** 0..100: how fast colour moves. */
+  flowSpeedPercent: number;
   /** 1..100: brightness cap. */
   brightnessPercent: number;
   /** 1..100. */
@@ -1159,11 +1166,13 @@ export interface OpenRgbEffectSettings {
   /** 0..100: accent glow kept while quiet. */
   floorPercent: number;
 }
-/** A device's check box, keyed by name and location; a device that is not listed is checked. */
+/** A device's choices, keyed by name and location; a device that is not listed is checked and not reversed. */
 export interface OpenRgbDeviceChoice {
   name: string;
   location: string;
   enabled: boolean;
+  /** Moving effects run from the last LED to the first. */
+  reversed: boolean;
 }
 export interface OpenRgbSettings {
   enabled: boolean;

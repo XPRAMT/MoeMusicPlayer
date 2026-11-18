@@ -1,5 +1,5 @@
 ﻿<script module lang="ts">
-  // OpenRGB music lighting settings (ADR 0061). Settings -> 輸出 -> RGB (connection and devices) and Settings -> 播放 -> RGB
+  // OpenRGB music lighting settings (ADR 0061 and 0066). Settings -> 輸出 -> RGB (connection and devices) and Settings -> 播放 -> RGB
   // (the look) are both this component, and the settings page and the quick-settings drawer each mount it: everything
   // it shows or edits lives here, once, and each mounted copy only draws it. The first mounted copy reads the settings
   // and the status and listens for status changes until the last copy is gone.
@@ -111,10 +111,13 @@
   import {
     OPENRGB_BRIGHTNESS_PERCENT_RANGE,
     OPENRGB_FLOOR_PERCENT_RANGE,
+    OPENRGB_FLOW_SPEED_PERCENT_RANGE,
+    OPENRGB_RHYTHM_PERCENT_RANGE,
     OPENRGB_SENSITIVITY_PERCENT_RANGE,
     OPENRGB_SMOOTHING_PERCENT_RANGE,
     describeOpenRgbDevice,
     isOpenRgbDeviceChecked,
+    isOpenRgbDeviceReversed,
     parseOpenRgbHost,
     parseOpenRgbPort,
     withOpenRgbDeviceChoice,
@@ -133,12 +136,20 @@
   attach(instance);
   onDestroy(() => detach(instance));
 
+  const EFFECT_CHOICES = [
+    ['flow', tr('流光'), tr('顏色沿著燈條流動，音樂越大聲流得越快，節拍時整條變亮')],
+    ['pulse', tr('脈衝'), tr('每個節拍從中央向兩端發出一道光波，再逐漸淡出')],
+    ['comet', tr('流星'), tr('低音發射帶尾巴的流星，高音觸發小閃光')],
+    ['spectrum', tr('頻譜'), tr('每顆燈的亮度跟著對應頻率的音量，由低音排到高音')],
+  ] as const;
   const COLOR_CHOICES = [
     ['accent', tr('主色'), tr('整組燈都用主色，開啟自動主色時跟著封面變化')],
-    ['gradient', tr('漸層'), tr('低音到高音由文字顏色漸變到主色，與播放頁特效相同')],
-    ['rainbow', tr('彩虹'), tr('低音紅、高音紫，依頻率排成彩虹')],
+    ['palette', tr('色盤'), tr('主色加上次要顏色，開啟自動主色時兩色都取自封面')],
+    ['rainbow', tr('彩虹'), tr('色相隨時間緩慢變化')],
   ] as const;
   const SLIDERS = [
+    { key: 'rhythmPercent', label: tr('律動強度'), hint: tr('節拍讓燈光變亮的幅度，疊加在底光之上；0% 時不隨節拍變化'), range: OPENRGB_RHYTHM_PERCENT_RANGE },
+    { key: 'flowSpeedPercent', label: tr('流動速度'), hint: tr('顏色與光點移動的快慢'), range: OPENRGB_FLOW_SPEED_PERCENT_RANGE },
     { key: 'brightnessPercent', label: tr('亮度'), hint: tr('燈光最亮時的亮度'), range: OPENRGB_BRIGHTNESS_PERCENT_RANGE },
     { key: 'sensitivityPercent', label: tr('聲音靈敏度'), hint: tr('越高，小聲也有明顯的變化'), range: OPENRGB_SENSITIVITY_PERCENT_RANGE },
     { key: 'smoothingPercent', label: tr('回落柔和度'), hint: tr('0% 立刻跟著聲音，越高回落越慢、越柔和'), range: OPENRGB_SMOOTHING_PERCENT_RANGE },
@@ -213,7 +224,11 @@
   }
 
   function setDeviceChecked(device: OpenRgbDeviceStatus, enabled: boolean): void {
-    saveSettings({ ...s.settings, devices: withOpenRgbDeviceChoice(s.settings.devices, device, enabled) }, true);
+    saveSettings({ ...s.settings, devices: withOpenRgbDeviceChoice(s.settings.devices, device, { enabled }) }, true);
+  }
+
+  function setDeviceReversed(device: OpenRgbDeviceStatus, reversed: boolean): void {
+    saveSettings({ ...s.settings, devices: withOpenRgbDeviceChoice(s.settings.devices, device, { reversed }) }, true);
   }
 </script>
 
@@ -271,7 +286,7 @@
   <div class="settings-panel-header">
     <div>
       <h3>{tr("裝置")}</h3>
-      <p>{tr("勾選要跟著音樂變化的裝置；新發現的裝置預設勾選。")}</p>
+      <p>{tr("勾選要跟著音樂變化的裝置；新發現的裝置預設勾選。「反轉方向」讓流動的燈效改由最後一顆燈往第一顆燈移動。")}</p>
     </div>
   </div>
   {#if shownDevices.length === 0}
@@ -292,6 +307,15 @@
           <small>{describeOpenRgbDevice(device, tr)}</small>
         </span>
       </label>
+      <label class="settings-check-inline">
+        <input
+          type="checkbox"
+          checked={isOpenRgbDeviceReversed(s.settings.devices, device)}
+          aria-label={tr("反轉 {0} 的方向", [device.name])}
+          onchange={(event) => setDeviceReversed(device, event.currentTarget.checked)}
+        />
+        <span>{tr("反轉方向")}</span>
+      </label>
     {/each}
   {/if}
   <p class="source-muted-note">{tr("若 OpenRGB Effects 外掛也在控制同一台裝置，請先在外掛停用該裝置的效果，否則燈光會互相覆蓋。")}</p>
@@ -299,9 +323,24 @@
   <div class="settings-panel-header">
     <div>
       <h3>{tr("RGB 燈效")}</h3>
-      <p>{tr("播放時讓 OpenRGB 裝置跟著頻譜變化：單顆燈依響度與低音明暗，燈條由左到右是低音到高音，矩陣（例如鍵盤）畫成柱狀頻譜。連線與要控制的裝置在「輸出 › RGB」設定。")}</p>
+      <p>{tr("播放時讓 OpenRGB 裝置跟著音樂變化；每台裝置依自己的形狀（單顆燈、燈條、矩陣）畫出選擇的燈效。連線與要控制的裝置在「輸出 › RGB」設定。")}</p>
     </div>
     <button class="soft-button" type="button" onclick={(event) => onjump(event.currentTarget)}>{tr("連線與裝置")}</button>
+  </div>
+  <div class="cover-corner-setting" role="group" aria-label={tr("RGB 燈效種類")}>
+    <span class="cover-corner-setting-label"><strong>{tr("燈效")}</strong></span>
+    <div class="layout-choice-row">
+      {#each EFFECT_CHOICES as [kind, label, hint] (kind)}
+        <button
+          type="button"
+          aria-pressed={s.settings.effect.kind === kind}
+          class:is-active={s.settings.effect.kind === kind}
+          onclick={() => saveEffect({ kind }, true)}
+        >
+          <strong>{label}</strong><span>{hint}</span>
+        </button>
+      {/each}
+    </div>
   </div>
   <div class="cover-corner-setting" role="group" aria-label={tr("RGB 燈效顏色")}>
     <span class="cover-corner-setting-label"><strong>{tr("顏色")}</strong></span>
