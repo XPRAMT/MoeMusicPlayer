@@ -6,7 +6,7 @@
 // a 48 x 3 `R8` texture: row 0 the left/right mix, row 1 the left channel, row 2 the right channel. The shader reads a
 // Catmull-Rom curve through the 48 values of a row, spanning the whole window along the frequency axis: the width
 // (horizontal, low bands left) or the height (vertical, low bands at the top); `flip` puts the low bands at the other end.
-import { VISUALIZER_BAND_COUNT, visualizerWaveGapPercent } from './now-playing-visualizer.js';
+import { VISUALIZER_BAND_COUNT, visualizerWaveGapPercent, visualizerWavePositionPercent } from './now-playing-visualizer.js';
 
 export const WAVEFORM_ROW_MIXED = 0;
 export const WAVEFORM_ROW_LEFT = 1;
@@ -61,10 +61,11 @@ export function createWaveformUniforms() {
  * Fills the uniforms from the settings.
  *
  * Channels: one lane draws the mix (row 0); two lanes draw the left channel (row 1) in slot 0 and the right channel
- * (row 2) in slot 1. One lane rests on `positionPercent`; two lanes rest at `positionPercent - gap / 2` (slot 0, the
- * upper line, left channel) and `positionPercent + gap / 2` (slot 1, the lower line, right channel), so the picture is
- * symmetric about the centre. The gap is `visualizerWaveGapPercent`: the stored `gapPercent`, but always 100 for two
- * lines pointing inward (they rest at the centre ∓ 50 %; the stored value is kept for outward). With a gap of 0 both
+ * (row 2) in slot 1. One lane rests on the centre; two lanes rest at `centre - gap / 2` (slot 0, the upper line, left
+ * channel) and `centre + gap / 2` (slot 1, the lower line, right channel), so the picture is symmetric about the
+ * centre. The centre is `visualizerWavePositionPercent` and the gap `visualizerWaveGapPercent`: the stored
+ * `positionPercent` and `gapPercent`, but always 50 and 100 for two lines pointing inward (they rest on the window's
+ * two edges; the stored values are kept for outward and one line). With a gap of 0 both
  * rest on the centre and the slot rule still holds (slot 0 peaks up, slot 1 peaks down). A line past a window edge is
  * drawn there (partly or wholly off screen).
  *
@@ -97,7 +98,7 @@ export function waveformUniforms(values, out) {
   const two = values?.laneCount === 2;
   const fill = values?.fill !== false;
   const edge = values?.fillStyle === 'edge';
-  const center = (Number(values?.positionPercent) || 0) / 100;
+  const center = visualizerWavePositionPercent(values) / 100;
   const half = two ? visualizerWaveGapPercent(values) / 200 : 0;
   out.pos[0] = center - half;
   out.pos[1] = center + half;

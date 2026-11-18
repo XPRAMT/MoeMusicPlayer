@@ -38,10 +38,11 @@ export const VISUALIZER_POSITION_PERCENT_MAX = 100;
 export const VISUALIZER_GAP_PERCENT_MIN = 0;
 export const VISUALIZER_GAP_PERCENT_MAX = 100;
 /**
- * The gap two inward waveform lines are drawn with, whatever `gapPercent` stores (owner's decision, ADR 0059): their
- * rest lines lie at the centre ∓ 50 %, so with the centre at 50 % they rest on the window's two edges.
+ * The gap and the centre two inward waveform lines are drawn with, whatever `gapPercent` and `positionPercent` store
+ * (owner's decision, ADR 0059): their rest lines lie at 50 ∓ 50 %, on the window's two edges.
  */
 export const VISUALIZER_WAVE_INWARD_GAP_PERCENT = 100;
+export const VISUALIZER_WAVE_INWARD_POSITION_PERCENT = 50;
 /** Strength of the glow around the waveform's thin line (100 = the original glow, 0 = none). */
 export const VISUALIZER_GLOW_PERCENT_MIN = 0;
 export const VISUALIZER_GLOW_PERCENT_MAX = 200;
@@ -298,12 +299,13 @@ export function visualizerShownSliderKeys(settings, sliderKeys) {
 }
 
 /**
- * Whether the waveform's gap is fixed rather than the stored `gapPercent`: two lines pointing inward always use
- * `VISUALIZER_WAVE_INWARD_GAP_PERCENT` (owner's decision, ADR 0059), so the 間距 slider is not shown. The stored value
- * is kept and used again when the lines point outward.
+ * Whether the waveform's layout is fixed rather than the stored `gapPercent` and `positionPercent`: two lines pointing
+ * inward always use `VISUALIZER_WAVE_INWARD_GAP_PERCENT` and `VISUALIZER_WAVE_INWARD_POSITION_PERCENT` (owner's
+ * decision, ADR 0059), so neither the 間距 nor the position slider is shown. The stored values are kept and used again
+ * when the lines point outward or there is one line.
  * @param {Partial<VisualizerWaveformSettings> | undefined} wave
  */
-export function visualizerWaveGapIsFixed(wave) {
+export function visualizerWaveLayoutIsFixed(wave) {
   return wave?.laneCount === 2 && wave?.pairDirection === 'inward';
 }
 
@@ -313,7 +315,17 @@ export function visualizerWaveGapIsFixed(wave) {
  * @param {Partial<VisualizerWaveformSettings> | undefined} wave
  */
 export function visualizerWaveGapPercent(wave) {
-  return visualizerWaveGapIsFixed(wave) ? VISUALIZER_WAVE_INWARD_GAP_PERCENT : Number(wave?.gapPercent) || 0;
+  return visualizerWaveLayoutIsFixed(wave) ? VISUALIZER_WAVE_INWARD_GAP_PERCENT : Number(wave?.gapPercent) || 0;
+}
+
+/**
+ * The centre (percent of the window height; one line rests on it, two lines at centre ∓ gap / 2) the waveform is
+ * drawn with: the one place that decides it, used by the shader uniforms. Two inward lines:
+ * `VISUALIZER_WAVE_INWARD_POSITION_PERCENT`; otherwise the stored `positionPercent`.
+ * @param {Partial<VisualizerWaveformSettings> | undefined} wave
+ */
+export function visualizerWavePositionPercent(wave) {
+  return visualizerWaveLayoutIsFixed(wave) ? VISUALIZER_WAVE_INWARD_POSITION_PERCENT : Number(wave?.positionPercent) || 0;
 }
 
 /**
