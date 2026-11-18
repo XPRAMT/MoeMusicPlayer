@@ -47,7 +47,7 @@ export function createWaveformUniforms() {
     vertical: 0,
     /** 1 = the low bands at the far end of the frequency axis (right; vertical: bottom). */
     flip: 0,
-    /** Per line slot: the height of a full-scale band as a share of the window height (the line's available space times the height setting). */
+    /** Per line slot: the height of a full-scale band as a share of the window height (one line: its available space times the height setting; two lines: the same for both, `WAVEFORM_PAIR_HEIGHT_SHARE` times the setting, capped by the smaller space). */
     amp: new Float32Array(2),
     opacity: 0,
     /** 0 = the curve, 1 = steps. */
@@ -56,6 +56,9 @@ export function createWaveformUniforms() {
     glow: 1,
   };
 }
+
+/** Two lines: the share of the window height a full-scale band reaches at a height setting of 100 % (ADR 0059). */
+export const WAVEFORM_PAIR_HEIGHT_SHARE = 0.5;
 
 /**
  * Fills the uniforms from the settings.
@@ -81,10 +84,12 @@ export function createWaveformUniforms() {
  * fill for the `edge` shading: the window edge, or the centre line between two outward lines (their fill has no
  * window edge). `fillStyle` only chooses the shading, the same formulas for every case (the shader).
  *
- * Height: each line's amplitude is the height setting times its available space, the distance from its rest line to
- * the boundary its peaks point to: the window edge (peak up: its position from the top; peak down: 1 - position), or
- * for two lines pointing inward the centre line (gap / 2), so they never cross. A line at or past that boundary has
- * none and stays flat. The stored setting and the slider are not changed.
+ * Height: a line's available space is the distance from its rest line to the boundary its peaks point to: the window
+ * edge (peak up: its position from the top; peak down: 1 - position), or for two lines pointing inward the centre line
+ * (gap / 2), so they never cross. One line: its amplitude is the height setting times that space. Two lines (outward
+ * and inward, owner's decision): both get the same amplitude, the height setting times half the window
+ * (`WAVEFORM_PAIR_HEIGHT_SHARE`), but no more than the smaller of the two spaces, so the pair stays symmetric. A line
+ * at or past its boundary has none and stays flat (with two lines, both do). The stored setting is not changed.
  *
  * Orientation: every rule above is written for the horizontal picture ("top" = where an up peak points). Vertical is
  * that picture turned 90° clockwise, done in the shader's drawing frame (`vertical`): the top edge becomes the right
@@ -118,11 +123,20 @@ export function waveformUniforms(values, out) {
     out.sign[1] = peak;
   }
   const height = (Number(values?.heightPercent) || 0) / 100;
+  const available = [0, 0];
   for (let slot = 0; slot < 2; slot += 1) {
     const up = out.sign[slot] === WAVEFORM_PEAK_UP;
-    const available = inward ? half : up ? out.pos[slot] : 1 - out.pos[slot];
-    out.amp[slot] = height * Math.max(0, Math.min(1, available));
+    available[slot] = Math.max(0, Math.min(1, inward ? half : up ? out.pos[slot] : 1 - out.pos[slot]));
     out.bound[slot] = two && !inward ? center : up ? 1 : 0;
+  }
+  if (two) {
+    // Two lines: one height for both, the setting times half the window, capped by the smaller available space.
+    const amp = Math.min(height * WAVEFORM_PAIR_HEIGHT_SHARE, available[0], available[1]);
+    out.amp[0] = amp;
+    out.amp[1] = amp;
+  } else {
+    out.amp[0] = height * available[0];
+    out.amp[1] = height * available[1];
   }
   out.two = two ? 1 : 0;
   out.fill = fill ? 1 : 0;

@@ -1252,11 +1252,12 @@ pub struct VisualizerMilkdrop {
 }
 
 /// Settings of the waveform style (ADR 0059). `height_percent` is the height of the curve at a full-scale band as a
-/// share of the window height. `position_percent` is the centre (share of the window height, 0 = the waveform's base,
-/// the side opposite its peaks: one line up or two lines outward 0 = bottom edge, one line down 0 = top edge; two
-/// inward lines ignore it; only the page turns it into a drawing position): `lane_count` 1 draws the left/right mix on
-/// it; 2 draws the left channel above the centre and the right channel below it, `gap_percent` (share of the window
-/// height) apart. `fill` false draws thin lines.
+/// share of the window height. The centre is a share of the window height measured from the waveform's base, the side
+/// opposite its peaks (only the page turns it into a drawing position), and each line count keeps its own (owner's
+/// decision): `position_percent` for one line (up: 0 = bottom edge; down: 0 = top edge), `pair_position_percent` for
+/// two outward lines (0 = bottom edge); two inward lines use neither. `lane_count` 1 draws the left/right mix on the
+/// centre; 2 draws the left channel above the centre and the right channel below it, `gap_percent` (share of the
+/// window height) apart. `fill` false draws thin lines.
 /// `single_direction` (one line) and `pair_direction` (two lines) choose where the peaks point; both are kept when the
 /// line count changes, and the fill always lies on the side opposite the peaks. `frequency_scale` shows the frequency labels (Hz, on the band
 /// scale of the drawing) along the bottom of the window (vertical: the left edge). `orientation` turns the picture
@@ -1278,6 +1279,7 @@ pub struct VisualizerWaveform {
     pub single_direction: VisualizerWaveSingleDirection,
     pub pair_direction: VisualizerWavePairDirection,
     pub position_percent: u8,
+    pub pair_position_percent: u8,
     pub gap_percent: u8,
     pub frequency_scale: bool,
     pub orientation: VisualizerWaveOrientation,
@@ -1307,7 +1309,8 @@ pub struct VisualizerSettings {
 impl VisualizerSettings {
     /// Height of the waveform style's curve at a full-scale band, as a share of the window height.
     pub const HEIGHT_PERCENT_RANGE: (u8, u8) = (1, 100);
-    /// The waveform centre (the rest line of one lane), as a share of the window height.
+    /// The waveform centre (one line: `position_percent`; two outward lines: `pair_position_percent`), as a share of
+    /// the window height.
     pub const POSITION_PERCENT_RANGE: (u8, u8) = (0, 100);
     /// The distance between the rest lines of two waveform lanes, as a share of the window height.
     pub const GAP_PERCENT_RANGE: (u8, u8) = (0, 100);
@@ -1379,6 +1382,10 @@ impl VisualizerSettings {
                     self.waveform.position_percent,
                     Self::POSITION_PERCENT_RANGE,
                 ),
+                pair_position_percent: within(
+                    self.waveform.pair_position_percent,
+                    Self::POSITION_PERCENT_RANGE,
+                ),
                 gap_percent: within(self.waveform.gap_percent, Self::GAP_PERCENT_RANGE),
                 glow_percent: within(self.waveform.glow_percent, Self::GLOW_PERCENT_RANGE),
                 ..self.waveform
@@ -1448,7 +1455,8 @@ impl Default for VisualizerWaveform {
             fill_style: VisualizerFillStyle::Center,
             single_direction: VisualizerWaveSingleDirection::Up,
             pair_direction: VisualizerWavePairDirection::Outward,
-            position_percent: 50,
+            position_percent: 0,
+            pair_position_percent: 50,
             gap_percent: 50,
             frequency_scale: false,
             orientation: VisualizerWaveOrientation::Horizontal,
@@ -1544,11 +1552,14 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
                 f64::from(VisualizerSettings::LANE_COUNT_RANGE.1),
             ) as u8
         });
-    // The centre and the gap. A file written before them stored a rest line per lane (`lanes[i].positionPercent`) and
-    // is read once like the page does (`normalizeWaveCenterAndGap`): the gap is the distance between the two lines;
-    // the centre is lane 1's number with one lane and the midpoint of the two lines
-    // (rounded) with two lanes. A missing or malformed old lane takes that lane's old default. A present
-    // `positionPercent` / `gapPercent` wins over the old lanes (malformed: the default); the next save drops `lanes`.
+    // The two centres (one line: `positionPercent`; two lines: `pairPositionPercent`) and the gap. A file written
+    // before them stored a rest line per lane (`lanes[i].positionPercent`) and is read once like the page does
+    // (`normalizeWaveCenterAndGap`): the gap is the distance between the two lines; the centre is lane 1's number with
+    // one lane and the midpoint of the two lines (rounded) with two lanes, and it goes to the centre of the line count
+    // the file stored (the other centre is its default). A missing or malformed old lane takes that lane's old default.
+    // A present `positionPercent` / `pairPositionPercent` / `gapPercent` wins over the old lanes (malformed: the
+    // default); the next save drops `lanes`. A file with only `positionPercent` keeps it as the one-line centre as it
+    // is, and two lines take the default.
     let percent_in = |value: Option<&serde_json::Value>, (low, high): (u8, u8), default: u8| {
         value
             .and_then(serde_json::Value::as_f64)
@@ -1570,26 +1581,38 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
             LEGACY_WAVE_LANE_POSITIONS[index],
         )
     };
-    let (old_center, old_gap) = old_lanes.map_or(
-        (d_waveform.position_percent, d_waveform.gap_percent),
-        |lanes| {
-            let (first, second) = (old_lane(lanes, 0), old_lane(lanes, 1));
-            let center = if lane_count == 2 {
-                ((f64::from(first) + f64::from(second)) / 2.0).round() as u8
-            } else {
-                first
-            };
-            (center, first.abs_diff(second))
-        },
-    );
-    let waveform_field = |name: &str| waveform.and_then(|object| object.get(name));
-    let position_percent = waveform_field("positionPercent").map_or(old_center, |value| {
-        percent_in(
-            Some(value),
-            VisualizerSettings::POSITION_PERCENT_RANGE,
-            d_waveform.position_percent,
-        )
+    let old_layout = old_lanes.map(|lanes| {
+        let (first, second) = (old_lane(lanes, 0), old_lane(lanes, 1));
+        let center = if lane_count == 2 {
+            ((f64::from(first) + f64::from(second)) / 2.0).round() as u8
+        } else {
+            first
+        };
+        (center, first.abs_diff(second))
     });
+    let old_gap = old_layout.map_or(d_waveform.gap_percent, |(_, gap)| gap);
+    // The old centre of the line count the file stored (`pair`: two lines), if any.
+    let old_center = |pair: bool| {
+        old_layout
+            .filter(|_| (lane_count == 2) == pair)
+            .map(|(center, _)| center)
+    };
+    let waveform_field = |name: &str| waveform.and_then(|object| object.get(name));
+    let center = |name: &str, pair: bool, default: u8| {
+        waveform_field(name).map_or(old_center(pair).unwrap_or(default), |value| {
+            percent_in(
+                Some(value),
+                VisualizerSettings::POSITION_PERCENT_RANGE,
+                default,
+            )
+        })
+    };
+    let position_percent = center("positionPercent", false, d_waveform.position_percent);
+    let pair_position_percent = center(
+        "pairPositionPercent",
+        true,
+        d_waveform.pair_position_percent,
+    );
     let gap_percent = waveform_field("gapPercent").map_or(old_gap, |value| {
         percent_in(
             Some(value),
@@ -1696,6 +1719,7 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
             pair_direction: choice(waveform.and_then(|object| object.get("pairDirection")))
                 .unwrap_or(d_waveform.pair_direction),
             position_percent,
+            pair_position_percent,
             gap_percent,
             frequency_scale: waveform
                 .and_then(|object| object.get("frequencyScale"))
@@ -5454,6 +5478,10 @@ mod tests {
             VisualizerSettings::POSITION_PERCENT_RANGE,
             range("positionPercent")
         );
+        assert_eq!(
+            VisualizerSettings::POSITION_PERCENT_RANGE,
+            range("pairPositionPercent")
+        );
         assert_eq!(VisualizerSettings::LANE_COUNT_RANGE, range("laneCount"));
         assert_eq!(VisualizerSettings::GAP_PERCENT_RANGE, range("gapPercent"));
         assert_eq!(VisualizerSettings::GLOW_PERCENT_RANGE, range("glowPercent"));
@@ -5698,8 +5726,16 @@ mod tests {
             defaults.pair_direction,
             VisualizerWavePairDirection::Outward
         );
-        // Centre 50 and gap 50: two lanes rest at 25 and 75 like the old default lanes.
-        assert_eq!((defaults.position_percent, defaults.gap_percent), (50, 50));
+        // Each line count keeps its own centre (owner's decision): one line rests on the base edge (0), two outward
+        // lines are centred (50) with gap 50, so they rest at 25 and 75 like the old default lanes.
+        assert_eq!(
+            (
+                defaults.position_percent,
+                defaults.pair_position_percent,
+                defaults.gap_percent
+            ),
+            (0, 50, 50)
+        );
         assert!(!defaults.frequency_scale);
         assert_eq!(defaults.orientation, VisualizerWaveOrientation::Horizontal);
         assert!(!defaults.flip);
@@ -5728,6 +5764,7 @@ mod tests {
                 "singleDirection": "down",
                 "pairDirection": "inward",
                 "positionPercent": 40,
+                "pairPositionPercent": 65,
                 "gapPercent": 30,
                 "frequencyScale": true,
                 "orientation": "vertical",
@@ -5751,6 +5788,7 @@ mod tests {
                 single_direction: VisualizerWaveSingleDirection::Down,
                 pair_direction: VisualizerWavePairDirection::Inward,
                 position_percent: 40,
+                pair_position_percent: 65,
                 gap_percent: 30,
                 frequency_scale: true,
                 orientation: VisualizerWaveOrientation::Vertical,
@@ -5835,21 +5873,40 @@ mod tests {
         assert_eq!(legacy.waveform.fill_style, defaults.fill_style);
         assert_eq!(legacy.waveform.single_direction, defaults.single_direction);
         assert_eq!(
-            legacy.waveform.position_percent, 10,
-            "one lane: lane 1's line"
+            (
+                legacy.waveform.position_percent,
+                legacy.waveform.pair_position_percent
+            ),
+            (10, 50),
+            "one lane: lane 1's line is the one-line centre; two lines keep their default"
         );
         assert_eq!(
             legacy.waveform.gap_percent, 15,
             "|10 - 25|, the second lane's old default"
         );
         // A file with a rest line per lane: the gap is their distance; the centre is lane 1's line with one lane and the
-        // midpoint (rounded) with two lanes; a missing or malformed old lane is that lane's old default (75 / 25).
+        // midpoint (rounded) with two lanes; a missing or malformed old lane is that lane's old default (75 / 25). The
+        // old centre goes to the centre of the stored line count; the other centre is its default.
         let old_lanes = |lane_count: u8, lanes: serde_json::Value| {
             let read = lenient_visualizer(Some(&serde_json::json!({
                 "waveform": { "laneCount": lane_count, "lanes": lanes }
             })))
             .waveform;
-            (read.position_percent, read.gap_percent)
+            let (centre, other, other_default) = if lane_count == 2 {
+                (
+                    read.pair_position_percent,
+                    read.position_percent,
+                    defaults.position_percent,
+                )
+            } else {
+                (
+                    read.position_percent,
+                    read.pair_position_percent,
+                    defaults.pair_position_percent,
+                )
+            };
+            assert_eq!(other, other_default, "the other centre is its default");
+            (centre, read.gap_percent)
         };
         let both = serde_json::json!([{ "positionPercent": 20 }, { "positionPercent": 85 }]);
         assert_eq!(old_lanes(1, both.clone()), (20, 65));
@@ -5884,6 +5941,7 @@ mod tests {
             "waveform": {
                 "laneCount": 2,
                 "positionPercent": 30,
+                "pairPositionPercent": 70,
                 "gapPercent": 0,
                 "lanes": [{ "positionPercent": 0 }, { "positionPercent": 100 }]
             }
@@ -5891,13 +5949,15 @@ mod tests {
         assert_eq!(
             (
                 both_keys.waveform.position_percent,
+                both_keys.waveform.pair_position_percent,
                 both_keys.waveform.gap_percent
             ),
-            (30, 0)
+            (30, 70, 0)
         );
         let malformed = lenient_visualizer(Some(&serde_json::json!({
             "waveform": {
                 "positionPercent": "top",
+                "pairPositionPercent": "low",
                 "gapPercent": null,
                 "lanes": [{ "positionPercent": 0 }]
             }
@@ -5905,10 +5965,42 @@ mod tests {
         assert_eq!(
             (
                 malformed.waveform.position_percent,
+                malformed.waveform.pair_position_percent,
                 malformed.waveform.gap_percent
             ),
-            (50, 50)
+            (0, 50, 50)
         );
+        // A file saved before the two centres were split: its `positionPercent` stays the one-line centre as it is
+        // (whatever the line count), and two lines take the default centre.
+        for lane_count in [1, 2] {
+            let before_split = lenient_visualizer(Some(&serde_json::json!({
+                "waveform": { "laneCount": lane_count, "positionPercent": 30 }
+            })))
+            .waveform;
+            assert_eq!(
+                (
+                    before_split.position_percent,
+                    before_split.pair_position_percent
+                ),
+                (30, 50),
+                "{lane_count} line(s)"
+            );
+        }
+        // The two centres are kept apart: each is read and written under its own key.
+        let split = lenient_visualizer(Some(&serde_json::json!({
+            "waveform": { "positionPercent": 30, "pairPositionPercent": 70 }
+        })));
+        assert_eq!(
+            (
+                split.waveform.position_percent,
+                split.waveform.pair_position_percent
+            ),
+            (30, 70)
+        );
+        let split_saved = serde_json::to_value(&split).unwrap();
+        assert_eq!(split_saved["waveform"]["positionPercent"], 30);
+        assert_eq!(split_saved["waveform"]["pairPositionPercent"], 70);
+        assert_eq!(lenient_visualizer(Some(&split_saved)), split);
         // Numbers are clamped to their ranges.
         let high = lenient_visualizer(Some(&serde_json::json!({
             "waveform": {
@@ -5919,6 +6011,7 @@ mod tests {
                 "smoothingPercent": -4,
                 "laneCount": 9,
                 "positionPercent": 400,
+                "pairPositionPercent": -3,
                 "gapPercent": 101
             }
         })));
@@ -5928,6 +6021,7 @@ mod tests {
         assert_eq!(high.waveform.smoothing_percent, 0);
         assert_eq!(high.waveform.lane_count, 2);
         assert_eq!(high.waveform.position_percent, 100);
+        assert_eq!(high.waveform.pair_position_percent, 0);
         assert_eq!(high.waveform.gap_percent, 100);
         let low = lenient_visualizer(Some(&serde_json::json!({
             "waveform": { "heightPercent": 0, "laneCount": 0 }
@@ -5990,6 +6084,7 @@ mod tests {
         assert_eq!(saved["waveform"]["singleDirection"], "down");
         assert_eq!(saved["waveform"]["pairDirection"], "inward");
         assert_eq!(saved["waveform"]["positionPercent"], 40);
+        assert_eq!(saved["waveform"]["pairPositionPercent"], 65);
         assert_eq!(saved["waveform"]["gapPercent"], 30);
         assert_eq!(saved["waveform"]["orientation"], "vertical");
         assert_eq!(saved["waveform"]["flip"], true);
@@ -6013,6 +6108,7 @@ mod tests {
         direct.waveform.height_percent = 0;
         direct.waveform.lane_count = 7;
         direct.waveform.position_percent = 200;
+        direct.waveform.pair_position_percent = 101;
         direct.waveform.gap_percent = 255;
         direct.waveform.glow_percent = 255;
         let direct = direct.normalized();
@@ -6020,6 +6116,7 @@ mod tests {
         assert_eq!(direct.waveform.height_percent, 1);
         assert_eq!(direct.waveform.lane_count, 2);
         assert_eq!(direct.waveform.position_percent, 100);
+        assert_eq!(direct.waveform.pair_position_percent, 100);
         assert_eq!(direct.waveform.gap_percent, 100);
     }
 
