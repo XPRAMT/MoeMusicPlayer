@@ -4,6 +4,10 @@
 //! main background image) are handed to [`AccentService`], which picks the accent on a blocking worker and caches it
 //! per image content. The pick is a hue vote over the image's coloured pixels (HSV); the winning hue is turned into an
 //! HCT hue and the accent is the most colourful sRGB colour of that hue with a tone in [`ACCENT_TONE_RANGE`].
+//!
+//! The same vote also gives one secondary colour ([`PalettePick`]): the highest-voted hue at least
+//! [`SECONDARY_MIN_HUE_DISTANCE_DEG`] away from the primary hue, or, without one (and without an image at all), the
+//! complement of the accent in use ([`complement_accent`]). Only the lighting uses it.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
@@ -34,6 +38,9 @@ pub const ACCENT_TONE_STEP: f64 = 1.0;
 /// The chroma asked of the HCT solver; far above what sRGB can show, so the solver returns the most colourful colour
 /// the gamut has at the hue and tone ("the closest available colour").
 pub const REQUESTED_CHROMA: f64 = 200.0;
+/// The secondary hue is at least this far (circular distance, in the vote's HSV hue) from the primary hue; pixels
+/// nearer than this do not vote for it. Any vote above zero qualifies (owner's decision: no minimum count).
+pub const SECONDARY_MIN_HUE_DISTANCE_DEG: f64 = 30.0;
 
 /// The picked accent and the numbers behind it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,8 +59,23 @@ impl AccentPick {
     }
 }
 
+/// The accent and the one secondary colour that goes with it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PalettePick {
+    pub primary: AccentPick,
+    /// From the image's second hue when `secondary_from_image`, otherwise the complement of `primary`.
+    pub secondary: AccentPick,
+    pub secondary_from_image: bool,
+}
+
 /// Pick the accent from RGBA pixels (already downscaled; any size). `None` when the image has no usable colour.
 pub fn pick_accent_rgba(rgba: &[u8]) -> Option<AccentPick> {
+    pick_palette_rgba(rgba).map(|pick| pick.primary)
+}
+
+/// Pick the accent and the secondary colour from RGBA pixels (already downscaled; any size). `None` when the image
+/// has no usable colour (the caller then uses its own accent and [`complement_accent`]).
+pub fn pick_palette_rgba(rgba: &[u8]) -> Option<PalettePick> {
     let mut histogram = [0.0_f64; 360];
     let mut saturation_sums = [0.0_f64; 360];
     let mut coloured = 0_u64;
@@ -92,20 +114,85 @@ pub fn pick_accent_rgba(rgba: &[u8]) -> Option<AccentPick> {
         return None;
     }
 
-    let bin_at = |index: i32| index.rem_euclid(360) as usize;
-    let mut peak = 0_usize;
+    let (peak, _) = smoothed_peak(&histogram, |_| true)?;
+    let (hue, saturation) = voted_colour(&histogram, &saturation_sums, peak);
+    let primary = accent_of_voted_colour(hue, saturation);
+
+    // The secondary vote: only the pixels whose hue is far enough from the primary hue.
+    let far_enough = |bin: usize| hue_distance(bin as f64, hue) >= SECONDARY_MIN_HUE_DISTANCE_DEG;
+    for bin in (0..360).filter(|bin| !far_enough(*bin)) {
+        histogram[bin] = 0.0;
+        saturation_sums[bin] = 0.0;
+    }
+    let image_secondary = smoothed_peak(&histogram, far_enough)
+        .filter(|(_, votes)| *votes > 0.0)
+        .map(|(peak, _)| {
+            let (hue, saturation) = voted_colour(&histogram, &saturation_sums, peak);
+            accent_of_voted_colour(hue, saturation)
+        });
+    Some(PalettePick {
+        primary,
+        secondary: image_secondary.unwrap_or_else(|| complement_pick(primary.rgb)),
+        secondary_from_image: image_secondary.is_some(),
+    })
+}
+
+/// Circular distance between two hues in degrees (0..=180).
+pub fn hue_distance(a: f64, b: f64) -> f64 {
+    let difference = (a - b).rem_euclid(360.0);
+    difference.min(360.0 - difference)
+}
+
+/// The complement of an accent: its HCT hue + 180 degrees, made into a colour by the same rule as a picked accent (the
+/// most colourful sRGB colour of that hue with a tone in [`ACCENT_TONE_RANGE`]). The secondary colour when there is
+/// no image, or the image has no second hue.
+pub fn complement_accent(rgb: [u8; 3]) -> [u8; 3] {
+    complement_pick(rgb).rgb
+}
+
+fn complement_pick(rgb: [u8; 3]) -> AccentPick {
+    let hue = Hct::new(Argb::new(255, rgb[0], rgb[1], rgb[2])).get_hue();
+    accent_of_hct_hue((hue + 180.0).rem_euclid(360.0))
+}
+
+/// `#RRGGBB` (or `RRGGBB`) to bytes.
+pub fn parse_hex(value: &str) -> Option<[u8; 3]> {
+    let hex = value.trim().trim_start_matches('#');
+    if hex.len() != 6 || !hex.is_ascii() {
+        return None;
+    }
+    let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+fn bin_at(index: i32) -> usize {
+    index.rem_euclid(360) as usize
+}
+
+/// The allowed bin with the most votes after the circular triangular smoothing (the first one on a tie), and its
+/// smoothed votes.
+fn smoothed_peak(histogram: &[f64; 360], allowed: impl Fn(usize) -> bool) -> Option<(usize, f64)> {
+    let mut peak = None;
     let mut peak_value = f64::NEG_INFINITY;
     for hue in 0..360_i32 {
+        if !allowed(hue as usize) {
+            continue;
+        }
         let mut sum = 0.0;
         for k in -SMOOTH_RADIUS..=SMOOTH_RADIUS {
             sum += histogram[bin_at(hue + k)] * f64::from(SMOOTH_RADIUS + 1 - k.abs());
         }
         if sum > peak_value {
             peak_value = sum;
-            peak = hue as usize;
+            peak = Some(hue as usize);
         }
     }
+    peak.map(|peak| (peak, peak_value))
+}
 
+/// The voted colour of a peak: the circular mean hue of the raw histogram within the [`PEAK_RADIUS`] bins around it
+/// and the mean saturation of those bins.
+fn voted_colour(histogram: &[f64; 360], saturation_sums: &[f64; 360], peak: usize) -> (f64, f64) {
     let (mut sx, mut sy, mut weight, mut saturation_sum) = (0.0, 0.0, 0.0, 0.0);
     for k in -PEAK_RADIUS..=PEAK_RADIUS {
         let bin = bin_at(peak as i32 + k);
@@ -118,15 +205,22 @@ pub fn pick_accent_rgba(rgba: &[u8]) -> Option<AccentPick> {
     }
     let hue = (sy.atan2(sx).to_degrees() + 360.0) % 360.0;
     let saturation = (saturation_sum / weight).clamp(MIN_PIXEL_SATURATION, 1.0);
-    // The voted colour at full value gives the HCT hue; the accent keeps that hue at the fixed tone.
-    let voted = Hct::new(Argb::from(hsv_full_value(hue, saturation)));
-    let accent = most_colourful_in_tone_range(voted.get_hue());
+    (hue, saturation)
+}
+
+/// The voted colour at full value gives the HCT hue; the accent keeps that hue at the tone chosen in the range.
+fn accent_of_voted_colour(hue: f64, saturation: f64) -> AccentPick {
+    accent_of_hct_hue(Hct::new(Argb::from(hsv_full_value(hue, saturation))).get_hue())
+}
+
+fn accent_of_hct_hue(hue: f64) -> AccentPick {
+    let accent = most_colourful_in_tone_range(hue);
     let argb = Argb::from(accent);
-    Some(AccentPick {
+    AccentPick {
         rgb: [argb.red, argb.green, argb.blue],
         hue: accent.get_hue(),
         chroma: accent.get_chroma(),
-    })
+    }
 }
 
 /// The most colourful sRGB colour of an HCT hue with a tone in [`ACCENT_TONE_RANGE`]: the tones are tried in
@@ -148,9 +242,14 @@ fn most_colourful_in_tone_range(hue: f64) -> Hct {
 
 /// Decode encoded image bytes (JPEG, PNG, WebP, GIF, BMP), downscale to [`SAMPLE_SIZE`]² and pick the accent.
 pub fn pick_accent_from_image_bytes(bytes: &[u8]) -> Option<AccentPick> {
+    pick_palette_from_image_bytes(bytes).map(|pick| pick.primary)
+}
+
+/// Like [`pick_accent_from_image_bytes`], with the secondary colour.
+pub fn pick_palette_from_image_bytes(bytes: &[u8]) -> Option<PalettePick> {
     let image = image::load_from_memory(bytes).ok()?;
     let sample = image::imageops::thumbnail(&image, SAMPLE_SIZE, SAMPLE_SIZE);
-    pick_accent_rgba(sample.as_raw())
+    pick_palette_rgba(sample.as_raw())
 }
 
 /// HSV with value 1 to 8-bit sRGB (channels rounded like the approved preview).
@@ -176,7 +275,7 @@ struct Slot {
 #[derive(Default)]
 struct Inner {
     slots: HashMap<String, Slot>,
-    cache: HashMap<u64, Option<String>>,
+    cache: HashMap<u64, Option<PalettePick>>,
     order: VecDeque<u64>,
 }
 
@@ -219,14 +318,18 @@ impl AccentService {
             let Inner { slots, cache, .. } = &mut *inner;
             let entry = slots.get_mut(slot).filter(|entry| entry.tag == tag)?;
             if let Some(content) = entry.content {
-                return cache.get(&content).cloned().flatten();
+                return cache
+                    .get(&content)
+                    .copied()
+                    .flatten()
+                    .map(|pick| pick.primary.hex());
             }
             entry.bytes.clone()?
         };
         let content = content_key(&bytes);
         let cached = {
             let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            inner.cache.get(&content).cloned()
+            inner.cache.get(&content).copied()
         };
         let picked = match cached {
             Some(picked) => picked,
@@ -234,12 +337,12 @@ impl AccentService {
                 #[cfg(test)]
                 self.computed
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                pick_accent_from_image_bytes(&bytes).map(|pick| pick.hex())
+                pick_palette_from_image_bytes(&bytes)
             }
         };
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let std::collections::hash_map::Entry::Vacant(slot) = inner.cache.entry(content) {
-            slot.insert(picked.clone());
+            slot.insert(picked);
             inner.order.push_back(content);
             while inner.order.len() > CACHE_CAPACITY {
                 if let Some(oldest) = inner.order.pop_front() {
@@ -254,7 +357,27 @@ impl AccentService {
             entry.bytes = None;
             entry.content = Some(content);
         }
-        picked
+        picked.map(|pick| pick.primary.hex())
+    }
+
+    /// The secondary colour that goes with the accent in use (whatever chose it: an image pick, the fixed accent or
+    /// the fallback). When the accent is the primary of an image this service picked (the slots' current images
+    /// first, then the cached picks, newest first), that pick's secondary; otherwise the accent's complement
+    /// ([`complement_accent`]). Never decodes.
+    pub fn secondary_for(&self, accent: [u8; 3]) -> [u8; 3] {
+        let from_pick = {
+            let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut slots: Vec<_> = inner.slots.iter().collect();
+            slots.sort_by(|a, b| a.0.cmp(b.0));
+            slots
+                .into_iter()
+                .filter_map(|(_, slot)| slot.content)
+                .chain(inner.order.iter().rev().copied())
+                .filter_map(|content| inner.cache.get(&content).copied().flatten())
+                .find(|pick| pick.primary.rgb == accent)
+                .map(|pick| pick.secondary.rgb)
+        };
+        from_pick.unwrap_or_else(|| complement_accent(accent))
     }
 }
 
@@ -295,6 +418,16 @@ mod tests {
     }
 
     const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+    /// `(accent, complement)`, recorded from this implementation: the same hue-to-colour rule as the primary, whose
+    /// values are checked against the reference implementation in `matches_the_reference_implementation`.
+    const COMPLEMENTS: [(&str, &str); 5] = [
+        ("#A9C3FE", "#FDC000"),
+        ("#FF8A78", "#00EAFE"),
+        ("#9DA3FF", "#FCE400"),
+        ("#EAEA00", "#AAA0FF"),
+        ("#00FF52", "#EC81FF"),
+    ];
 
     #[test]
     fn white_grey_and_black_give_no_accent() {
@@ -437,6 +570,208 @@ mod tests {
         ]))
         .unwrap();
         assert!((20.0..35.0).contains(&pick.hue), "hue {}", pick.hue);
+    }
+
+    fn hct_hue(rgb: [u8; 3]) -> f64 {
+        Hct::new(Argb::new(255, rgb[0], rgb[1], rgb[2])).get_hue()
+    }
+
+    fn hex(rgb: [u8; 3]) -> String {
+        format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
+    }
+
+    #[test]
+    fn hue_distance_is_circular() {
+        assert_eq!(hue_distance(10.0, 40.0), 30.0);
+        assert_eq!(hue_distance(350.0, 20.0), 30.0);
+        assert_eq!(hue_distance(20.0, 350.0), 30.0);
+        assert_eq!(hue_distance(0.0, 180.0), 180.0);
+        assert_eq!(hue_distance(90.0, 90.0), 0.0);
+        assert_eq!(hue_distance(725.0, 5.0), 0.0);
+    }
+
+    #[test]
+    fn two_colours_give_the_other_colour_as_secondary() {
+        // Mostly red with a smaller blue area: the secondary is the blue's own accent, the primary is unchanged.
+        let pick = pick_palette_rgba(&image(&[
+            ([255, 0, 0, 255], 0.6),
+            ([0, 0, 255, 255], 0.3),
+            (WHITE, 0.1),
+        ]))
+        .unwrap();
+        assert_eq!(pick.primary.hex(), "#FF8A78");
+        assert!(pick.secondary_from_image);
+        assert_eq!(pick.secondary.hex(), "#9DA3FF");
+        // Swapped areas swap the two.
+        let pick = pick_palette_rgba(&image(&[
+            ([255, 0, 0, 255], 0.3),
+            ([0, 0, 255, 255], 0.6),
+            (WHITE, 0.1),
+        ]))
+        .unwrap();
+        assert_eq!(pick.primary.hex(), "#9DA3FF");
+        assert_eq!(pick.secondary.hex(), "#FF8A78");
+    }
+
+    #[test]
+    fn any_vote_above_zero_qualifies_as_secondary() {
+        // 3 % red (just enough colour for a pick) plus 9 blue pixels: no minimum vote count.
+        let mut pixels = image(&[([255, 0, 0, 255], 0.03), (WHITE, 0.97)]);
+        let end = pixels.len();
+        for pixel in pixels[end - 36..].chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[0, 0, 255, 255]);
+        }
+        let pick = pick_palette_rgba(&pixels).unwrap();
+        assert_eq!(pick.primary.hex(), "#FF8A78");
+        assert!(pick.secondary_from_image);
+        assert_eq!(pick.secondary.hex(), "#9DA3FF");
+    }
+
+    #[test]
+    fn a_hue_within_the_minimum_distance_is_skipped_for_a_farther_one() {
+        // HSV hues: red 0 (primary), orange 20 (large, but nearer than 30), blue 240 (small).
+        let primary_only = pick_palette_rgba(&image(&[([255, 0, 0, 255], 1.0)])).unwrap();
+        let pick = pick_palette_rgba(&image(&[
+            ([255, 0, 0, 255], 0.50),
+            ([255, 85, 0, 255], 0.40),
+            ([0, 0, 255, 255], 0.02),
+            (WHITE, 0.08),
+        ]))
+        .unwrap();
+        assert_eq!(pick.primary, primary_only.primary);
+        assert!(pick.secondary_from_image);
+        assert_eq!(pick.secondary.hex(), "#9DA3FF");
+        // Without the blue there is no hue far enough: the secondary is the complement of the primary.
+        let pick = pick_palette_rgba(&image(&[
+            ([255, 0, 0, 255], 0.50),
+            ([255, 85, 0, 255], 0.40),
+            (WHITE, 0.10),
+        ]))
+        .unwrap();
+        assert!(!pick.secondary_from_image);
+        assert_eq!(pick.secondary.rgb, complement_accent(pick.primary.rgb));
+    }
+
+    #[test]
+    fn a_hue_just_past_the_minimum_distance_qualifies() {
+        // HSV hues 0 and 40: two separate peaks, and 40 is far enough from 0.
+        let orange_only = pick_palette_rgba(&image(&[([255, 170, 0, 255], 1.0)])).unwrap();
+        let pick = pick_palette_rgba(&image(&[
+            ([255, 0, 0, 255], 0.6),
+            ([255, 170, 0, 255], 0.4),
+        ]))
+        .unwrap();
+        assert_eq!(pick.primary.hex(), "#FF8A78");
+        assert!(pick.secondary_from_image);
+        assert_eq!(pick.secondary, orange_only.primary);
+    }
+
+    #[test]
+    fn a_single_hue_gives_the_complement_as_secondary() {
+        for colour in [[255, 0, 0], [0, 0, 255], [255, 255, 0], [90, 160, 90]] {
+            let pick = pick_palette_rgba(&image(&[([colour[0], colour[1], colour[2], 255], 1.0)]))
+                .unwrap();
+            assert!(!pick.secondary_from_image, "{colour:?}");
+            assert_eq!(pick.secondary.rgb, complement_accent(pick.primary.rgb));
+            let distance = hue_distance(pick.secondary.hue, pick.primary.hue);
+            assert!(
+                (distance - 180.0).abs() < 2.0,
+                "{colour:?} distance {distance}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_greyscale_image_has_no_pick_and_the_accent_in_use_gives_the_complement() {
+        assert_eq!(
+            pick_palette_rgba(&image(&[(WHITE, 0.5), ([128, 128, 128, 255], 0.5)])),
+            None
+        );
+        // The caller then uses its own accent (the default one here) and that accent's complement.
+        let accent = parse_hex("#A9C3FE").unwrap();
+        let service = AccentService::new();
+        service.stash("cover", "t", png(&image(&[(WHITE, 1.0)])));
+        assert_eq!(service.accent("cover", "t"), None);
+        assert_eq!(service.secondary_for(accent), complement_accent(accent));
+    }
+
+    #[test]
+    fn complement_is_opposite_in_hct_hue_and_inside_the_tone_range() {
+        for accent in [
+            [0xA9, 0xC3, 0xFE],
+            [0xFF, 0x8A, 0x78],
+            [0x9D, 0xA3, 0xFF],
+            [0xEA, 0xEA, 0x00],
+            [0x00, 0xFF, 0x52],
+            [0x12, 0x34, 0x56],
+            [0xFF, 0x00, 0x00],
+        ] {
+            let complement = complement_accent(accent);
+            let distance = hue_distance(hct_hue(complement), hct_hue(accent));
+            assert!(
+                (distance - 180.0).abs() < 2.0,
+                "{} -> {} distance {distance}",
+                hex(accent),
+                hex(complement)
+            );
+            let tone = tone_of(complement);
+            assert!(
+                (ACCENT_TONE_RANGE.0 - 0.3..=ACCENT_TONE_RANGE.1 + 0.3).contains(&tone),
+                "{} -> {} tone {tone}",
+                hex(accent),
+                hex(complement)
+            );
+        }
+    }
+
+    #[test]
+    fn complement_matches_the_recorded_values() {
+        for (accent, complement) in COMPLEMENTS {
+            assert_eq!(
+                hex(complement_accent(parse_hex(accent).unwrap())),
+                complement,
+                "{accent}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_hex_colours() {
+        assert_eq!(parse_hex("#A9C3FE"), Some([0xA9, 0xC3, 0xFE]));
+        assert_eq!(parse_hex(" a9c3fe "), Some([0xA9, 0xC3, 0xFE]));
+        assert_eq!(parse_hex("#A9C3F"), None);
+        assert_eq!(parse_hex("#GGGGGG"), None);
+        assert_eq!(parse_hex("#\u{e9}\u{e9}\u{e9}"), None);
+    }
+
+    #[test]
+    fn service_gives_the_secondary_of_the_accent_in_use() {
+        let service = AccentService::new();
+        let fixed = parse_hex("#A9C3FE").unwrap();
+        // Nothing picked yet (fixed accent, or no image): the complement.
+        assert_eq!(service.secondary_for(fixed), complement_accent(fixed));
+        let red_and_blue = png(&image(&[
+            ([255, 0, 0, 255], 0.6),
+            ([0, 0, 255, 255], 0.3),
+            (WHITE, 0.1),
+        ]));
+        service.stash("cover", "track-a", red_and_blue);
+        let accent = parse_hex(&service.accent("cover", "track-a").unwrap()).unwrap();
+        assert_eq!(hex(accent), "#FF8A78");
+        // The accent in use is this image's pick: its secondary.
+        assert_eq!(hex(service.secondary_for(accent)), "#9DA3FF");
+        // The user's fixed accent is in use instead: its complement, not the image's secondary.
+        assert_eq!(service.secondary_for(fixed), complement_accent(fixed));
+        // The slot moved on to the next cover while the page still shows the old accent: still the old pick's.
+        service.stash(
+            "cover",
+            "track-b",
+            png(&image(&[([255, 255, 0, 255], 1.0)])),
+        );
+        assert_eq!(hex(service.secondary_for(accent)), "#9DA3FF");
+        // A single-hue image: the complement of its pick.
+        let yellow = parse_hex(&service.accent("cover", "track-b").unwrap()).unwrap();
+        assert_eq!(service.secondary_for(yellow), complement_accent(yellow));
     }
 
     #[test]

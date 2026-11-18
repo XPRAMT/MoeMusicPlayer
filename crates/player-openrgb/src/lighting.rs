@@ -100,6 +100,9 @@ pub enum ColorMode {
 pub struct Palette {
     pub mode: ColorMode,
     pub accent: Rgb,
+    /// The secondary colour that goes with the accent (the image's second hue, or the accent's complement). No effect
+    /// draws with it yet.
+    pub secondary: Rgb,
     pub text: Rgb,
     /// Brightness cap 0..1.
     pub brightness: f32,
@@ -294,6 +297,7 @@ mod tests {
         Palette {
             mode,
             accent: Rgb::from_bytes(0, 0, 255),
+            secondary: Rgb::from_bytes(255, 255, 0),
             text: Rgb::from_bytes(255, 255, 255),
             brightness: 1.0,
             floor: 0.0,

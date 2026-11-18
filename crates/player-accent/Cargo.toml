@@ -3,7 +3,7 @@ name = "player-accent"
 version = "0.1.0"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
-description = "Automatic accent colour picked from a background image (HSV hue vote with an OKLab lightness floor, ADR 0057)"
+description = "Automatic accent colour and its secondary colour picked from the visible image (HSV hue vote, HCT tone range, ADR 0057)"
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
