@@ -17,7 +17,7 @@
 //!   a soft glow whose place along the long axis follows the pitch of the voice ([`VoiceInput::position`]) and whose
 //!   brightness follows the singing level; fine shimmer from the high onsets and the high energy; and a highlight at
 //!   a pseudo-random place for every drum hit ([`DrumFrame`]), wide for a kick, narrower for a snare. A single light
-//!   shows only the drum hits over the floor glow.
+//!   shows only the drum hits over the floor glow, each hit in the colour of its own place.
 //! - [`EffectKind::Flow`] 流光: colour waves travel along the long axis (slanted on a matrix). The waves move faster
 //!   when the music is louder and never stop; every beat brightens the whole canvas for a moment.
 //! - [`EffectKind::Pulse`] 脈衝: every onset launches a ring from the centre outward (to both ends of a strip, a
@@ -219,9 +219,9 @@ effect_tuning! {
 
     // ---- colour ----
     /// Rainbow: degrees of hue per second every colour drifts.
-    rainbow_drift_deg_per_s = 15.0;
+    rainbow_drift_deg_per_s = 30.0;
     /// Rainbow: degrees of hue across one long-axis length.
-    rainbow_span_deg = 240.0;
+    rainbow_span_deg = 360.0;
     /// Rainbow: degrees of hue between the low, the mid and the high onset group.
     rainbow_group_hue_deg = 100.0;
     /// Accent mode: share of white mixed into the colour of mid onsets.
@@ -301,9 +301,9 @@ effect_tuning! {
 
     // ---- 表演: base ----
     /// Brightness of the troughs of the dim flow under everything.
-    performance_base = 0.02;
+    performance_base = 0.12;
     /// Brightness the crests of that flow add.
-    performance_base_depth = 0.08;
+    performance_base_depth = 0.25;
     /// Wavelengths of that flow across the long axis.
     performance_base_waves = 1.0;
     /// Wave cycles per second passing a fixed point (at motion scale 1); it does not follow the loudness.
@@ -383,9 +383,9 @@ effect_tuning! {
     /// Accent mode: share of white mixed into a snare (the kick is the pure accent).
     performance_accent_snare_white = 0.8;
     /// Rainbow: share of white mixed into a kick.
-    performance_rainbow_kick_white = 0.45;
+    performance_rainbow_kick_white = 0.15;
     /// Rainbow: share of white mixed into a snare.
-    performance_rainbow_snare_white = 0.75;
+    performance_rainbow_snare_white = 0.35;
     /// Rainbow: degrees of hue a snare is away from the hue of its place.
     performance_rainbow_snare_hue_deg = 0.0;
 }
@@ -435,6 +435,12 @@ const NO_EVENT: Event = Event {
     u: 0.5,
     v: 0.5,
 };
+
+/// 表演: the centre of a drum hit along the long axis (its place `u` kept `performance_hit_inset` from both ends).
+fn hit_centre(event: &Event, tuning: &EffectTuning) -> f32 {
+    let inset = tuning.performance_hit_inset.clamp(0.0, 0.45);
+    inset + event.u * (1.0 - 2.0 * inset)
+}
 
 /// A well-mixed 32-bit hash of an event's serial number and an index.
 /// The drums as the beat groups give them: kick = low onset, snare = mid onset (what [`EffectEngine::advance`] uses;
@@ -1341,13 +1347,15 @@ impl<'a> Painter<'a> {
         let t = self.tuning;
         let engine = self.engine;
         if canvas.long <= 1 {
-            // A single light: only the drum hits over the floor glow (in the colour at the centre).
+            // A single light: only the drum hits over the floor glow (in the colour at the centre). Each hit
+            // takes the colour of its own place, as its centre has on a strip, so in the rainbow successive hits
+            // differ in hue.
             let mut beat = Rgb::BLACK;
             for event in engine.events.iter().filter(|event| event.alive) {
                 if event.group != HIGH {
                     beat = add(
                         beat,
-                        self.hit_color(event.group, 0.5),
+                        self.hit_color(event.group, hit_centre(event, t)),
                         self.hit_amount(event),
                     );
                 }
@@ -1419,7 +1427,6 @@ impl<'a> Painter<'a> {
             .min(t.performance_sparkle_max.round().max(1.0) as usize)
             .min(MAX_SPARKLES);
         let size = t.performance_sparkle_size_leds.max(1e-3);
-        let inset = t.performance_hit_inset.clamp(0.0, 0.45);
         for event in engine.events.iter().filter(|event| event.alive) {
             if event.group == HIGH {
                 let glow = (event.amount
@@ -1452,7 +1459,7 @@ impl<'a> Painter<'a> {
             }
             .max(t.performance_hit_min_leds / pitch)
             .max(1e-4);
-            let du = u - (inset + event.u * (1.0 - 2.0 * inset));
+            let du = u - hit_centre(event, t);
             let dv = v - (event.v - 0.5) * across_scale;
             let shape = (-(du * du + dv * dv) / (width * width)).exp();
             if shape > DEAD_LEVEL {
