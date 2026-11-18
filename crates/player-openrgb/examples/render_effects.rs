@@ -5,7 +5,8 @@
 //! cargo run -p player-openrgb --example render_effects -- <output dir> [name=value ...]
 //! ```
 //!
-//! `name=value` sets a field of `EffectTuning`, or `rhythm` / `flow_speed` of the user settings.
+//! `name=value` sets a field of `EffectTuning`, or `rhythm` / `flow_speed` / `floor` (the floor glow, 底光) of the user
+//! settings.
 //!
 //! The input is eight seconds of synthetic music at 60 frames per second: a 120 BPM kick (low bands), a snare on
 //! every second beat (mid bands), a hi-hat between the beats (high bands), a loudness swell from quiet to loud and
@@ -231,6 +232,7 @@ fn main() {
     let mut tuning = EffectTuning::default();
     let mut rhythm = 1.0f32;
     let mut flow_speed = 0.5f32;
+    let mut floor = 0.08f32;
     for arg in args {
         let Some((name, value)) = arg.split_once('=') else {
             panic!("not name=value: {arg}");
@@ -241,6 +243,7 @@ fn main() {
         match name {
             "rhythm" => rhythm = value,
             "flow_speed" => flow_speed = value,
+            "floor" => floor = value,
             _ => assert!(tuning.set(name, value), "unknown tuning field: {name}"),
         }
     }
@@ -273,7 +276,7 @@ fn main() {
         accent: Rgb::parse_hex("#4C8DFF").unwrap(),
         secondary: Rgb::parse_hex("#FF7A3D").unwrap(),
         brightness: 1.0,
-        floor: 0.08,
+        floor,
     };
     let strip20 = zone("strip 20", ZONE_TYPE_LINEAR, 20, None);
     let strip12 = zone("strip 12", ZONE_TYPE_LINEAR, 12, None);

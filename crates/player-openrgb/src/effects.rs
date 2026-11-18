@@ -36,7 +36,10 @@
 //! in the rainbow every layer takes the hue of its place and the drum hits are whiter.
 //!
 //! **Beats only add light.** A pixel is `floor × (1 − base) + base colour + beat colour`, then the brightness cap and
-//! the fade, exactly where [`crate::lighting`] applies them. `base` is the part that flows without beats; everything
+//! the fade, exactly where [`crate::lighting`] applies them. The floor glow takes the colour the base layer has at
+//! that place (the accent; in the rainbow the hue there; in the palette the accent or the secondary colour, whichever
+//! the base is nearer there, never a blend of the two), so raising it brightens without washing every LED toward
+//! the accent. A single light and the LEDs no zone covers take the colour at the canvas centre. `base` is the part that flows without beats; everything
 //! a beat causes is multiplied by the rhythm strength (律動強度) and *added*, so a beat never makes any channel darker
 //! than the same frame without it, and at strength 0 the effect still flows but ignores beats.
 //!
@@ -885,7 +888,7 @@ impl EffectEngine {
             return;
         }
         let painter = Painter::new(self, &palette, config, tuning, reversed, fade);
-        out.fill(painter.pack(Rgb::BLACK, 0.0, Rgb::BLACK));
+        out.fill(painter.pack(painter.centre_floor(), Rgb::BLACK, 0.0, Rgb::BLACK));
         lighting::for_each_zone(device, out, |zone, leds| painter.zone(zone, leds));
     }
 
@@ -915,7 +918,7 @@ impl EffectEngine {
             return;
         }
         let painter = Painter::new(self, &palette, config, tuning, reversed, fade);
-        out.fill(painter.pack(Rgb::BLACK, 0.0, Rgb::BLACK));
+        out.fill(painter.pack(painter.centre_floor(), Rgb::BLACK, 0.0, Rgb::BLACK));
         painter.zone(zone, out);
     }
 }
@@ -968,8 +971,8 @@ struct Painter<'a> {
     mode: ColorMode,
     rhythm: f32,
     reversed: bool,
-    /// The floor glow.
-    floor: Rgb,
+    /// The floor glow 0..1 (its colour is the base layer's colour at each place).
+    floor: f32,
     /// Brightness cap times fade.
     gain: f32,
     /// Brightness of the base light from the loudness.
@@ -1011,7 +1014,7 @@ impl<'a> Painter<'a> {
             mode: config.color_mode,
             rhythm,
             reversed: reversed && config.kind != EffectKind::Pulse,
-            floor: palette.accent.scale(palette.floor),
+            floor: palette.floor,
             gain: palette.brightness * unit(fade),
             level: lerp(unit(tuning.quiet_level), 1.0, engine.loudness),
             phase: engine.phase.rem_euclid(2.0) as f32,
@@ -1023,10 +1026,10 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// The pixel: the floor glow under the base light, the beat light added (each channel at most full), then the
-    /// cap and the fade.
-    fn pack(&self, base: Rgb, base_level: f32, beat: Rgb) -> u32 {
-        let floor = self.floor.scale(1.0 - unit(base_level));
+    /// The pixel: the floor glow in `floor_color` under the base light, the beat light added (each channel at most
+    /// full), then the cap and the fade.
+    fn pack(&self, floor_color: Rgb, base: Rgb, base_level: f32, beat: Rgb) -> u32 {
+        let floor = floor_color.scale(self.floor).scale(1.0 - unit(base_level));
         let sum = add(add(floor, base, 1.0), beat, 1.0);
         Rgb {
             r: sum.r.min(1.0),
@@ -1065,24 +1068,52 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// The floor colour of a single light and of the LEDs no zone covers: the floor colour at the canvas centre.
+    fn centre_floor(&self) -> Rgb {
+        match self.kind {
+            EffectKind::Performance => self.place_color(0.5),
+            _ => self.flow(0.0).2,
+        }
+    }
+
     /// The flowing base light at flow coordinate `s` (long-axis lengths; the waves move toward larger `s`): the wave
-    /// height 0..1 and the colour there.
-    fn flow(&self, s: f32) -> (f32, Rgb) {
+    /// height 0..1, the colour there and the floor glow's colour there (the palette's nearer colour, never a blend).
+    fn flow(&self, s: f32) -> (f32, Rgb, Rgb) {
         let t = self.tuning;
         let p = s * t.flow_waves - self.phase;
         let wave = (0.5 + 0.5 * (std::f32::consts::TAU * p).cos())
             .max(0.0)
             .powf(t.flow_sharpness.max(0.01));
-        let color = match self.mode {
-            ColorMode::Accent => self.palette.accent,
+        match self.mode {
+            ColorMode::Accent => (wave, self.palette.accent, self.palette.accent),
             // One crest the accent, the next the secondary colour, blending in the troughs between.
-            ColorMode::Palette => self.palette.accent.mix(
-                self.palette.secondary,
-                0.5 - 0.5 * (std::f32::consts::PI * p).cos(),
-            ),
-            ColorMode::Rainbow => Rgb::hue(self.flow_hue + t.rainbow_span_deg * s),
-        };
-        (wave, color)
+            ColorMode::Palette => {
+                let mix = 0.5 - 0.5 * (std::f32::consts::PI * p).cos();
+                let floor = if mix < 0.5 {
+                    self.palette.accent
+                } else {
+                    self.palette.secondary
+                };
+                (
+                    wave,
+                    self.palette.accent.mix(self.palette.secondary, mix),
+                    floor,
+                )
+            }
+            ColorMode::Rainbow => {
+                let color = Rgb::hue(self.flow_hue + t.rainbow_span_deg * s);
+                (wave, color, color)
+            }
+        }
+    }
+
+    /// 表演: the colour of the base at long-axis place `u` (one hue, never a mix of the two palette colours); the
+    /// voice glow and the floor glow take it too.
+    fn place_color(&self, u: f32) -> Rgb {
+        match self.mode {
+            ColorMode::Accent | ColorMode::Palette => self.palette.accent,
+            ColorMode::Rainbow => Rgb::hue(self.drift_hue + self.tuning.rainbow_span_deg * u),
+        }
     }
 
     fn zone(&self, zone: &Zone, out: &mut [u32]) {
@@ -1151,13 +1182,13 @@ impl<'a> Painter<'a> {
         };
         match self.kind {
             EffectKind::Flow => {
-                let (wave, color) = self.flow(u - 0.5 + v * t.flow_diagonal);
+                let (wave, color, floor) = self.flow(u - 0.5 + v * t.flow_diagonal);
                 let level = unit((t.flow_base + t.flow_depth * wave) * self.level);
-                self.pack(color.scale(level), level, color.scale(self.flash))
+                self.pack(floor, color.scale(level), level, color.scale(self.flash))
             }
             EffectKind::Pulse => {
                 let distance = ((u - 0.5) * (u - 0.5) + v * v).sqrt();
-                let (wave, color) = self.flow(distance);
+                let (wave, color, floor) = self.flow(distance);
                 let level = unit((t.pulse_base + t.pulse_base_depth * wave) * self.level);
                 let edge = (t.pulse_edge_leds / pitch).max(1e-4);
                 let trail = t.pulse_trail.max(1e-4);
@@ -1184,10 +1215,10 @@ impl<'a> Painter<'a> {
                         * self.rhythm;
                     beat = add(beat, self.group_color(event.group, distance), amount);
                 }
-                self.pack(color.scale(level), level, beat)
+                self.pack(floor, color.scale(level), level, beat)
             }
             EffectKind::Comet => {
-                let (wave, color) = self.flow(u - 0.5 + v * t.flow_diagonal);
+                let (wave, color, floor) = self.flow(u - 0.5 + v * t.flow_diagonal);
                 let level = unit((t.comet_base + t.comet_base_depth * wave) * self.level);
                 // A single light sits where the comets are launched.
                 let at = if single { 0.0 } else { u };
@@ -1264,11 +1295,11 @@ impl<'a> Painter<'a> {
                         beat = add(beat, color, event.amount * shape * self.rhythm);
                     }
                 }
-                self.pack(color.scale(level), level, beat)
+                self.pack(floor, color.scale(level), level, beat)
             }
             EffectKind::Performance => self.performance(canvas, along, across, u, v),
             // Drawn by `lighting`; never reaches here.
-            EffectKind::Spectrum => self.pack(Rgb::BLACK, 0.0, Rgb::BLACK),
+            EffectKind::Spectrum => self.pack(Rgb::BLACK, Rgb::BLACK, 0.0, Rgb::BLACK),
         }
     }
 
@@ -1310,7 +1341,7 @@ impl<'a> Painter<'a> {
         let t = self.tuning;
         let engine = self.engine;
         if canvas.long <= 1 {
-            // A single light: only the drum hits over the floor glow.
+            // A single light: only the drum hits over the floor glow (in the colour at the centre).
             let mut beat = Rgb::BLACK;
             for event in engine.events.iter().filter(|event| event.alive) {
                 if event.group != HIGH {
@@ -1321,7 +1352,7 @@ impl<'a> Painter<'a> {
                     );
                 }
             }
-            return self.pack(Rgb::BLACK, 0.0, beat);
+            return self.pack(self.place_color(0.5), Rgb::BLACK, 0.0, beat);
         }
         let pitch = (canvas.long - 1) as f32;
         let across_scale = (canvas.short - 1) as f32 / pitch;
@@ -1332,10 +1363,7 @@ impl<'a> Painter<'a> {
             .max(0.0)
             .powf(t.flow_sharpness.max(0.01));
         let level = unit((t.performance_base + t.performance_base_depth * wave) * self.level);
-        let place_color = match self.mode {
-            ColorMode::Accent | ColorMode::Palette => self.palette.accent,
-            ColorMode::Rainbow => Rgb::hue(self.drift_hue + t.rainbow_span_deg * u),
-        };
+        let place_color = self.place_color(u);
         let mut light = Rgb::BLACK;
 
         // 2. The voice glow.
@@ -1431,7 +1459,7 @@ impl<'a> Painter<'a> {
                 light = add(light, self.hit_color(event.group, u), amount * shape);
             }
         }
-        self.pack(place_color.scale(level), level, light)
+        self.pack(place_color, place_color.scale(level), level, light)
     }
 }
 
