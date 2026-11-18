@@ -1210,6 +1210,54 @@ export interface OpenRgbStatus {
   lightsActive: boolean;
   devices: OpenRgbDeviceStatus[];
 }
+/** One tunable of the live tuning entry (ADR 0066 D6; no interface shows it, memory only, defaults again after a restart). */
+export interface OpenRgbTuningField {
+  /** effect: Rust `EffectTuning`; onset: Rust `OnsetParams`; accent: the secondary colour's minimum hue distance. */
+  group: 'effect' | 'onset' | 'accent';
+  /** The full name: `effect.<field>`, `onset.<field>` or `accent.secondaryMinHueDistanceDeg`. */
+  name: string;
+  value: number;
+  default: number;
+}
+export interface OpenRgbTuningListing {
+  fields: OpenRgbTuningField[];
+}
+/** A device the lighting sent a frame to since the app started. */
+export interface OpenRgbDebugDevice {
+  name: string;
+  location: string;
+  leds: number;
+  /** The setting in use when its last frame was drawn. */
+  reversed: boolean;
+  /** The lighting drives it now. */
+  active: boolean;
+  /** `UpdateLEDs` packets written to it since the app started. */
+  framesSent: number;
+  /** How long writing the last one took; null before the first. */
+  lastSendMs: number | null;
+  /** How long ago the last one was written; null before the first. */
+  sinceLastSendMs: number | null;
+}
+/** What the lighting does right now, for checking it without seeing the lights (ADR 0066 D6/D7). */
+export interface OpenRgbDebugStatus {
+  connected: boolean;
+  playing: boolean;
+  lightsActive: boolean;
+  /** The effect and the colour mode the lighting thread draws with. */
+  effectKind: OpenRgbEffectKind;
+  colorMode: OpenRgbColorMode;
+  devices: OpenRgbDebugDevice[];
+  /** Frames drawn per second in the last full second; 0 when nothing was drawn for two seconds. */
+  framesPerSecond: number;
+  /** Beat events per group the effects got in the last ten seconds. */
+  beatCounts: { low: number; mid: number; high: number };
+  /** The effects' smoothed loudness 0..1. */
+  loudness: number;
+  /** Light waves, comets and sparkle bursts alive now. */
+  liveEvents: number;
+  /** `#RRGGBB`: the accent in use and its secondary colour. */
+  palette: { primary: string; secondary: string };
+}
 /** `openrgb-status` event: the new {@link OpenRgbStatus} whenever it changes. */
 export const OPENRGB_STATUS_EVENT = 'openrgb-status';
 
@@ -1757,6 +1805,23 @@ interface IpcContract {
   openrgb_reconnect: {
     args: Record<string, never>;
     result: null;
+  };
+  openrgb_debug_status: {
+    args: Record<string, never>;
+    result: OpenRgbDebugStatus;
+  };
+  openrgb_tuning_get: {
+    args: Record<string, never>;
+    result: OpenRgbTuningListing;
+  };
+  /** Rejects (changing nothing) when a name is unknown or a value is not a usable finite number. */
+  openrgb_tuning_set: {
+    args: { values: Record<string, number> };
+    result: OpenRgbTuningListing;
+  };
+  openrgb_tuning_reset: {
+    args: Record<string, never>;
+    result: OpenRgbTuningListing;
   };
   milkdrop_online_list: {
     args: Record<string, never>;

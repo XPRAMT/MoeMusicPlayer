@@ -112,6 +112,49 @@ impl Default for OnsetParams {
     }
 }
 
+macro_rules! onset_fields {
+    ($( $name:ident = $default:expr; )*) => {
+        impl OnsetParams {
+            /// Every field's name and default, in declaration order (for a caller that tunes them by name).
+            pub const FIELDS: &'static [(&'static str, f32)] = &[
+                $( (stringify!($name), $default), )*
+            ];
+
+            /// The value of the field called `name`.
+            pub fn get(&self, name: &str) -> Option<f32> {
+                match name {
+                    $( stringify!($name) => Some(self.$name), )*
+                    _ => None,
+                }
+            }
+
+            /// Sets the field called `name`. `false` (and nothing changed) for an unknown name or a non-finite value.
+            pub fn set(&mut self, name: &str, value: f32) -> bool {
+                if !value.is_finite() {
+                    return false;
+                }
+                match name {
+                    $( stringify!($name) => { self.$name = value; true } )*
+                    _ => false,
+                }
+            }
+        }
+    };
+}
+
+onset_fields! {
+    lag_seconds = DEFAULT_LAG_SECONDS;
+    mean_seconds = DEFAULT_MEAN_SECONDS;
+    threshold_factor = DEFAULT_THRESHOLD_FACTOR;
+    threshold_floor = DEFAULT_THRESHOLD_FLOOR;
+    refractory_seconds = DEFAULT_REFRACTORY_SECONDS;
+    rearm_ratio = DEFAULT_REARM_RATIO;
+    strength_span = DEFAULT_STRENGTH_SPAN;
+    energy_attack_seconds = DEFAULT_ENERGY_ATTACK_SECONDS;
+    energy_release_seconds = DEFAULT_ENERGY_RELEASE_SECONDS;
+    max_gap_seconds = DEFAULT_MAX_GAP_SECONDS;
+}
+
 /// One group's result for a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GroupBeat {
@@ -315,6 +358,36 @@ impl OnsetDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_field_is_reachable_by_name() {
+        let defaults = OnsetParams::default();
+        let mut params = defaults;
+        // Naming every field here makes a new field a compile error until it is listed in `onset_fields!`.
+        let OnsetParams {
+            lag_seconds: _,
+            mean_seconds: _,
+            threshold_factor: _,
+            threshold_floor: _,
+            refractory_seconds: _,
+            rearm_ratio: _,
+            strength_span: _,
+            energy_attack_seconds: _,
+            energy_release_seconds: _,
+            max_gap_seconds: _,
+        } = defaults;
+        assert_eq!(OnsetParams::FIELDS.len(), 10);
+        for (index, &(name, default)) in OnsetParams::FIELDS.iter().enumerate() {
+            assert_eq!(defaults.get(name), Some(default), "{name}");
+            let value = 100.0 + index as f32;
+            assert!(params.set(name, value));
+            assert_eq!(params.get(name), Some(value));
+            assert!(!params.set(name, f32::NAN));
+            assert_eq!(params.get(name), Some(value));
+        }
+        assert_eq!(params.get("nope"), None);
+        assert!(!params.set("nope", 1.0));
+    }
     use crate::{HIGH_HZ, LOW_HZ};
     use serde_json::Value;
 

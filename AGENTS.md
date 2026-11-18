@@ -60,7 +60,7 @@ MoeMusicPlayer 是以本機音樂庫為核心的 Windows／Android 播放器。�
 - 跳轉與焦點 `seekPlayback`、播放鍵與 seek 期間、換曲先備妥再切換 `track_start.rs`（ADR 0036）。
 - 切歌封面 `active-track-artwork.ts`、封面縮放 `cover-zoom.js`／`cover-swipe-feedback.js`、手勢 `swipe-dismiss.js`（ADR 0036）。
 - 即時視覺效果：分析 `crates/player-visualizer`（48 頻帶）、管線與事件 `visualizer.rs`／`visualizer-bands`、設定 `visualizer`（ADR 0056）；第 4 種樣式「MilkDrop 預設」用 Butterchurn 畫社群預設（不隨程式發行，預設庫線上瀏覽／預覽／安裝；`MilkdropVisualizer.svelte`、`MilkdropLibrary.svelte`、`milkdrop-engine.js`；ADR 0058）；第 5 種「波形」（水平／垂直、可翻轉；形狀曲線／柱狀／階梯，設定介面分四組）是自己的 WebGL 2 畫布（`WaveformVisualizer.svelte`、`waveform-visualizer.js`、設定 `visualizer.waveform`；ADR 0059）。
-- OpenRGB 音樂燈效（後端與 IPC；用戶端 `crates/player-openrgb`、執行緒 `src-tauri/src/openrgb.rs`、設定 `openrgb`、IPC `openrgb_*`；ADR 0061）。
+- OpenRGB 音樂燈效（用戶端與燈效引擎 `crates/player-openrgb`（`effects.rs` `EffectEngine`）、執行緒 `src-tauri/src/openrgb.rs`、設定 `openrgb`、IPC `openrgb_*`；即時調整入口 `openrgb_tuning.rs`（`openrgb_tuning_*`、`openrgb_debug_status`，不在介面、只在記憶體）；ADR 0061 連線與還原、ADR 0066 燈效與顏色）。
 - 歌詞來源：線上自動套用 `auto_lyric_candidate` 與 AMLL QRC（ADR 0041 D6）、本機歌詞 `parse_any_lyrics`／`lyric_roles.rs`（ADR 0040、0041）、簡繁轉換 `crates/player-zh`（ADR 0030）。
 
 **介面** → `ui.md`
@@ -132,6 +132,6 @@ MoeMusicPlayer 是以本機音樂庫為核心的 Windows／Android 播放器。�
 
 - 播放頁特效耗電（使用者決定暫停，以後再優化；`docs/status/now-playing-and-lyrics.md`、ADR 0059）：已完成被播放頁蓋住的主頁停止繪製、手把只在連線時輪詢、跑馬燈共用時鐘每秒 30 次、進度條半像素同步步進、波形細線改為低解析度光暈加線核心條帶。未做：開特效時整頁每秒 120 幀造成的 CPU（約 1.6 顆核心，與樣式無關，只有降低特效更新次數或改架構能省，兩者都需使用者決定）；粒子與環形頻譜尚未做同類 GPU 優化。量測方法：手機 busy%×MHz、輪流量、記錄使用者操作與充電，量前讀完整設定並確認走哪條繪製路徑。
 
-- OpenRGB 音樂燈效：後端、IPC 與設定介面（輸出 › RGB、播放 › RGB）已完成；實機燈光效果、Akko 鍵盤 Music 模式（DIRECT 模式只顯示左上第一格顏色）與 Android 連線未驗收（`docs/status/now-playing-and-lyrics.md`、ADR 0061）。
+- OpenRGB 音樂燈效：四種燈效（流光、脈衝、流星、頻譜）、顏色模式、設定介面（輸出 › RGB、播放 › RGB）與即時調整入口已實作；待使用者在真實燈光上調整燈效參數並定案各預設值（目前為暫定），Akko 鍵盤 Music 模式（DIRECT 模式只顯示左上第一格顏色）與 Android 驗收未做（`docs/status/now-playing-and-lyrics.md`、ADR 0061、0066）。
 
 - Android 輸出取樣率轉換（ADR 0065，`docs/status/android-platform.md`）：共用取樣率規則 `player_output_rules::rates` 與共用 rubato FFT 轉換器 `crates/player-resample` 已完成，Windows 已改用；Android 在輸出端 `OutputRateConversionSink` 轉換（USB 獨佔遇裝置不支援的取樣率改為轉換後維持獨佔；藍牙只在取樣率跟隨開啟且 A2DP 清單已知、曲目取樣率不在清單時轉換；其他輸出不轉換）。待做：UAC2 首次被拒（`RateNotListed`）後重新載入改走轉換、藍牙預測錯時中途改為轉換、實機驗收（聲音、狀態列、手機 CPU）。

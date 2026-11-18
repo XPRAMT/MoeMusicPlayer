@@ -19,7 +19,8 @@
 //!   while it asked, the lighting gets every frame whose playhead moved ([`crate::openrgb::offer_frame`], a one-slot
 //!   mailbox that never waits for the network) together with that frame's beat events (the shared
 //!   `player_visualizer::onset` detector, stepped on the emitter thread with the time since the lighting's previous
-//!   frame; the page's event does not carry them). Deactivating both also clears the analyzer, so a later activation
+//!   frame and the detection numbers in use that frame, [`crate::openrgb_tuning::onset`]; the page's event does not
+//!   carry them). Deactivating both also clears the analyzer, so a later activation
 //!   never shows stale audio.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,7 +29,7 @@ use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 use player_visualizer::follower::mixed_targets;
-use player_visualizer::onset::{OnsetDetector, OnsetParams};
+use player_visualizer::onset::OnsetDetector;
 use player_visualizer::{BandAnalyzer, STEREO_BANDS, WAVEFORM_BYTES};
 use serde::Serialize;
 use tauri::{ipc::Response, AppHandle, Emitter, Runtime, State};
@@ -195,7 +196,6 @@ fn run_emitter<R: Runtime>(app: &AppHandle<R>) {
     let mut lights_cursor: Option<u64> = None;
     // The beat events for the lighting: stepped once per frame it gets, with the time since its previous frame.
     let mut onsets = OnsetDetector::new();
-    let onset_params = OnsetParams::default();
     let mut lights_tick: Option<Instant> = None;
     loop {
         if !ACTIVE.load(Ordering::SeqCst) {
@@ -241,6 +241,8 @@ fn run_emitter<R: Runtime>(app: &AppHandle<R>) {
             let dt = lights_tick.map_or(0.0, |last| (now - last).as_secs_f32());
             lights_tick = Some(now);
             let levels = mixed_targets(&bands, 100.0);
+            // The live tuning (ADR 0066 D6) may change the detection's numbers on any frame.
+            let onset_params = crate::openrgb_tuning::onset();
             let beat = onsets.step(&levels, dt, &onset_params);
             crate::openrgb::offer_frame(&bands, beat);
         }

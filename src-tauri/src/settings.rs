@@ -1859,7 +1859,6 @@ impl OpenRgbSettings {
     }
 
     /// Whether the device `name` at `location` runs its moving effects backwards (a new device does not).
-    #[allow(dead_code)] // The lighting thread reads it once the new effects are wired in (ADR 0066, next step).
     pub fn device_reversed(&self, name: &str, location: &str) -> bool {
         self.devices
             .iter()

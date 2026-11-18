@@ -6,11 +6,10 @@
 //! - **Matrix** (W×H with a map): each column one part of the spectrum, a bar from the bottom row up (the top lit row
 //!   partly lit); only cells the map names get a colour. A matrix zone without a map is drawn as linear.
 //!
-//! Colour ([`ColorMode`]): the accent; the palette, from the accent (low) to the secondary colour (high); the earlier
-//! gradient from the text colour (low) to the accent (high) mixed like the page's effect (`mix(cText, cAccent, x)`);
-//! or a rainbow hue from red (low) to violet (high). A single LED takes its position or hue from the spectrum's
-//! centroid. Every LED keeps at least the floor glow (the accent at
-//! `floor`), the whole result is scaled by the brightness cap and by the fade.
+//! Colour ([`ColorMode`]): the accent; the palette, from the accent (low) to the secondary colour (high); or a rainbow
+//! hue from red (low) to violet (high). A single LED takes its position or hue from the spectrum's centroid. Every
+//! LED keeps at least the floor glow (the accent at `floor`), the whole result is scaled by the brightness cap and by
+//! the fade.
 
 use crate::protocol::{Device, Zone, MATRIX_NO_LED, ZONE_TYPE_MATRIX, ZONE_TYPE_SINGLE};
 
@@ -93,10 +92,6 @@ pub enum ColorMode {
     #[default]
     /// The accent alone.
     Accent,
-    /// The earlier text colour → accent gradient. The palette replaces it (ADR 0066 D4); it stays so that a caller
-    /// that still names it compiles. The spectrum drawing still draws it as before; the other effects
-    /// ([`crate::effects`]) draw it as [`ColorMode::Palette`].
-    Gradient,
     /// The rainbow.
     Rainbow,
     /// The accent together with the secondary colour (色盤).
@@ -110,7 +105,6 @@ pub struct Palette {
     pub accent: Rgb,
     /// The secondary colour that goes with the accent (the image's second hue, or the accent's complement).
     pub secondary: Rgb,
-    pub text: Rgb,
     /// Brightness cap 0..1.
     pub brightness: f32,
     /// Floor glow 0..1 (of the accent).
@@ -122,7 +116,6 @@ impl Palette {
     pub(crate) fn color_at(&self, x: f32) -> Rgb {
         match self.mode {
             ColorMode::Accent => self.accent,
-            ColorMode::Gradient => self.text.mix(self.accent, x),
             ColorMode::Palette => self.accent.mix(self.secondary, x),
             ColorMode::Rainbow => Rgb::hue(x.clamp(0.0, 1.0) * RAINBOW_HIGH_HUE),
         }
@@ -337,7 +330,6 @@ mod tests {
             mode,
             accent: Rgb::from_bytes(0, 0, 255),
             secondary: Rgb::from_bytes(255, 255, 0),
-            text: Rgb::from_bytes(255, 255, 255),
             brightness: 1.0,
             floor: 0.0,
         }
@@ -481,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn gradient_and_rainbow_run_from_low_to_high() {
+    fn palette_and_rainbow_run_from_low_to_high() {
         let bands = [1.0f32; 48];
         let spectrum = Spectrum {
             bands: &bands,
@@ -489,8 +481,9 @@ mod tests {
             bass: 0.0,
         };
         let d = device(vec![zone(ZONE_TYPE_LINEAR, 2, None)]);
-        let gradient = render_device(&d, &spectrum, &palette(ColorMode::Gradient), 1.0);
-        assert_eq!(gradient, [0x00FF_FFFF, 0x00FF_0000]);
+        // Accent blue on the first LED, the secondary yellow on the last.
+        let both = render_device(&d, &spectrum, &palette(ColorMode::Palette), 1.0);
+        assert_eq!(both, [0x00FF_0000, 0x0000_FFFF]);
         let rainbow = render_device(&d, &spectrum, &palette(ColorMode::Rainbow), 1.0);
         assert_eq!(rainbow[0], 0x0000_00FF);
         assert_eq!(rainbow[1], Rgb::hue(RAINBOW_HIGH_HUE).packed());

@@ -7,7 +7,10 @@
 //!
 //! The same vote also gives one secondary colour ([`PalettePick`]): the highest-voted hue at least
 //! [`SECONDARY_MIN_HUE_DISTANCE_DEG`] away from the primary hue, or, without one (and without an image at all), the
-//! complement of the accent in use ([`complement_accent`]). Only the lighting uses it.
+//! complement of the accent in use ([`complement_accent`]). Only the lighting uses it. The distance is a parameter
+//! ([`pick_palette_rgba_with`], [`AccentService::set_secondary_min_hue_distance`]); the constant is its default. The
+//! service keeps each picked image's hue vote, so a changed distance applies to the next
+//! [`AccentService::secondary_for`] without decoding anything again.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
@@ -38,7 +41,8 @@ pub const ACCENT_TONE_STEP: f64 = 1.0;
 /// The chroma asked of the HCT solver; far above what sRGB can show, so the solver returns the most colourful colour
 /// the gamut has at the hue and tone ("the closest available colour").
 pub const REQUESTED_CHROMA: f64 = 200.0;
-/// The secondary hue is at least this far (circular distance, in the vote's HSV hue) from the primary hue; pixels
+/// Default of the secondary colour's minimum hue distance: the secondary hue is at least this far (circular
+/// distance, in the vote's HSV hue) from the primary hue; pixels
 /// nearer than this do not vote for it. Any vote above zero qualifies (owner's decision: no minimum count).
 pub const SECONDARY_MIN_HUE_DISTANCE_DEG: f64 = 30.0;
 
@@ -74,67 +78,128 @@ pub fn pick_accent_rgba(rgba: &[u8]) -> Option<AccentPick> {
 }
 
 /// Pick the accent and the secondary colour from RGBA pixels (already downscaled; any size). `None` when the image
-/// has no usable colour (the caller then uses its own accent and [`complement_accent`]).
+/// has no usable colour (the caller then uses its own accent and [`complement_accent`]). The secondary hue is at
+/// least [`SECONDARY_MIN_HUE_DISTANCE_DEG`] from the primary hue.
 pub fn pick_palette_rgba(rgba: &[u8]) -> Option<PalettePick> {
-    let mut histogram = [0.0_f64; 360];
-    let mut saturation_sums = [0.0_f64; 360];
-    let mut coloured = 0_u64;
-    let mut total = 0_u64;
-    for pixel in rgba.chunks_exact(4) {
-        if pixel[3] < MIN_ALPHA {
-            continue;
+    pick_palette_rgba_with(rgba, SECONDARY_MIN_HUE_DISTANCE_DEG)
+}
+
+/// [`pick_palette_rgba`] with the secondary hue at least `min_hue_distance_deg` from the primary hue.
+pub fn pick_palette_rgba_with(rgba: &[u8], min_hue_distance_deg: f64) -> Option<PalettePick> {
+    Some(Voted::new(HueVote::of_rgba(rgba)?).palette(min_hue_distance_deg))
+}
+
+/// The hue vote of an image: per whole degree of HSV hue, how many coloured pixels have it and the sum of their
+/// saturations.
+#[derive(Clone, Debug, PartialEq)]
+struct HueVote {
+    histogram: [f64; 360],
+    saturation_sums: [f64; 360],
+}
+
+impl HueVote {
+    /// `None` when the image has no usable colour.
+    fn of_rgba(rgba: &[u8]) -> Option<Self> {
+        let mut histogram = [0.0_f64; 360];
+        let mut saturation_sums = [0.0_f64; 360];
+        let mut coloured = 0_u64;
+        let mut total = 0_u64;
+        for pixel in rgba.chunks_exact(4) {
+            if pixel[3] < MIN_ALPHA {
+                continue;
+            }
+            total += 1;
+            let (r, g, b) = (
+                f64::from(pixel[0]) / 255.0,
+                f64::from(pixel[1]) / 255.0,
+                f64::from(pixel[2]) / 255.0,
+            );
+            let max = r.max(g).max(b);
+            let min = r.min(g).min(b);
+            let delta = max - min;
+            let saturation = if max > 0.0 { delta / max } else { 0.0 };
+            if saturation < MIN_PIXEL_SATURATION || max < MIN_PIXEL_VALUE {
+                continue;
+            }
+            let sector = if max == r {
+                ((g - b) / delta) % 6.0
+            } else if max == g {
+                (b - r) / delta + 2.0
+            } else {
+                (r - g) / delta + 4.0
+            };
+            let hue = (sector * 60.0 + 360.0) % 360.0;
+            let bin = (hue.floor() as usize).min(359);
+            histogram[bin] += 1.0;
+            saturation_sums[bin] += saturation;
+            coloured += 1;
         }
-        total += 1;
-        let (r, g, b) = (
-            f64::from(pixel[0]) / 255.0,
-            f64::from(pixel[1]) / 255.0,
-            f64::from(pixel[2]) / 255.0,
-        );
-        let max = r.max(g).max(b);
-        let min = r.min(g).min(b);
-        let delta = max - min;
-        let saturation = if max > 0.0 { delta / max } else { 0.0 };
-        if saturation < MIN_PIXEL_SATURATION || max < MIN_PIXEL_VALUE {
-            continue;
+        if total == 0 || (coloured as f64) < total as f64 * MIN_COLOURED_SHARE {
+            return None;
         }
-        let sector = if max == r {
-            ((g - b) / delta) % 6.0
-        } else if max == g {
-            (b - r) / delta + 2.0
-        } else {
-            (r - g) / delta + 4.0
-        };
-        let hue = (sector * 60.0 + 360.0) % 360.0;
-        let bin = (hue.floor() as usize).min(359);
-        histogram[bin] += 1.0;
-        saturation_sums[bin] += saturation;
-        coloured += 1;
-    }
-    if total == 0 || (coloured as f64) < total as f64 * MIN_COLOURED_SHARE {
-        return None;
+        Some(Self {
+            histogram,
+            saturation_sums,
+        })
     }
 
-    let (peak, _) = smoothed_peak(&histogram, |_| true)?;
-    let (hue, saturation) = voted_colour(&histogram, &saturation_sums, peak);
-    let primary = accent_of_voted_colour(hue, saturation);
-
-    // The secondary vote: only the pixels whose hue is far enough from the primary hue.
-    let far_enough = |bin: usize| hue_distance(bin as f64, hue) >= SECONDARY_MIN_HUE_DISTANCE_DEG;
-    for bin in (0..360).filter(|bin| !far_enough(*bin)) {
-        histogram[bin] = 0.0;
-        saturation_sums[bin] = 0.0;
+    /// The winning hue of the vote (HSV degrees) and the accent made from it.
+    fn primary(&self) -> Option<(f64, AccentPick)> {
+        let (peak, _) = smoothed_peak(&self.histogram, |_| true)?;
+        let (hue, saturation) = voted_colour(&self.histogram, &self.saturation_sums, peak);
+        Some((hue, accent_of_voted_colour(hue, saturation)))
     }
-    let image_secondary = smoothed_peak(&histogram, far_enough)
-        .filter(|(_, votes)| *votes > 0.0)
-        .map(|(peak, _)| {
-            let (hue, saturation) = voted_colour(&histogram, &saturation_sums, peak);
-            accent_of_voted_colour(hue, saturation)
-        });
-    Some(PalettePick {
-        primary,
-        secondary: image_secondary.unwrap_or_else(|| complement_pick(primary.rgb)),
-        secondary_from_image: image_secondary.is_some(),
-    })
+
+    /// The secondary vote: only the pixels whose hue is at least `min_distance` from `primary_hue` count. `None`
+    /// when no pixel is that far.
+    fn secondary(&self, primary_hue: f64, min_distance: f64) -> Option<AccentPick> {
+        let far_enough = |bin: usize| hue_distance(bin as f64, primary_hue) >= min_distance;
+        let mut histogram = self.histogram;
+        let mut saturation_sums = self.saturation_sums;
+        for bin in (0..360).filter(|bin| !far_enough(*bin)) {
+            histogram[bin] = 0.0;
+            saturation_sums[bin] = 0.0;
+        }
+        smoothed_peak(&histogram, far_enough)
+            .filter(|(_, votes)| *votes > 0.0)
+            .map(|(peak, _)| {
+                let (hue, saturation) = voted_colour(&histogram, &saturation_sums, peak);
+                accent_of_voted_colour(hue, saturation)
+            })
+    }
+}
+
+/// A vote with its primary pick: what the service keeps per image, so the secondary colour can be taken again with
+/// another minimum hue distance without the image.
+#[derive(Clone, Debug, PartialEq)]
+struct Voted {
+    primary: AccentPick,
+    /// The primary's hue in the vote (HSV degrees), which the secondary's distance is measured from.
+    primary_hue: f64,
+    vote: HueVote,
+}
+
+impl Voted {
+    fn new(vote: HueVote) -> Self {
+        // A vote exists only with coloured pixels, so there is always a peak.
+        let (primary_hue, primary) = vote
+            .primary()
+            .unwrap_or_else(|| (0.0, accent_of_voted_colour(0.0, 1.0)));
+        Self {
+            primary,
+            primary_hue,
+            vote,
+        }
+    }
+
+    fn palette(&self, min_hue_distance_deg: f64) -> PalettePick {
+        let image_secondary = self.vote.secondary(self.primary_hue, min_hue_distance_deg);
+        PalettePick {
+            primary: self.primary,
+            secondary: image_secondary.unwrap_or_else(|| complement_pick(self.primary.rgb)),
+            secondary_from_image: image_secondary.is_some(),
+        }
+    }
 }
 
 /// Circular distance between two hues in degrees (0..=180).
@@ -247,9 +312,13 @@ pub fn pick_accent_from_image_bytes(bytes: &[u8]) -> Option<AccentPick> {
 
 /// Like [`pick_accent_from_image_bytes`], with the secondary colour.
 pub fn pick_palette_from_image_bytes(bytes: &[u8]) -> Option<PalettePick> {
+    Some(vote_of_image_bytes(bytes)?.palette(SECONDARY_MIN_HUE_DISTANCE_DEG))
+}
+
+fn vote_of_image_bytes(bytes: &[u8]) -> Option<Voted> {
     let image = image::load_from_memory(bytes).ok()?;
     let sample = image::imageops::thumbnail(&image, SAMPLE_SIZE, SAMPLE_SIZE);
-    pick_palette_rgba(sample.as_raw())
+    HueVote::of_rgba(sample.as_raw()).map(Voted::new)
 }
 
 /// HSV with value 1 to 8-bit sRGB (channels rounded like the approved preview).
@@ -275,8 +344,10 @@ struct Slot {
 #[derive(Default)]
 struct Inner {
     slots: HashMap<String, Slot>,
-    cache: HashMap<u64, Option<PalettePick>>,
+    cache: HashMap<u64, Option<Arc<Voted>>>,
     order: VecDeque<u64>,
+    /// The secondary colour's minimum hue distance when it is not the default.
+    secondary_min_hue_distance: Option<f64>,
 }
 
 /// The image each slot last loaded and the accents already picked, by image content.
@@ -320,8 +391,7 @@ impl AccentService {
             if let Some(content) = entry.content {
                 return cache
                     .get(&content)
-                    .copied()
-                    .flatten()
+                    .and_then(Option::as_ref)
                     .map(|pick| pick.primary.hex());
             }
             entry.bytes.clone()?
@@ -329,7 +399,7 @@ impl AccentService {
         let content = content_key(&bytes);
         let cached = {
             let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            inner.cache.get(&content).copied()
+            inner.cache.get(&content).cloned()
         };
         let picked = match cached {
             Some(picked) => picked,
@@ -337,9 +407,10 @@ impl AccentService {
                 #[cfg(test)]
                 self.computed
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                pick_palette_from_image_bytes(&bytes)
+                vote_of_image_bytes(&bytes).map(Arc::new)
             }
         };
+        let primary = picked.as_ref().map(|pick| pick.primary.hex());
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let std::collections::hash_map::Entry::Vacant(slot) = inner.cache.entry(content) {
             slot.insert(picked);
@@ -357,27 +428,51 @@ impl AccentService {
             entry.bytes = None;
             entry.content = Some(content);
         }
-        picked.map(|pick| pick.primary.hex())
+        primary
+    }
+
+    /// The secondary colour's minimum hue distance in use (degrees; [`SECONDARY_MIN_HUE_DISTANCE_DEG`] unless
+    /// [`set_secondary_min_hue_distance`](Self::set_secondary_min_hue_distance) changed it).
+    pub fn secondary_min_hue_distance(&self) -> f64 {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner
+            .secondary_min_hue_distance
+            .unwrap_or(SECONDARY_MIN_HUE_DISTANCE_DEG)
+    }
+
+    /// Changes the secondary colour's minimum hue distance (clamped to 0..=180 degrees; a non-finite value means the
+    /// default). Nothing is cached per distance: the service keeps each image's hue vote, and every later
+    /// [`secondary_for`](Self::secondary_for) takes the secondary from that vote with the distance in use.
+    pub fn set_secondary_min_hue_distance(&self, degrees: f64) {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.secondary_min_hue_distance = degrees.is_finite().then(|| degrees.clamp(0.0, 180.0));
     }
 
     /// The secondary colour that goes with the accent in use (whatever chose it: an image pick, the fixed accent or
     /// the fallback). When the accent is the primary of an image this service picked (the slots' current images
     /// first, then the cached picks, newest first), that pick's secondary; otherwise the accent's complement
-    /// ([`complement_accent`]). Never decodes.
+    /// ([`complement_accent`]). Never decodes: the secondary is taken from the pick's kept hue vote with the minimum
+    /// hue distance in use.
     pub fn secondary_for(&self, accent: [u8; 3]) -> [u8; 3] {
-        let from_pick = {
+        let (pick, distance) = {
             let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let mut slots: Vec<_> = inner.slots.iter().collect();
             slots.sort_by(|a, b| a.0.cmp(b.0));
-            slots
+            let pick = slots
                 .into_iter()
                 .filter_map(|(_, slot)| slot.content)
                 .chain(inner.order.iter().rev().copied())
-                .filter_map(|content| inner.cache.get(&content).copied().flatten())
-                .find(|pick| pick.primary.rgb == accent)
-                .map(|pick| pick.secondary.rgb)
+                .filter_map(|content| inner.cache.get(&content).cloned().flatten())
+                .find(|pick| pick.primary.rgb == accent);
+            let distance = inner
+                .secondary_min_hue_distance
+                .unwrap_or(SECONDARY_MIN_HUE_DISTANCE_DEG);
+            (pick, distance)
         };
-        from_pick.unwrap_or_else(|| complement_accent(accent))
+        pick.map_or_else(
+            || complement_accent(accent),
+            |pick| pick.palette(distance).secondary.rgb,
+        )
     }
 }
 
@@ -772,6 +867,50 @@ mod tests {
         // A single-hue image: the complement of its pick.
         let yellow = parse_hex(&service.accent("cover", "track-b").unwrap()).unwrap();
         assert_eq!(service.secondary_for(yellow), complement_accent(yellow));
+    }
+
+    #[test]
+    fn the_minimum_hue_distance_is_a_parameter_and_applies_to_picked_images() {
+        // HSV hues: red 0 (primary), orange 20 (large), blue 240 (small).
+        let pixels = image(&[
+            ([255, 0, 0, 255], 0.50),
+            ([255, 85, 0, 255], 0.40),
+            ([0, 0, 255, 255], 0.02),
+            (WHITE, 0.08),
+        ]);
+        let default = pick_palette_rgba(&pixels).unwrap();
+        assert_eq!(
+            pick_palette_rgba_with(&pixels, SECONDARY_MIN_HUE_DISTANCE_DEG),
+            Some(default)
+        );
+        assert_eq!(default.secondary.hex(), "#9DA3FF");
+        // A smaller distance lets the orange in; the primary does not depend on the distance.
+        let near = pick_palette_rgba_with(&pixels, 15.0).unwrap();
+        assert_eq!(near.primary, default.primary);
+        assert!(near.secondary_from_image);
+        assert_ne!(near.secondary, default.secondary);
+        // No hue is 181 degrees away: the complement.
+        let none = pick_palette_rgba_with(&pixels, 181.0).unwrap();
+        assert!(!none.secondary_from_image);
+        assert_eq!(none.secondary.rgb, complement_accent(none.primary.rgb));
+
+        // The service: an image picked before the change follows the new distance without being decoded again.
+        let service = AccentService::new();
+        assert_eq!(
+            service.secondary_min_hue_distance(),
+            SECONDARY_MIN_HUE_DISTANCE_DEG
+        );
+        service.stash("cover", "t", png(&pixels));
+        let accent = parse_hex(&service.accent("cover", "t").unwrap()).unwrap();
+        assert_eq!(service.secondary_for(accent), default.secondary.rgb);
+        service.set_secondary_min_hue_distance(15.0);
+        assert_eq!(service.secondary_min_hue_distance(), 15.0);
+        assert_eq!(service.secondary_for(accent), near.secondary.rgb);
+        service.set_secondary_min_hue_distance(500.0);
+        assert_eq!(service.secondary_min_hue_distance(), 180.0);
+        service.set_secondary_min_hue_distance(f64::NAN);
+        assert_eq!(service.secondary_for(accent), default.secondary.rgb);
+        assert_eq!(service.computed.load(Ordering::Relaxed), 1);
     }
 
     #[test]
