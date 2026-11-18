@@ -53,7 +53,7 @@ export const VISUALIZER_FILL_DIRECTIONS = Object.freeze(/** @type {const} */ (['
 export const VISUALIZER_WAVE_ORIENTATIONS = Object.freeze(/** @type {const} */ (['horizontal', 'vertical']));
 /** What the waveform draws through the 48 bands: a smooth curve or 48 steps (ADR 0059). */
 export const VISUALIZER_WAVE_SHAPES = Object.freeze(/** @type {const} */ (['curve', 'steps']));
-/** The most waveform lanes drawn (`laneCount`); two lanes rest at `positionPercent` ∓ `gapPercent` / 2 (ADR 0059). */
+/** The most waveform lanes drawn (`laneCount`); two lanes rest at the centre ∓ `gapPercent` / 2 (ADR 0059). */
 export const VISUALIZER_WAVE_LANE_COUNT = 2;
 export const VISUALIZER_WAVE_LANE_COUNT_MIN = 1;
 export const VISUALIZER_SPREAD_MODES = Object.freeze(/** @type {const} */ (['outward', 'inward', 'linear']));
@@ -141,10 +141,11 @@ function styleOf(style) {
 const LEGACY_WAVE_LANE_POSITIONS = Object.freeze([75, 25]);
 
 /**
- * The waveform's centre (`positionPercent`; one lane rests on it, two lanes rest at centre ∓ gap / 2) and the gap
+ * The waveform's centre (`positionPercent`, 0 = the waveform's base: `visualizerWavePositionPercent`; one lane rests on
+ * it, two lanes rest at centre ∓ gap / 2) and the gap
  * between two lanes (`gapPercent`). A file written before them stored a rest line per lane (`lanes[i].positionPercent`);
  * such a file is read once (the Rust `lenient_visualizer` does the same): the gap is the distance between the two
- * lines; the centre is lane 1's line with one lane (so the shown line does not move) and the midpoint of the two lines
+ * lines; the centre is lane 1's number with one lane and the midpoint of the two lines
  * (rounded) with two lanes. A missing or malformed old lane takes that lane's old default. A present `positionPercent`
  * or `gapPercent` wins over the old lanes (malformed: the default). The next save writes only the new keys.
  * @param {Record<string, any> | undefined} waveform
@@ -319,13 +320,28 @@ export function visualizerWaveGapPercent(wave) {
 }
 
 /**
- * The centre (percent of the window height; one line rests on it, two lines at centre ∓ gap / 2) the waveform is
- * drawn with: the one place that decides it, used by the shader uniforms. Two inward lines:
- * `VISUALIZER_WAVE_INWARD_POSITION_PERCENT`; otherwise the stored `positionPercent`.
+ * Whether the stored `positionPercent` is measured from the drawing frame's bottom rather than its top: 0 % is always
+ * the waveform's base, the side opposite its peaks (owner's decision, ADR 0059). One line pointing up and two lines
+ * pointing outward measure from the bottom (horizontal: the bottom edge; vertical: the left edge); one line pointing
+ * down from the top (horizontal: the top edge; vertical: the right edge). The same rule for both orientations, since
+ * vertical is the horizontal frame turned. Two inward lines have a fixed centre and do not use it.
+ * @param {Partial<VisualizerWaveformSettings> | undefined} wave
+ */
+export function visualizerWavePositionFromBottom(wave) {
+  return wave?.laneCount === 2 ? wave?.pairDirection !== 'inward' : wave?.singleDirection !== 'down';
+}
+
+/**
+ * The centre in the drawing frame (percent of the frame height from its top edge; one line rests on it, two lines at
+ * centre ∓ gap / 2) the waveform is drawn with: the one place that turns the stored `positionPercent` into a drawing
+ * position, used by the shader uniforms. Two inward lines: `VISUALIZER_WAVE_INWARD_POSITION_PERCENT`; measured from
+ * the bottom (`visualizerWavePositionFromBottom`): 100 − the stored value; otherwise the stored value.
  * @param {Partial<VisualizerWaveformSettings> | undefined} wave
  */
 export function visualizerWavePositionPercent(wave) {
-  return visualizerWaveLayoutIsFixed(wave) ? VISUALIZER_WAVE_INWARD_POSITION_PERCENT : Number(wave?.positionPercent) || 0;
+  if (visualizerWaveLayoutIsFixed(wave)) return VISUALIZER_WAVE_INWARD_POSITION_PERCENT;
+  const stored = Number(wave?.positionPercent) || 0;
+  return visualizerWavePositionFromBottom(wave) ? 100 - stored : stored;
 }
 
 /**

@@ -1252,13 +1252,15 @@ pub struct VisualizerMilkdrop {
 }
 
 /// Settings of the waveform style (ADR 0059). `height_percent` is the height of the curve at a full-scale band as a
-/// share of the window height. `position_percent` is the centre (share of the window height, 0 = top edge,
-/// 100 = bottom edge): `lane_count` 1 draws the left/right mix on it; 2 draws the left channel at centre - gap / 2 and
-/// the right channel at centre + gap / 2 (`gap_percent`, share of the window height). `fill` false draws thin lines.
+/// share of the window height. `position_percent` is the centre (share of the window height, 0 = the waveform's base,
+/// the side opposite its peaks: one line up or two lines outward 0 = bottom edge, one line down 0 = top edge; two
+/// inward lines ignore it; only the page turns it into a drawing position): `lane_count` 1 draws the left/right mix on
+/// it; 2 draws the left channel above the centre and the right channel below it, `gap_percent` (share of the window
+/// height) apart. `fill` false draws thin lines.
 /// `single_direction` (one line) and `pair_direction` (two lines) choose where the peaks point; both are kept when the
 /// line count changes, and the fill always lies on the side opposite the peaks. `frequency_scale` shows the frequency labels (Hz, on the band
 /// scale of the drawing) along the bottom of the window (vertical: the left edge). `orientation` turns the picture
-/// (vertical: the position is measured from the right edge, a peak up / down points right / left); `flip` puts
+/// (vertical: bottom / top become left / right, a peak up / down points right / left); `flip` puts
 /// the low bands at the right (vertical: the bottom) instead of the left (the top). `shape` is the shape drawn
 /// through the bands; `glow_percent` scales the thin line's glow (100 = the original look, used only without a fill).
 /// The thin line's thickness is fixed (a stored `lineWidthPercent` from an older file is ignored and not written
@@ -1544,7 +1546,7 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
         });
     // The centre and the gap. A file written before them stored a rest line per lane (`lanes[i].positionPercent`) and
     // is read once like the page does (`normalizeWaveCenterAndGap`): the gap is the distance between the two lines;
-    // the centre is lane 1's line with one lane (the shown line does not move) and the midpoint of the two lines
+    // the centre is lane 1's number with one lane and the midpoint of the two lines
     // (rounded) with two lanes. A missing or malformed old lane takes that lane's old default. A present
     // `positionPercent` / `gapPercent` wins over the old lanes (malformed: the default); the next save drops `lanes`.
     let percent_in = |value: Option<&serde_json::Value>, (low, high): (u8, u8), default: u8| {

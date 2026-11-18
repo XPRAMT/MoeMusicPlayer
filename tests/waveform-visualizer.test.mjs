@@ -17,6 +17,7 @@ import {
   visualizerStyleSettings,
   visualizerWaveGapPercent,
   visualizerWaveLayoutIsFixed,
+  visualizerWavePositionFromBottom,
   visualizerWavePositionPercent,
   withVisualizerStyleValues,
 } from '../src/lib/now-playing-visualizer.js';
@@ -184,7 +185,8 @@ test('the waveform style keeps its own values and the tab shows its sliders (hei
 });
 
 test('uniforms: one lane draws the mix at the centre; two lanes draw the left channel above and the right channel below, gap apart', () => {
-  const one = uniformsOf({ laneCount: 1, positionPercent: 60, gapPercent: 40 });
+  // One line up and two outward lines count the stored position from the bottom: stored 40 rests at 0.6 from the top.
+  const one = uniformsOf({ laneCount: 1, positionPercent: 40, gapPercent: 40 });
   assert.equal(one.two, 0);
   assert.equal(one.row[0], WAVEFORM_ROW_MIXED);
   assert.ok(Math.abs(one.pos[0] - 0.6) < 1e-6, 'the gap means nothing with one lane');
@@ -193,11 +195,11 @@ test('uniforms: one lane draws the mix at the centre; two lanes draw the left ch
   assert.equal(two.two, 1);
   assert.deepEqual([...two.row], [WAVEFORM_ROW_LEFT, WAVEFORM_ROW_RIGHT]);
   assert.deepEqual([...two.pos].map((value) => Math.round(value * 100)), [30, 70]);
-  const touching = uniformsOf({ laneCount: 2, positionPercent: 40, gapPercent: 0 });
+  const touching = uniformsOf({ laneCount: 2, positionPercent: 60, gapPercent: 0 });
   assert.deepEqual([...touching.pos].map((value) => Math.round(value * 100)), [40, 40], 'gap 0: both on the centre');
   assert.deepEqual([...touching.row], [WAVEFORM_ROW_LEFT, WAVEFORM_ROW_RIGHT]);
   // Past a window edge the line is drawn there (off screen), not moved.
-  const past = uniformsOf({ laneCount: 2, positionPercent: 90, gapPercent: 40 });
+  const past = uniformsOf({ laneCount: 2, positionPercent: 10, gapPercent: 40 });
   assert.deepEqual([...past.pos].map((value) => Math.round(value * 100)), [70, 110]);
 });
 
@@ -230,7 +232,7 @@ test('the gap: two inward lines always use 100 (rest lines at the centre ∓ 50 
   assert.ok(!/gapPercent\)/.test(source.replace(/\/\*\*[\s\S]*?\*\//g, '')), 'no other read of gapPercent in the drawing code');
 });
 
-test('the position: two inward lines always use 50 (rest lines on the window edges), outward and one line the stored value', () => {
+test('the position: two inward lines always use 50 (rest lines on the window edges), outward and one line the stored value from their base', () => {
   assert.equal(VISUALIZER_WAVE_INWARD_POSITION_PERCENT, 50);
   const pos = (settings) => [...waveformUniforms(settings, createWaveformUniforms()).pos].map((value) => Math.round(value * 100));
   for (const positionPercent of [0, 30, 50, 85, 100]) {
@@ -242,14 +244,15 @@ test('the position: two inward lines always use 50 (rest lines on the window edg
       assert.deepEqual(pos(wave({ laneCount: 2, pairDirection: 'inward', positionPercent, gapPercent: 30, orientation })), [0, 100], orientation);
     }
     const outward = wave({ laneCount: 2, pairDirection: 'outward', positionPercent, gapPercent: 30 });
-    assert.equal(visualizerWavePositionPercent(outward), positionPercent, `outward, stored ${positionPercent}`);
-    assert.deepEqual(pos(outward), [positionPercent - 15, positionPercent + 15]);
+    assert.equal(visualizerWavePositionPercent(outward), 100 - positionPercent, `outward, stored ${positionPercent}`);
+    assert.deepEqual(pos(outward), [85 - positionPercent, 115 - positionPercent]);
     for (const singleDirection of ['up', 'down']) {
-      // One line: the pair direction means nothing, the stored position is used.
+      // One line: the pair direction means nothing, the stored position is used (up: from the bottom).
       const one = wave({ laneCount: 1, pairDirection: 'inward', singleDirection, positionPercent });
+      const frame = singleDirection === 'up' ? 100 - positionPercent : positionPercent;
       assert.equal(visualizerWaveLayoutIsFixed(one), false);
-      assert.equal(visualizerWavePositionPercent(one), positionPercent, `one line ${singleDirection}, stored ${positionPercent}`);
-      assert.deepEqual(pos(one), [positionPercent, positionPercent]);
+      assert.equal(visualizerWavePositionPercent(one), frame, `one line ${singleDirection}, stored ${positionPercent}`);
+      assert.deepEqual(pos(one), [frame, frame]);
     }
   }
   // Switching back to outward (or to one line) uses the stored position again; the switch does not change it.
@@ -258,14 +261,40 @@ test('the position: two inward lines always use 50 (rest lines on the window edg
   assert.deepEqual(pos(inward.waveform), [0, 100]);
   const back = withVisualizerStyleValues(inward, 'waveform', { pairDirection: 'outward' });
   assert.equal(back.waveform.positionPercent, 30);
-  assert.deepEqual(pos(back.waveform), [15, 45]);
+  assert.deepEqual(pos(back.waveform), [55, 85]);
   const single = withVisualizerStyleValues(inward, 'waveform', { laneCount: 1 });
-  assert.deepEqual(pos(single.waveform), [30, 30]);
+  assert.deepEqual(pos(single.waveform), [70, 70]);
   // The uniforms do not decide the position themselves, and nothing else in the drawing code reads it.
   const source = read('../src/lib/waveform-visualizer.js');
   assert.match(source, /const center = visualizerWavePositionPercent\(values\) \/ 100;/);
   assert.ok(!/positionPercent/.test(source.replace(/\/\*\*[\s\S]*?\*\//g, '')), 'no other read of positionPercent in the drawing code');
   assert.ok(!/positionPercent/.test(read('../src/lib/WaveformVisualizer.svelte')), 'the component does not read the stored position');
+});
+
+test('the position counts from the waveform\'s base: 0 % is the side opposite the peaks, one rule for both orientations', () => {
+  // Frame y (percent from the drawing frame's top; vertical: from the right edge) of the stored 0 % and 100 %.
+  const frame = (patch) => [0, 100].map((positionPercent) => visualizerWavePositionPercent(wave({ ...patch, positionPercent })));
+  for (const orientation of ['horizontal', 'vertical']) {
+    // Horizontal up / vertical 向右: 0 % at the bottom / left edge (frame 100); down / 向左: at the top / right (frame 0).
+    assert.deepEqual(frame({ orientation, laneCount: 1, singleDirection: 'up' }), [100, 0], `${orientation} one line up`);
+    assert.deepEqual(frame({ orientation, laneCount: 1, singleDirection: 'down' }), [0, 100], `${orientation} one line down`);
+    // Two outward lines like one line up; two inward lines stay fixed at 50.
+    assert.deepEqual(frame({ orientation, laneCount: 2, pairDirection: 'outward' }), [100, 0], `${orientation} two outward`);
+    assert.deepEqual(frame({ orientation, laneCount: 2, pairDirection: 'inward' }), [50, 50], `${orientation} two inward`);
+    assert.equal(visualizerWavePositionFromBottom(wave({ orientation, laneCount: 1, singleDirection: 'up' })), true);
+    assert.equal(visualizerWavePositionFromBottom(wave({ orientation, laneCount: 1, singleDirection: 'down' })), false);
+    assert.equal(visualizerWavePositionFromBottom(wave({ orientation, laneCount: 2, pairDirection: 'outward', singleDirection: 'down' })), true);
+  }
+  // The stored 50 is the same picture as before (frame 50) in every case; the stored number is not converted.
+  for (const patch of [{}, { singleDirection: 'down' }, { laneCount: 2 }, { laneCount: 2, pairDirection: 'inward' }]) {
+    assert.equal(visualizerWavePositionPercent(wave({ ...patch, positionPercent: 50 })), 50, JSON.stringify(patch));
+  }
+  assert.equal(wave({ positionPercent: 20 }).positionPercent, 20, 'the stored value is read as it is');
+  // The drawing code turns nothing itself: the rule lives only in visualizerWavePositionPercent.
+  const np = read('../src/lib/now-playing-visualizer.js');
+  assert.match(np, /return visualizerWavePositionFromBottom\(wave\) \? 100 - stored : stored;/);
+  const drawing = read('../src/lib/waveform-visualizer.js').replace(/\/\*\*[\s\S]*?\*\//g, '');
+  assert.ok(!/visualizerWavePositionFromBottom|1 - center/.test(drawing), 'the uniforms do not flip the position again');
 });
 
 test('uniforms: the peaks point where 波形方向 says, in every style; the default is up / outward', () => {
@@ -292,7 +321,7 @@ test('uniforms: the fill lies opposite the peaks; its far boundary is the window
   assert.deepEqual(bounds({ positionPercent: 30 })[0], 1);
   assert.deepEqual(bounds({ positionPercent: 30, singleDirection: 'down' })[0], 0);
   // Two lines outward: both fills end at the centre line (the band between the lines); inward: at their window edge.
-  assert.deepEqual(bounds({ laneCount: 2, positionPercent: 40, gapPercent: 30 }), [0.4, 0.4]);
+  assert.deepEqual(bounds({ laneCount: 2, positionPercent: 60, gapPercent: 30 }), [0.4, 0.4]);
   assert.deepEqual(bounds({ laneCount: 2, positionPercent: 40, gapPercent: 30, pairDirection: 'inward' }), [0, 1]);
   // The boundary is on the side opposite the peaks: a peak up (sign -1) fills toward a larger y.
   // Centre 50: two inward lines (gap fixed at 100) rest on the window edges, not past them.
@@ -306,16 +335,17 @@ test('uniforms: the fill lies opposite the peaks; its far boundary is the window
 
 test('uniforms: each line\'s height is the setting times its space to the boundary its peaks point to', () => {
   const amps = (patch) => [...uniformsOf(patch).amp].map((value) => Math.round(value * 1000) / 1000);
-  // One line at 30 % from the top: up into 0.30, down into 0.70, thin or filled alike.
+  // One line at 30 % from the top (up: stored 70, from the bottom; down: stored 30): up into 0.30, down into 0.70,
+  // thin or filled alike.
   for (const fillPatch of [{ fill: false }, { fillStyle: 'center' }, { fillStyle: 'edge' }]) {
-    assert.deepEqual(amps({ ...fillPatch, positionPercent: 30, heightPercent: 90 })[0], 0.27);
+    assert.deepEqual(amps({ ...fillPatch, positionPercent: 70, heightPercent: 90 })[0], 0.27);
     assert.deepEqual(amps({ ...fillPatch, positionPercent: 30, heightPercent: 90, singleDirection: 'down' })[0], 0.63);
   }
   // Two lines outward at 30 % and 70 %: each to its own window edge, the same in every style (no halving for two lanes).
   for (const patch of [{ fill: false }, { fillStyle: 'center' }, { fillStyle: 'edge' }]) {
     assert.deepEqual(amps({ ...patch, laneCount: 2, positionPercent: 50, gapPercent: 40, heightPercent: 50 }), [0.15, 0.15], JSON.stringify(patch));
   }
-  assert.deepEqual(amps({ fill: false, laneCount: 2, positionPercent: 40, gapPercent: 20, heightPercent: 100 }), [0.3, 0.5]);
+  assert.deepEqual(amps({ fill: false, laneCount: 2, positionPercent: 60, gapPercent: 20, heightPercent: 100 }), [0.3, 0.5]);
   assert.deepEqual(amps({ laneCount: 2, positionPercent: 50, gapPercent: 0, heightPercent: 100 }), [0.5, 0.5]);
   // Two lines inward: each to the centre line (gap / 2, the gap fixed at 100), so at 100 % the two peaks just meet and
   // never cross; the stored gap changes nothing.
@@ -323,10 +353,11 @@ test('uniforms: each line\'s height is the setting times its space to the bounda
   assert.deepEqual(amps({ laneCount: 2, pairDirection: 'inward', positionPercent: 50, gapPercent: 60, heightPercent: 50 }), [0.25, 0.25]);
   assert.deepEqual(amps({ laneCount: 2, pairDirection: 'inward', gapPercent: 0, heightPercent: 100 }), [0.5, 0.5]);
   // A line at the edge it peaks towards (or past it) has no space and stays flat.
-  assert.deepEqual(amps({ fill: false, positionPercent: 0, heightPercent: 100 })[0], 0);
+  assert.deepEqual(amps({ fill: false, positionPercent: 100, heightPercent: 100 })[0], 0);
+  assert.deepEqual(amps({ fill: false, positionPercent: 0, heightPercent: 100 })[0], 1, 'up at 0 % rests on the bottom edge');
   assert.deepEqual(amps({ singleDirection: 'down', positionPercent: 100, heightPercent: 100 })[0], 0);
   assert.deepEqual(amps({ singleDirection: 'down', positionPercent: 0, heightPercent: 100 })[0], 1);
-  assert.deepEqual(amps({ laneCount: 2, positionPercent: 90, gapPercent: 40, heightPercent: 100 }), [0.7, 0]);
+  assert.deepEqual(amps({ laneCount: 2, positionPercent: 10, gapPercent: 40, heightPercent: 100 }), [0.7, 0]);
   // The stored value and the slider keep the setting.
   const settings = normalizeVisualizerSettings({ style: 'waveform', waveform: { laneCount: 2, heightPercent: 40 } });
   waveformUniforms(settings.waveform, createWaveformUniforms());
@@ -670,9 +701,11 @@ test('the 特效 tab, 版面: 方向, 條數, 波形方向, the position, 間距
   // The position: one slider whatever the lane count, renamed when vertical, with its hint; not shown for two inward
   // lines (their position is fixed at 50, the same shared visualizerWaveLayoutIsFixed as 間距).
   assert.equal((layout.match(/<strong>\{vertical \? '水平位置' : '垂直位置'\}<\/strong>/g) ?? []).length, 1);
-  assert.match(layout, /\{#if !visualizerWaveLayoutIsFixed\(wave\)\}\s*<div class="lyrics-preference-range">\s*<span><strong>\{vertical \? '水平位置' : '垂直位置'\}<\/strong>[\s\S]*?<p class="source-muted-note">\{vertical \? '0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心' : '0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心'\}<\/p>\s*<\/div>\s*\{\/if\}\s*\{#if wave\.laneCount === 2 && !visualizerWaveLayoutIsFixed\(wave\)\}/);
+  // Its hint names the two ends for the shown direction and line count: 0 % is the waveform's base (one line up, two
+  // outward lines: the bottom / vertical the left; one line down: the top / vertical the right), decided by the same
+  // visualizerWavePositionFromBottom the drawing uses.
+  assert.match(layout, /\{#if !visualizerWaveLayoutIsFixed\(wave\)\}\s*<div class="lyrics-preference-range">\s*<span><strong>\{vertical \? '水平位置' : '垂直位置'\}<\/strong>[\s\S]*?<p class="source-muted-note">\s*\{#if wave\.laneCount === 2\}\s*\{vertical \? '兩條線的中心：0% 在視窗最左側，100% 在最右側' : '兩條線的中心：0% 在視窗最下方，100% 在最上方'\}\s*\{:else if visualizerWavePositionFromBottom\(wave\)\}\s*\{vertical \? '0% 在視窗最左側，100% 在最右側' : '0% 在視窗最下方，100% 在最上方'\}\s*\{:else\}\s*\{vertical \? '0% 在視窗最右側，100% 在最左側' : '0% 在視窗最上方，100% 在最下方'\}\s*\{\/if\}\s*<\/p>\s*<\/div>\s*\{\/if\}\s*\{#if wave\.laneCount === 2 && !visualizerWaveLayoutIsFixed\(wave\)\}/);
   assert.match(layout, /<strong>\{vertical \? '水平位置' : '垂直位置'\}<\/strong><output>\{wave\.positionPercent\}%<\/output>[\s\S]*?min=\{VISUALIZER_POSITION_PERCENT_MIN\}\s+max=\{VISUALIZER_POSITION_PERCENT_MAX\}[\s\S]*?aria-label=\{vertical \? '水平位置' : '垂直位置'\}[\s\S]*?updateVisualizerStyleValues\(\{ positionPercent: Number\(event\.currentTarget\.value\) \}\)/);
-  assert.ok(layout.includes("{vertical ? '0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心' : '0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心'}"));
   // 間距 only with two outward lines (inward the gap is fixed at 100, the shared visualizerWaveLayoutIsFixed); its hint
   // does not change with the orientation.
   assert.match(layout, /\{#if wave\.laneCount === 2 && !visualizerWaveLayoutIsFixed\(wave\)\}\s*<div class="lyrics-preference-range">\s*<span><strong>間距<\/strong><output>\{wave\.gapPercent\}%<\/output><\/span>[\s\S]*?min=\{VISUALIZER_GAP_PERCENT_MIN\}\s+max=\{VISUALIZER_GAP_PERCENT_MAX\}[\s\S]*?updateVisualizerStyleValues\(\{ gapPercent: Number\(event\.currentTarget\.value\) \}\)[\s\S]*?<p class="source-muted-note">兩條線之間的距離，占視窗高度的百分比<\/p>\s*<\/div>\s*\{\/if\}/);
@@ -734,7 +767,8 @@ test('the 特效 tab, 顏色 and 聲音反應: 不透明度 and 流動速度 (al
 test('every new string is in the English, Japanese and Simplified catalogs and no removed string is left in them', () => {
   const strings = [
     '波形', '一到兩條波形，跟著音樂擺動', '版面', '外形', '顏色', '聲音反應', '方向', '水平', '垂直', '條數', '1 條', '2 條（左右聲道）',
-    '垂直位置', '水平位置', '0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心', '0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心',
+    '垂直位置', '水平位置', '0% 在視窗最上方，100% 在最下方', '0% 在視窗最下方，100% 在最上方', '0% 在視窗最右側，100% 在最左側', '0% 在視窗最左側，100% 在最右側',
+    '兩條線的中心：0% 在視窗最下方，100% 在最上方', '兩條線的中心：0% 在視窗最左側，100% 在最右側',
     '間距', '兩條線之間的距離，占視窗高度的百分比', '翻轉（低頻改在右側）', '翻轉（低頻改在下方）', '頻率刻度',
     '波形方向', '向上', '向下', '向右', '向左', '向外', '向內',
     '形狀', '曲線', '階梯', '填色', '不填', '靠線濃', '靠邊濃',
@@ -742,8 +776,10 @@ test('every new string is in the English, Japanese and Simplified catalogs and n
     '不透明度', '流動速度', '動畫速度', '聲音靈敏度', '回落柔和度',
   ];
   const removed = ['兩條都開時，第 1 條畫左聲道、第 2 條畫右聲道；只開一條時畫混合聲道。', '關閉時只畫一條細線', '填滿方向', '中心填色', '邊緣到中間', '波形 1', '波形 2', '波形上下擺動的幅度，占視窗高度的百分比',
-    '填色方向', '水平波形', '橫向的一到兩條波形，跟著音樂擺動', '從視窗上下邊緣填到兩條線，中間留空', '波形線以上，填到視窗最上緣', '波形線以下，填到視窗最下緣', '波形 1（左聲道）', '波形 2（右聲道）', '0% 在視窗最上方，100% 在最下方', '頻帶滿刻度時，波形離基準線的高度，占視窗高度的百分比',
+    '填色方向', '水平波形', '橫向的一到兩條波形，跟著音樂擺動', '從視窗上下邊緣填到兩條線，中間留空', '波形線以上，填到視窗最上緣', '波形線以下，填到視窗最下緣', '波形 1（左聲道）', '波形 2（右聲道）', '頻帶滿刻度時，波形離基準線的高度，占視窗高度的百分比',
     '兩條線之間的距離，占視窗寬度的百分比',
+    // The position hints from when 0 % was always the top (vertical: the right) edge.
+    '0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心', '0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心',
     // The big cards' hints, the 填滿 switch and the hints of the two checkboxes and of the sliders only this tab used
     // (聲音靈敏度 and 回落柔和度 keep their hint strings: the RGB tab still shows them).
     '頻率由左到右排列，波峰朝上', '頻率由上到下排列，波峰朝右', '翻轉', '關閉時低頻在左（水平）或上（垂直）；打開後低頻改在右或下', '2 條', '畫左右混合的一條波形', '第 1 條畫左聲道、第 2 條畫右聲道',

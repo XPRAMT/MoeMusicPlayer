@@ -63,9 +63,11 @@ export function createWaveformUniforms() {
  * Channels: one lane draws the mix (row 0); two lanes draw the left channel (row 1) in slot 0 and the right channel
  * (row 2) in slot 1. One lane rests on the centre; two lanes rest at `centre - gap / 2` (slot 0, the upper line, left
  * channel) and `centre + gap / 2` (slot 1, the lower line, right channel), so the picture is symmetric about the
- * centre. The centre is `visualizerWavePositionPercent` and the gap `visualizerWaveGapPercent`: the stored
- * `positionPercent` and `gapPercent`, but always 50 and 100 for two lines pointing inward (they rest on the window's
- * two edges; the stored values are kept for outward and one line). With a gap of 0 both
+ * centre. The centre is `visualizerWavePositionPercent` (already in the drawing frame, measured from its top: the
+ * stored `positionPercent` counts from the waveform's base, so one line up and two outward lines get 100 − the stored
+ * value and one line down the stored value) and the gap `visualizerWaveGapPercent`, but always 50 and 100 for two
+ * lines pointing inward (they rest on the window's two edges; the stored values are kept for outward and one line).
+ * Everything below works on that frame position. With a gap of 0 both
  * rest on the centre and the slot rule still holds (slot 0 peaks up, slot 1 peaks down). A line past a window edge is
  * drawn there (partly or wholly off screen).
  *
@@ -86,7 +88,7 @@ export function createWaveformUniforms() {
  *
  * Orientation: every rule above is written for the horizontal picture ("top" = where an up peak points). Vertical is
  * that picture turned 90° clockwise, done in the shader's drawing frame (`vertical`): the top edge becomes the right
- * edge, the bottom edge the left one, so the position is measured from the right edge and an up peak points right.
+ * edge, the bottom edge the left one, so the frame position is measured from the right edge and an up peak points right.
  * `flip` reverses the frequency axis only.
  *
  * Look: `shape` picks what `level` returns (the curve or steps); `glow` is `glowPercent` as a factor and only changes
