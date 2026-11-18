@@ -20,6 +20,17 @@
 //! - The **strength** is how far the flux was above the threshold, [`OnsetParams::strength_span`] mapping to 1.
 //! - The **energy** is the mean level of the group, followed with separate attack and release time constants.
 //!
+//! Besides the three groups the detector tells **drums** apart ([`OnsetDetector::drums`]): the **kick** is the low
+//! group's beat; the **snare** is a broadband burst, detected the same way over the mid and high bands together
+//! ([`BROAD_BANDS`]) with a flux that is the mean rise times the share of those bands that rise by more than
+//! [`OnsetParams::broad_rise_min`] (a snare or a clap lifts most of the bands at once, a note only a few) and with
+//! its own floor [`OnsetParams::broad_threshold_floor`].
+//!
+//! The defaults were calibrated on real songs against drum picks taken from the songs without their vocals (offline,
+//! not part of the app): the mean rise over a group works better than its largest rises (drum hits are the broad
+//! ones), and a real hit lifts a group's mean level by only a few hundredths, so the threshold sits low and mostly
+//! follows the running mean.
+//!
 //! The first frame after [`OnsetDetector::new`] / [`OnsetDetector::reset`], and a frame that comes more than
 //! [`OnsetParams::max_gap_seconds`] after the previous one, only take over the levels (no onset): audio that is
 //! already sounding when the analysis starts is not a beat. A frame with a zero, negative or non-finite time step
@@ -47,29 +58,36 @@ pub const GROUP_BANDS: [(usize, usize); GROUPS] = [
     (HIGH_FIRST_BAND, BANDS),
 ];
 
+/// The half-open band range of the broadband (snare) detection: the mid and the high group together.
+pub const BROAD_BANDS: (usize, usize) = (MID_FIRST_BAND, BANDS);
+
 /// Default of [`OnsetParams::lag_seconds`].
-pub const DEFAULT_LAG_SECONDS: f32 = 0.06;
+pub const DEFAULT_LAG_SECONDS: f32 = 0.045;
 /// Default of [`OnsetParams::mean_seconds`].
 pub const DEFAULT_MEAN_SECONDS: f32 = 1.0;
 /// Default of [`OnsetParams::threshold_factor`].
-pub const DEFAULT_THRESHOLD_FACTOR: f32 = 1.5;
+pub const DEFAULT_THRESHOLD_FACTOR: f32 = 1.0;
 /// Default of [`OnsetParams::threshold_floor`].
-pub const DEFAULT_THRESHOLD_FLOOR: f32 = 0.03;
+pub const DEFAULT_THRESHOLD_FLOOR: f32 = 0.008;
 /// Default of [`OnsetParams::refractory_seconds`].
-pub const DEFAULT_REFRACTORY_SECONDS: f32 = 0.12;
+pub const DEFAULT_REFRACTORY_SECONDS: f32 = 0.08;
 /// Default of [`OnsetParams::rearm_ratio`].
 pub const DEFAULT_REARM_RATIO: f32 = 0.7;
 /// Default of [`OnsetParams::strength_span`].
-pub const DEFAULT_STRENGTH_SPAN: f32 = 0.2;
+pub const DEFAULT_STRENGTH_SPAN: f32 = 0.08;
 /// Default of [`OnsetParams::energy_attack_seconds`].
 pub const DEFAULT_ENERGY_ATTACK_SECONDS: f32 = 0.02;
 /// Default of [`OnsetParams::energy_release_seconds`].
 pub const DEFAULT_ENERGY_RELEASE_SECONDS: f32 = 0.2;
 /// Default of [`OnsetParams::max_gap_seconds`].
 pub const DEFAULT_MAX_GAP_SECONDS: f32 = 0.25;
+/// Default of [`OnsetParams::broad_threshold_floor`].
+pub const DEFAULT_BROAD_THRESHOLD_FLOOR: f32 = 0.006;
+/// Default of [`OnsetParams::broad_rise_min`].
+pub const DEFAULT_BROAD_RISE_MIN: f32 = 0.02;
 
-/// Every tunable of the detector (the same values for the three groups). A caller may pass different values on any
-/// frame; they apply from that frame on.
+/// Every tunable of the detector (the same values for the three groups; the snare detection has its own floor). A
+/// caller may pass different values on any frame; they apply from that frame on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OnsetParams {
     /// Time constant with which a band's lagged level follows the band; a rise is measured against it.
@@ -93,6 +111,10 @@ pub struct OnsetParams {
     pub energy_release_seconds: f32,
     /// A frame that comes later than this after the previous one starts over (takes over the levels, no onset).
     pub max_gap_seconds: f32,
+    /// [`OnsetParams::threshold_floor`] of the snare (broadband) detection.
+    pub broad_threshold_floor: f32,
+    /// A band counts as rising for the snare detection when it is this far above its lagged level.
+    pub broad_rise_min: f32,
 }
 
 impl Default for OnsetParams {
@@ -108,6 +130,8 @@ impl Default for OnsetParams {
             energy_attack_seconds: DEFAULT_ENERGY_ATTACK_SECONDS,
             energy_release_seconds: DEFAULT_ENERGY_RELEASE_SECONDS,
             max_gap_seconds: DEFAULT_MAX_GAP_SECONDS,
+            broad_threshold_floor: DEFAULT_BROAD_THRESHOLD_FLOOR,
+            broad_rise_min: DEFAULT_BROAD_RISE_MIN,
         }
     }
 }
@@ -153,6 +177,8 @@ onset_fields! {
     energy_attack_seconds = DEFAULT_ENERGY_ATTACK_SECONDS;
     energy_release_seconds = DEFAULT_ENERGY_RELEASE_SECONDS;
     max_gap_seconds = DEFAULT_MAX_GAP_SECONDS;
+    broad_threshold_floor = DEFAULT_BROAD_THRESHOLD_FLOOR;
+    broad_rise_min = DEFAULT_BROAD_RISE_MIN;
 }
 
 /// One group's result for a frame.
@@ -196,6 +222,31 @@ impl BeatFrame {
     }
 }
 
+/// The drum hits of one analysis frame ([`OnsetDetector::drums`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DrumFrame {
+    /// A low hit: the low group's beat ([`BeatFrame::low`]).
+    pub kick: GroupBeat,
+    /// A broadband burst over [`BROAD_BANDS`] (a snare or a clap; a loud hi-hat or cymbal can count too). Its energy
+    /// is the smoothed mean level of those bands.
+    pub snare: GroupBeat,
+}
+
+impl DrumFrame {
+    /// Like [`BeatFrame::keep_onsets_of`]: takes over the hits of an `older` frame that was never read.
+    pub fn keep_onsets_of(&mut self, older: &DrumFrame) {
+        for (newer, older) in [
+            (&mut self.kick, &older.kick),
+            (&mut self.snare, &older.snare),
+        ] {
+            if older.onset {
+                newer.onset = true;
+                newer.strength = newer.strength.max(older.strength);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct GroupState {
     /// Running mean of the flux.
@@ -213,11 +264,65 @@ const GROUP_START: GroupState = GroupState {
     energy: 0.0,
 };
 
-/// The onset detectors of the three groups and the lagged band levels they share.
+impl GroupState {
+    /// One frame of one detector: its `flux` and mean `level` against its state. `floor` is its threshold floor.
+    fn step(
+        &mut self,
+        flux: f32,
+        level: f32,
+        floor: f32,
+        dt: f32,
+        params: &OnsetParams,
+    ) -> GroupBeat {
+        let rearm_ratio = if params.rearm_ratio.is_nan() {
+            1.0
+        } else {
+            params.rearm_ratio.clamp(0.0, 1.0)
+        };
+        let threshold = self.mean_flux * params.threshold_factor + floor;
+        self.since_onset += dt;
+        let above = flux > 0.0 && flux > threshold;
+        let onset = above && self.armed && self.since_onset >= params.refractory_seconds;
+        if above {
+            self.armed = false;
+        } else if flux <= threshold * rearm_ratio {
+            self.armed = true;
+        }
+        let mut strength = 0.0;
+        if onset {
+            self.since_onset = 0.0;
+            strength = if params.strength_span > 0.0 {
+                ((flux - threshold) / params.strength_span).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+        }
+        self.mean_flux += (flux - self.mean_flux) * follow_factor(dt, params.mean_seconds);
+        let tau = if level > self.energy {
+            params.energy_attack_seconds
+        } else {
+            params.energy_release_seconds
+        };
+        self.energy += (level - self.energy) * follow_factor(dt, tau);
+        GroupBeat {
+            onset,
+            strength,
+            energy: self.energy,
+        }
+    }
+}
+
+/// The onset detectors of the three groups and of the snare, and the lagged band levels they share.
 #[derive(Clone, Debug)]
 pub struct OnsetDetector {
     lagged: [f32; BANDS],
     groups: [GroupState; GROUPS],
+    /// The snare (broadband) detection over [`BROAD_BANDS`].
+    broad: GroupState,
+    /// The snare of the last frame.
+    snare: GroupBeat,
+    /// The low group's beat of the last frame.
+    kick: GroupBeat,
     /// Whether a frame's levels were taken over since the last reset.
     primed: bool,
 }
@@ -248,6 +353,9 @@ impl OnsetDetector {
         Self {
             lagged: [0.0; BANDS],
             groups: [GROUP_START; GROUPS],
+            broad: GROUP_START,
+            snare: GroupBeat::default(),
+            kick: GroupBeat::default(),
             primed: false,
         }
     }
@@ -268,60 +376,56 @@ impl OnsetDetector {
             return self.quiet_frame();
         }
         let lag = follow_factor(dt, params.lag_seconds);
-        let mean = follow_factor(dt, params.mean_seconds);
-        let attack = follow_factor(dt, params.energy_attack_seconds);
-        let release = follow_factor(dt, params.energy_release_seconds);
-        let rearm_ratio = if params.rearm_ratio.is_nan() {
-            1.0
-        } else {
-            params.rearm_ratio.clamp(0.0, 1.0)
-        };
         let mut beats = [GroupBeat::default(); GROUPS];
+        let (mut broad_rise, mut broad_sum, mut broad_rising) = (0.0f32, 0.0f32, 0usize);
         for (group, &(start, end)) in GROUP_BANDS.iter().enumerate() {
             let mut rise = 0.0f32;
             let mut sum = 0.0f32;
             for index in start..end {
                 let now = level(bands, index);
                 let lagged = &mut self.lagged[index];
-                rise += (now - *lagged).max(0.0);
+                let above = (now - *lagged).max(0.0);
+                rise += above;
                 sum += now;
+                if index >= BROAD_BANDS.0 && index < BROAD_BANDS.1 {
+                    broad_rise += above;
+                    broad_sum += now;
+                    if above > params.broad_rise_min {
+                        broad_rising += 1;
+                    }
+                }
                 *lagged += (now - *lagged) * lag;
             }
             let count = (end - start) as f32;
-            let flux = rise / count;
-            let state = &mut self.groups[group];
-            let threshold = state.mean_flux * params.threshold_factor + params.threshold_floor;
-            state.since_onset += dt;
-            let above = flux > 0.0 && flux > threshold;
-            let onset = above && state.armed && state.since_onset >= params.refractory_seconds;
-            if above {
-                state.armed = false;
-            } else if flux <= threshold * rearm_ratio {
-                state.armed = true;
-            }
-            let mut strength = 0.0;
-            if onset {
-                state.since_onset = 0.0;
-                strength = if params.strength_span > 0.0 {
-                    ((flux - threshold) / params.strength_span).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-            }
-            state.mean_flux += (flux - state.mean_flux) * mean;
-            let goal = sum / count;
-            let factor = if goal > state.energy { attack } else { release };
-            state.energy += (goal - state.energy) * factor;
-            beats[group] = GroupBeat {
-                onset,
-                strength,
-                energy: state.energy,
-            };
+            beats[group] = self.groups[group].step(
+                rise / count,
+                sum / count,
+                params.threshold_floor,
+                dt,
+                params,
+            );
         }
+        let count = (BROAD_BANDS.1 - BROAD_BANDS.0) as f32;
+        self.snare = self.broad.step(
+            broad_rise / count * (broad_rising as f32 / count),
+            broad_sum / count,
+            params.broad_threshold_floor,
+            dt,
+            params,
+        );
+        self.kick = beats[0];
         BeatFrame {
             low: beats[0],
             mid: beats[1],
             high: beats[2],
+        }
+    }
+
+    /// The drum hits of the frame [`OnsetDetector::step`] was last called with.
+    pub fn drums(&self) -> DrumFrame {
+        DrumFrame {
+            kick: self.kick,
+            snare: self.snare,
         }
     }
 
@@ -338,14 +442,25 @@ impl OnsetDetector {
                 ..GROUP_START
             };
         }
+        let broad = &self.lagged[BROAD_BANDS.0..BROAD_BANDS.1];
+        self.broad = GroupState {
+            energy: broad.iter().sum::<f32>() / broad.len() as f32,
+            ..GROUP_START
+        };
     }
 
     /// A frame without onsets that carries the current energies.
-    fn quiet_frame(&self) -> BeatFrame {
+    fn quiet_frame(&mut self) -> BeatFrame {
         let quiet = |group: usize| GroupBeat {
             onset: false,
             strength: 0.0,
             energy: self.groups[group].energy,
+        };
+        self.kick = quiet(0);
+        self.snare = GroupBeat {
+            onset: false,
+            strength: 0.0,
+            energy: self.broad.energy,
         };
         BeatFrame {
             low: quiet(0),
@@ -375,8 +490,10 @@ mod tests {
             energy_attack_seconds: _,
             energy_release_seconds: _,
             max_gap_seconds: _,
+            broad_threshold_floor: _,
+            broad_rise_min: _,
         } = defaults;
-        assert_eq!(OnsetParams::FIELDS.len(), 10);
+        assert_eq!(OnsetParams::FIELDS.len(), 12);
         for (index, &(name, default)) in OnsetParams::FIELDS.iter().enumerate() {
             assert_eq!(defaults.get(name), Some(default), "{name}");
             let value = 100.0 + index as f32;
@@ -605,7 +722,7 @@ mod tests {
             lag_seconds: 0.005,
             ..OnsetParams::default()
         };
-        let hits = [0.2, 0.3, 1.0];
+        let hits = [0.2, 0.26, 1.0];
         let levels = |time: f64| [hit_level(&hits, time, HIT_PEAK, 0.01), 0.0, 0.0];
         let times = steady(120.0, 2.0);
         let found = onsets(&times, &quick, levels);
@@ -613,7 +730,7 @@ mod tests {
         assert!((found[LOW][0] - 0.2).abs() < 0.01 && (found[LOW][1] - 1.0).abs() < 0.01);
         // The dropped hit is not delivered once the refractory time ends.
         let short = OnsetParams {
-            refractory_seconds: 0.05,
+            refractory_seconds: 0.03,
             ..quick
         };
         let found = onsets(&times, &short, levels);
@@ -659,12 +776,12 @@ mod tests {
                 .step(&frame_of([peak, 0.0, 0.0]), 1.0 / 60.0, &params)
                 .low
         };
-        let (soft, medium, hard) = (strength_of(0.06), strength_of(0.12), strength_of(0.9));
+        let (soft, medium, hard) = (strength_of(0.02), strength_of(0.05), strength_of(0.9));
         assert!(soft.onset && medium.onset && hard.onset);
         assert!(soft.strength > 0.0 && soft.strength < medium.strength);
         assert!(medium.strength < 1.0);
         assert_eq!(hard.strength, 1.0);
-        assert!(!strength_of(0.02).onset, "under the floor");
+        assert!(!strength_of(0.005).onset, "under the floor");
 
         let mut detector = OnsetDetector::new();
         detector.step(&[0.0; BANDS], 0.0, &params);
@@ -746,6 +863,113 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_broadband_burst_is_a_snare_and_a_note_in_a_few_bands_is_not() {
+        let params = OnsetParams::default();
+        let hits: Vec<f64> = (0..8).map(|hit| 0.5 + 0.5 * hit as f64).collect();
+        let step = |detector: &mut OnsetDetector, bands: &[f32; BANDS], frame: usize| {
+            let dt = if frame == 0 { 0.0 } else { 1.0 / 60.0 };
+            let beat = detector.step(bands, dt, &params);
+            let drums = detector.drums();
+            assert_eq!(drums.kick, beat.low);
+            assert!((0.0..=1.0).contains(&drums.snare.strength));
+            assert!(drums.snare.onset || drums.snare.strength == 0.0);
+            (beat, drums)
+        };
+        // A burst over the mid and the high bands: one snare per hit, no kick.
+        let mut detector = OnsetDetector::new();
+        let mut snares = Vec::new();
+        for (frame, time) in steady(60.0, 5.0).into_iter().enumerate() {
+            let level = hit_level(&hits, time, 0.5, 0.05);
+            let (_, drums) = step(&mut detector, &frame_of([0.0, level, level]), frame);
+            assert!(!drums.kick.onset);
+            if drums.snare.onset {
+                snares.push(time);
+            }
+        }
+        assert_one_per_hit(&snares, &hits, 1.0 / 60.0 + 1e-9, "snare");
+        // The same hits in three mid bands only (a note): beats of the mid group, but no snare.
+        let mut detector = OnsetDetector::new();
+        let mut mids = 0;
+        for (frame, time) in steady(60.0, 5.0).into_iter().enumerate() {
+            let mut bands = [0.0; BANDS];
+            bands[MID_FIRST_BAND + 4..MID_FIRST_BAND + 7].fill(hit_level(&hits, time, 0.5, 0.05));
+            let (beat, drums) = step(&mut detector, &bands, frame);
+            assert!(!drums.snare.onset, "at {time}");
+            if beat.mid.onset {
+                mids += 1;
+            }
+        }
+        assert_eq!(mids, hits.len());
+        // A kick (low bands only) is a kick and not a snare.
+        let mut detector = OnsetDetector::new();
+        let mut kicks = Vec::new();
+        for (frame, time) in steady(60.0, 5.0).into_iter().enumerate() {
+            let (_, drums) = step(
+                &mut detector,
+                &frame_of([
+                    hit_level(&hits, time, HIT_PEAK, HIT_DECAY_SECONDS),
+                    0.0,
+                    0.0,
+                ]),
+                frame,
+            );
+            assert!(!drums.snare.onset);
+            if drums.kick.onset {
+                kicks.push(time);
+            }
+        }
+        assert_one_per_hit(&kicks, &hits, 1.0 / 60.0 + 1e-9, "kick");
+    }
+
+    #[test]
+    fn unread_drums_hand_their_hits_to_the_frame_that_replaces_them() {
+        let hit = GroupBeat {
+            onset: true,
+            strength: 0.6,
+            energy: 0.2,
+        };
+        let older = DrumFrame {
+            kick: hit,
+            snare: GroupBeat::default(),
+        };
+        let mut newer = DrumFrame {
+            kick: GroupBeat {
+                onset: false,
+                strength: 0.0,
+                energy: 0.4,
+            },
+            snare: hit,
+        };
+        newer.keep_onsets_of(&older);
+        assert!(newer.kick.onset && newer.snare.onset);
+        assert_eq!(newer.kick.strength, 0.6);
+        assert_eq!(newer.kick.energy, 0.4);
+    }
+
+    /// Soft hits like the ones of real music (a few hundredths of the level range over a steady bed) are caught.
+    #[test]
+    fn soft_hits_over_a_steady_bed_are_caught() {
+        let params = OnsetParams::default();
+        let hits = kicks(8.0);
+        let levels = |time: f64| {
+            [
+                0.5 + hit_level(&hits, time, 0.05, HIT_DECAY_SECONDS),
+                0.5,
+                0.5,
+            ]
+        };
+        for (what, times, within) in [
+            ("60 Hz", steady(60.0, 8.0), 1.0 / 60.0),
+            ("30 Hz", steady(30.0, 8.0), 1.0 / 30.0),
+            ("144 Hz", steady(144.0, 8.0), 1.0 / 144.0),
+        ] {
+            let found = onsets(&times, &params, levels);
+            assert_one_per_hit(&found[LOW], &hits, within + 1e-9, what);
+            assert!(found[MID].is_empty() && found[HIGH].is_empty(), "{what}");
+        }
+    }
+
     fn vectors() -> Value {
         serde_json::from_str(include_str!(
             "../../../tests/fixtures/visualizer-onset-vectors.json"
@@ -778,14 +1002,19 @@ mod tests {
             ("energyAttackSeconds", params.energy_attack_seconds),
             ("energyReleaseSeconds", params.energy_release_seconds),
             ("maxGapSeconds", params.max_gap_seconds),
+            ("broadThresholdFloor", params.broad_threshold_floor),
+            ("broadRiseMin", params.broad_rise_min),
         ] {
             assert_eq!(number(&defaults[name]) as f32, value, "{name}");
         }
-        assert_eq!(defaults.as_object().unwrap().len(), 10);
+        assert_eq!(defaults.as_object().unwrap().len(), 12);
+        assert_eq!(vectors["broad"]["firstBand"], BROAD_BANDS.0);
+        assert_eq!(vectors["broad"]["endBand"], BROAD_BANDS.1);
         for case in vectors["sequences"].as_array().unwrap() {
             let frame_hz = number(&case["frameHz"]);
             let mut detector = OnsetDetector::new();
             let mut found: [Vec<u64>; GROUPS] = Default::default();
+            let mut snares: Vec<u64> = Vec::new();
             let frames = case["frames"].as_u64().unwrap();
             let hits: Vec<Vec<f64>> = ["lowHits", "midHits", "highHits"]
                 .iter()
@@ -811,7 +1040,18 @@ mod tests {
                         found[group].push(frame);
                     }
                 }
+                assert_eq!(detector.drums().kick, beat.low);
+                if detector.drums().snare.onset {
+                    snares.push(frame);
+                }
             }
+            let expected: Vec<u64> = case["snareOnsetFrames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_u64().unwrap())
+                .collect();
+            assert_eq!(snares, expected, "{} snareOnsetFrames", case["name"]);
             for (group, name) in ["lowOnsetFrames", "midOnsetFrames", "highOnsetFrames"]
                 .iter()
                 .enumerate()
