@@ -46,7 +46,7 @@ test('a device name too long for the channel-map matrix loops with the shared lo
     /<span class="loop-marquee" use:loopMarquee><span class="loop-marquee-track"><span class="loop-marquee-content">\{shortDeviceName\(deviceLabel\(index\)\)\}<\/span><\/span><\/span>$/,
   );
   const styles = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
-  assert.match(styles, /\.loop-marquee\.is-overflowing \.loop-marquee-track \{[^}]*animation: loop-marquee-scroll/);
+  assert.match(styles, /\.loop-marquee\.is-overflowing \.loop-marquee-track \{[^}]*will-change: transform/);
 });
 test('the device list hands the wheel on to the page at its ends (scroll-chain action), and only there', () => {
   const markup = component.slice(component.indexOf('<div class="output-device-list"'));

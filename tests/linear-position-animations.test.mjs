@@ -4,7 +4,7 @@ import test from 'node:test';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
-test('the progress bar runs in quarter device pixel steps and the marquees run linear (sub-pixel)', () => {
+test('the progress bar runs in quarter device pixel steps and the marquees move on one shared 30 steps per second clock', () => {
   const progress = read('src/lib/PlaybackProgress.svelte');
   const run = read('src/lib/progress-run.js');
   // One stepped compositor animation per run and element: every part of the run carries its own steps(n) keyframe
@@ -22,12 +22,18 @@ test('the progress bar runs in quarter device pixel steps and the marquees run l
   // Only transform is animated: no custom property, width, left or gradient stops.
   assert.match(run, /transform: progressTransforms\(segment\.from\)\[part\]/);
   assert.doesNotMatch(run, /\bleft\b\s*:|\bwidth\b\s*:|--progress/);
+  // The looping marquees (owner decision): no CSS animation of their own; one shared clock moves every marquee's
+  // transform together, 30 steps per second. The action has no timers of its own, only the clock does.
   const marquee = read('src/lib/loop-marquee.ts');
-  assert.doesNotMatch(marquee, /animationTimingFunction|steps\(|requestAnimationFrame|setInterval|setTimeout/);
+  assert.doesNotMatch(marquee, /animationTimingFunction|steps\(|requestAnimationFrame|setInterval|setTimeout|\.animate\(/);
+  assert.match(marquee, /import \{ loopMarqueeClock \} from '\.\/loop-marquee-clock\.js';/);
+  assert.match(marquee, /clock\.set\(clip, track, layout\.distancePx\)/);
+  const clock = read('src/lib/loop-marquee-clock.js');
+  assert.match(clock, /export const LOOP_MARQUEE_STEPS_PER_S = 30;/);
+  assert.doesNotMatch(clock, /setInterval|userAgent|isAndroid|isWindows|platform/i);
   const css = read('src/app.css');
-  // The looping marquee: one linear transform loop on the track, no pauses (a plain from/to pair).
-  assert.match(css, /animation: loop-marquee-scroll var\(--loop-marquee-duration, 10s\) linear infinite/);
-  assert.match(css, /@keyframes loop-marquee-scroll \{\s*from \{\s*transform: translateX\(0\);\s*\}\s*to \{\s*transform: translateX\(var\(--loop-marquee-distance, 0px\)\);\s*\}\s*\}/);
+  assert.doesNotMatch(css, /loop-marquee-scroll|--loop-marquee-duration|--loop-marquee-distance/);
+  assert.match(css, /\.loop-marquee\.is-overflowing \.loop-marquee-track \{\s*will-change: transform;\s*\}/);
 });
 
 test('the progress bar moves by compositor transforms only', async () => {
