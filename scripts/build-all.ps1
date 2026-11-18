@@ -69,10 +69,13 @@ function Invoke-FrontendBuild {
     }
 }
 
-# How many times cargo compiled the main crate in a build log (ANSI colour codes removed first). 1 is expected; more
-# means something (for example a rewritten dist/) made Gradle's second cargo call compile it again.
-function Get-MainCrateCompileCount($Build) {
+# What cargo did to the main crate in a build log (ANSI colour codes removed first): how many times it compiled it and,
+# in order, every "Dirty moemusicplayer ...: <reason>" line (printed because the builds run with CARGO_TERM_VERBOSE).
+# 1x is expected; more means something made a second cargo call (Gradle's android-studio-script) compile it again,
+# and the reasons say what.
+function Get-MainCrateBuildInfo($Build) {
     $count = 0
+    $reasons = New-Object 'System.Collections.Generic.List[string]'
     foreach ($file in @($Build.Log, $Build.StdErr)) {
         if (-not (Test-Path -LiteralPath $file)) { continue }
         # A Gradle daemon started by the build can keep the log open for writing after the build exits, so share it.
@@ -80,8 +83,42 @@ function Get-MainCrateCompileCount($Build) {
         try { $text = (New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $stream.Dispose() }
         $text = $text -replace '\x1b\[[0-9;?]*[A-Za-z]', ''
         $count += ([regex]::Matches($text, 'Compiling moemusicplayer v')).Count
+        foreach ($match in [regex]::Matches($text, '(?m)Dirty moemusicplayer v\S+ \(.*?\): *(.+?)\s*$')) { $reasons.Add($match.Groups[1].Value) }
     }
-    return $count
+    return [pscustomobject]@{ Count = $count; Reasons = @($reasons) }
+}
+
+# One step detail from Get-MainCrateBuildInfo: "main crate compiled 2x; dirty: (1) <reason>; (2) <reason>". Each reason
+# and the whole text are cut to a readable length; the full lines stay in the build log.
+function Format-MainCrateDetail($Info) {
+    if ($null -eq $Info) { return 'main crate compiled ?x (log unreadable)' }
+    $text = "main crate compiled $($Info.Count)x"
+    if ($Info.Count -gt 1) { $text += ' (expected 1x)' }
+    $reasons = @($Info.Reasons)
+    if ($reasons.Count -gt 0) {
+        $parts = @()
+        for ($index = 0; $index -lt $reasons.Count; $index++) {
+            $reason = $reasons[$index]
+            if ($reason.Length -gt 200) { $reason = $reason.Substring(0, 197) + '...' }
+            $parts += "($($index + 1)) $reason"
+        }
+        $text += '; dirty: ' + ($parts -join '; ')
+    }
+    if ($text.Length -gt 700) { $text = $text.Substring(0, 697) + '...' }
+    return $text
+}
+
+# Reads the main crate info after a build and adds it to the step detail; prints a NOTE when it compiled more than once.
+# Only reported, never a failure: the log must not stop the run.
+function Add-MainCrateDetail([string]$Detail, $Build, [string]$Platform) {
+    $info = $null
+    try { $info = Get-MainCrateBuildInfo $Build } catch { Write-Host "  could not read main crate compiles: $($_.Exception.Message)" -ForegroundColor Yellow }
+    if ($null -ne $info -and $info.Count -gt 1) {
+        $reasons = @($info.Reasons)
+        $second = if ($reasons.Count -ge 2) { $reasons[1] } else { 'no Dirty line for it in the log' }
+        Write-Host ("  NOTE: the {0} build compiled the main crate {1} times (expected 1); second time because: {2}; see {3}" -f $Platform, $info.Count, $second, $Build.Log) -ForegroundColor Yellow
+    }
+    return $Detail + '; ' + (Format-MainCrateDetail $info)
 }
 
 # Starts a build without waiting, so Windows and Android can run at the same time. Output goes to files: no pipeline,
@@ -91,7 +128,15 @@ function Start-Build([string]$Script, [string]$LogName) {
     $stderr = "$log.stderr.log"
     Write-Host "Build started: $Script; log $log"
     $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $PSScriptRoot $Script) + '" -Fast -SkipFrontendBuild'
-    $build = Start-Process -FilePath $powershell -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError $stderr
+    # CARGO_TERM_VERBOSE makes cargo print why it recompiles a crate ("Dirty <crate>: <reason>"); Gradle passes the
+    # environment on to android-studio-script's cargo. Set only around the start of this child, then restored, so
+    # neither this script's other commands nor the user's environment see it.
+    $previousVerbose = [Environment]::GetEnvironmentVariable('CARGO_TERM_VERBOSE', 'Process')
+    [Environment]::SetEnvironmentVariable('CARGO_TERM_VERBOSE', 'true', 'Process')
+    try {
+        $build = Start-Process -FilePath $powershell -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError $stderr
+    }
+    finally { [Environment]::SetEnvironmentVariable('CARGO_TERM_VERBOSE', $previousVerbose, 'Process') }
     $null = $build.Handle # Cache the handle before exit (Windows PowerShell 5 ExitCode).
     return [pscustomobject]@{ Process = $build; Log = $log; StdErr = $stderr; Script = $Script; Started = Get-Date }
 }
@@ -389,7 +434,9 @@ try {
             if (-not $SkipAndroid) { $script:androidBuild = Start-Build 'build-android-release.ps1' 'android.log' }
             if ($script:windowsBuild) {
                 $seconds = Wait-Build $script:windowsBuild
-                $results.Add([pscustomobject]@{ Step = 'Windows fast build + verified deploy'; Result = 'OK'; Seconds = $seconds; Detail = 'built in parallel with Android' })
+                $detail = if ($SkipAndroid) { 'built alone' } else { 'built in parallel with Android' }
+                $detail = Add-MainCrateDetail $detail $script:windowsBuild 'Windows'
+                $results.Add([pscustomobject]@{ Step = 'Windows fast build + verified deploy'; Result = 'OK'; Seconds = $seconds; Detail = $detail })
                 Write-Host ("--- Windows fast build done in {0:N1} s ---" -f $seconds)
                 $timer = [Diagnostics.Stopwatch]::StartNew()
                 Restart-Windows
@@ -399,15 +446,8 @@ try {
             }
             if ($script:androidBuild) {
                 $seconds = Wait-Build $script:androidBuild
-                # Only reported, never a failure: the count must not stop the run.
-                $compiles = $null
-                try { $compiles = [int](Get-MainCrateCompileCount $script:androidBuild) } catch { Write-Host "  could not count main crate compiles: $($_.Exception.Message)" -ForegroundColor Yellow }
                 $detail = if ($SkipWindows) { 'built alone' } else { 'built in parallel with Windows' }
-                $detail += if ($null -eq $compiles) { '; main crate compiled ?x (log unreadable)' } else { "; main crate compiled ${compiles}x" }
-                if ($null -ne $compiles -and $compiles -gt 1) {
-                    $detail += ' (expected 1x)'
-                    Write-Host ("  NOTE: the Android build compiled the main crate {0} times (expected 1); see {1}" -f $compiles, $script:androidBuild.Log) -ForegroundColor Yellow
-                }
+                $detail = Add-MainCrateDetail $detail $script:androidBuild 'Android'
                 $results.Add([pscustomobject]@{ Step = 'Android fast build'; Result = 'OK'; Seconds = $seconds; Detail = $detail })
                 Write-Host ("--- Android fast build done in {0:N1} s ---" -f $seconds)
             }
