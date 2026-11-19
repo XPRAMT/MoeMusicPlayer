@@ -131,7 +131,7 @@ _Avoid_: vocal separation; nothing is separated at run time.
 
 **Secondary colour（次要顏色）**: The one colour that accompanies the accent colour: the next most common hue of the image the accent came from that is clearly different from the accent's hue, or the accent's complement when the image has no such hue or there is no image.
 
-**Colour palette（色盤）**: The lighting colour mode that uses the accent colour together with the secondary colour. The other colour modes are 主色 (the accent alone) and 彩虹 (the hue drifts over time).
+**Colour palette（色盤）**: The lighting colour mode that uses the accent colour together with the secondary colour. The other colour mode is 彩虹 (the hue drifts over time); the accent-alone mode (主色) was removed and a stored one reads as 色盤.
 _Avoid_: gradient（漸層）, the earlier text-colour-to-accent mode that 色盤 replaces.
 
 **Beat response strength（律動強度）**: How strongly a lighting effect reacts to beat events. The reaction is added on top of the quiet floor glow and never darkens the lights to black.

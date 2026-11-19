@@ -1148,11 +1148,12 @@ export interface VisualizerBandsEvent {
 /** OpenRGB music lighting (settings.json `openrgb`, ADR 0061 and 0066; defaults in `openrgb-settings.js` equal the Rust ones). */
 /** Every stored value; the settings page offers only performance and spectrum (`OPENRGB_SHOWN_EFFECT_KINDS`). */
 export type OpenRgbEffectKind = 'performance' | 'flow' | 'pulse' | 'comet' | 'spectrum';
-export type OpenRgbColorMode = 'accent' | 'palette' | 'rainbow';
+/** A stored `accent` (removed) or `gradient` reads as `palette`. */
+export type OpenRgbColorMode = 'palette' | 'rainbow';
 export interface OpenRgbEffectSettings {
   /** Which effect is drawn (ADR 0066 D1). */
   kind: OpenRgbEffectKind;
-  /** accent: only the accent the page uses; palette: the accent and its secondary colour; rainbow: a hue that drifts with time. */
+  /** palette: the accent the page uses and its secondary colour; rainbow: a hue that drifts with time. */
   colorMode: OpenRgbColorMode;
   /** 0..100: how strongly beats show on top of the floor glow. */
   rhythmPercent: number;
@@ -1208,6 +1209,13 @@ export interface OpenRgbStatus {
   /** Drawing now (connected, playing, at least one device lit). */
   lightsActive: boolean;
   devices: OpenRgbDeviceStatus[];
+  /** The colours the lighting draws with now; null while not connected. Sent again whenever either colour changes. */
+  palette: OpenRgbPalette | null;
+}
+/** `#RRGGBB`: the accent in use and its secondary colour. */
+export interface OpenRgbPalette {
+  primary: string;
+  secondary: string;
 }
 /** One tunable of the live tuning entry (ADR 0066 D6; no interface shows it, memory only, defaults again after a restart). */
 export interface OpenRgbTuningField {
@@ -1272,8 +1280,7 @@ export interface OpenRgbDebugStatus {
     /** The estimate's pitch height 0..1. */
     rawPosition: number;
   };
-  /** `#RRGGBB`: the accent in use and its secondary colour. */
-  palette: { primary: string; secondary: string };
+  palette: OpenRgbPalette;
 }
 /** `openrgb-status` event: the new {@link OpenRgbStatus} whenever it changes. */
 export const OPENRGB_STATUS_EVENT = 'openrgb-status';

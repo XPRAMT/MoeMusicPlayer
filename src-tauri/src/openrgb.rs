@@ -105,6 +105,9 @@ pub struct OpenRgbStatus {
     /// The lighting is drawing now (connected, playing, at least one device engaged).
     pub lights_active: bool,
     pub devices: Vec<OpenRgbDeviceStatus>,
+    /// The colours the lighting draws with now (the accent in use and its secondary colour); `None` while not
+    /// connected. A change of either colour is a status change, so the event carries it (once per change).
+    pub palette: Option<OpenRgbPalette>,
 }
 
 impl OpenRgbStatus {
@@ -121,8 +124,17 @@ impl OpenRgbStatus {
             error: None,
             lights_active: false,
             devices: Vec::new(),
+            palette: None,
         }
     }
+}
+
+/// [`OpenRgbStatus::palette`]: the two colours while connected, otherwise none.
+fn palette_status(connected: bool, accent: Rgb, secondary: Rgb) -> Option<OpenRgbPalette> {
+    connected.then(|| OpenRgbPalette {
+        primary: hex(accent),
+        secondary: hex(secondary),
+    })
 }
 
 /// One analysis frame for the lighting: the 96 band bytes, the beat events, drum hits and voice estimate of the same
@@ -357,7 +369,7 @@ impl Debug {
                 raw_level: self.melody.level,
                 raw_position: self.melody.position,
             },
-            palette: OpenRgbDebugPalette {
+            palette: OpenRgbPalette {
                 primary: hex(self.accent),
                 secondary: hex(self.secondary),
             },
@@ -428,8 +440,9 @@ pub struct OpenRgbDebugVoice {
     pub raw_position: f32,
 }
 
+/// The lighting's colours, in [`OpenRgbStatus`] and [`OpenRgbDebugStatus`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct OpenRgbDebugPalette {
+pub struct OpenRgbPalette {
     /// `#RRGGBB`: the accent in use.
     pub primary: String,
     /// `#RRGGBB`: its secondary colour.
@@ -458,7 +471,7 @@ pub struct OpenRgbDebugStatus {
     /// Beat events (light waves, comets, sparkle bursts) alive in the engine.
     pub live_events: usize,
     pub voice: OpenRgbDebugVoice,
-    pub palette: OpenRgbDebugPalette,
+    pub palette: OpenRgbPalette,
 }
 
 struct Shared {
@@ -685,9 +698,10 @@ fn zone_status(zone: &player_openrgb::protocol::Zone) -> OpenRgbZoneStatus {
     }
 }
 
+/// The engine's accent-only colouring (`ColorMode::Accent`) stays in the engine, but no setting chooses it any more
+/// (removed from the settings, the owner's decision; a stored `accent` reads as the palette).
 fn color_mode(mode: OpenRgbColorMode) -> ColorMode {
     match mode {
-        OpenRgbColorMode::Accent => ColorMode::Accent,
         OpenRgbColorMode::Palette => ColorMode::Palette,
         OpenRgbColorMode::Rainbow => ColorMode::Rainbow,
     }
@@ -1376,6 +1390,7 @@ impl Worker {
                     }
                 })
                 .collect(),
+            palette: palette_status(state == "connected", self.accent, self.secondary),
         }
     }
 
@@ -1507,7 +1522,7 @@ mod tests {
         for (setting, kind) in kinds {
             assert_eq!(effect_kind(setting), kind);
         }
-        assert_eq!(color_mode(OpenRgbColorMode::Accent), ColorMode::Accent);
+        assert_eq!(color_mode(OpenRgbColorMode::Palette), ColorMode::Palette);
         assert_eq!(color_mode(OpenRgbColorMode::Rainbow), ColorMode::Rainbow);
     }
 
@@ -1685,5 +1700,31 @@ mod tests {
         assert_eq!(json["port"], 6742);
         assert!(json.get("lightsActive").is_some());
         assert!(json.get("protocolVersion").is_some());
+        assert!(json["palette"].is_null(), "no colours before connecting");
+    }
+
+    #[test]
+    fn the_status_carries_the_colours_only_while_connected() {
+        let accent = Rgb::from_bytes(0xA9, 0xC3, 0xFE);
+        let secondary = Rgb::from_bytes(0x12, 0x34, 0x56);
+        assert_eq!(palette_status(false, accent, secondary), None);
+        let palette = palette_status(true, accent, secondary).unwrap();
+        assert_eq!(
+            serde_json::to_value(&palette).unwrap(),
+            serde_json::json!({ "primary": "#A9C3FE", "secondary": "#123456" })
+        );
+        // A changed colour makes a different status, so `store_status` sends it (an unchanged one is not sent again).
+        let mut status = OpenRgbStatus::initial(&OpenRgbSettings::default());
+        status.palette = Some(palette.clone());
+        let mut changed = status.clone();
+        changed.palette = palette_status(true, secondary, accent);
+        assert_ne!(status, changed);
+        let mut same = status.clone();
+        same.palette = Some(palette);
+        assert_eq!(status, same);
+        assert_eq!(
+            serde_json::to_value(&changed).unwrap()["palette"]["primary"],
+            "#123456"
+        );
     }
 }

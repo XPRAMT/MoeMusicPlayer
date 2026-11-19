@@ -1748,14 +1748,14 @@ pub enum OpenRgbEffectKind {
     Spectrum,
 }
 
-/// How the OpenRGB lighting colours the LEDs (ADR 0066 D4): the accent only (the one the page really uses, automatic
-/// accent included); the palette (the accent and its secondary colour); or a rainbow whose hue drifts with time.
-/// `gradient` (ADR 0061, replaced by the palette) is read as `palette` and saved as `palette` from then on.
+/// How the OpenRGB lighting colours the LEDs (ADR 0066 D4): the palette (the accent the page really uses, automatic
+/// accent included, and its secondary colour) or a rainbow whose hue drifts with time. `gradient` (ADR 0061, replaced
+/// by the palette) and `accent` (the accent alone, removed from the settings by the owner's decision) are read as
+/// `palette` and saved as `palette` from then on.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OpenRgbColorMode {
-    Accent,
-    #[serde(alias = "gradient")]
+    #[serde(alias = "gradient", alias = "accent")]
     Palette,
     Rainbow,
 }
@@ -5424,13 +5424,9 @@ mod tests {
         );
         names(
             "colorModes",
-            [
-                OpenRgbColorMode::Accent,
-                OpenRgbColorMode::Palette,
-                OpenRgbColorMode::Rainbow,
-            ]
-            .map(|mode| serde_json::to_value(mode).unwrap())
-            .to_vec(),
+            [OpenRgbColorMode::Palette, OpenRgbColorMode::Rainbow]
+                .map(|mode| serde_json::to_value(mode).unwrap())
+                .to_vec(),
         );
         let visualizer = VisualizerSettings::default();
         assert_eq!(
@@ -5558,6 +5554,25 @@ mod tests {
                 ..defaults
             }
         );
+        // The removed accent choice (the owner's decision): a stored `accent` loads as the palette and is written
+        // back as `palette`.
+        let directory = test_directory("openrgb-accent-colour");
+        let path = directory.join("settings.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "openrgb": { "effect": { "colorMode": "accent" } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let store = SettingsStore::open(&path, AppSettings::default()).unwrap();
+        let loaded = store.snapshot().unwrap().openrgb;
+        assert_eq!(loaded.effect.color_mode, OpenRgbColorMode::Palette);
+        assert_eq!(
+            serde_json::to_value(&loaded).unwrap()["effect"]["colorMode"],
+            "palette"
+        );
         // A file from before the sound sensitivity was removed, on an effect the settings page no longer offers: it
         // loads, the effect stays (no migration) and the next save drops the key.
         let directory = test_directory("openrgb-old-sensitivity");
@@ -5596,7 +5611,11 @@ mod tests {
             "effect": { "kind": "comet", "colorMode": "accent", "rhythmPercent": 500, "flowSpeedPercent": -3 }
         })));
         assert_eq!(read.effect.kind, OpenRgbEffectKind::Comet);
-        assert_eq!(read.effect.color_mode, OpenRgbColorMode::Accent);
+        assert_eq!(
+            read.effect.color_mode,
+            OpenRgbColorMode::Palette,
+            "the removed accent choice reads as the palette"
+        );
         assert_eq!(read.effect.rhythm_percent, 100);
         assert_eq!(read.effect.flow_speed_percent, 0);
         assert_eq!(read.devices.len(), 1, "a malformed entry is dropped");
