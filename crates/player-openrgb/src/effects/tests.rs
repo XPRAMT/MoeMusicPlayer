@@ -505,9 +505,9 @@ fn silence_still_flows_and_loudness_flows_faster() {
 #[test]
 fn the_event_pool_never_overflows_or_allocates() {
     let bands = [0.3f32; 48];
-    // Every hit lights single lights too (no gap), so the newest one shows there.
+    // Every hit lights single lights too (a budget no song reaches), so the newest one shows there.
     let tuning = EffectTuning {
-        performance_single_min_gap_seconds: 0.0,
+        performance_single_hits_per_minute: 1e9,
         ..EffectTuning::DEFAULT
     };
     let zones = [strip(20), single(), full_matrix(21, 6)];
@@ -1511,11 +1511,8 @@ fn a_kick_is_wider_than_a_snare_and_hits_move_around() {
     );
     // The same hits again give the same places.
     assert_eq!(hits(), places);
-    // Highs that start with a mid onset strengthen the snare (seen on a single light that takes every hit).
-    let tuning = EffectTuning {
-        performance_single_min_strength: 0.0,
-        ..tuning
-    };
+    // Highs that start with a mid onset strengthen the snare (seen on a single light: a fresh engine's first hit
+    // always lights it).
     let weak = |high: bool| {
         let mut engine = EffectEngine::new();
         let mut frame_beat = QUIET;
@@ -1909,113 +1906,275 @@ fn drum(kick: bool, strength: f32) -> BeatFrame {
     frame_beat
 }
 
-#[test]
-fn a_single_light_takes_only_the_strong_drum_hits() {
-    let t = EffectTuning::DEFAULT;
-    assert!(t.performance_single_min_strength > 0.0);
-    for kick in [true, false] {
-        let weak = t.performance_single_min_strength * 0.5;
-        let strong = t.performance_single_min_strength;
-        // A weak hit lights the strip but not the single light.
-        let mut engine = EffectEngine::new();
-        let (single, strip) = single_and_strip_after(&mut engine, drum(kick, weak), 0.0);
-        assert_eq!(
-            single, 0,
-            "kick {kick}: a weak hit leaves the single light at its floor"
-        );
-        assert!(
-            strip > 200,
-            "kick {kick}: a weak hit still lights the strip ({strip})"
-        );
-        // A hit as strong as the threshold lights both.
-        let mut engine = EffectEngine::new();
-        let (single, strip) = single_and_strip_after(&mut engine, drum(kick, strong), 0.0);
-        assert!(
-            single > 200,
-            "kick {kick}: a strong hit lights the single light ({single})"
-        );
-        assert!(strip > 200, "kick {kick}");
-    }
+/// 表演: one frame of `dt` with `frame_beat`; the drum events it launched, as (group, lights single lights).
+fn drum_events_of(
+    engine: &mut EffectEngine,
+    frame_beat: BeatFrame,
+    dt: f32,
+    tuning: &EffectTuning,
+) -> Vec<(u8, bool)> {
+    let config = config(EffectKind::Performance, ColorMode::Accent);
+    let silent = [0.0f32; 48];
+    let launched = engine.launched;
+    engine.advance(dt, &level(&silent), &frame_beat, &config, tuning);
+    engine
+        .events
+        .iter()
+        .filter(|event| event.alive && event.group != HIGH && event.seed >= launched)
+        .map(|event| (event.group, event.single))
+        .collect()
+}
+
+/// 表演: one frame with `frame_beat`; whether a drum hit of it lit single lights.
+fn hit_lights_single(
+    engine: &mut EffectEngine,
+    frame_beat: BeatFrame,
+    dt: f32,
+    tuning: &EffectTuning,
+) -> bool {
+    drum_events_of(engine, frame_beat, dt, tuning)
+        .iter()
+        .any(|&(_, single)| single)
 }
 
 #[test]
-fn a_single_light_waits_the_gap_after_a_hit_at_any_frame_rate() {
-    let gap = EffectTuning::DEFAULT.performance_single_min_gap_seconds;
-    assert!(gap > 0.0);
-    for fps in [30usize, 60, 144] {
-        let dt = 1.0 / fps as f32;
-        // Frames until the gap is over (the clock of the hit plus the gap).
-        let wait = (gap / dt - 1e-3).ceil() as usize;
-        // Two strong hits `frames` apart: whether the second one lights the single light (the strip takes both).
-        let second = |frames: usize, first_kick: bool| {
-            let mut engine = EffectEngine::new();
-            let (single, _) = single_and_strip_after(&mut engine, drum(first_kick, 1.0), dt);
-            assert!(single > 200);
-            for _ in 1..frames {
-                single_and_strip_after(&mut engine, QUIET, dt);
-            }
-            let before = engine
-                .events
-                .iter()
-                .filter(|event| event.alive && event.single)
-                .count();
-            let (_, strip) = single_and_strip_after(&mut engine, drum(!first_kick, 1.0), dt);
-            assert!(strip > 200, "{fps} fps: the strip takes every hit");
-            let after = engine
-                .events
-                .iter()
-                .filter(|event| event.alive && event.single)
-                .count();
-            after > before
-        };
-        for first_kick in [true, false] {
-            assert!(
-                !second(1, first_kick),
-                "{fps} fps: the next frame is within the gap"
-            );
-            assert!(
-                !second(wait - 1, first_kick),
-                "{fps} fps: still within the gap"
-            );
-            assert!(second(wait, first_kick), "{fps} fps: the gap is over");
-            assert!(
-                second(wait + 5, first_kick),
-                "{fps} fps: well after the gap"
-            );
+fn a_single_light_takes_every_drum_hit_under_the_budget() {
+    let t = EffectTuning::DEFAULT;
+    assert!(t.performance_single_hits_per_minute > 0.0);
+    // Hits at 90 % of the budget for three windows, weak and strong mixed: every one lights the single light, and
+    // the strip as before.
+    let dt = 1.0 / 60.0;
+    let every = (60.0 / (t.performance_single_hits_per_minute * 0.9) / dt).round() as usize;
+    let mut engine = EffectEngine::new();
+    let mut hits = 0;
+    for frame in 0..(3.0 * SINGLE_RATE_WINDOW_SECONDS as f32 / dt) as usize {
+        if frame % every != 0 {
+            drum_events_of(&mut engine, QUIET, dt, &t);
+            continue;
         }
-        // A kick and a snare in the same frame light a single light once.
-        let mut engine = EffectEngine::new();
-        let mut both = drum(true, 1.0);
-        both.mid = onset(1.0);
-        single_and_strip_after(&mut engine, both, dt);
-        let single = engine
+        let strength = if hits % 3 == 0 { 0.02 } else { 0.9 };
+        let (single, strip) =
+            single_and_strip_after(&mut engine, drum(hits % 2 == 0, strength), dt);
+        assert!(strip > 200, "hit {hits}: the strip takes every hit");
+        let newest = engine
             .events
             .iter()
-            .filter(|event| event.alive && event.single)
-            .count();
-        assert_eq!(single, 1, "{fps} fps");
+            .filter(|event| event.alive)
+            .max_by_key(|event| event.seed)
+            .unwrap();
+        assert!(
+            newest.single && single > 0,
+            "hit {hits} (strength {strength}) lights the single light"
+        );
+        hits += 1;
     }
-    // 0 turns the gap off.
-    let tuning = EffectTuning {
-        performance_single_min_gap_seconds: 0.0,
+    assert!(hits > 400, "{hits}");
+}
+
+#[test]
+fn dense_drums_light_a_single_light_with_only_the_strongest_at_the_budget() {
+    let t = EffectTuning::DEFAULT;
+    let budget = t.performance_single_hits_per_minute;
+    // A kick and a snare on every 6th frame at 60 fps: 1200 hits per minute, six times the budget, with strengths
+    // spread evenly over 0..1 in a scrambled order.
+    let dt = 1.0 / 60.0;
+    let minutes = 4;
+    let mut engine = EffectEngine::new();
+    let (mut total, mut lit) = (0usize, 0usize);
+    let (mut all_strength, mut lit_strength) = (0.0f32, 0.0f32);
+    let mut weakest_lit = f32::INFINITY;
+    for frame in 0..minutes * 60 * 60 {
+        let mut frame_beat = QUIET;
+        let strength = |salt: u32| hash_unit(frame as u32, salt);
+        if frame % 6 == 0 {
+            frame_beat.low = onset(strength(1));
+            frame_beat.mid = onset(strength(2));
+        }
+        let events = drum_events_of(&mut engine, frame_beat, dt, &t);
+        // Counted from the second minute on (from then on the budget is that of a full window).
+        if frame < 60 * 60 {
+            continue;
+        }
+        for (group, single) in events {
+            let strength = strength(if group == LOW { 1 } else { 2 });
+            total += 1;
+            all_strength += strength;
+            if single {
+                lit += 1;
+                lit_strength += strength;
+                weakest_lit = weakest_lit.min(strength);
+            }
+        }
+    }
+    let counted = (minutes - 1) as f32;
+    assert_eq!(total as f32 / counted, 1200.0);
+    let per_minute = lit as f32 / counted;
+    assert!(
+        (per_minute - budget).abs() < budget * 0.1,
+        "{per_minute} single-light hits per minute against a budget of {budget}"
+    );
+    // The lit ones are the strong ones: the strongest sixth of an even spread starts at about 5/6.
+    assert!(all_strength / (total as f32) < 0.6);
+    assert!(
+        lit_strength / lit as f32 > 0.85,
+        "{}",
+        lit_strength / lit as f32
+    );
+    assert!(weakest_lit > 0.7, "{weakest_lit}");
+}
+
+#[test]
+fn a_single_light_has_no_minimal_gap() {
+    let t = EffectTuning::DEFAULT;
+    for fps in [30usize, 60, 144] {
+        let dt = 1.0 / fps as f32;
+        let mut engine = EffectEngine::new();
+        // Strong hits on consecutive frames all light it.
+        for kick in [true, false, true] {
+            assert!(
+                hit_lights_single(&mut engine, drum(kick, 1.0), dt, &t),
+                "{fps} fps"
+            );
+        }
+        // A kick and a snare in the same frame both light it.
+        let mut both = drum(true, 1.0);
+        both.mid = onset(1.0);
+        let events = drum_events_of(&mut engine, both, dt, &t);
+        assert_eq!(events.len(), 2, "{fps} fps");
+        assert!(events.iter().all(|&(_, single)| single), "{fps} fps");
+    }
+    // A budget of 0 lights none.
+    let off = EffectTuning {
+        performance_single_hits_per_minute: 0.0,
         ..EffectTuning::DEFAULT
     };
+    let mut engine = EffectEngine::new();
+    assert!(!hit_lights_single(
+        &mut engine,
+        drum(true, 1.0),
+        1.0 / 60.0,
+        &off
+    ));
+}
+
+#[test]
+fn reset_empties_the_single_light_window() {
+    let t = EffectTuning::DEFAULT;
+    let dt = 1.0 / 60.0;
+    let mut engine = EffectEngine::new();
+    // A minute of strong hits on every frame: far over the budget.
+    for _ in 0..(SINGLE_RATE_WINDOW_SECONDS as f32 / dt) as usize {
+        hit_lights_single(&mut engine, drum(true, 1.0), dt, &t);
+    }
+    assert!(engine.single_window.len() > 1000);
+    let capacity = engine.single_window.capacity();
+    // So a weak hit is not among the strongest.
+    assert!(!hit_lights_single(&mut engine, drum(true, 0.01), dt, &t));
+    engine.reset();
+    assert!(engine.single_window.is_empty());
+    assert_eq!(engine.single_window.capacity(), capacity);
+    // After a reset the same weak hit lights it again.
+    assert!(hit_lights_single(&mut engine, drum(true, 0.01), dt, &t));
+}
+
+#[test]
+fn the_single_light_window_keeps_its_memory() {
+    // Hits on every frame at 1000 frames per second for longer than the window: the window never grows past its
+    // capacity (no allocation after the first frame).
+    let tuning = EffectTuning::DEFAULT;
+    let mut engine = EffectEngine::new();
+    let capacity = engine.single_window.capacity();
+    assert!(capacity >= SINGLE_RATE_CAPACITY);
+    let mut both = drum(true, 1.0);
+    both.mid = onset(0.5);
+    for _ in 0..70_000 {
+        drum_events_of(&mut engine, both, 0.001, &tuning);
+    }
+    assert_eq!(engine.single_window.capacity(), capacity);
+    assert!(engine.single_window.len() <= SINGLE_RATE_CAPACITY);
+}
+
+/// Offline measurement (not run by default): the single-light rate of 表演 on real songs. `MOE_ONSET_DUMPS` names a
+/// folder of `tNN.bands.onsets` files written by the `player-visualizer` example `bands_dump` at 60 frames per second
+/// (per frame 12 f32; the kick is the low group, columns 0–1, the snare columns 9–10). Each song runs through a fresh
+/// engine; it prints per song the drum hits per minute and the single-light hits per minute.
+#[test]
+#[ignore]
+fn measure_single_light_rate_on_dumped_onsets() {
+    let Ok(folder) = std::env::var("MOE_ONSET_DUMPS") else {
+        return;
+    };
+    let mut paths: Vec<_> = std::fs::read_dir(&folder)
+        .expect("read the folder")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.to_string_lossy().ends_with(".bands.onsets"))
+        .collect();
+    paths.sort();
+    let tuning = EffectTuning::DEFAULT;
     let config = config(EffectKind::Performance, ColorMode::Accent);
     let silent = [0.0f32; 48];
-    let mut engine = EffectEngine::new();
-    for _ in 0..3 {
-        engine.advance(
-            1.0 / 60.0,
-            &level(&silent),
-            &drum(true, 1.0),
-            &config,
-            &tuning,
+    let dt = 1.0 / 60.0;
+    let (mut all_minutes, mut all_hits, mut all_lit) = (0.0f64, 0usize, 0usize);
+    for path in &paths {
+        let bytes = std::fs::read(path).expect("read a dump");
+        let values: Vec<f32> = bytes
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        let mut engine = EffectEngine::new();
+        let (mut hits, mut lit) = (0usize, 0usize);
+        let frames = values.chunks_exact(12);
+        let minutes = frames.len() as f64 / 60.0 / 60.0;
+        for row in frames {
+            let beat = |at: usize| GroupBeat {
+                onset: row[at] > 0.5,
+                strength: row[at + 1],
+                energy: row[at + 2],
+            };
+            let drums = DrumFrame {
+                kick: beat(0),
+                snare: beat(9),
+            };
+            let frame_beat = BeatFrame {
+                low: beat(0),
+                mid: beat(3),
+                high: beat(6),
+            };
+            let launched = engine.launched;
+            engine.advance_with_voice(
+                dt,
+                &level(&silent),
+                &frame_beat,
+                &drums,
+                &VoiceInput::SILENT,
+                &config,
+                &tuning,
+            );
+            for event in engine
+                .events
+                .iter()
+                .filter(|event| event.alive && event.group != HIGH && event.seed >= launched)
+            {
+                hits += 1;
+                lit += usize::from(event.single);
+            }
+        }
+        println!(
+            "{}: {:.1} min, drum hits {:.0}/min, single light {:.0}/min",
+            path.file_name().unwrap().to_string_lossy(),
+            minutes,
+            hits as f64 / minutes,
+            lit as f64 / minutes
         );
+        all_minutes += minutes;
+        all_hits += hits;
+        all_lit += lit;
     }
-    let single = engine
-        .events
-        .iter()
-        .filter(|event| event.alive && event.single)
-        .count();
-    assert_eq!(single, 3);
+    println!(
+        "all {} songs: {:.1} min, drum hits {:.0}/min, single light {:.0}/min",
+        paths.len(),
+        all_minutes,
+        all_hits as f64 / all_minutes,
+        all_lit as f64 / all_minutes
+    );
 }

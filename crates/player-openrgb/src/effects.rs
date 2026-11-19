@@ -17,9 +17,9 @@
 //!   a soft glow whose place along the long axis follows the pitch of the voice ([`VoiceInput::position`]) and whose
 //!   brightness follows the singing level; fine shimmer from the high onsets and the high energy; and a highlight at
 //!   a pseudo-random place for every drum hit ([`DrumFrame`]), wide for a kick, narrower for a snare. A single light
-//!   shows only the drum hits over the floor glow, each hit in the colour of its own place, and only the strong ones
-//!   ([`EffectTuning::performance_single_min_strength`]), at most one per
-//!   [`EffectTuning::performance_single_min_gap_seconds`].
+//!   shows only the drum hits over the floor glow, each hit in the colour of its own place, and of those only about
+//!   [`EffectTuning::performance_single_hits_per_minute`]: while the drum hits of the last minute are more than that
+//!   budget, only the strongest of them light it (no minimal gap; a song with fewer hits lights it on every one).
 //! - [`EffectKind::Flow`] 流光: colour waves travel along the long axis (slanted on a matrix). The waves move faster
 //!   when the music is louder and never stop; every beat brightens the whole canvas for a moment.
 //! - [`EffectKind::Pulse`] 脈衝: every onset launches a ring from the centre outward (to both ends of a strip, a
@@ -49,9 +49,12 @@
 //! hash of the event's serial number, not from a random generator). Frame-rate independent: everything is integrated
 //! from `dt` or evaluated from an event's age. Bounded: the events live in a fixed pool of [`EVENT_CAPACITY`] (a new
 //! event replaces the oldest when it is full) and a frame costs at most `LEDs × live events`. Nothing allocates after
-//! the first frame (the engine keeps a copy of the bands for 頻譜 in a buffer that grows once).
+//! the first frame (the engine keeps a copy of the bands for 頻譜 in a buffer that grows once; the last minute's
+//! drum hits for single lights sit in a window of fixed capacity, [`SINGLE_RATE_CAPACITY`]).
 //!
 //! Every fixed number is a field of [`EffectTuning`], which a caller may replace at any frame.
+
+use std::collections::VecDeque;
 
 use crate::lighting::{self, zone_kind, ColorMode, Palette, Rgb, Spectrum, ZoneKind};
 use crate::protocol::{Device, Zone, MATRIX_NO_LED};
@@ -390,11 +393,11 @@ effect_tuning! {
     performance_rainbow_snare_white = 0.35;
     /// Rainbow: degrees of hue a snare is away from the hue of its place.
     performance_rainbow_snare_hue_deg = 0.0;
-    /// A single light (1×1 canvas) takes a drum hit only when the onset strength (0..1) is at least this; weaker
-    /// hits light only strips and matrices.
-    performance_single_min_strength = 0.2;
-    /// After a drum hit lit a single light, it takes no other hit for this long (0 = no gap).
-    performance_single_min_gap_seconds = 0.2;
+    /// A single light (1×1 canvas) takes about this many drum hits per minute, the strongest ones: a hit lights it
+    /// when the hits of the last [`SINGLE_RATE_WINDOW_SECONDS`] (this one included) are no more than the budget for
+    /// that span, or when fewer of them than the budget are stronger than this one. Strips and matrices take every
+    /// hit; 0 = none.
+    performance_single_hits_per_minute = 200.0;
 }
 
 impl Default for EffectTuning {
@@ -409,6 +412,13 @@ impl EffectTuning {
         Self::FIELDS
     }
 }
+
+/// 表演: the span of the past over which single lights keep to [`EffectTuning::performance_single_hits_per_minute`].
+pub const SINGLE_RATE_WINDOW_SECONDS: f64 = 60.0;
+/// 表演: until the clock has run this long the budget is that of this span, so the first hits still light.
+const SINGLE_RATE_MIN_SECONDS: f64 = 1.0;
+/// 表演: the most drum hits the window keeps (the oldest goes first); far above any song, so the memory is fixed.
+const SINGLE_RATE_CAPACITY: usize = 2048;
 
 const LOW: u8 = 0;
 const MID: u8 = 1;
@@ -430,7 +440,7 @@ struct Event {
     /// 表演: the place of a drum hit along the long axis and across it, both 0..1.
     u: f32,
     v: f32,
-    /// 表演: whether a drum hit also lights single lights (strong enough and not within the gap after the last one).
+    /// 表演: whether a drum hit also lights single lights (within the strongest of the last minute's budget).
     single: bool,
 }
 
@@ -564,8 +574,8 @@ pub struct EffectEngine {
     high_energy: f32,
     /// 表演: where the last drum hit was placed along the long axis.
     last_hit: f32,
-    /// 表演: the clock when a drum hit last lit single lights.
-    single_hit_at: f64,
+    /// 表演: the clock and strength of every drum hit of the last [`SINGLE_RATE_WINDOW_SECONDS`], oldest first.
+    single_window: VecDeque<(f64, f32)>,
 }
 
 impl Default for EffectEngine {
@@ -599,7 +609,7 @@ impl EffectEngine {
             voice_primed: false,
             high_energy: 0.0,
             last_hit: 0.5,
-            single_hit_at: f64::NEG_INFINITY,
+            single_window: VecDeque::with_capacity(SINGLE_RATE_CAPACITY),
         }
     }
 
@@ -626,7 +636,7 @@ impl EffectEngine {
         self.voice_primed = false;
         self.high_energy = 0.0;
         self.last_hit = 0.5;
-        self.single_hit_at = f64::NEG_INFINITY;
+        self.single_window.clear();
     }
 
     /// Seconds advanced so far.
@@ -797,19 +807,49 @@ impl EffectEngine {
                     let step = apart + hash_unit(self.launched, 3000) * (1.0 - 2.0 * apart);
                     let u = (self.last_hit + step).rem_euclid(1.0);
                     self.last_hit = u;
-                    // Single lights take only the strong hits, at most one per gap (kick and snare alike).
-                    let gap = f64::from(tuning.performance_single_min_gap_seconds.max(0.0));
-                    let single = unit(state.strength) >= tuning.performance_single_min_strength
-                        && self.time - self.single_hit_at >= gap - 1e-6;
-                    if single {
-                        self.single_hit_at = self.time;
-                    }
+                    let single = self.single_takes(unit(state.strength), tuning);
                     let place = self.launch(group, amount, u, hash_unit(self.launched, 3001));
                     self.events[place].single = single;
                 }
                 EffectKind::Comet | EffectKind::Flow | EffectKind::Spectrum => {}
             }
         }
+    }
+
+    /// 表演: records a drum hit of `strength` in the window of the last [`SINGLE_RATE_WINDOW_SECONDS`] and says
+    /// whether it lights single lights (kick and snare alike). The budget for the window is
+    /// `performance_single_hits_per_minute` × its span (the clock so far, at least [`SINGLE_RATE_MIN_SECONDS`], at
+    /// most the window) / 60: the hit lights them when the window holds no more hits than that, or when fewer hits
+    /// than the budget are stronger than this one (equal ones do not count against it). So single lights keep the
+    /// strongest hits, about that many per minute, with no minimal gap.
+    fn single_takes(&mut self, strength: f32, tuning: &EffectTuning) -> bool {
+        let start = self.time - SINGLE_RATE_WINDOW_SECONDS;
+        while self
+            .single_window
+            .front()
+            .is_some_and(|&(at, _)| at <= start)
+        {
+            self.single_window.pop_front();
+        }
+        if self.single_window.len() >= SINGLE_RATE_CAPACITY {
+            self.single_window.pop_front();
+        }
+        self.single_window.push_back((self.time, strength));
+        let rate = tuning.performance_single_hits_per_minute;
+        let rate = if rate.is_finite() { rate.max(0.0) } else { 0.0 };
+        let span = self
+            .time
+            .clamp(SINGLE_RATE_MIN_SECONDS, SINGLE_RATE_WINDOW_SECONDS);
+        let budget = f64::from(rate) * span / 60.0;
+        if self.single_window.len() as f64 <= budget {
+            return true;
+        }
+        let stronger = self
+            .single_window
+            .iter()
+            .filter(|&&(_, other)| other > strength)
+            .count();
+        (stronger as f64) < budget
     }
 
     /// 表演: the glow's brightness follows the voice level, its place glides to the pitch.
@@ -1379,7 +1419,7 @@ impl<'a> Painter<'a> {
         let engine = self.engine;
         if canvas.long <= 1 {
             // A single light: only the drum hits over the floor glow (in the colour at the centre), and of those only
-            // the ones marked `single` (strong enough, not within the gap after the last one). Each hit takes the
+            // the ones marked `single` (within the strongest of the last minute's budget). Each hit takes the
             // colour of its own place, as its centre has on a strip, so in the rainbow successive hits differ in hue.
             let mut beat = Rgb::BLACK;
             for event in engine.events.iter().filter(|event| event.alive) {
