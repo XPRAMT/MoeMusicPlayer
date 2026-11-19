@@ -6,6 +6,11 @@ pub const MAX_LYRIC_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 /// Automatic lyric acceptance gates (both must pass; the weighted score only ranks).
 /// Title: same normalized similarity used for 「標題相符」 in the match explanation.
 pub const AUTO_MATCH_TITLE_MIN_SIMILARITY: f32 = 0.88;
+/// Weight of a title match that only holds once trailing bracket groups are removed (see `title_similarity`).
+/// Brackets often mark a version (`(instrumental)`, `(伴奏)`), so such a match must not tie with an identical title;
+/// kept above `AUTO_MATCH_TITLE_MIN_SIMILARITY` so `Song (DSEE HX)` against `Song` still auto-applies.
+pub const STRIPPED_TITLE_FACTOR: f32 = 0.9;
+const _: () = assert!(STRIPPED_TITLE_FACTOR >= AUTO_MATCH_TITLE_MIN_SIMILARITY);
 /// Duration: the full-credit bucket of the duration score (|local - remote| <= 2 s).
 /// Both durations must be known; an unverifiable duration never auto-applies.
 pub const AUTO_MATCH_MAX_DURATION_DIFF_MS: u64 = 2_000;
@@ -425,16 +430,18 @@ fn candidate_title_similarity(local: &LyricsTrackMetadata, candidate: &LyricCand
 }
 
 /// Normalized (NFKC, lower case, Traditional folded to Simplified) title similarity in 0..=1. The one rule for
-/// every TITLE comparison (all providers): the better of the full titles and the titles each without their trailing
-/// bracket groups (see `strip_trailing_bracket_groups`), so `Song (DSEE HX)` still matches `Song`. Artist and album
-/// comparisons keep the plain `text_similarity`.
+/// every TITLE comparison (all providers): the better of the full titles and `STRIPPED_TITLE_FACTOR` times the titles
+/// each without their trailing bracket groups (see `strip_trailing_bracket_groups`). So `Song (DSEE HX)` still passes
+/// the auto-match gate against `Song` (0.9), while an identical title (1.0) ranks above `Song (instrumental)`.
+/// No keyword list: every bracket group is treated alike. Artist and album comparisons keep the plain
+/// `text_similarity`.
 pub fn title_similarity(left: &str, right: &str) -> f32 {
     let full = text_similarity(left, right);
     let stripped = text_similarity(
         &strip_trailing_bracket_groups(left),
         &strip_trailing_bracket_groups(right),
     );
-    full.max(stripped)
+    full.max(STRIPPED_TITLE_FACTOR * stripped)
 }
 
 /// Closing bracket and its opener, on NFKC text (full-width `（）［］` fold to ASCII; `【】` stay).
@@ -1697,11 +1704,21 @@ mod tests {
         );
         assert!(gate("不眠之夜 (DSEE HX)", "不眠之夜"));
         assert!(gate("不眠之夜", "不眠之夜 (DSEE HX)"));
-        assert_eq!(title_similarity("X (Remastered)", "X"), 1.0);
-        assert_eq!(title_similarity("X（Live）", "X"), 1.0);
-        assert_eq!(title_similarity("X【Live】", "X [2020]"), 1.0);
+        // A match that only holds without the brackets is discounted (still above the gate); identical stays 1.0.
+        assert_eq!(
+            title_similarity("X (Remastered)", "X"),
+            STRIPPED_TITLE_FACTOR
+        );
+        assert_eq!(title_similarity("X（Live）", "X"), STRIPPED_TITLE_FACTOR);
+        assert_eq!(
+            title_similarity("X【Live】", "X [2020]"),
+            STRIPPED_TITLE_FACTOR
+        );
         assert_eq!(title_similarity("X (Live)", "X (Live)"), 1.0);
-        assert_eq!(title_similarity("X (A) (B)", "X"), 1.0);
+        assert_eq!(title_similarity("X（Live）", "X (Live)"), 1.0);
+        assert_eq!(title_similarity("X (A) (B)", "X"), STRIPPED_TITLE_FACTOR);
+        assert_eq!(title_similarity("Song", "Song"), 1.0);
+        assert!(gate("LOUDER (instrumental)", "LOUDER"));
         // No trailing group: exactly the plain similarity.
         assert_eq!(
             title_similarity("Hello World", "Hello Word"),
@@ -1736,6 +1753,32 @@ mod tests {
         let other = candidate("b", "Other", "Artist", None, Some(180_000));
         let ranked = rank_lyric_candidates(&local, vec![other, exact]);
         assert_eq!(ranked[0].candidate_id, "a");
+    }
+
+    #[test]
+    fn an_identical_title_beats_one_that_only_matches_without_its_brackets() {
+        let local = LyricsTrackMetadata {
+            title: Some("LOUDER".into()),
+            artist: Some("Roselia".into()),
+            album: Some("Anfang".into()),
+            duration_ms: Some(214_181),
+        };
+        let instrumental = candidate(
+            "a",
+            "LOUDER (instrumental)",
+            "Roselia",
+            Some("Roselia Instrumental Collection 1"),
+            Some(215_000),
+        );
+        let plain = candidate("b", "LOUDER", "Roselia", Some("BLACK SHOUT"), Some(215_000));
+        assert!(passes_auto_match_gates(&local, &instrumental));
+        assert!(passes_auto_match_gates(&local, &plain));
+        let ranked = rank_lyric_candidates(&local, vec![instrumental, plain]);
+        assert_eq!(ranked[0].candidate_id, "b");
+        assert_eq!(
+            auto_lyric_candidate(&local, &ranked).map(|item| item.candidate_id.as_str()),
+            Some("b")
+        );
     }
 
     #[test]
