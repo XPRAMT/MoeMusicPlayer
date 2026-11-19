@@ -162,6 +162,54 @@ pub fn plan_cover(input: &[u8], options: CoverOptions) -> Result<CoverPlan, Stri
 pub fn prepare_cover(input: &[u8], options: CoverOptions) -> Result<PreparedCover, String> {
     let decoded = decode(input)?;
     let plan = plan_for(&decoded, options);
+    prepare_decoded(input, decoded, plan, options)
+}
+
+/// The image a preview starts from, as it is shown (EXIF orientation applied to the size).
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverSourceInfo {
+    pub width: u32,
+    pub height: u32,
+    /// The detected format, e.g. "image/png".
+    pub mime: &'static str,
+    pub bytes: usize,
+}
+
+/// What Save would write for an image, with the image it came from (the details page's 「預覽」).
+#[derive(Debug, Clone)]
+pub struct CoverPreview {
+    pub source: CoverSourceInfo,
+    pub prepared: PreparedCover,
+    /// false = the original bytes are written unchanged (`prepared.data` equals the input).
+    pub reencode: bool,
+}
+
+/// `prepare_cover` plus the source facts, decoding the image once. The bytes are exactly the ones Save writes.
+pub fn preview_cover(input: &[u8], options: CoverOptions) -> Result<CoverPreview, String> {
+    let decoded = decode(input)?;
+    let (width, height) = oriented_size(&decoded.image, decoded.orientation);
+    let source = CoverSourceInfo {
+        width,
+        height,
+        mime: decoded.format.to_mime_type(),
+        bytes: input.len(),
+    };
+    let plan = plan_for(&decoded, options);
+    let prepared = prepare_decoded(input, decoded, plan, options)?;
+    Ok(CoverPreview {
+        source,
+        prepared,
+        reencode: plan.reencode,
+    })
+}
+
+fn prepare_decoded(
+    input: &[u8],
+    decoded: Decoded,
+    plan: CoverPlan,
+    options: CoverOptions,
+) -> Result<PreparedCover, String> {
     if !plan.reencode {
         return Ok(PreparedCover {
             data: input.to_vec(),
@@ -334,6 +382,49 @@ mod tests {
         assert_eq!(fit_short_edge(2000, 1000, 500), (1000, 500));
         assert_eq!(fit_short_edge(1000, 3000, 600), (600, 1800));
         assert_eq!(fit_short_edge(400, 300, 500), (400, 300));
+    }
+
+    #[test]
+    fn preview_matches_prepare_and_reports_the_source() {
+        let png = encode(&opaque(300, 200), ImageFormat::Png, None, None);
+        let preview = preview_cover(&png, OPTS_RESIZE).unwrap();
+        let prepared = prepare_cover(&png, OPTS_RESIZE).unwrap();
+        assert_eq!(
+            preview.source,
+            CoverSourceInfo {
+                width: 300,
+                height: 200,
+                mime: "image/png",
+                bytes: png.len(),
+            }
+        );
+        assert!(preview.reencode);
+        assert_eq!(preview.prepared.data, prepared.data);
+        assert_eq!(
+            (
+                preview.prepared.width,
+                preview.prepared.height,
+                preview.prepared.mime
+            ),
+            (150, 100, "image/jpeg")
+        );
+    }
+
+    #[test]
+    fn preview_of_an_unscaled_jpg_is_the_original_file() {
+        let jpg = encode(
+            &opaque(300, 200),
+            ImageFormat::Jpeg,
+            None,
+            Some(exif_chunk(6)),
+        );
+        let preview = preview_cover(&jpg, OPTS_KEEP).unwrap();
+        assert!(!preview.reencode);
+        assert_eq!(preview.prepared.data, jpg);
+        assert_eq!(preview.source.bytes, preview.prepared.data.len());
+        // EXIF orientation 6 turns the shown size.
+        assert_eq!((preview.source.width, preview.source.height), (200, 300));
+        assert_eq!(preview.source.mime, "image/jpeg");
     }
 
     #[test]

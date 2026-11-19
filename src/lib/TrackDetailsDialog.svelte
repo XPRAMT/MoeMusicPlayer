@@ -13,6 +13,8 @@
   import { emit } from '@tauri-apps/api/event';
   import { LYRICS_TIMING_OFFSET_EVENT, loadLyricsTimingOffsetSec, saveLyricsTimingOffsetSec } from './lyrics-timing-offset.js';
   import { normalizeCoverEditOptions, type CoverEditOptions } from './cover-edit-options.js';
+  import { coverFormatLabel, coverPreviewText, formatCoverBytes, parseCoverPreviewResponse, type CoverPreview } from './cover-preview.js';
+  import { appTooltip } from './app-tooltip.js';
   import { loadUiPreferences, saveUiPreferences } from './ui-preferences-store';
 
   type TagFields = {
@@ -160,6 +162,7 @@
       original = { ...result.fields };
       draft = { ...result.fields };
       pendingCoverPath = null; pendingCoverBase64 = null; revoke(pendingCoverUrl); pendingCoverUrl = null; removeCover = false;
+      endCoverPreview();
       await loadCover();
     } catch (cause) {
       error = String(cause);
@@ -225,6 +228,7 @@
   function resetField(key: keyof TagFields) { if (draft && original) draft[key] = original[key]; }
   function resetAll() {
     if (original) draft = { ...original };
+    endCoverPreview();
     pendingCoverPath = null; pendingCoverBase64 = null; revoke(pendingCoverUrl); pendingCoverUrl = null; removeCover = false;
   }
 
@@ -234,6 +238,43 @@
   let pendingCoverBase64 = $state<string | null>(null);
   let clipboardImage = $state<Blob | null>(null);
   let clipboardHasImage = $state(false);
+
+  /** 預覽: the cover as Save would write it under the current options (staged cover, else the embedded one). It only
+   *  changes what the preview box shows; Save is unchanged. Re-run when the options change while it is on. */
+  let coverPreviewOn = $state(false);
+  let coverPreview = $state<CoverPreview | null>(null);
+  let coverPreviewUrl = $state<string | null>(null);
+  let coverPreviewRequest = 0;
+  const canPreviewCover = $derived(!removeCover && (pendingCoverPath ? pendingCoverPath !== CLIPBOARD_COVER || !!pendingCoverBase64 : !!details?.cover));
+  function endCoverPreview() {
+    coverPreviewOn = false;
+    coverPreviewRequest++;
+    coverPreview = null;
+    revoke(coverPreviewUrl); coverPreviewUrl = null;
+  }
+  function toggleCoverPreview() {
+    if (coverPreviewOn) endCoverPreview(); else coverPreviewOn = true;
+  }
+  $effect(() => {
+    if (!coverPreviewOn) return;
+    const path = pendingCoverPath;
+    const clipboard = path === CLIPBOARD_COVER;
+    const args = { trackId, coverPath: path && !clipboard ? path : null, coverBase64: clipboard ? pendingCoverBase64 : null, coverOptions: { ...coverOptions } };
+    const request = ++coverPreviewRequest;
+    invoke<ArrayBuffer>('track_details_cover_preview', args)
+      .then((buffer) => {
+        if (request !== coverPreviewRequest) return;
+        const result = parseCoverPreviewResponse(buffer);
+        revoke(coverPreviewUrl);
+        coverPreviewUrl = URL.createObjectURL(new Blob([result.image], { type: result.mime }));
+        coverPreview = result;
+      })
+      .catch((cause) => {
+        if (request !== coverPreviewRequest) return;
+        endCoverPreview();
+        error = String(cause);
+      });
+  });
 
   async function readClipboardImage(): Promise<Blob | null> {
     if (isAndroid) {
@@ -296,6 +337,7 @@
     revoke(pendingCoverUrl);
     pendingCoverUrl = URL.createObjectURL(blob);
     void describeStaged(blob);
+    endCoverPreview();
     pendingCoverPath = CLIPBOARD_COVER;
     removeCover = false;
   }
@@ -346,6 +388,7 @@
     const pickedBlob = new Blob([bytes]);
     pendingCoverUrl = URL.createObjectURL(pickedBlob);
     void describeStaged(pickedBlob);
+    endCoverPreview();
     pendingCoverPath = path;
     pendingCoverBase64 = null;
     removeCover = false;
@@ -423,6 +466,7 @@
       original = { ...result.fields };
       draft = { ...result.fields };
       pendingCoverPath = null; pendingCoverBase64 = null; revoke(pendingCoverUrl); pendingCoverUrl = null; removeCover = false;
+      endCoverPreview();
       await loadCover();
       notice = tr('已儲存');
       onSaved?.();
@@ -452,12 +496,12 @@
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); requestSave(); }
   }
 
-  const formatBytes = (bytes: number) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(2)} MB` : `${Math.round(bytes / 1024)} KB`;
+  const formatBytes = formatCoverBytes;
 
   let lastTrackId = '';
   $effect(() => { if (trackId !== lastTrackId) { lastTrackId = trackId; void load(); } });
   onMount(() => { window.addEventListener('keydown', onKeydown); window.addEventListener('moe:track-details-request-close', requestClose); window.addEventListener('focus', refreshClipboard); document.addEventListener('visibilitychange', refreshClipboardWhenVisible); void refreshClipboard(); });
-  onDestroy(() => { window.removeEventListener('keydown', onKeydown); window.removeEventListener('moe:track-details-request-close', requestClose); window.removeEventListener('focus', refreshClipboard); document.removeEventListener('visibilitychange', refreshClipboardWhenVisible); revoke(coverUrl); revoke(pendingCoverUrl); });
+  onDestroy(() => { window.removeEventListener('keydown', onKeydown); window.removeEventListener('moe:track-details-request-close', requestClose); window.removeEventListener('focus', refreshClipboard); document.removeEventListener('visibilitychange', refreshClipboardWhenVisible); revoke(coverUrl); revoke(pendingCoverUrl); endCoverPreview(); });
 </script>
 
 <div class="track-details-layer" use:portal>
@@ -499,34 +543,41 @@
       </dl>
 
       <section class="track-details-cover">
-        <div class="track-details-cover-preview" class:is-dirty={coverDirty}>
-          {#if removeCover}
-            <span>{tr("（將移除封面）")}</span>
-          {:else if pendingCoverUrl}
-            <img src={pendingCoverUrl} alt={tr("新封面預覽")} />
-          {:else if coverUrl}
-            <img src={coverUrl} alt={tr("目前封面")} />
-          {:else}
-            <span>{tr("無封面")}</span>
-          {/if}
-        </div>
-        <div class="track-details-cover-meta">
-          <div class="track-details-row-buttons">
+        <div class="track-details-cover-layout">
+          <div class="track-details-cover-preview" class:is-dirty={coverDirty}>
+            {#if removeCover}
+              <span>{tr("（將移除封面）")}</span>
+            {:else if coverPreviewOn && coverPreviewUrl}
+              <img src={coverPreviewUrl} alt={tr("處理後的封面預覽")} />
+            {:else if pendingCoverUrl}
+              <img src={pendingCoverUrl} alt={tr("新封面預覽")} />
+            {:else if coverUrl}
+              <img src={coverUrl} alt={tr("目前封面")} />
+            {:else}
+              <span>{tr("無封面")}</span>
+            {/if}
+          </div>
+          <div class="track-details-cover-buttons">
             <button type="button" class="soft-button" aria-label={tr("選擇封面")} title={tr("選擇封面圖片（儲存後才寫入）")} disabled={details.readOnly} onclick={() => void pickCover()}>{tr("選擇")}</button>
             <button type="button" class="soft-button" aria-label={tr("匯出封面")} title={tr("匯出封面")} disabled={!details.cover} onclick={() => void exportCover()}>{tr("匯出")}</button>
             <button type="button" class="soft-button" aria-label={tr("複製封面")} title={tr("複製封面到剪貼簿")} disabled={!details.cover} onclick={() => void copyCover()}>{tr("複製")}</button>
             <button type="button" class="soft-button" aria-label={tr("貼上封面")} title={clipboardHasImage ? tr('以剪貼簿圖片作為新封面（儲存後才寫入）') : isAndroid ? tr('讀取剪貼簿圖片作為新封面（儲存後才寫入）') : tr('剪貼簿中沒有圖片')} disabled={details.readOnly || (!isAndroid && !clipboardHasImage)} onclick={() => void pasteCover()}>{tr("貼上")}</button>
-            <button type="button" class="soft-button" aria-label={tr("移除封面")} title={tr("移除封面（儲存後才寫入）")} disabled={details.readOnly || (!details.cover && !pendingCoverPath)} onclick={() => { removeCover = true; pendingCoverPath = null; pendingCoverBase64 = null; }}>{tr("移除")}</button>
+            <button type="button" class="soft-button" aria-label={tr("移除封面")} title={tr("移除封面（儲存後才寫入）")} disabled={details.readOnly || (!details.cover && !pendingCoverPath)} onclick={() => { endCoverPreview(); removeCover = true; pendingCoverPath = null; pendingCoverBase64 = null; }}>{tr("移除")}</button>
+            <button type="button" class="soft-button" aria-label={tr("預覽封面")} aria-pressed={coverPreviewOn} use:appTooltip={tr('依目前的 JPG 品質與縮放設定，顯示儲存後的封面（只是預覽，不會寫入檔案）')} disabled={!canPreviewCover} onclick={toggleCoverPreview}>{tr("預覽")}</button>
           </div>
-          <div class="track-details-cover-option-row">
-            <label>{tr("JPG品質")} <input type="number" min="1" max="100" value={coverOptions.jpegQuality} onchange={(event) => updateCoverOptions({ jpegQuality: Math.min(100, Math.max(1, Number(event.currentTarget.value) || 100)) })} />%</label>
-            <label class="settings-check-inline"><input type="checkbox" checked={coverOptions.autoResize} onchange={(event) => updateCoverOptions({ autoResize: event.currentTarget.checked })} />{tr("自動縮放")}</label>
+          <div class="track-details-cover-options">
+            <div class="track-details-cover-option-row">
+              <label>{tr("JPG品質")} <input type="number" min="1" max="100" value={coverOptions.jpegQuality} onchange={(event) => updateCoverOptions({ jpegQuality: Math.min(100, Math.max(1, Number(event.currentTarget.value) || 100)) })} />%</label>
+              <label class="settings-check-inline"><input type="checkbox" checked={coverOptions.autoResize} onchange={(event) => updateCoverOptions({ autoResize: event.currentTarget.checked })} />{tr("縮放")}</label>
+            </div>
+            <label>{tr("短邊")} <input type="number" min="64" max="10000" step="10" disabled={!coverOptions.autoResize} value={coverOptions.shortEdgePx} onchange={(event) => updateCoverOptions({ shortEdgePx: Math.max(64, Number(event.currentTarget.value) || 2160) })} /> {tr("px（保持長寬比）")}</label>
+            {#if coverPreviewOn && coverPreview}
+              <p>{coverPreviewText(coverPreview)}</p>
+            {:else if shownCover}
+              <p>{shownCover.width}×{shownCover.height} · {coverFormatLabel(shownCover.mime)} · {formatBytes(shownCover.bytes)}{#if pendingCoverPath}{tr("（未儲存）")}{/if}</p>
+              {#if pendingCoverPath && savedPlan}<p class="track-details-cover-plan">{coverPlanText(savedPlan)}</p>{/if}
+            {/if}
           </div>
-          <label>{tr("短邊")} <input type="number" min="64" max="10000" step="10" disabled={!coverOptions.autoResize} value={coverOptions.shortEdgePx} onchange={(event) => updateCoverOptions({ shortEdgePx: Math.max(64, Number(event.currentTarget.value) || 2160) })} /> {tr("px（保持長寬比）")}</label>
-          {#if shownCover}
-            <p>{shownCover.width}×{shownCover.height} · {shownCover.mime.replace('image/', '').toUpperCase()} · {formatBytes(shownCover.bytes)}{#if pendingCoverPath}{tr("（未儲存）")}{/if}</p>
-            {#if pendingCoverPath && savedPlan}<p class="track-details-cover-plan">{coverPlanText(savedPlan)}</p>{/if}
-          {/if}
         </div>
       </section>
 
@@ -601,15 +652,30 @@
   .track-details-body { overflow: auto; padding: var(--space-8) var(--space-16); display: grid; gap: var(--space-16); }
   .track-details-error { color: #ff6b6b; margin: 0; }
   .track-details-notice { margin: 0; opacity: 0.8; }
-  .track-details-cover { display: flex; gap: var(--space-16); align-items: flex-start; flex-wrap: wrap; }
-  .track-details-cover-preview { width: 160px; height: 160px; display: grid; place-items: center; border-radius: 8px; background: rgb(127 127 127 / 0.15); overflow: hidden; outline: 2px solid transparent; }
+  /* Cover block. Wide: preview | buttons (2 rows x 3) over the options. Narrow: preview | buttons (3 rows x 2), centred
+     on the preview, with the options below across the full width. It is narrow when the options' widest row (JPG品質 +
+     縮放) no longer fits beside the preview. The section is the query container and sets the caption size, so 1em =
+     --font-caption (12px) in the query: preview 160px (13.33em) + column gap --space-16 (1.33em) + that row (about
+     17.4em: caption text plus the 80px number box) = 32em = 384px. (var() cannot be used in a container query.) */
+  .track-details-cover { container: track-details-cover / inline-size; font-size: var(--font-caption); }
+  .track-details-cover-layout {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto 1fr;
+    grid-template-areas: 'preview buttons' 'preview options'; gap: var(--space-8) var(--space-16); align-items: start;
+  }
+  /* Its placeholder text keeps the body size (the section's caption size is for the query and the options). */
+  .track-details-cover-preview { grid-area: preview; font-size: var(--font-body); width: 160px; height: 160px; display: grid; place-items: center; border-radius: 8px; background: rgb(127 127 127 / 0.15); overflow: hidden; outline: 2px solid transparent; }
   .track-details-cover-preview.is-dirty { outline-color: var(--accent, #6aa7ff); }
   .track-details-cover-preview img { width: 100%; height: 100%; object-fit: contain; }
-  .track-details-cover-meta { display: grid; gap: 6px; font-size: var(--font-caption); }
-  .track-details-cover-meta p { margin: 0; opacity: 0.8; }
-  .track-details-cover-meta input[type='number'] { width: 80px; }
-  .track-details-cover-option-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--space-16); }
-  .track-details-row-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+  /* Equal columns as wide as the widest button (the grid itself is sized by its content). */
+  .track-details-cover-buttons { grid-area: buttons; justify-self: start; display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-8); }
+  .track-details-cover-options { grid-area: options; display: grid; gap: var(--space-8); align-content: start; }
+  .track-details-cover-options p { margin: 0; opacity: 0.8; }
+  .track-details-cover-options input[type='number'] { width: 80px; }
+  .track-details-cover-option-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8) var(--space-16); }
+  @container track-details-cover (width < 32em) {
+    .track-details-cover-layout { grid-template-rows: auto auto; grid-template-areas: 'preview buttons' 'options options'; }
+    .track-details-cover-buttons { grid-template-columns: repeat(2, 1fr); align-self: center; }
+  }
   .track-details-layer { display: contents; }
   .track-details-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-8) 12px; }
   /* Date / track / disc share one row; columns shrink (min 0) instead of overlapping. */
