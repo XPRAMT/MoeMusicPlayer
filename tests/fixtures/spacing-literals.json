@@ -228,7 +228,7 @@
     {
       "where": "src/lib/TrackDetailsDialog.svelte",
       "value": "6px",
-      "count": 4,
+      "count": 1,
       "category": "pending-migration",
       "reason": "An off-scale spacing value that existed before the --space-* scale was introduced; a later phase maps it to a scale step."
     },

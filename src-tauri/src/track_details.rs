@@ -775,17 +775,11 @@ pub async fn track_details_save(
     let lyrics_changed = request.lyrics_changed;
     let app_for_reread = app.clone();
     let details = blocking(move || {
-        let replace_cover = match &request.replace_cover_path {
-            Some(image) => Some(read_image_source(&app, image)?),
-            None => match &request.replace_cover_base64 {
-                Some(data) => Some(
-                    base64::engine::general_purpose::STANDARD
-                        .decode(data.as_bytes())
-                        .map_err(|error| format!("剪貼簿圖片格式錯誤：{error}"))?,
-                ),
-                None => None,
-            },
-        };
+        let replace_cover = staged_cover_bytes(
+            &app,
+            request.replace_cover_path.as_deref(),
+            request.replace_cover_base64.as_deref(),
+        )?;
         let edit = player_tags::TagEdit {
             fields: request.fields,
             replace_cover,
@@ -1002,16 +996,101 @@ pub async fn track_details_cover_plan(
     cover_options: player_tags::CoverOptions,
 ) -> Result<player_tags::CoverPlan, String> {
     blocking(move || {
-        let bytes = match (&cover_path, &cover_base64) {
-            (Some(image), _) => read_image_source(&app, image)?,
-            (None, Some(data)) => base64::engine::general_purpose::STANDARD
-                .decode(data.as_bytes())
-                .map_err(|error| format!("剪貼簿圖片格式錯誤：{error}"))?,
-            (None, None) => return Err("沒有暫存的封面".into()),
-        };
+        let bytes = staged_cover_bytes(&app, cover_path.as_deref(), cover_base64.as_deref())?
+            .ok_or_else(|| "沒有暫存的封面".to_owned())?;
         player_tags::plan_cover(&bytes, cover_options)
     })
     .await
+}
+
+/// The staged (picked or pasted, not yet saved) cover: a picked file's bytes, or the clipboard image sent as base64.
+/// `None` when nothing is staged. Save, the 「儲存時」 plan and the preview all read it here.
+fn staged_cover_bytes(
+    app: &AppHandle,
+    cover_path: Option<&str>,
+    cover_base64: Option<&str>,
+) -> Result<Option<Vec<u8>>, String> {
+    match (cover_path, cover_base64) {
+        (Some(image), _) => read_image_source(app, image).map(Some),
+        (None, Some(data)) => base64::engine::general_purpose::STANDARD
+            .decode(data.as_bytes())
+            .map(Some)
+            .map_err(|error| format!("剪貼簿圖片格式錯誤：{error}")),
+        (None, None) => Ok(None),
+    }
+}
+
+/// The image the preview processes: the staged cover when there is one, otherwise the file's embedded cover.
+fn cover_preview_input(
+    staged: Option<Vec<u8>>,
+    embedded: impl FnOnce() -> Result<Option<Vec<u8>>, String>,
+) -> Result<Vec<u8>, String> {
+    match staged {
+        Some(bytes) => Ok(bytes),
+        None => embedded()?.ok_or_else(|| "此曲目沒有內嵌封面".to_owned()),
+    }
+}
+
+/// Facts sent ahead of the processed image (`encode_cover_preview`).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct CoverPreviewHeader {
+    source: player_tags::CoverSourceInfo,
+    width: u32,
+    height: u32,
+    mime: &'static str,
+    bytes: usize,
+    reencode: bool,
+}
+
+/// One binary response (no base64): a little-endian u32 length, that many bytes of JSON `CoverPreviewHeader`, then
+/// the processed image bytes. Read by `parseCoverPreviewResponse` (`src/lib/cover-preview.js`).
+fn encode_cover_preview(preview: &player_tags::CoverPreview) -> Result<Vec<u8>, String> {
+    let header = CoverPreviewHeader {
+        source: preview.source,
+        width: preview.prepared.width,
+        height: preview.prepared.height,
+        mime: preview.prepared.mime,
+        bytes: preview.prepared.data.len(),
+        reencode: preview.reencode,
+    };
+    let json = serde_json::to_vec(&header).map_err(|error| error.to_string())?;
+    let length = u32::try_from(json.len()).map_err(|error| error.to_string())?;
+    let mut out = Vec::with_capacity(4 + json.len() + preview.prepared.data.len());
+    out.extend_from_slice(&length.to_le_bytes());
+    out.extend_from_slice(&json);
+    out.extend_from_slice(&preview.prepared.data);
+    Ok(out)
+}
+
+/// The cover as Save would write it under the current options (「預覽」 on the details page): the staged cover when
+/// one is given, otherwise the track's embedded cover. Runs `player_tags::preview_cover`, which uses the same code as
+/// Save, so the bytes, size and format are exactly what Save writes. Nothing is written.
+#[tauri::command]
+pub async fn track_details_cover_preview(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    track_id: String,
+    cover_path: Option<String>,
+    cover_base64: Option<String>,
+    cover_options: player_tags::CoverOptions,
+) -> Result<Response, String> {
+    let source = if cover_path.is_none() && cover_base64.is_none() {
+        Some(track_source(&state, &track_id)?)
+    } else {
+        None
+    };
+    let encoded = blocking(move || {
+        let staged = staged_cover_bytes(&app, cover_path.as_deref(), cover_base64.as_deref())?;
+        let input = cover_preview_input(staged, || match &source {
+            Some(source) => with_readable(&app, source, player_tags::tags::read_cover)
+                .map(|(cover, _, _)| cover.map(|(bytes, _)| bytes)),
+            None => Ok(None),
+        })?;
+        encode_cover_preview(&player_tags::preview_cover(&input, cover_options)?)
+    })
+    .await?;
+    Ok(Response::new(encoded))
 }
 
 /// Pick a replacement cover image; returns its path (staged until Save).
@@ -1396,6 +1475,91 @@ fn reveal_in_explorer(path: &std::path::Path) -> Result<(), String> {
 mod tests {
     use super::{remote_file_times, strip_verbatim};
     use std::path::PathBuf;
+
+    fn test_jpeg(width: u32, height: u32) -> Vec<u8> {
+        use image::ImageEncoder as _;
+        let pixels = vec![120u8; (width * height * 3) as usize];
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+            .write_image(&pixels, width, height, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        out
+    }
+
+    /// Splits `encode_cover_preview` output the way `parseCoverPreviewResponse` does.
+    fn decode_preview(encoded: &[u8]) -> (serde_json::Value, &[u8]) {
+        let length = u32::from_le_bytes(encoded[..4].try_into().unwrap()) as usize;
+        let header = serde_json::from_slice(&encoded[4..4 + length]).unwrap();
+        (header, &encoded[4 + length..])
+    }
+
+    #[test]
+    fn cover_preview_uses_the_staged_cover_before_the_embedded_one() {
+        use super::cover_preview_input;
+        let staged =
+            cover_preview_input(Some(vec![1, 2]), || panic!("embedded cover read")).unwrap();
+        assert_eq!(staged, vec![1, 2]);
+        let embedded = cover_preview_input(None, || Ok(Some(vec![3]))).unwrap();
+        assert_eq!(embedded, vec![3]);
+        assert!(cover_preview_input(None, || Ok(None)).is_err());
+        assert!(cover_preview_input(None, || Err("read failed".into())).is_err());
+    }
+
+    #[test]
+    fn unchanged_cover_preview_is_the_original_file_with_the_same_size() {
+        let jpg = test_jpeg(64, 32);
+        let options = player_tags::CoverOptions {
+            jpeg_quality: 80,
+            auto_resize: false,
+            short_edge_px: 2160,
+        };
+        let preview = player_tags::preview_cover(&jpg, options).unwrap();
+        let encoded = super::encode_cover_preview(&preview).unwrap();
+        let (header, image) = decode_preview(&encoded);
+        assert_eq!(image, jpg.as_slice());
+        assert_eq!(header["reencode"], false);
+        assert_eq!(header["bytes"], jpg.len());
+        assert_eq!(header["source"]["bytes"], jpg.len());
+        assert_eq!(header["source"]["mime"], "image/jpeg");
+        assert_eq!(
+            (header["width"].clone(), header["height"].clone()),
+            (64.into(), 32.into())
+        );
+    }
+
+    #[test]
+    fn resized_cover_preview_carries_the_bytes_save_writes() {
+        let jpg = test_jpeg(64, 32);
+        let options = player_tags::CoverOptions {
+            jpeg_quality: 80,
+            auto_resize: true,
+            short_edge_px: 16,
+        };
+        let preview = player_tags::preview_cover(&jpg, options).unwrap();
+        let encoded = super::encode_cover_preview(&preview).unwrap();
+        let (header, image) = decode_preview(&encoded);
+        assert_eq!(
+            image,
+            player_tags::prepare_cover(&jpg, options)
+                .unwrap()
+                .data
+                .as_slice()
+        );
+        assert_eq!(header["reencode"], true);
+        assert_eq!(header["bytes"], image.len());
+        assert_eq!(header["mime"], "image/jpeg");
+        assert_eq!(
+            (header["width"].clone(), header["height"].clone()),
+            (32.into(), 16.into())
+        );
+        assert_eq!(
+            (
+                header["source"]["width"].clone(),
+                header["source"]["height"].clone()
+            ),
+            (64.into(), 32.into())
+        );
+    }
 
     #[test]
     fn clipboard_cover_extension_follows_the_image_signature() {
