@@ -5,22 +5,12 @@
 //! per image content. The pick is a hue vote over the image's coloured pixels (HSV); the winning hue is turned into an
 //! HCT hue and the accent is the most colourful sRGB colour of that hue with a tone in [`ACCENT_TONE_RANGE`].
 //!
-//! The same vote also finds a secondary peak: the highest-voted hue at least [`SECONDARY_MIN_HUE_DISTANCE_DEG`] away
-//! from the primary hue ([`PalettePick`] turns it into a colour by the accent rule).
-//!
-//! **The lighting's two colours** ([`LightColours`], OpenRGB; owner's decision) come from the same vote but are the
-//! image's own colours, not made by the accent rule: the pixels of the primary peak (the same ±[`PEAK_RADIUS`] bins
-//! the accent averages) give their circular mean hue, mean HSV saturation and mean HSV value, and the secondary peak
-//! the same way. Without a second hue the secondary is the light primary's complement (HSV hue + 180°, same saturation
-//! and value). The only change made to them: a colour whose HSV value is below [`LED_MIN_VALUE`] keeps its hue and
-//! saturation and is raised to that value; any other colour is output as it is. When the accent in use is not an
-//! image's pick (the user's fixed accent, the fallback), the lighting uses that accent and its [`complement_accent`]
-//! unchanged ([`AccentService::light_colours_for`]).
-//!
-//! The distance and the minimum value are parameters ([`pick_light_colours_rgba_with`],
-//! [`AccentService::set_secondary_min_hue_distance`], [`AccentService::set_led_min_value`]); the constants are their
-//! defaults. The service keeps each picked image's hue vote, so a change applies to the next
-//! [`AccentService::light_colours_for`] without decoding anything again.
+//! The same vote also gives one secondary colour ([`PalettePick`]): the highest-voted hue at least
+//! [`SECONDARY_MIN_HUE_DISTANCE_DEG`] away from the primary hue, or, without one (and without an image at all), the
+//! complement of the accent in use ([`complement_accent`]). Only the lighting uses it. The distance is a parameter
+//! ([`pick_palette_rgba_with`], [`AccentService::set_secondary_min_hue_distance`]); the constant is its default. The
+//! service keeps each picked image's hue vote, so a changed distance applies to the next
+//! [`AccentService::secondary_for`] without decoding anything again.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
@@ -55,9 +45,6 @@ pub const REQUESTED_CHROMA: f64 = 200.0;
 /// least this far (circular distance, in the vote's HSV hue) from the primary hue; pixels nearer than this do not
 /// vote for it. Any vote above zero qualifies (owner's decision: no minimum count).
 pub const SECONDARY_MIN_HUE_DISTANCE_DEG: f64 = 50.0;
-/// Default of the lighting colours' minimum HSV value (0..=1, the largest channel / 255; owner-approved provisional
-/// value): a light colour darker than this is raised to it, keeping its hue and saturation.
-pub const LED_MIN_VALUE: f64 = 0.5;
 
 /// The picked accent and the numbers behind it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -85,46 +72,6 @@ pub struct PalettePick {
     pub secondary_from_image: bool,
 }
 
-/// The lighting's two colours (module docs).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LightColours {
-    pub primary: [u8; 3],
-    pub secondary: [u8; 3],
-    /// The colours are an image's own colours (otherwise the accent in use and its [`complement_accent`]).
-    pub from_image: bool,
-    /// The secondary is the image's second hue (otherwise the complement of `primary`).
-    pub secondary_from_image: bool,
-}
-
-impl LightColours {
-    /// The accent in use when it is not an image's pick: the accent itself and its [`complement_accent`], unchanged
-    /// (no minimum value).
-    pub fn of_accent(accent: [u8; 3]) -> Self {
-        Self {
-            primary: accent,
-            secondary: complement_accent(accent),
-            from_image: false,
-            secondary_from_image: false,
-        }
-    }
-}
-
-/// The lighting's two colours of RGBA pixels (already downscaled; any size) with the default distance and minimum
-/// value. `None` when the image has no usable colour.
-pub fn pick_light_colours_rgba(rgba: &[u8]) -> Option<LightColours> {
-    pick_light_colours_rgba_with(rgba, SECONDARY_MIN_HUE_DISTANCE_DEG, LED_MIN_VALUE)
-}
-
-/// [`pick_light_colours_rgba`] with the secondary hue at least `min_hue_distance_deg` from the primary hue and the
-/// colours raised to at least `min_value` (HSV value 0..=1).
-pub fn pick_light_colours_rgba_with(
-    rgba: &[u8],
-    min_hue_distance_deg: f64,
-    min_value: f64,
-) -> Option<LightColours> {
-    Some(Voted::new(HueVote::of_rgba(rgba)?).lights(min_hue_distance_deg, min_value))
-}
-
 /// Pick the accent from RGBA pixels (already downscaled; any size). `None` when the image has no usable colour.
 pub fn pick_accent_rgba(rgba: &[u8]) -> Option<AccentPick> {
     pick_palette_rgba(rgba).map(|pick| pick.primary)
@@ -142,43 +89,12 @@ pub fn pick_palette_rgba_with(rgba: &[u8], min_hue_distance_deg: f64) -> Option<
     Some(Voted::new(HueVote::of_rgba(rgba)?).palette(min_hue_distance_deg))
 }
 
-/// The hue vote of an image: per whole degree of HSV hue, how many coloured pixels have it, the sum of their
-/// saturations and values, and the sums of the cosine and sine of their exact hues (for the lights' mean hue).
+/// The hue vote of an image: per whole degree of HSV hue, how many coloured pixels have it and the sum of their
+/// saturations.
 #[derive(Clone, Debug, PartialEq)]
 struct HueVote {
     histogram: [f64; 360],
     saturation_sums: [f64; 360],
-    value_sums: [f64; 360],
-    hue_cos_sums: [f64; 360],
-    hue_sin_sums: [f64; 360],
-}
-
-/// An HSV colour: hue in degrees (0..360), saturation and value 0..=1.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Hsv {
-    hue: f64,
-    saturation: f64,
-    value: f64,
-}
-
-impl Hsv {
-    /// The opposite hue, same saturation and value.
-    fn complement(self) -> Self {
-        Self {
-            hue: (self.hue + 180.0).rem_euclid(360.0),
-            ..self
-        }
-    }
-
-    /// The light colour: raised to `min_value` when darker, otherwise as it is.
-    fn light_rgb(self, min_value: f64) -> [u8; 3] {
-        let value = if self.value < min_value {
-            min_value
-        } else {
-            self.value
-        };
-        hsv_to_rgb(self.hue, self.saturation, value)
-    }
 }
 
 impl HueVote {
@@ -186,9 +102,6 @@ impl HueVote {
     fn of_rgba(rgba: &[u8]) -> Option<Self> {
         let mut histogram = [0.0_f64; 360];
         let mut saturation_sums = [0.0_f64; 360];
-        let mut value_sums = [0.0_f64; 360];
-        let mut hue_cos_sums = [0.0_f64; 360];
-        let mut hue_sin_sums = [0.0_f64; 360];
         let mut coloured = 0_u64;
         let mut total = 0_u64;
         for pixel in rgba.chunks_exact(4) {
@@ -219,10 +132,6 @@ impl HueVote {
             let bin = (hue.floor() as usize).min(359);
             histogram[bin] += 1.0;
             saturation_sums[bin] += saturation;
-            value_sums[bin] += max;
-            let radians = hue.to_radians();
-            hue_cos_sums[bin] += radians.cos();
-            hue_sin_sums[bin] += radians.sin();
             coloured += 1;
         }
         if total == 0 || (coloured as f64) < total as f64 * MIN_COLOURED_SHARE {
@@ -231,71 +140,7 @@ impl HueVote {
         Some(Self {
             histogram,
             saturation_sums,
-            value_sums,
-            hue_cos_sums,
-            hue_sin_sums,
         })
-    }
-
-    /// The image's own colour of a peak: over the bins within ±[`PEAK_RADIUS`] of it that `allowed` keeps, the
-    /// circular mean of the pixels' exact hues and the mean of their saturations and values.
-    fn peak_colour(&self, peak: usize, allowed: impl Fn(usize) -> bool) -> Hsv {
-        let (mut sx, mut sy, mut weight, mut saturation_sum, mut value_sum) =
-            (0.0, 0.0, 0.0, 0.0, 0.0);
-        for k in -PEAK_RADIUS..=PEAK_RADIUS {
-            let bin = bin_at(peak as i32 + k);
-            if !allowed(bin) {
-                continue;
-            }
-            sx += self.hue_cos_sums[bin];
-            sy += self.hue_sin_sums[bin];
-            weight += self.histogram[bin];
-            saturation_sum += self.saturation_sums[bin];
-            value_sum += self.value_sums[bin];
-        }
-        if weight <= 0.0 {
-            return Hsv {
-                hue: peak as f64,
-                saturation: 0.0,
-                value: 0.0,
-            };
-        }
-        Hsv {
-            hue: sy.atan2(sx).to_degrees().rem_euclid(360.0),
-            saturation: (saturation_sum / weight).clamp(0.0, 1.0),
-            value: (value_sum / weight).clamp(0.0, 1.0),
-        }
-    }
-
-    /// The image's own colour of the winning hue (the same peak as [`primary`](Self::primary)).
-    fn primary_colour(&self) -> Option<Hsv> {
-        let (peak, _) = smoothed_peak(&self.histogram, |_| true)?;
-        Some(self.peak_colour(peak, |_| true))
-    }
-
-    /// The image's own colour of the secondary peak (the same peak as [`secondary`](Self::secondary)).
-    fn secondary_colour(&self, primary_hue: f64, min_distance: f64) -> Option<Hsv> {
-        let far_enough = |bin: usize| hue_distance(bin as f64, primary_hue) >= min_distance;
-        let (peak, _, _) = self.secondary_peak(primary_hue, min_distance)?;
-        Some(self.peak_colour(peak, far_enough))
-    }
-
-    /// The secondary peak and the vote it was found in (the bins nearer than `min_distance` to `primary_hue` emptied).
-    fn secondary_peak(
-        &self,
-        primary_hue: f64,
-        min_distance: f64,
-    ) -> Option<(usize, [f64; 360], [f64; 360])> {
-        let far_enough = |bin: usize| hue_distance(bin as f64, primary_hue) >= min_distance;
-        let mut histogram = self.histogram;
-        let mut saturation_sums = self.saturation_sums;
-        for bin in (0..360).filter(|bin| !far_enough(*bin)) {
-            histogram[bin] = 0.0;
-            saturation_sums[bin] = 0.0;
-        }
-        smoothed_peak(&histogram, far_enough)
-            .filter(|(_, votes)| *votes > 0.0)
-            .map(|(peak, _)| (peak, histogram, saturation_sums))
     }
 
     /// The winning hue of the vote (HSV degrees) and the accent made from it.
@@ -308,8 +153,16 @@ impl HueVote {
     /// The secondary vote: only the pixels whose hue is at least `min_distance` from `primary_hue` count. `None`
     /// when no pixel is that far.
     fn secondary(&self, primary_hue: f64, min_distance: f64) -> Option<AccentPick> {
-        self.secondary_peak(primary_hue, min_distance)
-            .map(|(peak, histogram, saturation_sums)| {
+        let far_enough = |bin: usize| hue_distance(bin as f64, primary_hue) >= min_distance;
+        let mut histogram = self.histogram;
+        let mut saturation_sums = self.saturation_sums;
+        for bin in (0..360).filter(|bin| !far_enough(*bin)) {
+            histogram[bin] = 0.0;
+            saturation_sums[bin] = 0.0;
+        }
+        smoothed_peak(&histogram, far_enough)
+            .filter(|(_, votes)| *votes > 0.0)
+            .map(|(peak, _)| {
                 let (hue, saturation) = voted_colour(&histogram, &saturation_sums, peak);
                 accent_of_voted_colour(hue, saturation)
             })
@@ -323,8 +176,6 @@ struct Voted {
     primary: AccentPick,
     /// The primary's hue in the vote (HSV degrees), which the secondary's distance is measured from.
     primary_hue: f64,
-    /// The image's own colour of the primary peak (the lights' primary before the minimum value).
-    primary_colour: Hsv,
     vote: HueVote,
 }
 
@@ -334,30 +185,10 @@ impl Voted {
         let (primary_hue, primary) = vote
             .primary()
             .unwrap_or_else(|| (0.0, accent_of_voted_colour(0.0, 1.0)));
-        let primary_colour = vote.primary_colour().unwrap_or(Hsv {
-            hue: 0.0,
-            saturation: 1.0,
-            value: 1.0,
-        });
         Self {
             primary,
             primary_hue,
-            primary_colour,
             vote,
-        }
-    }
-
-    fn lights(&self, min_hue_distance_deg: f64, min_value: f64) -> LightColours {
-        let secondary = self
-            .vote
-            .secondary_colour(self.primary_hue, min_hue_distance_deg);
-        LightColours {
-            primary: self.primary_colour.light_rgb(min_value),
-            secondary: secondary
-                .unwrap_or_else(|| self.primary_colour.complement())
-                .light_rgb(min_value),
-            from_image: true,
-            secondary_from_image: secondary.is_some(),
         }
     }
 
@@ -490,18 +321,6 @@ fn vote_of_image_bytes(bytes: &[u8]) -> Option<Voted> {
     HueVote::of_rgba(sample.as_raw()).map(Voted::new)
 }
 
-/// HSV (hue in degrees, saturation and value 0..=1) to 8-bit sRGB, channels rounded.
-fn hsv_to_rgb(hue: f64, saturation: f64, value: f64) -> [u8; 3] {
-    let channel = |n: f64| {
-        let k = (n + hue.rem_euclid(360.0) / 60.0) % 6.0;
-        let amount = k.min(4.0 - k).clamp(0.0, 1.0);
-        (255.0 * value * (1.0 - saturation * amount))
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
-    [channel(5.0), channel(3.0), channel(1.0)]
-}
-
 /// HSV with value 1 to 8-bit sRGB (channels rounded like the approved preview).
 fn hsv_full_value(hue: f64, saturation: f64) -> Rgb {
     let channel = |n: f64| {
@@ -529,8 +348,6 @@ struct Inner {
     order: VecDeque<u64>,
     /// The secondary colour's minimum hue distance when it is not the default.
     secondary_min_hue_distance: Option<f64>,
-    /// The lighting colours' minimum HSV value when it is not the default.
-    led_min_value: Option<f64>,
 }
 
 /// The image each slot last loaded and the accents already picked, by image content.
@@ -625,32 +442,19 @@ impl AccentService {
 
     /// Changes the secondary colour's minimum hue distance (clamped to 0..=180 degrees; a non-finite value means the
     /// default). Nothing is cached per distance: the service keeps each image's hue vote, and every later
-    /// [`light_colours_for`](Self::light_colours_for) takes the secondary from that vote with the distance in use.
+    /// [`secondary_for`](Self::secondary_for) takes the secondary from that vote with the distance in use.
     pub fn set_secondary_min_hue_distance(&self, degrees: f64) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         inner.secondary_min_hue_distance = degrees.is_finite().then(|| degrees.clamp(0.0, 180.0));
     }
 
-    /// The lighting colours' minimum HSV value in use (0..=1; [`LED_MIN_VALUE`] unless
-    /// [`set_led_min_value`](Self::set_led_min_value) changed it).
-    pub fn led_min_value(&self) -> f64 {
-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.led_min_value.unwrap_or(LED_MIN_VALUE)
-    }
-
-    /// Changes the lighting colours' minimum HSV value (clamped to 0..=1; a non-finite value means the default). Like
-    /// the hue distance it applies to every later [`light_colours_for`](Self::light_colours_for) from the kept votes.
-    pub fn set_led_min_value(&self, value: f64) {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.led_min_value = value.is_finite().then(|| value.clamp(0.0, 1.0));
-    }
-
-    /// The lighting's two colours for the accent in use (whatever chose it: an image pick, the fixed accent or the
-    /// fallback). When the accent is the primary of an image this service picked (the slots' current images first,
-    /// then the cached picks, newest first), that image's own colours with the hue distance and minimum value in use;
-    /// otherwise the accent itself and its complement, unchanged ([`LightColours::of_accent`]). Never decodes.
-    pub fn light_colours_for(&self, accent: [u8; 3]) -> LightColours {
-        let (pick, distance, min_value) = {
+    /// The secondary colour that goes with the accent in use (whatever chose it: an image pick, the fixed accent or
+    /// the fallback). When the accent is the primary of an image this service picked (the slots' current images
+    /// first, then the cached picks, newest first), that pick's secondary; otherwise the accent's complement
+    /// ([`complement_accent`]). Never decodes: the secondary is taken from the pick's kept hue vote with the minimum
+    /// hue distance in use.
+    pub fn secondary_for(&self, accent: [u8; 3]) -> [u8; 3] {
+        let (pick, distance) = {
             let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let mut slots: Vec<_> = inner.slots.iter().collect();
             slots.sort_by(|a, b| a.0.cmp(b.0));
@@ -663,12 +467,11 @@ impl AccentService {
             let distance = inner
                 .secondary_min_hue_distance
                 .unwrap_or(SECONDARY_MIN_HUE_DISTANCE_DEG);
-            let min_value = inner.led_min_value.unwrap_or(LED_MIN_VALUE);
-            (pick, distance, min_value)
+            (pick, distance)
         };
         pick.map_or_else(
-            || LightColours::of_accent(accent),
-            |pick| pick.lights(distance, min_value),
+            || complement_accent(accent),
+            |pick| pick.palette(distance).secondary.rgb,
         )
     }
 }
@@ -984,10 +787,7 @@ mod tests {
         let service = AccentService::new();
         service.stash("cover", "t", png(&image(&[(WHITE, 1.0)])));
         assert_eq!(service.accent("cover", "t"), None);
-        assert_eq!(
-            service.light_colours_for(accent),
-            LightColours::of_accent(accent)
-        );
+        assert_eq!(service.secondary_for(accent), complement_accent(accent));
     }
 
     #[test]
@@ -1040,15 +840,11 @@ mod tests {
     }
 
     #[test]
-    fn service_gives_the_light_colours_of_the_accent_in_use() {
+    fn service_gives_the_secondary_of_the_accent_in_use() {
         let service = AccentService::new();
         let fixed = parse_hex("#A9C3FE").unwrap();
-        // Nothing picked yet (fixed accent, or no image): the accent itself and its complement, unchanged.
-        let lights = service.light_colours_for(fixed);
-        assert_eq!(lights, LightColours::of_accent(fixed));
-        assert_eq!(lights.primary, fixed);
-        assert_eq!(lights.secondary, complement_accent(fixed));
-        assert!(!lights.from_image);
+        // Nothing picked yet (fixed accent, or no image): the complement.
+        assert_eq!(service.secondary_for(fixed), complement_accent(fixed));
         let red_and_blue = png(&image(&[
             ([255, 0, 0, 255], 0.6),
             ([0, 0, 255, 255], 0.3),
@@ -1056,165 +852,21 @@ mod tests {
         ]));
         service.stash("cover", "track-a", red_and_blue);
         let accent = parse_hex(&service.accent("cover", "track-a").unwrap()).unwrap();
-        // The interface accent is the accent rule's colour, unchanged.
         assert_eq!(hex(accent), "#FF8A78");
-        // The accent in use is this image's pick: the image's own two colours.
-        let lights = service.light_colours_for(accent);
-        assert_eq!(lights.primary, [255, 0, 0]);
-        assert_eq!(lights.secondary, [0, 0, 255]);
-        assert!(lights.from_image && lights.secondary_from_image);
-        // The user's fixed accent is in use instead: the fixed accent and its complement, not the image's colours.
-        assert_eq!(
-            service.light_colours_for(fixed),
-            LightColours::of_accent(fixed)
-        );
+        // The accent in use is this image's pick: its secondary.
+        assert_eq!(hex(service.secondary_for(accent)), "#9DA3FF");
+        // The user's fixed accent is in use instead: its complement, not the image's secondary.
+        assert_eq!(service.secondary_for(fixed), complement_accent(fixed));
         // The slot moved on to the next cover while the page still shows the old accent: still the old pick's.
         service.stash(
             "cover",
             "track-b",
             png(&image(&[([255, 255, 0, 255], 1.0)])),
         );
-        assert_eq!(service.light_colours_for(accent), lights);
-        // A single-hue image: its own colour and that colour's complement.
+        assert_eq!(hex(service.secondary_for(accent)), "#9DA3FF");
+        // A single-hue image: the complement of its pick.
         let yellow = parse_hex(&service.accent("cover", "track-b").unwrap()).unwrap();
-        let lights = service.light_colours_for(yellow);
-        assert_eq!(lights.primary, [255, 255, 0]);
-        assert_eq!(lights.secondary, [0, 0, 255]);
-        assert!(lights.from_image && !lights.secondary_from_image);
-    }
-
-    /// HSV of 8-bit sRGB: (hue degrees, saturation, value).
-    fn hsv_of(rgb: [u8; 3]) -> (f64, f64, f64) {
-        let [r, g, b] = rgb.map(|c| f64::from(c) / 255.0);
-        let max = r.max(g).max(b);
-        let delta = max - r.min(g).min(b);
-        let saturation = if max > 0.0 { delta / max } else { 0.0 };
-        let sector = if delta == 0.0 {
-            0.0
-        } else if max == r {
-            ((g - b) / delta) % 6.0
-        } else if max == g {
-            (b - r) / delta + 2.0
-        } else {
-            (r - g) / delta + 4.0
-        };
-        ((sector * 60.0).rem_euclid(360.0), saturation, max)
-    }
-
-    #[test]
-    fn the_light_primary_is_the_mean_of_the_peak_pixels() {
-        // Two reds of the same hue: saturation 1 and 2/3, value 1 and 0.6, equal areas. Mean: saturation 5/6, value 0.8.
-        let lights = pick_light_colours_rgba(&image(&[
-            ([255, 0, 0, 255], 0.45),
-            ([153, 51, 51, 255], 0.45),
-            (WHITE, 0.10),
-        ]))
-        .unwrap();
-        assert_eq!(lights.primary, [204, 34, 34]);
-        // Hues 0 and 348 in equal areas: the circular mean is 354, not 174.
-        let lights =
-            pick_light_colours_rgba(&image(&[([255, 0, 0, 255], 0.5), ([255, 0, 51, 255], 0.5)]))
-                .unwrap();
-        let (hue, saturation, value) = hsv_of(lights.primary);
-        assert!((hue - 354.0).abs() < 1.0, "hue {hue}");
-        assert!((saturation - 1.0).abs() < 0.01 && (value - 1.0).abs() < 0.01);
-        // The secondary is the mean of its own peak's pixels the same way.
-        let lights = pick_light_colours_rgba(&image(&[
-            ([255, 0, 0, 255], 0.5),
-            ([0, 0, 255, 255], 0.2),
-            ([51, 51, 153, 255], 0.2),
-            (WHITE, 0.1),
-        ]))
-        .unwrap();
-        assert_eq!(lights.primary, [255, 0, 0]);
-        assert!(lights.secondary_from_image);
-        assert_eq!(lights.secondary, [34, 34, 204]);
-    }
-
-    #[test]
-    fn a_light_colour_bright_enough_is_the_image_colour_itself() {
-        for colour in [
-            [200, 40, 60],
-            [90, 160, 90],
-            [0, 0, 255],
-            [255, 191, 191],
-            [128, 64, 100],
-        ] {
-            let lights =
-                pick_light_colours_rgba(&image(&[([colour[0], colour[1], colour[2], 255], 1.0)]))
-                    .unwrap();
-            assert_eq!(lights.primary, colour);
-        }
-    }
-
-    #[test]
-    fn a_dark_light_colour_is_raised_to_the_minimum_value_keeping_hue_and_saturation() {
-        // HSV value 100/255 = 0.39, saturation 0.8, hue 345.
-        let dark = [100, 20, 40];
-        let (hue, saturation, _) = hsv_of(dark);
-        let pixels = image(&[([dark[0], dark[1], dark[2], 255], 1.0)]);
-        let lights = pick_light_colours_rgba(&pixels).unwrap();
-        assert_eq!(LED_MIN_VALUE, 0.5);
-        let (lit_hue, lit_saturation, lit_value) = hsv_of(lights.primary);
-        assert!(
-            (lit_value - LED_MIN_VALUE).abs() < 0.005,
-            "value {lit_value}"
-        );
-        assert!((lit_hue - hue).abs() < 1.0, "hue {lit_hue} want {hue}");
-        assert!((lit_saturation - saturation).abs() < 0.01);
-        // The minimum is a parameter: below the colour's value it changes nothing; above it raises further.
-        let low =
-            pick_light_colours_rgba_with(&pixels, SECONDARY_MIN_HUE_DISTANCE_DEG, 0.3).unwrap();
-        assert_eq!(low.primary, dark);
-        let none =
-            pick_light_colours_rgba_with(&pixels, SECONDARY_MIN_HUE_DISTANCE_DEG, 0.0).unwrap();
-        assert_eq!(none.primary, dark);
-        let high =
-            pick_light_colours_rgba_with(&pixels, SECONDARY_MIN_HUE_DISTANCE_DEG, 0.8).unwrap();
-        let (high_hue, high_saturation, high_value) = hsv_of(high.primary);
-        assert!((high_value - 0.8).abs() < 0.005);
-        assert!((high_hue - hue).abs() < 1.0 && (high_saturation - saturation).abs() < 0.01);
-    }
-
-    #[test]
-    fn without_a_second_hue_the_light_secondary_is_the_complement_of_the_light_primary() {
-        let colour = [200, 40, 60];
-        let (hue, saturation, value) = hsv_of(colour);
-        let lights =
-            pick_light_colours_rgba(&image(&[([colour[0], colour[1], colour[2], 255], 1.0)]))
-                .unwrap();
-        assert!(lights.from_image && !lights.secondary_from_image);
-        let (c_hue, c_saturation, c_value) = hsv_of(lights.secondary);
-        assert!(hue_distance(c_hue, hue + 180.0) < 1.0, "hue {c_hue}");
-        assert!((c_saturation - saturation).abs() < 0.01);
-        assert!((c_value - value).abs() < 0.005);
-        // A dark colour: the complement is raised like the primary.
-        let lights = pick_light_colours_rgba(&image(&[([100, 20, 40, 255], 1.0)])).unwrap();
-        assert!((hsv_of(lights.secondary).2 - LED_MIN_VALUE).abs() < 0.005);
-        // Too far a minimum hue distance: the complement too, the primary unchanged.
-        let pixels = image(&[([255, 0, 0, 255], 0.6), ([0, 0, 255, 255], 0.4)]);
-        let far = pick_light_colours_rgba_with(&pixels, 181.0, LED_MIN_VALUE).unwrap();
-        assert!(!far.secondary_from_image);
-        assert_eq!(far.primary, [255, 0, 0]);
-        assert_eq!(far.secondary, [0, 255, 255]);
-    }
-
-    #[test]
-    fn the_light_colours_leave_the_interface_accent_unchanged() {
-        let pixels = image(&[
-            ([255, 0, 0, 255], 0.6),
-            ([0, 0, 255, 255], 0.3),
-            (WHITE, 0.1),
-        ]);
-        let palette = pick_palette_rgba(&pixels).unwrap();
-        assert_eq!(palette.primary.hex(), "#FF8A78");
-        assert_eq!(palette.secondary.hex(), "#9DA3FF");
-        assert_eq!(pick_accent_rgba(&pixels), Some(palette.primary));
-        let lights = pick_light_colours_rgba(&pixels).unwrap();
-        assert_eq!(
-            (lights.primary, lights.secondary),
-            ([255, 0, 0], [0, 0, 255])
-        );
+        assert_eq!(service.secondary_for(yellow), complement_accent(yellow));
     }
 
     #[test]
@@ -1274,55 +926,14 @@ mod tests {
         );
         service.stash("cover", "t", png(&pixels));
         let accent = parse_hex(&service.accent("cover", "t").unwrap()).unwrap();
-        let light_default = pick_light_colours_rgba(&pixels).unwrap();
-        let light_near = pick_light_colours_rgba_with(&pixels, 15.0, LED_MIN_VALUE).unwrap();
-        assert_eq!(light_default.secondary, [0, 0, 255]);
-        assert_eq!(light_near.secondary, [255, 85, 0]);
-        assert_eq!(light_near.primary, light_default.primary);
-        assert_eq!(service.light_colours_for(accent), light_default);
+        assert_eq!(service.secondary_for(accent), default.secondary.rgb);
         service.set_secondary_min_hue_distance(15.0);
         assert_eq!(service.secondary_min_hue_distance(), 15.0);
-        assert_eq!(service.light_colours_for(accent), light_near);
+        assert_eq!(service.secondary_for(accent), near.secondary.rgb);
         service.set_secondary_min_hue_distance(500.0);
         assert_eq!(service.secondary_min_hue_distance(), 180.0);
         service.set_secondary_min_hue_distance(f64::NAN);
-        assert_eq!(service.light_colours_for(accent), light_default);
-        assert_eq!(service.computed.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn the_minimum_value_is_adjustable_and_applies_to_picked_images() {
-        let dark = [100, 20, 40];
-        let pixels = image(&[([dark[0], dark[1], dark[2], 255], 1.0)]);
-        let service = AccentService::new();
-        assert_eq!(service.led_min_value(), LED_MIN_VALUE);
-        service.stash("cover", "t", png(&pixels));
-        let accent = parse_hex(&service.accent("cover", "t").unwrap()).unwrap();
-        let raised = service.light_colours_for(accent);
-        assert_eq!(raised, pick_light_colours_rgba(&pixels).unwrap());
-        assert_ne!(raised.primary, dark);
-        service.set_led_min_value(0.2);
-        assert_eq!(service.led_min_value(), 0.2);
-        assert_eq!(service.light_colours_for(accent).primary, dark);
-        service.set_led_min_value(3.0);
-        assert_eq!(service.led_min_value(), 1.0);
-        assert_eq!(
-            service.light_colours_for(accent),
-            pick_light_colours_rgba_with(&pixels, SECONDARY_MIN_HUE_DISTANCE_DEG, 1.0).unwrap()
-        );
-        service.set_led_min_value(-1.0);
-        assert_eq!(service.led_min_value(), 0.0);
-        service.set_led_min_value(f64::INFINITY);
-        assert_eq!(service.led_min_value(), LED_MIN_VALUE);
-        assert_eq!(service.light_colours_for(accent), raised);
-        // The minimum value never touches the interface accent or the fixed accent's colours.
-        assert_eq!(hex(accent), pick_accent_rgba(&pixels).unwrap().hex());
-        let fixed = [0x12, 0x10, 0x30];
-        service.set_led_min_value(0.9);
-        assert_eq!(
-            service.light_colours_for(fixed),
-            LightColours::of_accent(fixed)
-        );
+        assert_eq!(service.secondary_for(accent), default.secondary.rgb);
         assert_eq!(service.computed.load(Ordering::Relaxed), 1);
     }
 
