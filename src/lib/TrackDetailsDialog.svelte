@@ -647,11 +647,11 @@
   .track-details-actions { display: flex; flex: none; gap: 6px; margin-left: auto; }
   .track-details-actions .soft-button { white-space: nowrap; }
   .track-details-path { display: flex; gap: var(--space-8); align-items: center; min-width: 0; }
-  .track-details-path-label { opacity: 0.7; font-size: var(--font-caption); flex: none; }
-  .track-details-path code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; font-size: var(--font-caption); opacity: 0.85; }
+  .track-details-path-label { color: color-mix(in srgb, currentColor 70%, transparent); font-size: var(--font-caption); flex: none; }
+  .track-details-path code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; font-size: var(--font-caption); color: color-mix(in srgb, currentColor 85%, transparent); }
   .track-details-body { overflow: auto; padding: var(--space-8) var(--space-16); display: grid; gap: var(--space-16); }
   .track-details-error { color: #ff6b6b; margin: 0; }
-  .track-details-notice { margin: 0; opacity: 0.8; }
+  .track-details-notice { margin: 0; color: color-mix(in srgb, currentColor 80%, transparent); }
   /* Cover block. Wide: preview | buttons (2 rows x 3) over the options. Narrow: preview | buttons (3 rows x 2), centred
      on the preview, with the options below across the full width. It is narrow when the options' widest row (JPG品質 +
      縮放) no longer fits beside the preview. The section is the query container and sets the caption size, so 1em =
@@ -669,7 +669,7 @@
   /* Equal columns as wide as the widest button (the grid itself is sized by its content). */
   .track-details-cover-buttons { grid-area: buttons; justify-self: start; display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-8); }
   .track-details-cover-options { grid-area: options; display: grid; gap: var(--space-8); align-content: start; }
-  .track-details-cover-options p { margin: 0; opacity: 0.8; }
+  .track-details-cover-options p { margin: 0; color: color-mix(in srgb, currentColor 80%, transparent); }
   .track-details-cover-options input[type='number'] { width: 80px; }
   .track-details-cover-option-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8) var(--space-16); }
   @container track-details-cover (width < 32em) {
@@ -683,7 +683,7 @@
   .track-details-number-row input { min-width: 0; width: 100%; box-sizing: border-box; }
   .track-details-field { position: relative; display: grid; gap: 3px; font-size: var(--font-caption); }
   .track-details-field.is-wide { grid-column: 1 / -1; }
-  .track-details-field > span { opacity: 0.75; }
+  .track-details-field > span:not(.track-details-lyrics-label) { color: color-mix(in srgb, currentColor 75%, transparent); }
   .track-details-field input, .track-details-field textarea { font: inherit; font-size: var(--font-body); padding: var(--space-4) var(--space-8); border-radius: 6px; border: 1px solid rgb(127 127 127 / 0.35); background: rgb(127 127 127 / 0.08); color: inherit; }
   .track-details-field textarea { resize: vertical; font-family: inherit; }
   /* app.css gives button/input the shared --focus-ring on :focus-visible; textarea was not
@@ -692,15 +692,15 @@
   .track-details-field textarea:focus { outline: none; }
   .track-details-field textarea:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
   .track-details-field.is-dirty input, .track-details-field.is-dirty textarea { border-color: var(--accent, #6aa7ff); }
-  .track-details-reset { position: absolute; right: 6px; top: 22px; border: 0; background: none; color: inherit; cursor: pointer; opacity: 0.7; }
-  .track-details-lyrics-label { display: flex; align-items: center; gap: var(--space-8); opacity: 1 !important; }
+  .track-details-reset { position: absolute; right: 6px; top: 22px; border: 0; background: none; cursor: pointer; color: color-mix(in srgb, currentColor 70%, transparent); }
+  .track-details-lyrics-label { display: flex; align-items: center; gap: var(--space-8); }
   .track-details-lyrics-label .track-details-reset { position: static; }
-  .track-details-lyrics-notice { font-size: var(--font-caption); opacity: 0.75; }
+  .track-details-lyrics-notice { font-size: var(--font-caption); color: color-mix(in srgb, currentColor 75%, transparent); }
   /* Two label/value pairs per row: 格式|標籤, 時長|位元率 … (rows split around the cover). */
   .track-details-props { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); gap: var(--space-4) 12px; margin: 0; font-size: var(--font-caption); align-items: center; }
-  .track-details-props dt { opacity: 0.7; }
+  .track-details-props dt { color: color-mix(in srgb, currentColor 70%, transparent); }
   .track-details-props dd { margin: 0; }
-  .track-details-saved { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.8; font-size: var(--font-caption); }
+  .track-details-saved { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: color-mix(in srgb, currentColor 80%, transparent); font-size: var(--font-caption); }
   .is-primary { font-weight: 600; }
   @media (max-width: 820px) {
     .track-details { inset: 0; left: 0; top: 0; translate: none; width: 100vw; max-height: none; height: 100dvh; border-radius: 0; box-sizing: border-box; padding: var(--android-safe-top, 0px) var(--android-safe-right, 0px) var(--android-safe-bottom, 0px) var(--android-safe-left, 0px); }
