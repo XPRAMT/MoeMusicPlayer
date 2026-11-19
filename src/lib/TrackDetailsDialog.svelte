@@ -113,7 +113,7 @@
   let coverOptions = $state<CoverEditOptions>(normalizeCoverEditOptions(null));
   let coverOptionsChanged = false;
   void loadUiPreferences()
-    .then((stored) => { if (!coverOptionsChanged) coverOptions = normalizeCoverEditOptions(stored.coverEdit); })
+    .then((stored) => { if (!coverOptionsChanged) { endCoverPreview(); coverOptions = normalizeCoverEditOptions(stored.coverEdit); } })
     .catch(() => {});
 
   const isDirty = (key: keyof TagFields) => !!draft && !!original && draft[key] !== original[key];
@@ -239,28 +239,27 @@
   let clipboardImage = $state<Blob | null>(null);
   let clipboardHasImage = $state(false);
 
-  /** 預覽: the cover as Save would write it under the current options (staged cover, else the embedded one). It only
-   *  changes what the preview box shows; Save is unchanged. Re-run when the options change while it is on. */
-  let coverPreviewOn = $state(false);
+  /** 預覽: one press processes the cover once, as Save would write it under the options at that moment (staged
+   *  cover, else the embedded one). It only changes what the preview box shows; Save is unchanged. Any later change
+   *  (cover options, staged cover, reset, save, reload, close) drops the result instead of re-running it, so a stale
+   *  preview is never shown; press 預覽 again to see the new options. */
   let coverPreview = $state<CoverPreview | null>(null);
   let coverPreviewUrl = $state<string | null>(null);
+  let coverPreviewBusy = $state(false);
   let coverPreviewRequest = 0;
   const canPreviewCover = $derived(!removeCover && (pendingCoverPath ? pendingCoverPath !== CLIPBOARD_COVER || !!pendingCoverBase64 : !!details?.cover));
   function endCoverPreview() {
-    coverPreviewOn = false;
     coverPreviewRequest++;
+    coverPreviewBusy = false;
     coverPreview = null;
     revoke(coverPreviewUrl); coverPreviewUrl = null;
   }
-  function toggleCoverPreview() {
-    if (coverPreviewOn) endCoverPreview(); else coverPreviewOn = true;
-  }
-  $effect(() => {
-    if (!coverPreviewOn) return;
+  function previewCover() {
     const path = pendingCoverPath;
     const clipboard = path === CLIPBOARD_COVER;
     const args = { trackId, coverPath: path && !clipboard ? path : null, coverBase64: clipboard ? pendingCoverBase64 : null, coverOptions: { ...coverOptions } };
     const request = ++coverPreviewRequest;
+    coverPreviewBusy = true;
     invoke<ArrayBuffer>('track_details_cover_preview', args)
       .then((buffer) => {
         if (request !== coverPreviewRequest) return;
@@ -268,13 +267,14 @@
         revoke(coverPreviewUrl);
         coverPreviewUrl = URL.createObjectURL(new Blob([result.image], { type: result.mime }));
         coverPreview = result;
+        coverPreviewBusy = false;
       })
       .catch((cause) => {
         if (request !== coverPreviewRequest) return;
         endCoverPreview();
         error = String(cause);
       });
-  });
+  }
 
   async function readClipboardImage(): Promise<Blob | null> {
     if (isAndroid) {
@@ -487,6 +487,7 @@
 
   function updateCoverOptions(patch: Partial<CoverEditOptions>) {
     coverOptionsChanged = true;
+    endCoverPreview();
     coverOptions = { ...coverOptions, ...patch };
     saveUiPreferences({ coverEdit: normalizeCoverEditOptions(coverOptions) });
   }
@@ -547,7 +548,7 @@
           <div class="track-details-cover-preview" class:is-dirty={coverDirty}>
             {#if removeCover}
               <span>{tr("（將移除封面）")}</span>
-            {:else if coverPreviewOn && coverPreviewUrl}
+            {:else if coverPreviewUrl}
               <img src={coverPreviewUrl} alt={tr("處理後的封面預覽")} />
             {:else if pendingCoverUrl}
               <img src={pendingCoverUrl} alt={tr("新封面預覽")} />
@@ -563,7 +564,7 @@
             <button type="button" class="soft-button" aria-label={tr("複製封面")} title={tr("複製封面到剪貼簿")} disabled={!details.cover} onclick={() => void copyCover()}>{tr("複製")}</button>
             <button type="button" class="soft-button" aria-label={tr("貼上封面")} title={clipboardHasImage ? tr('以剪貼簿圖片作為新封面（儲存後才寫入）') : isAndroid ? tr('讀取剪貼簿圖片作為新封面（儲存後才寫入）') : tr('剪貼簿中沒有圖片')} disabled={details.readOnly || (!isAndroid && !clipboardHasImage)} onclick={() => void pasteCover()}>{tr("貼上")}</button>
             <button type="button" class="soft-button" aria-label={tr("移除封面")} title={tr("移除封面（儲存後才寫入）")} disabled={details.readOnly || (!details.cover && !pendingCoverPath)} onclick={() => { endCoverPreview(); removeCover = true; pendingCoverPath = null; pendingCoverBase64 = null; }}>{tr("移除")}</button>
-            <button type="button" class="soft-button" aria-label={tr("預覽封面")} aria-pressed={coverPreviewOn} use:appTooltip={tr('依目前的 JPG 品質與縮放設定，顯示儲存後的封面（只是預覽，不會寫入檔案）')} disabled={!canPreviewCover} onclick={toggleCoverPreview}>{tr("預覽")}</button>
+            <button type="button" class="soft-button" aria-label={tr("預覽封面")} use:appTooltip={tr('依目前的 JPG 品質與縮放設定，顯示儲存後的封面（只是預覽，不會寫入檔案）')} disabled={!canPreviewCover || coverPreviewBusy} onclick={previewCover}>{tr("預覽")}</button>
           </div>
           <div class="track-details-cover-options">
             <div class="track-details-cover-option-row">
@@ -571,7 +572,7 @@
               <label class="settings-check-inline"><input type="checkbox" checked={coverOptions.autoResize} onchange={(event) => updateCoverOptions({ autoResize: event.currentTarget.checked })} />{tr("縮放")}</label>
             </div>
             <label>{tr("短邊")} <input type="number" min="64" max="10000" step="10" disabled={!coverOptions.autoResize} value={coverOptions.shortEdgePx} onchange={(event) => updateCoverOptions({ shortEdgePx: Math.max(64, Number(event.currentTarget.value) || 2160) })} /> {tr("px（保持長寬比）")}</label>
-            {#if coverPreviewOn && coverPreview}
+            {#if coverPreview}
               <p>{coverPreviewText(coverPreview)}</p>
             {:else if shownCover}
               <p>{shownCover.width}×{shownCover.height} · {coverFormatLabel(shownCover.mime)} · {formatBytes(shownCover.bytes)}{#if pendingCoverPath}{tr("（未儲存）")}{/if}</p>
