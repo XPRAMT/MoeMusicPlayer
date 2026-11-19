@@ -10,16 +10,19 @@
 //!   visualizer emitter, a one-slot mailbox: an older frame is overwritten, never queued; an unread frame's onsets
 //!   and hits move to the frame that replaces it, the voice is the newest). Nothing that feeds it ever waits for the network.
 //! - **The worker** owns the TCP client and the one [`EffectEngine`]. While the lighting is on, connected and audio
-//!   plays, the visualizer analyses in the background ([`crate::visualizer::set_lights_active`]); each frame moves
-//!   the shared follower (the page's smoothing, at [`OPENRGB_SENSITIVITY_PERCENT`] and the lighting's own smoothing),
-//!   advances the engine once (the frame's spectrum, beat events, drum hits and voice, the effect settings, the live
-//!   tuning of
-//!   [`crate::openrgb_tuning`]) and every checked device gets one `UpdateLEDs` sampled from that one state. The frame
-//!   is drawn in screen colours and turned into LED colours (`lighting::frame_to_led`, ADR 0066 D11) right before it
-//!   is sent; the palette colours in the status and the debug status stay screen colours.
-//! - **One clock**: the engine is advanced to a frame's arrival time, or, when the worker draws without a new frame
-//!   (the 60 fps fade timer after pause/stop, a changed setting or colour), to the time of that draw with the
-//!   follower's last levels, the last voice and no beat. When the last device is released the engine is reset.
+//!   plays, the visualizer analyses in the background ([`crate::visualizer::set_lights_active`]); each analysis frame
+//!   only updates the inputs: it moves the shared follower (the page's smoothing, at [`OPENRGB_SENSITIVITY_PERCENT`]
+//!   and the lighting's own smoothing), keeps the newest voice and adds its beat events and drum hits to the ones
+//!   waiting for the next drawn frame ([`LightClock`]).
+//! - **The lighting's own frame clock** ([`LIGHT_FRAME_INTERVAL`], the owner's 30 frames a second, to keep the OpenRGB
+//!   server's CPU low): while any device is driven (lit, fading in or out) a frame is drawn on this clock alone, new
+//!   analysis frames or not (a silent or stalled stretch keeps the rate; the flow only slows by the usual loudness
+//!   rule), and never sooner than one interval after the last (a changed setting or colour waits for the next one).
+//!   Each drawn frame advances the engine once to its time (the follower's levels, every onset and hit since the
+//!   last drawn frame, the voice, the effect settings, the live tuning of [`crate::openrgb_tuning`]) and every
+//!   checked device gets one `UpdateLEDs` sampled from that one state. The frame is drawn in screen colours and
+//!   turned into LED colours (`lighting::frame_to_led`, ADR 0066 D11) right before it is sent; the palette colours in
+//!   the status and the debug status stay screen colours. When the last device is released the engine is reset.
 //! - **Engage / release**: a checked device is engaged when playing starts: its data is read again, its active mode and
 //!   colours are kept, and a mode without per-LED colour gets `SetCustomMode`. It fades in over [`FADE`]. Pause, stop,
 //!   unchecking, switching the lighting off, another host and closing the app fade it out over [`FADE`], then
@@ -58,8 +61,17 @@ const CLIENT_NAME: &str = "MoeMusicPlayer";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// Fade in and out (the owner's choice: about half a second).
 pub const FADE: Duration = Duration::from_millis(500);
-/// Frame time while fading without new audio frames.
-const FADE_FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
+/// The lighting's own frame clock: every `UpdateLEDs` frame (playing, fading in or out, a changed setting or colour)
+/// is at least this far from the one before, and while any device is driven a frame is drawn this often whether or
+/// not new analysis frames arrive. The owner chose 30 frames a second (the OpenRGB server's CPU use grows with the
+/// update rate); the analysis itself keeps its own rate (`visualizer.rs` `FRAME_INTERVAL`, also the page's effect).
+const LIGHT_FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
+/// How late a condition-variable wait with a timeout may wake on Windows (it follows the system timer tick of about
+/// 15.6 ms, while `thread::sleep` is precise): the last part before a due frame is slept instead of waited.
+const WAIT_TIMEOUT_LATENESS: Duration = Duration::from_millis(16);
+/// A fade this close to its target counts as there: rounding of the frame times must not add a whole frame to
+/// [`FADE`] (a thousandth of the brightness is not visible).
+const FADE_DONE: f32 = 1e-3;
 /// The longest gap one follower step covers (after a pause the old levels must not jump).
 const MAX_FRAME_STEP: f64 = 0.1;
 /// The gain the lighting applies to the bands (100 % = none). The sound sensitivity setting was removed (the owner's
@@ -150,12 +162,73 @@ struct LightFrame {
     at: Instant,
 }
 
-/// What the engine reads of a new analysis frame besides the spectrum and the voice.
+/// The beat events and drum hits a drawn frame shows: those of every analysis frame since the frame before.
 #[derive(Clone, Copy)]
 struct FrameEvents {
     beat: BeatFrame,
     drums: DrumFrame,
-    at: Instant,
+}
+
+/// The lighting's own frame clock ([`LIGHT_FRAME_INTERVAL`]) and the events waiting for its next frame. Analysis frames
+/// only update the inputs (the follower, the voice, these events); the drawing is paced by this clock alone.
+#[derive(Default)]
+struct LightClock {
+    /// When the last frame was drawn (`None` = nothing is driven; the next draw is at once).
+    last_draw: Option<Instant>,
+    /// The onsets and hits of the analysis frames since the last draw, merged (no beat is lost between two draws).
+    pending: Option<FrameEvents>,
+}
+
+impl LightClock {
+    /// One analysis frame's beat events and drum hits, kept until the next draw.
+    fn offer(&mut self, mut beat: BeatFrame, mut drums: DrumFrame) {
+        if let Some(older) = &self.pending {
+            beat.keep_onsets_of(&older.beat);
+            drums.keep_onsets_of(&older.drums);
+        }
+        self.pending = Some(FrameEvents { beat, drums });
+    }
+
+    /// Whether a frame may be drawn at `now`.
+    fn due(&self, now: Instant) -> bool {
+        self.last_draw
+            .is_none_or(|last| now.saturating_duration_since(last) >= LIGHT_FRAME_INTERVAL)
+    }
+
+    /// When the next frame is due.
+    fn next_draw(&self, now: Instant) -> Instant {
+        self.last_draw
+            .map_or(now, |last| last + LIGHT_FRAME_INTERVAL)
+    }
+
+    /// A frame drawn at `now`: the seconds since the frame before (0 for the first) and the events it shows.
+    fn draw(&mut self, now: Instant) -> (f32, Option<FrameEvents>) {
+        let dt = self.last_draw.map_or(0.0, |last| {
+            now.saturating_duration_since(last).as_secs_f32()
+        });
+        self.last_draw = Some(now);
+        (dt, self.pending.take())
+    }
+
+    /// Nothing is driven any more.
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// A device's fade after `dt` seconds of moving toward `target` (0 or 1) at one whole fade per [`FADE`].
+fn fade_toward(fade: f32, target: f32, dt: f32) -> f32 {
+    let step = (dt / FADE.as_secs_f32()).min(1.0);
+    let next = if fade < target {
+        (fade + step).min(target)
+    } else {
+        (fade - step).max(target)
+    };
+    if (next - target).abs() <= FADE_DONE {
+        target
+    } else {
+        next
+    }
 }
 
 /// The engine's view of the voice estimate.
@@ -794,7 +867,8 @@ struct Worker {
     /// The newest voice estimate (a draw without a new frame keeps it, like the follower's last levels).
     melody: MelodyFrame,
     last_frame_at: Option<Instant>,
-    last_tick: Option<Instant>,
+    /// The lighting's frame clock and the events waiting for its next frame.
+    clock: LightClock,
     /// Failure of the last connection attempt (or of the connection), for the shared retry rule.
     failure: FailureClass,
     tracker: RetryTracker,
@@ -827,7 +901,7 @@ impl Worker {
             engine_at: None,
             melody: MelodyFrame::default(),
             last_frame_at: None,
-            last_tick: None,
+            clock: LightClock::default(),
             failure: FailureClass::None,
             tracker: RetryTracker::new(),
             started: Instant::now(),
@@ -839,14 +913,6 @@ impl Worker {
 
     fn now_ms(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
-    }
-
-    /// Whether some engaged device still moves toward its fade target without audio frames.
-    fn animating(&self) -> bool {
-        self.engaged.iter().any(|(key, engaged)| {
-            let target = if self.wants(key) { 1.0 } else { 0.0 };
-            engaged.fade != target
-        })
     }
 
     /// Whether the checked devices should be lit now.
@@ -905,8 +971,10 @@ impl Worker {
                 || inputs.shutdown;
             let colours_changed =
                 inputs.accent != self.accent || inputs.secondary != self.secondary;
-            let deadline = if self.animating() {
-                Some(self.last_tick.unwrap_or_else(Instant::now) + FADE_FRAME)
+            // While any device is driven (lit, fading in or out) the lighting's own clock draws the frames, new
+            // analysis frames or not (a stalled or silent stretch keeps the frame rate; ADR 0066).
+            let deadline = if !self.engaged.is_empty() {
+                Some(self.clock.next_draw(Instant::now()))
             } else {
                 self.tracker
                     .poll(self.now_ms())
@@ -920,11 +988,20 @@ impl Worker {
             }
             inputs = match deadline {
                 Some(at) => {
-                    shared
-                        .wake
-                        .wait_timeout(inputs, at.saturating_duration_since(Instant::now()))
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .0
+                    let left = at.saturating_duration_since(Instant::now());
+                    if left > WAIT_TIMEOUT_LATENESS {
+                        shared
+                            .wake
+                            .wait_timeout(inputs, left - WAIT_TIMEOUT_LATENESS)
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .0
+                    } else {
+                        // A late wake-up would cost the frame rate: sleep the rest (inputs that arrive meanwhile
+                        // wait in the mailbox, which keeps their onsets).
+                        drop(inputs);
+                        std::thread::sleep(left);
+                        lock(&shared.inputs)
+                    }
                 }
                 None => shared
                     .wake
@@ -974,7 +1051,6 @@ impl Worker {
         if self.client.is_some() {
             self.refresh_devices_if_changed();
         }
-        let mut events = None;
         if let Some(LightFrame {
             bands,
             beat,
@@ -984,7 +1060,7 @@ impl Worker {
         }) = frame
         {
             if self.playing {
-                events = Some(FrameEvents { beat, drums, at });
+                self.clock.offer(beat, drums);
                 self.melody = melody;
                 let dt = self
                     .last_frame_at
@@ -1001,7 +1077,9 @@ impl Worker {
             }
         }
         self.engage_wanted();
-        self.draw(events);
+        if self.clock.due(Instant::now()) {
+            self.draw();
+        }
         if self.client.is_some()
             && self.engaged.is_empty()
             && (!self.settings.enabled || !self.target_is_current())
@@ -1201,31 +1279,27 @@ impl Worker {
         }
     }
 
-    /// Advances the fades and the effect engine, sends one frame to each engaged device and restores the ones that
-    /// finished fading out. `frame` is a new analysis frame's beat events, drum hits and arrival time; without one (the
-    /// fade timer, a changed setting or colour) the engine moves on to now with the follower's last levels, the last
-    /// voice and no beat.
-    fn draw(&mut self, frame: Option<FrameEvents>) {
+    /// One frame of the lighting's clock ([`LightClock`]): advances the fades and the effect engine to now, sends one
+    /// frame to each engaged device and restores the ones that finished fading out. The engine gets the beat events
+    /// and drum hits of every analysis frame since the last draw; with none (a silent or stalled stretch, a fade after
+    /// pause, a changed setting or colour) it moves on with the follower's last levels, the last voice and no beat.
+    fn draw(&mut self) {
         let now = Instant::now();
-        let dt = self.last_tick.map_or(0.0, |last| {
-            now.saturating_duration_since(last).as_secs_f32()
-        });
         if self.engaged.is_empty() {
-            self.last_tick = None;
+            self.clock.reset();
             self.stop_engine();
             return;
         }
-        self.last_tick = Some(now);
-        let step = (dt / FADE.as_secs_f32()).min(1.0);
+        let (dt, frame) = self.clock.draw(now);
 
-        let (to, beat, drums) = match &frame {
-            Some(events) => (events.at, events.beat, events.drums),
-            None => (now, BeatFrame::default(), DrumFrame::default()),
+        let (beat, drums) = match &frame {
+            Some(events) => (events.beat, events.drums),
+            None => (BeatFrame::default(), DrumFrame::default()),
         };
-        let engine_dt = self
-            .engine_at
-            .map_or(0.0, |last| to.saturating_duration_since(last).as_secs_f32());
-        self.engine_at = Some(self.engine_at.map_or(to, |last| last.max(to)));
+        let engine_dt = self.engine_at.map_or(0.0, |last| {
+            now.saturating_duration_since(last).as_secs_f32()
+        });
+        self.engine_at = Some(now);
         let tuning = crate::openrgb_tuning::effect();
         let config = effect_config(&self.settings.effect);
         let palette = self.palette();
@@ -1260,11 +1334,7 @@ impl Worker {
                 } else {
                     0.0
                 };
-                engaged.fade = if engaged.fade < target {
-                    (engaged.fade + step).min(target)
-                } else {
-                    (engaged.fade - step).max(target)
-                };
+                engaged.fade = fade_toward(engaged.fade, target, dt);
                 let reversed = settings.device_reversed(&key.0, &key.1);
                 engine.render_device(
                     &engaged.device,
@@ -1309,7 +1379,7 @@ impl Worker {
             }
         }
         if self.engaged.is_empty() {
-            self.last_tick = None;
+            self.clock.reset();
             self.stop_engine();
         }
     }
@@ -1343,10 +1413,10 @@ impl Worker {
     fn finish(&mut self) {
         if self.client.is_some() && !self.engaged.is_empty() {
             let end = Instant::now() + FADE;
-            self.last_tick = Some(Instant::now());
-            while !self.engaged.is_empty() && Instant::now() < end + FADE_FRAME {
-                std::thread::sleep(FADE_FRAME);
-                self.draw(None);
+            self.clock.last_draw = Some(Instant::now());
+            while !self.engaged.is_empty() && Instant::now() < end + LIGHT_FRAME_INTERVAL {
+                std::thread::sleep(LIGHT_FRAME_INTERVAL);
+                self.draw();
             }
             let left: Vec<Key> = self.engaged.keys().cloned().collect();
             for key in left {
@@ -1570,17 +1640,17 @@ mod tests {
         };
         let no_drums = DrumFrame::default();
         let key: Key = ("Strip".into(), "HID: 1".into());
-        // 60 frames a second for 2.5 seconds; a low onset every half second; every other draw has no new frame.
-        for frame in 0..=150u64 {
-            let now = at(frame * 1000 / 60);
-            let drums = if frame % 60 == 0 { &snare } else { &no_drums };
-            let events = (frame % 30 == 0).then_some((&low, drums));
+        // 30 drawn frames a second for 2.5 seconds; a low onset every half second, a snare every second.
+        for frame in 0..=75u64 {
+            let now = at(frame * 1000 / 30);
+            let drums = if frame % 30 == 0 { &snare } else { &no_drums };
+            let events = (frame % 15 == 0).then_some((&low, drums));
             debug.count_frame(now, events);
-            debug.count_send(&key, 20, frame >= 100, now, Duration::from_micros(250));
+            debug.count_send(&key, 20, frame >= 50, now, Duration::from_micros(250));
         }
         let status = debug.status(at(2500));
         assert!(
-            (status.frames_per_second - 60.0).abs() < 0.01,
+            (status.frames_per_second - 30.0).abs() < 0.01,
             "{}",
             status.frames_per_second
         );
@@ -1597,7 +1667,7 @@ mod tests {
         let device = &status.devices[0];
         assert_eq!((device.name.as_str(), device.leds), ("Strip", 20));
         assert!(device.reversed);
-        assert_eq!(device.frames_sent, 151);
+        assert_eq!(device.frames_sent, 76);
         assert_eq!(device.last_send_ms, Some(0.25));
         assert_eq!(device.since_last_send_ms, Some(0));
         // Nothing drawn for a while: the rate reads 0 and the old beats leave the ten-second window.
@@ -1605,7 +1675,7 @@ mod tests {
         assert_eq!(later.frames_per_second, 0.0);
         assert_eq!(later.beat_counts.low, 0);
         assert_eq!(later.drum_counts.snare, 0);
-        assert_eq!(later.devices[0].frames_sent, 151);
+        assert_eq!(later.devices[0].frames_sent, 76);
         let json = serde_json::to_value(&status).unwrap();
         for key in [
             "connected",
@@ -1641,6 +1711,192 @@ mod tests {
         assert!(json["devices"][0].get("framesSent").is_some());
         assert!(json["devices"][0].get("lastSendMs").is_some());
         assert_eq!(hex(Rgb::from_bytes(0xA9, 0xC3, 0xFE)), "#A9C3FE");
+    }
+
+    fn onset() -> player_visualizer::onset::GroupBeat {
+        player_visualizer::onset::GroupBeat {
+            onset: true,
+            strength: 0.8,
+            energy: 0.5,
+        }
+    }
+
+    /// The worker's wake-ups as a timeline: an analysis frame about every 1/60 s (with some jitter) for `seconds`,
+    /// `frame` deciding which ones arrive and with which events, and the clock's own deadline (a precise sleep,
+    /// slightly late). Returns the drawn frames: their time and their events.
+    fn run_clock(
+        seconds: f64,
+        mut frame: impl FnMut(u64) -> Option<(BeatFrame, DrumFrame)>,
+    ) -> Vec<(Duration, Option<FrameEvents>)> {
+        let start = Instant::now();
+        let end = Duration::from_secs_f64(seconds);
+        let mut clock = LightClock::default();
+        let mut drawn = Vec::new();
+        let mut index = 0u64;
+        let frame_time =
+            |index: u64| Duration::from_micros(index * 1_000_000 / 60 + (index * 7 % 5) * 300);
+        loop {
+            let next_frame = frame_time(index);
+            let deadline = clock.next_draw(start).saturating_duration_since(start)
+                + Duration::from_micros(300);
+            let now = next_frame.min(deadline);
+            if now > end && clock.pending.is_none() {
+                return drawn;
+            }
+            // The frames stop at `end`; the clock still draws what they left waiting.
+            let next_frame = if next_frame > end {
+                Duration::MAX
+            } else {
+                next_frame
+            };
+            let now = next_frame.min(deadline);
+            if now == next_frame {
+                if let Some((beat, drums)) = frame(index) {
+                    clock.offer(beat, drums);
+                }
+                index += 1;
+            }
+            if clock.due(start + now) {
+                let (_, events) = clock.draw(start + now);
+                drawn.push((now, events));
+            }
+        }
+    }
+
+    fn hits(beat: &BeatFrame, drums: &DrumFrame) -> [player_visualizer::onset::GroupBeat; COUNTED] {
+        let [low, mid, high] = beat.groups();
+        [low, mid, high, drums.kick, drums.snare]
+    }
+
+    #[test]
+    fn the_lights_draw_30_frames_a_second_and_keep_every_onset_in_between() {
+        let none = player_visualizer::onset::GroupBeat::default();
+        let mut offered = [0u32; COUNTED];
+        let drawn = run_clock(3.0, |index| {
+            // Onsets per group no closer than the detector's refractory time (`DEFAULT_REFRACTORY_SECONDS`).
+            let pick = |hit: bool| if hit { onset() } else { none };
+            let beat = BeatFrame {
+                low: pick(index % 6 == 0),
+                mid: pick(index % 7 == 3),
+                high: pick(index % 5 == 1),
+            };
+            let drums = DrumFrame {
+                kick: beat.low,
+                snare: pick(index % 9 == 4),
+            };
+            for (count, hit) in offered.iter_mut().zip(hits(&beat, &drums)) {
+                *count += u32::from(hit.onset);
+            }
+            Some((beat, drums))
+        });
+        for pair in drawn.windows(2) {
+            assert!(
+                pair[1].0 - pair[0].0 >= LIGHT_FRAME_INTERVAL,
+                "{:?}",
+                pair[1].0
+            );
+        }
+        let span = (drawn.last().unwrap().0 - drawn[0].0).as_secs_f64();
+        let rate = (drawn.len() - 1) as f64 / span;
+        assert!((29.0..=30.0).contains(&rate), "{rate}");
+        let mut shown = [0u32; COUNTED];
+        for events in drawn.iter().filter_map(|(_, events)| events.as_ref()) {
+            for (count, hit) in shown.iter_mut().zip(hits(&events.beat, &events.drums)) {
+                *count += u32::from(hit.onset);
+            }
+        }
+        assert!(offered.iter().all(|&count| count > 0), "{offered:?}");
+        assert_eq!(shown, offered);
+    }
+
+    #[test]
+    fn a_stretch_without_analysis_frames_keeps_30_frames_a_second_and_the_flow_moving() {
+        // Two seconds of frames, then five without any (a silent or stalled stretch while playing).
+        let drawn = run_clock(7.0, |index| {
+            (index < 120).then(|| (BeatFrame::default(), DrumFrame::default()))
+        });
+        let quiet: Vec<Duration> = drawn
+            .iter()
+            .map(|(at, _)| *at)
+            .filter(|at| *at > Duration::from_secs(2))
+            .collect();
+        assert!((148..=150).contains(&quiet.len()), "{}", quiet.len());
+        for pair in quiet.windows(2) {
+            let gap = pair[1] - pair[0];
+            assert!(gap >= LIGHT_FRAME_INTERVAL, "{gap:?}");
+            assert!(
+                gap < LIGHT_FRAME_INTERVAL + Duration::from_millis(1),
+                "{gap:?}"
+            );
+        }
+        // The engine moves on at every drawn frame with the last (silent) levels: the phases keep growing at the
+        // quiet speed, and as far as stepping at the analysis rate would move them (only sampled less often).
+        let bands = [0.0f32; player_visualizer::BANDS];
+        let spectrum = Spectrum {
+            bands: &bands,
+            mean: 0.0,
+            bass: 0.0,
+        };
+        let voice = VoiceInput {
+            level: 0.0,
+            position: 0.5,
+            confidence: 0.0,
+        };
+        let config = EffectConfig::default();
+        let tuning = player_openrgb::effects::EffectTuning::default();
+        let step = |engine: &mut EffectEngine, dt: f32| {
+            let (beat, drums) = (BeatFrame::default(), DrumFrame::default());
+            engine.advance_with_voice(dt, &spectrum, &beat, &drums, &voice, &config, &tuning);
+        };
+        let mut engine = EffectEngine::new();
+        step(&mut engine, 0.0);
+        let mut last = engine.phases();
+        for pair in quiet.windows(2) {
+            step(&mut engine, (pair[1] - pair[0]).as_secs_f32());
+            let phases = engine.phases();
+            assert!(
+                phases.0 > last.0 && phases.1 > last.1,
+                "{phases:?} after {last:?}"
+            );
+            last = phases;
+        }
+        let mut sparse = EffectEngine::new();
+        let mut dense = EffectEngine::new();
+        step(&mut sparse, 0.0);
+        step(&mut dense, 0.0);
+        for _ in 0..30 {
+            step(&mut sparse, 1.0 / 30.0);
+        }
+        for _ in 0..60 {
+            step(&mut dense, 1.0 / 60.0);
+        }
+        let (a, b) = (sparse.phases(), dense.phases());
+        assert!(a.0 > 0.0 && a.1 > 0.0, "{a:?}");
+        assert!(
+            (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4,
+            "{a:?} {b:?}"
+        );
+    }
+
+    #[test]
+    fn a_fade_at_30_frames_a_second_ends_within_the_fade_time() {
+        let dt = LIGHT_FRAME_INTERVAL.as_secs_f32();
+        for (from, to) in [(1.0, 0.0), (0.0, 1.0)] {
+            let mut fade = from;
+            let mut frames = 0u32;
+            while fade != to {
+                fade = fade_toward(fade, to, dt);
+                frames += 1;
+                assert!(frames < 100);
+            }
+            assert!(
+                LIGHT_FRAME_INTERVAL * frames <= FADE + Duration::from_micros(1),
+                "{frames}"
+            );
+        }
+        // A late frame moves it further, never past the target.
+        assert_eq!(fade_toward(0.9, 1.0, 0.2), 1.0);
+        assert!((fade_toward(0.5, 0.0, 0.1) - 0.3).abs() < 1e-6);
     }
 
     fn engaged(flags: u32, mode_switched: bool) -> Engaged {
