@@ -88,6 +88,49 @@ impl Rgb {
     }
 }
 
+/// The standard sRGB decoding (IEC 61966-2-1): an encoded 0..1 value to the linear light a screen gives for it.
+pub fn srgb_to_linear(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The LED colour that looks like `color` does on a screen (ADR 0066 D11). An LED gives light in proportion to its
+/// value while a screen decodes the value with the sRGB curve, so a colour sent as it is looks whiter on the LED. The
+/// brightest channel `m` stays (the brightness does not change); each channel's share `c / m` goes through
+/// [`srgb_to_linear`], so the weaker channels drop the way the screen drops them and the hue matches the screen's.
+/// Black stays black; a grey (all channels equal) and a pure primary do not change.
+pub fn screen_to_led(color: Rgb) -> Rgb {
+    let m = color.r.max(color.g).max(color.b).min(1.0);
+    if m <= 0.0 {
+        return Rgb::BLACK;
+    }
+    let channel = |c: f32| m * srgb_to_linear(c / m);
+    Rgb {
+        r: channel(color.r),
+        g: channel(color.g),
+        b: channel(color.b),
+    }
+}
+
+/// [`screen_to_led`] for one packed colour (`R | G << 8 | B << 16`).
+pub fn screen_to_led_packed(packed: u32) -> u32 {
+    let byte = |shift: u32| ((packed >> shift) & 0xFF) as u8;
+    screen_to_led(Rgb::from_bytes(byte(0), byte(8), byte(16))).packed()
+}
+
+/// The last step before a drawn frame is sent to a device: every LED's screen colour becomes its LED colour
+/// ([`screen_to_led`]). Only for the effect frames; the colours a device had before the lighting started are its
+/// own LED values and are written back as they are, never through this.
+pub fn frame_to_led(colors: &mut [u32]) {
+    for color in colors {
+        *color = screen_to_led_packed(*color);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ColorMode {
     #[default]
@@ -358,6 +401,87 @@ mod tests {
 
     fn blue(color: u32) -> u32 {
         (color >> 16) & 0xFF
+    }
+
+    fn channels(packed: u32) -> [u32; 3] {
+        [packed & 0xFF, (packed >> 8) & 0xFF, (packed >> 16) & 0xFF]
+    }
+
+    /// Screen colour `#RRGGBB` → the LED colour it is sent as (ADR 0066 D11).
+    const LED_VECTORS: &[([u8; 3], [u8; 3])] = &[
+        ([0x80, 0x5D, 0x75], [128, 62, 104]),
+        ([0xFF, 0x00, 0x00], [255, 0, 0]),
+        ([0x00, 0xFF, 0x00], [0, 255, 0]),
+        ([0x00, 0x00, 0xFF], [0, 0, 255]),
+        ([0xFF, 0xFF, 0xFF], [255, 255, 255]),
+        ([0x40, 0x40, 0x40], [64, 64, 64]),
+        ([0x00, 0x00, 0x00], [0, 0, 0]),
+        ([0xFF, 0x80, 0x00], [255, 55, 0]),
+        ([0xA9, 0xC3, 0xFE], [102, 140, 254]),
+        ([0x10, 0x08, 0x02], [16, 3, 0]),
+    ];
+
+    #[test]
+    fn the_srgb_curve_is_the_standard_one() {
+        assert_eq!(srgb_to_linear(0.0), 0.0);
+        assert!((srgb_to_linear(1.0) - 1.0).abs() < 1e-6);
+        assert!((srgb_to_linear(0.04045) - 0.04045 / 12.92).abs() < 1e-7);
+        assert!((srgb_to_linear(0.5) - 0.214_041).abs() < 1e-5);
+        // The two pieces meet at the threshold.
+        let below = srgb_to_linear(0.04045);
+        let above = ((0.04045f32 + 0.055) / 1.055).powf(2.4);
+        assert!((below - above).abs() < 1e-5);
+    }
+
+    #[test]
+    fn led_colours_follow_the_vectors() {
+        for &(screen, led) in LED_VECTORS {
+            let [r, g, b] = screen;
+            let got = channels(screen_to_led_packed(Rgb::from_bytes(r, g, b).packed()));
+            for (got, want) in got.iter().zip(led) {
+                assert!(
+                    got.abs_diff(u32::from(want)) <= 1,
+                    "{screen:02X?}: got {got}, want {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_brightest_channel_stays_and_the_others_only_drop_monotonically() {
+        for m in [1u8, 7, 64, 128, 200, 255] {
+            let mut last = 0;
+            for c in 0..=m {
+                for order in 0..3 {
+                    let mut bytes = [c, c, c];
+                    bytes[order] = m;
+                    let led = channels(screen_to_led_packed(
+                        Rgb::from_bytes(bytes[0], bytes[1], bytes[2]).packed(),
+                    ));
+                    assert_eq!(led[order], u32::from(m), "{bytes:?}");
+                    for (k, &value) in led.iter().enumerate() {
+                        assert!(value <= u32::from(bytes[k]), "{bytes:?} → {led:?}");
+                    }
+                }
+                let weak = channels(screen_to_led_packed(Rgb::from_bytes(m, c, 0).packed()))[1];
+                assert!(weak >= last, "m {m}, c {c}: {weak} < {last}");
+                last = weak;
+            }
+        }
+    }
+
+    #[test]
+    fn a_whole_frame_is_converted_led_by_led() {
+        let screen = [
+            Rgb::from_bytes(0x80, 0x5D, 0x75).packed(),
+            Rgb::from_bytes(0xFF, 0xFF, 0xFF).packed(),
+            0,
+        ];
+        let mut frame = screen;
+        frame_to_led(&mut frame);
+        assert_eq!(frame[0], screen_to_led_packed(screen[0]));
+        assert_ne!(frame[0], screen[0]);
+        assert_eq!(&frame[1..], &screen[1..]);
     }
 
     #[test]

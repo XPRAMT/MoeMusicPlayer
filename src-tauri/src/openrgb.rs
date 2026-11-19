@@ -14,14 +14,16 @@
 //!   the shared follower (the page's smoothing, at [`OPENRGB_SENSITIVITY_PERCENT`] and the lighting's own smoothing),
 //!   advances the engine once (the frame's spectrum, beat events, drum hits and voice, the effect settings, the live
 //!   tuning of
-//!   [`crate::openrgb_tuning`]) and every checked device gets one `UpdateLEDs` sampled from that one state.
+//!   [`crate::openrgb_tuning`]) and every checked device gets one `UpdateLEDs` sampled from that one state. The frame
+//!   is drawn in screen colours and turned into LED colours (`lighting::frame_to_led`, ADR 0066 D11) right before it
+//!   is sent; the palette colours in the status and the debug status stay screen colours.
 //! - **One clock**: the engine is advanced to a frame's arrival time, or, when the worker draws without a new frame
 //!   (the 60 fps fade timer after pause/stop, a changed setting or colour), to the time of that draw with the
 //!   follower's last levels, the last voice and no beat. When the last device is released the engine is reset.
 //! - **Engage / release**: a checked device is engaged when playing starts: its data is read again, its active mode and
 //!   colours are kept, and a mode without per-LED colour gets `SetCustomMode`. It fades in over [`FADE`]. Pause, stop,
 //!   unchecking, switching the lighting off, another host and closing the app fade it out over [`FADE`], then
-//!   `UpdateMode` puts the kept mode back (and the kept colours, for a per-LED mode).
+//!   `UpdateMode` puts the kept mode back (and the kept colours, for a per-LED mode, bit for bit and unconverted).
 //! - **Failures** never touch playback: a server that is off or gone only leaves the status `disconnected`. A new
 //!   connection is tried by the shared retry rule (`player_output_rules`): the first one at once, then one attempt
 //!   per trigger (playing starts = `resume`, any lighting setting saved or [`openrgb_reconnect`] = `settingChanged`);
@@ -684,7 +686,9 @@ struct Engaged {
     mode_switched: bool,
     /// 0 = dark (released when the target is off), 1 = full.
     fade: f32,
-    /// The colours of the frame being sent, one per LED (kept between frames).
+    /// The frame being sent, one colour per LED (the buffer is kept between frames): drawn in screen colours, then
+    /// turned into LED colours by `lighting::frame_to_led` just before `UpdateLEDs` (ADR 0066 D11), so after a send
+    /// it holds the LED values that were sent.
     frame: Vec<u32>,
 }
 
@@ -747,20 +751,22 @@ fn mode_changed(before: i32, after: &Device) -> bool {
 
 /// What [`Worker::restore`] sends for a device being released.
 #[derive(Debug, PartialEq, Eq)]
-struct RestorePlan {
+struct RestorePlan<'a> {
     /// `UpdateMode` with the kept mode: only when starting switched the mode (a mode change reinitialises some
     /// drivers, so an unchanged mode is never sent again).
     mode: bool,
     /// `UpdateLEDs` with the kept colours: when the kept mode takes per-LED colours. A device with neither stays as
-    /// the fade-out's last (dark) frame left it.
-    colors: bool,
+    /// the fade-out's last (dark) frame left it. These are the device's own LED values as read back, written back
+    /// bit for bit: never through the screen-to-LED conversion of the effect frames (ADR 0061, ADR 0066 D11).
+    colors: Option<&'a [u32]>,
 }
 
-fn restore_plan(engaged: &Engaged) -> RestorePlan {
+fn restore_plan(engaged: &Engaged) -> RestorePlan<'_> {
     RestorePlan {
         mode: engaged.mode_switched,
-        colors: engaged.mode.has_per_led_color()
-            && engaged.colors.len() == engaged.device.led_count,
+        colors: (engaged.mode.has_per_led_color()
+            && engaged.colors.len() == engaged.device.led_count)
+            .then_some(engaged.colors.as_slice()),
     }
 }
 
@@ -1269,6 +1275,8 @@ impl Worker {
                     engaged.fade,
                     &mut engaged.frame,
                 );
+                // The one exit of every effect frame: screen colours become LED colours (ADR 0066 D11).
+                lighting::frame_to_led(&mut engaged.frame);
                 let began = Instant::now();
                 if let Err(error) = client.update_leds(engaged.index, &engaged.frame) {
                     failed = Some(error);
@@ -1316,8 +1324,8 @@ impl Worker {
         if plan.mode {
             client.update_mode(engaged.index, engaged.mode_index, &engaged.mode)?;
         }
-        if plan.colors {
-            client.update_leds(engaged.index, &engaged.colors)?;
+        if let Some(colors) = plan.colors {
+            client.update_leds(engaged.index, colors)?;
         }
         Ok(())
     }
@@ -1686,23 +1694,36 @@ mod tests {
             restore_plan(&engaged(0, true)),
             RestorePlan {
                 mode: true,
-                colors: false
+                colors: None
             }
         );
         assert_eq!(
             restore_plan(&engaged(0, false)),
             RestorePlan {
                 mode: false,
-                colors: false
+                colors: None
             }
         );
         assert_eq!(
             restore_plan(&engaged(MODE_FLAG_HAS_PER_LED_COLOR, false)),
             RestorePlan {
                 mode: false,
-                colors: true
+                colors: Some(&[1, 2][..])
             }
         );
+    }
+
+    #[test]
+    fn restore_writes_the_devices_own_colours_back_unconverted() {
+        use player_openrgb::protocol::MODE_FLAG_HAS_PER_LED_COLOR;
+        let mut engaged = engaged(MODE_FLAG_HAS_PER_LED_COLOR, false);
+        // A colour the screen-to-LED conversion changes: the restore must not.
+        let own = Rgb::from_bytes(0x80, 0x5D, 0x75).packed();
+        assert_ne!(lighting::screen_to_led_packed(own), own);
+        engaged.colors = vec![own, 0x00FF_FFFF];
+        engaged.frame = vec![own, own];
+        lighting::frame_to_led(&mut engaged.frame);
+        assert_eq!(restore_plan(&engaged).colors, Some(&[own, 0x00FF_FFFF][..]));
     }
 
     #[test]
