@@ -22,6 +22,7 @@ import {
   isOpenRgbDeviceChecked,
   isOpenRgbDeviceReversed,
   normalizeOutputSettingsTab,
+  openRgbPaletteSwatches,
   parseOpenRgbHost,
   parseOpenRgbPort,
   withOpenRgbDeviceChoice,
@@ -56,9 +57,11 @@ test('the lighting effect defaults are named constants on both sides (provisiona
   for (const name of ['DEFAULT_KIND', 'DEFAULT_COLOR_MODE', 'DEFAULT_RHYTHM_PERCENT', 'DEFAULT_FLOW_SPEED_PERCENT']) {
     assert.match(settingsRs, new RegExp(`pub const ${name}: `), name);
   }
-  assert.match(settingsRs, /#\[serde\(alias = "gradient"\)\]\s*Palette,/);
+  assert.match(settingsRs, /#\[serde\(alias = "gradient", alias = "accent"\)\]\s*Palette,/);
+  assert.ok(!OPENRGB_COLOR_MODES.includes('accent'), 'the accent-only mode was removed (a stored one reads as palette)');
+  assert.ok(!/OpenRgbColorMode::Accent|^\s*Accent,/m.test(settingsRs), 'Rust settings have no accent mode');
   assert.match(ipc, /export type OpenRgbEffectKind = 'performance' \| 'flow' \| 'pulse' \| 'comet' \| 'spectrum';/);
-  assert.match(ipc, /export type OpenRgbColorMode = 'accent' \| 'palette' \| 'rainbow';/);
+  assert.match(ipc, /export type OpenRgbColorMode = 'palette' \| 'rainbow';/);
 });
 
 test('the lighting has no sound sensitivity (fixed at 100 % in the backend) and starts at the visual effect smoothing', () => {
@@ -157,7 +160,8 @@ test('反轉方向 is kept per device and does not touch the check box', () => {
 test('the RGB pages have a control for every stored key', () => {
   // Effect page: one choice row per enumerated key, one slider per percentage.
   assert.match(component, /const EFFECT_CHOICES = \[\s*\['performance', tr\('表演'\)[^\n]*\n\s*\['spectrum', tr\('頻譜'\)/);
-  assert.match(component, /const COLOR_CHOICES = \[\s*\['accent', tr\('主色'\)[^\n]*\n\s*\['palette', tr\('色盤'\)[^\n]*\n\s*\['rainbow', tr\('彩虹'\)/);
+  assert.match(component, /const COLOR_CHOICES = \[\s*\['palette', tr\('色盤'\)[^\n]*\n\s*\['rainbow', tr\('彩虹'\)[^\n]*\n\s*\] as const;/);
+  assert.ok(!component.includes("['accent'"), 'no accent-only choice');
   assert.match(component, /onclick=\{\(\) => saveEffect\(\{ kind \}, true\)\}/);
   assert.match(component, /onclick=\{\(\) => saveEffect\(\{ colorMode \}, true\)\}/);
   const sliderKeys = [...component.matchAll(/\{ key: '(\w+)', label: tr\('([^']+)'\)/g)].map((match) => match[1]);
@@ -191,7 +195,8 @@ test('the RGB settings use only shared classes, one shared state, and ask Androi
   for (const match of component.matchAll(/class="([^"]+)"/g)) {
     for (const name of match[1].split(/\s+/)) {
       assert.ok(['settings-panel-header', 'soft-button', 'settings-check', 'settings-check-copy', 'layout-choice-row', 'cover-corner-setting',
-        'cover-corner-setting-label', 'text-field', 'source-error-message', 'source-muted-note', 'choice-button-row', 'lyrics-preference-range', 'settings-check-inline'].includes(name), name);
+        'cover-corner-setting-label', 'text-field', 'source-error-message', 'source-muted-note', 'choice-button-row', 'lyrics-preference-range', 'settings-check-inline',
+        'openrgb-palette-title', 'openrgb-palette-swatches', 'openrgb-palette-swatch'].includes(name), name);
     }
   }
   assert.ok(!/<style/.test(component), 'no styles of its own');
@@ -203,4 +208,37 @@ test('the RGB settings use only shared classes, one shared state, and ask Androi
   assert.match(app, /\{#if visibleOutputSettingsTab === 'rgb'\}\s*<OpenRgbSettings view="connection" onjump=\{\(from\) => jumpToRgbSettings\('now-playing', from\)\} \/>/);
   assert.match(app, /\{#if visibleNowPlayingSettingsTab === 'rgb'\}\s*<OpenRgbSettings view="effect" onjump=\{\(from\) => jumpToRgbSettings\('playback', from\)\} \/>/);
   assert.match(app, /function jumpToRgbSettings\([^)]*\): void \{\s*const scroller = findScrollParent\(from\);/);
+});
+
+test('色盤 shows the two colours the lights use now, from the pushed status, only while connected', () => {
+  const palette = { primary: '#A9C3FE', secondary: '#123456' };
+  assert.deepEqual(openRgbPaletteSwatches({ state: 'connected', palette }), ['#A9C3FE', '#123456']);
+  for (const state of ['disabled', 'connecting', 'disconnected']) assert.equal(openRgbPaletteSwatches({ state, palette }), null, state);
+  assert.equal(openRgbPaletteSwatches({ state: 'connected', palette: null }), null);
+  assert.equal(openRgbPaletteSwatches({ state: 'connected', palette: { primary: 'red', secondary: '#123456' } }), null);
+  assert.equal(openRgbPaletteSwatches(null), null);
+  // The colours come with the openrgb-status event (no polling, not the debug command); only 色盤 gets them.
+  assert.match(component, /let paletteSwatches = \$derived\(openRgbPaletteSwatches\(s\.status\)\);/);
+  assert.ok(!/openRgbDebugStatus|openrgb_debug_status|setInterval/i.test(component), 'no debug command, no polling');
+  assert.match(component, /\{#if colorMode === 'palette' && paletteSwatches\}\s*<strong class="openrgb-palette-title">\{label\}<span class="openrgb-palette-swatches" aria-hidden="true">/);
+  assert.match(component, /style:background-color=\{paletteSwatches\[0\]\}[\s\S]*style:background-color=\{paletteSwatches\[1\]\}/);
+  const start = component.indexOf('class="openrgb-palette-swatches"');
+  const swatches = component.slice(start, component.indexOf('</strong>', start));
+  assert.ok(!/title=|use:appTooltip/.test(swatches), 'decorative: no tooltip');
+  assert.match(ipc, /export interface OpenRgbStatus \{[^}]*palette: OpenRgbPalette \| null;/);
+  assert.match(openrgbRs, /palette: palette_status\(state == "connected", self\.accent, self\.secondary\),/);
+  // The swatches use shared tokens only.
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+  const rule = (selector) => {
+    const at = css.indexOf(`${selector} {`);
+    assert.ok(at >= 0, selector);
+    return css.slice(at, css.indexOf('}', at));
+  };
+  assert.match(rule('.layout-choice-row button strong.openrgb-palette-title'), /display: flex;\s*align-items: center;\s*gap: var\(--space-8\);/);
+  assert.match(rule('.openrgb-palette-swatches'), /display: inline-flex;\s*gap: var\(--space-4\);/);
+  const swatch = rule('.openrgb-palette-swatch');
+  for (const line of ['box-sizing: border-box;', 'width: var(--font-body);', 'height: var(--font-body);', 'border: var(--divider-width) solid var(--line);']) {
+    assert.ok(swatch.includes(line), line);
+  }
+  assert.ok(!/radius|\d+px/.test(swatch), 'square, no literal px');
 });

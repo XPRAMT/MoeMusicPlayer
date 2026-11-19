@@ -8,7 +8,11 @@ export const OPENRGB_EFFECT_KINDS = Object.freeze(/** @type {const} */ (['perfor
  * hidden effect stays valid and keeps being drawn; the page then shows no choice as selected.
  */
 export const OPENRGB_SHOWN_EFFECT_KINDS = Object.freeze(/** @type {const} */ (['performance', 'spectrum']));
-export const OPENRGB_COLOR_MODES = Object.freeze(/** @type {const} */ (['accent', 'palette', 'rainbow']));
+/**
+ * The colour modes (all of them on the settings page). The accent-only mode was removed (the owner's decision): a stored
+ * `accent`, like the older `gradient`, reads as `palette` in the backend (settings.rs `OpenRgbColorMode`).
+ */
+export const OPENRGB_COLOR_MODES = Object.freeze(/** @type {const} */ (['palette', 'rainbow']));
 export const OPENRGB_PORT_RANGE = Object.freeze([1, 65535]);
 export const OPENRGB_BRIGHTNESS_PERCENT_RANGE = Object.freeze([1, 100]);
 export const OPENRGB_SMOOTHING_PERCENT_RANGE = Object.freeze([0, 100]);
@@ -20,7 +24,7 @@ export const OPENRGB_FLOW_SPEED_PERCENT_RANGE = Object.freeze([0, 100]);
 // same values as `OpenRgbEffect::DEFAULT_*` in settings.rs. There is no sound sensitivity (removed, the owner's
 // decision): the backend reacts at a fixed 100 % (`OPENRGB_SENSITIVITY_PERCENT` in src-tauri/src/openrgb.rs).
 export const DEFAULT_OPENRGB_EFFECT_KIND = /** @type {'performance' | 'flow' | 'pulse' | 'comet' | 'spectrum'} */ ('performance');
-export const DEFAULT_OPENRGB_COLOR_MODE = /** @type {'accent' | 'palette' | 'rainbow'} */ ('palette');
+export const DEFAULT_OPENRGB_COLOR_MODE = /** @type {'palette' | 'rainbow'} */ ('palette');
 export const DEFAULT_OPENRGB_RHYTHM_PERCENT = 70;
 export const DEFAULT_OPENRGB_FLOW_SPEED_PERCENT = 50;
 
@@ -47,6 +51,20 @@ export const DEFAULT_OPENRGB_SETTINGS = Object.freeze({
  */
 export function isOpenRgbEffectKindHidden(kind) {
   return !OPENRGB_SHOWN_EFFECT_KINDS.some((shown) => shown === kind);
+}
+
+const HEX_COLOUR = /^#[0-9a-f]{6}$/i;
+
+/**
+ * The two colours the lighting draws with now (main, then secondary), shown next to 色盤; null while not connected or
+ * before the backend has them (no swatches then).
+ * @param {{ state: string, palette?: { primary: string, secondary: string } | null } | null | undefined} status
+ * @returns {[string, string] | null}
+ */
+export function openRgbPaletteSwatches(status) {
+  const palette = status?.state === 'connected' ? status.palette : null;
+  if (!palette || !HEX_COLOUR.test(palette.primary) || !HEX_COLOUR.test(palette.secondary)) return null;
+  return [palette.primary, palette.secondary];
 }
 
 /** Same limit as settings.rs `OpenRgbSettings::HOST_MAX_CHARS`. */

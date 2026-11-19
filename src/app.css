@@ -3499,6 +3499,25 @@ select optgroup {
   color: var(--muted);
 }
 
+/* OpenRGB 色盤: the two colours the lights use now (main, then secondary) right of the title, centred on its line. */
+.layout-choice-row button strong.openrgb-palette-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.openrgb-palette-swatches {
+  display: inline-flex;
+  gap: var(--space-4);
+}
+
+.openrgb-palette-swatch {
+  box-sizing: border-box;
+  width: var(--font-body);
+  height: var(--font-body);
+  border: var(--divider-width) solid var(--line);
+}
+
 .main-interface-panel > .settings-panel-header,
 .main-interface-panel > .source-action-row,
 .main-interface-panel > .theme-save-status {

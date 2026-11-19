@@ -118,6 +118,7 @@
     isOpenRgbEffectKindHidden,
     isOpenRgbDeviceChecked,
     isOpenRgbDeviceReversed,
+    openRgbPaletteSwatches,
     parseOpenRgbHost,
     parseOpenRgbPort,
     withOpenRgbDeviceChoice,
@@ -142,8 +143,9 @@
     ['performance', tr('表演'), tr('柔光跟著人聲的音高移動，鼓點打亮燈光，高音帶來細碎閃爍')],
     ['spectrum', tr('頻譜'), tr('每顆燈的亮度跟著對應頻率的音量，由低音排到高音')],
   ] as const;
+  // The colour modes (`OPENRGB_COLOR_MODES`): the accent-only mode was removed (the owner's decision; a stored one reads
+  // as the palette).
   const COLOR_CHOICES = [
-    ['accent', tr('主色'), tr('整組燈都用主色，開啟自動主色時跟著封面變化')],
     ['palette', tr('色盤'), tr('主色加上次要顏色，開啟自動主色時兩色都取自封面')],
     ['rainbow', tr('彩虹'), tr('色相隨時間緩慢變化')],
   ] as const;
@@ -155,6 +157,8 @@
     { key: 'floorPercent', label: tr('底光'), hint: tr('安靜時保留的亮度，0% 時沒有聲音就全暗'), range: OPENRGB_FLOOR_PERCENT_RANGE },
   ] as const;
 
+  /** The colours the lights use now, shown next to 色盤 (none while not connected). */
+  let paletteSwatches = $derived(openRgbPaletteSwatches(s.status));
   let shownDevices = $derived(s.status?.devices.length ? s.status.devices : s.lastDevices);
   let statusText = $derived.by(() => {
     const status = s.status;
@@ -354,7 +358,12 @@
           class:is-active={s.settings.effect.colorMode === colorMode}
           onclick={() => saveEffect({ colorMode }, true)}
         >
-          <strong>{label}</strong><span>{hint}</span>
+          {#if colorMode === 'palette' && paletteSwatches}
+            <strong class="openrgb-palette-title">{label}<span class="openrgb-palette-swatches" aria-hidden="true"><span class="openrgb-palette-swatch" style:background-color={paletteSwatches[0]}></span><span class="openrgb-palette-swatch" style:background-color={paletteSwatches[1]}></span></span></strong>
+          {:else}
+            <strong>{label}</strong>
+          {/if}
+          <span>{hint}</span>
         </button>
       {/each}
     </div>
