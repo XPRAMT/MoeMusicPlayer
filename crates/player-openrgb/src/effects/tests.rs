@@ -1192,7 +1192,8 @@ fn performance_on_a_single_light_shows_only_the_drum_hits() {
             );
         }
     }
-    // The colours: a kick is the primary colour, a snare the secondary colour (palette) or a whiter accent.
+    // The colours: a kick is the colour of the centre (the palette, at the start the accent) or the accent, a snare
+    // the same colour whiter.
     let hit = |mode: ColorMode, frame_beat: BeatFrame| {
         let config = config(EffectKind::Performance, mode);
         let mut engine = EffectEngine::new();
@@ -1204,9 +1205,13 @@ fn performance_on_a_single_light_shows_only_the_drum_hits() {
     };
     let kick = hit(ColorMode::Palette, beat(true, false, false));
     let snare = hit(ColorMode::Palette, beat(false, true, false));
-    // The accent is blue (40, 80, 255), the secondary colour orange (255, 120, 20).
-    assert!(kick[2] > 200 && kick[0] < 60, "{kick:?}");
-    assert!(snare[0] > 200 && snare[2] < 40, "{snare:?}");
+    // The accent is blue (40, 80, 255), the secondary colour orange (255, 120, 20): both hits blue, the snare whiter.
+    assert!(kick[2] > 200 && kick[0] < 100, "{kick:?}");
+    assert!(snare[2] > 200 && snare[2] > snare[0], "{snare:?}");
+    assert!(
+        snare.iter().min() > kick.iter().min(),
+        "the palette snare is whiter: {kick:?} {snare:?}"
+    );
     let kick = hit(ColorMode::Accent, beat(true, false, false));
     let snare = hit(ColorMode::Accent, beat(false, true, false));
     assert!(kick[0] < 60 && kick[2] > 200, "{kick:?}");
@@ -1240,7 +1245,8 @@ fn a_single_light_takes_each_drum_hit_in_the_colour_of_its_place() {
     let silent = [0.0f32; 48];
     let tuning = EffectTuning::DEFAULT;
     // Ten hits of `frame_beat` half a second apart on a single light: the light on the frame of each hit, and the
-    // colour the hit's centre has on a strip.
+    // colour the hit has there (the rainbow: the hue its centre has on a strip; the accent and the palette: the
+    // colour at the canvas centre, as the floor glow).
     let hits = |mode: ColorMode, frame_beat: BeatFrame| {
         let config = config(EffectKind::Performance, mode);
         let mut engine = EffectEngine::new();
@@ -1263,16 +1269,20 @@ fn a_single_light_takes_each_drum_hit_in_the_colour_of_its_place() {
                 .copied()
                 .expect("the hit");
             let painter = Painter::new(&engine, &colors, &config, &tuning, false, 1.0);
-            let place = painter.hit_color(&event, hit_centre(&event, &tuning));
-            shots.push((channels(out[0]), place));
+            let place = match mode {
+                ColorMode::Rainbow => painter.hit_color(&event, hit_centre(&event, &tuning), 0.0),
+                _ => painter.hit_color(&event, 0.5, 0.0),
+            };
+            let centre = painter.place_color(0.5, 0.0);
+            shots.push((channels(out[0]), place, centre));
         }
         shots
     };
 
     // The rainbow: every kick in the hue of its own place, successive kicks far apart round the wheel.
     let kicks = hits(ColorMode::Rainbow, beat(true, false, false));
-    let hues: Vec<f32> = kicks.iter().map(|(rgb, _)| hue_of(*rgb)).collect();
-    for ((rgb, place), hue) in kicks.iter().zip(&hues) {
+    let hues: Vec<f32> = kicks.iter().map(|(rgb, _, _)| hue_of(*rgb)).collect();
+    for ((rgb, place, _), hue) in kicks.iter().zip(&hues) {
         let expected = hue_of(channels(place.packed()));
         let off = (hue - expected).rem_euclid(360.0);
         assert!(off.min(360.0 - off) < 6.0, "{rgb:?} {hue} vs {expected}");
@@ -1290,27 +1300,36 @@ fn a_single_light_takes_each_drum_hit_in_the_colour_of_its_place() {
         "the hits spread over the wheel: {hues:?}"
     );
 
-    // The accent and the palette: every snare in the same colour as before, and so every kick of the accent mode;
-    // the palette's kicks take the accent and the secondary colour in turn.
+    // The accent: every kick the accent, every snare the whiter accent. The palette: every hit the colour at the
+    // centre (whichever crest of the base is there) with the kick's or the snare's white, never the other colour.
     for mode in [ColorMode::Accent, ColorMode::Palette] {
         for frame_beat in [beat(true, false, false), beat(false, true, false)] {
+            let kick = frame_beat.low.onset;
             let shots = hits(mode, frame_beat);
-            for (index, (rgb, place)) in shots.iter().enumerate() {
-                let expected = match (mode, frame_beat.low.onset) {
-                    (ColorMode::Palette, true) if index % 2 == 1 => palette().secondary,
-                    (_, true) => palette().accent,
-                    (ColorMode::Palette, false) => palette().secondary,
-                    _ => palette()
-                        .accent
-                        .mix(WHITE, unit(tuning.performance_accent_snare_white)),
+            for (rgb, place, centre) in &shots {
+                let white = match (mode, kick) {
+                    (ColorMode::Accent, true) => 0.0,
+                    (ColorMode::Accent, false) => tuning.performance_accent_snare_white,
+                    (_, true) => tuning.performance_kick_white,
+                    (_, false) => tuning.performance_snare_white,
                 };
+                let expected = centre.mix(WHITE, unit(white));
                 assert_eq!(place.packed(), expected.packed(), "{mode:?}");
-                // The last of the previous hit (half a second old) is still in the light; in the palette it is the
-                // other colour, so the light may differ from its like by a little more than rounding.
-                let same = &shots[index % 2].0;
-                for c in 0..3 {
-                    assert!((rgb[c] - same[c]).abs() <= 8, "{mode:?} {rgb:?} {same:?}");
+                if mode == ColorMode::Accent {
+                    assert_eq!(centre.packed(), palette().accent.packed());
                 }
+                // The light is the hit (plus the fading rest of the previous one, in the same colour family).
+                let want = channels(expected.packed());
+                for c in 0..3 {
+                    assert!((rgb[c] - want[c]).abs() <= 12, "{mode:?} {rgb:?} {want:?}");
+                }
+            }
+            // In the palette the centre is the colour of whichever crest of the base is there: always one of the two.
+            if mode == ColorMode::Palette {
+                assert!(shots.iter().all(|(_, _, centre)| {
+                    centre.packed() == palette().accent.packed()
+                        || centre.packed() == palette().secondary.packed()
+                }));
             }
         }
     }
@@ -1531,8 +1550,8 @@ fn a_kick_is_wider_than_a_snare_and_hits_move_around() {
             ..config
         };
         engine.advance(0.0, &level(&silent), &frame_beat, &palette_mode, &tuning);
-        // The red of the secondary colour on a single light (sparkles do not show there).
-        channels(draw(&engine, &single(), &palette_mode, false)[0])[0]
+        // The light of the snare on a single light (sparkles do not show there).
+        brightness(draw(&engine, &single(), &palette_mode, false)[0])
     };
     assert!(weak(true) > weak(false) + 30);
 }
@@ -2225,7 +2244,7 @@ fn performance_fingerprint(mode: ColorMode) -> u64 {
 #[test]
 fn performance_in_the_accent_and_the_rainbow_is_unchanged() {
     // The frames of 表演 in the accent and the rainbow modes from before the palette's base took both colours and
-    // its kicks took turns: only the palette changed.
+    // every palette layer took the colour of its cell: only the palette changed.
     assert_eq!(
         performance_fingerprint(ColorMode::Accent),
         0xf5fd_1657_c170_2aa9
@@ -2307,72 +2326,136 @@ fn the_palette_base_of_performance_takes_both_colours_crest_by_crest_and_never_a
     }
 }
 
+/// `color` taken apart as `a × base + w × white` (0..255 channels): `Some((a, w))` when it is that, within rounding,
+/// with `a` and `w` not negative; channels at 255 (the cap) only have to reach it. `None` when it is not (a mix with
+/// another hue), and `Some((0, 0))` when too few channels are below the cap to tell.
+fn base_and_white(color: u32, base: (u8, u8, u8)) -> Option<(f32, f32)> {
+    let c = channels(color).map(|c| c as f32);
+    let b = [base.0, base.1, base.2].map(f32::from);
+    let free: Vec<usize> = (0..3).filter(|&i| c[i] < 254.5).collect();
+    if free.len() < 2 {
+        return Some((0.0, 0.0));
+    }
+    // Least squares over the uncapped channels: c = a·b + w·255.
+    let (mut sbb, mut sb, mut sbc, mut sc) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for &i in &free {
+        sbb += b[i] * b[i];
+        sb += b[i];
+        sbc += b[i] * c[i];
+        sc += c[i];
+    }
+    let n = free.len() as f32;
+    let det = sbb * n - sb * sb;
+    let a = (sbc * n - sb * sc) / det;
+    let w = (sbb * sc - sb * sbc) / det / 255.0;
+    if a < -0.02 || w < -0.01 {
+        return None;
+    }
+    for i in 0..3 {
+        let want = a * b[i] + w * 255.0;
+        let fits = if free.contains(&i) {
+            (c[i] - want).abs() <= 1.5
+        } else {
+            want >= 253.0
+        };
+        if !fits {
+            return None;
+        }
+    }
+    Some((a, w))
+}
+
 #[test]
-fn the_palette_kicks_of_performance_take_the_two_colours_in_turn() {
-    let silent = [0.0f32; 48];
-    let tuning = EffectTuning::DEFAULT;
-    let dark = Palette {
-        floor: 0.0,
+fn every_palette_cell_of_performance_is_one_colour_with_white_whatever_the_drums() {
+    // Dark palette colours, so the layers rarely reach the cap and all three channels can be checked.
+    const DARK_ACCENT: (u8, u8, u8) = (20, 50, 120);
+    const DARK_SECONDARY: (u8, u8, u8) = (120, 55, 10);
+    let colors = Palette {
+        accent: Rgb::from_bytes(DARK_ACCENT.0, DARK_ACCENT.1, DARK_ACCENT.2),
+        secondary: Rgb::from_bytes(DARK_SECONDARY.0, DARK_SECONDARY.1, DARK_SECONDARY.2),
         ..palette()
     };
-    for mode in MODES {
-        let config = config(EffectKind::Performance, mode);
+    let bands = [0.5f32; 48];
+    let dt = 1.0 / 60.0;
+    for waves in [1.0, 2.0] {
+        let tuning = EffectTuning {
+            performance_base_waves: waves,
+            ..EffectTuning::DEFAULT
+        };
+        let config = config(EffectKind::Performance, ColorMode::Palette);
         let mut engine = EffectEngine::new();
-        let mut seconds = Vec::new();
-        // Kicks with snares between some of them: the turn counts the kicks alone.
-        for (index, with_snare) in [false, true, true, false, true, false, false, true]
-            .into_iter()
-            .enumerate()
-        {
-            if with_snare {
-                engine.advance(0.25, &level(&silent), &QUIET, &config, &tuning);
-                let snare = beat(false, true, false);
-                engine.advance(1.0 / 60.0, &level(&silent), &snare, &config, &tuning);
+        let zones = [strip(60), full_matrix(21, 6), single()];
+        let (mut checked, mut capped, mut lit_by_drums) = (0usize, 0usize, 0usize);
+        for frame in 0..360 {
+            // Dense drums: a kick every 6 frames, a snare every 9, a high onset every 4, high energy throughout
+            // (the twinkles), and a singing voice.
+            let mut frame_beat = beat(frame % 6 == 0, frame % 9 == 0, frame % 4 == 0);
+            frame_beat.high.energy = 0.8;
+            engine.advance_with_voice(
+                dt,
+                &level(&bands),
+                &frame_beat,
+                &drums_of(&frame_beat),
+                &melody(frame as f32 * dt),
+                &config,
+                &tuning,
+            );
+            if frame % 5 != 0 {
+                continue;
             }
-            engine.advance(1.0, &level(&silent), &QUIET, &config, &tuning);
-            let kick = beat(true, false, false);
-            engine.advance(1.0 / 60.0, &level(&silent), &kick, &config, &tuning);
-            let event = engine
-                .events
-                .iter()
-                .filter(|event| event.alive && event.group == LOW)
-                .min_by(|a, b| a.age.total_cmp(&b.age))
-                .copied()
-                .expect("the kick");
-            let painter = Painter::new(&engine, &dark, &config, &tuning, false, 1.0);
-            let color = painter.hit_color(&event, hit_centre(&event, &tuning));
-            seconds.push(event.second);
-            match mode {
-                ColorMode::Palette => {
-                    let expected = if index % 2 == 1 {
-                        palette().secondary
-                    } else {
-                        palette().accent
-                    };
-                    assert_eq!(color.packed(), expected.packed(), "kick {index}");
-                    // On a strip the kick's light is that colour: blue for the accent, orange for the other.
-                    let mut out = vec![0u32; 30];
-                    engine.render_zone(&strip(30), &dark, &config, &tuning, false, 1.0, &mut out);
-                    let lit = channels(out[brightest(&out)]);
-                    assert_eq!(lit[0] > lit[2], index % 2 == 1, "kick {index}: {lit:?}");
+            let quiet_floor = colors.floor * 255.0 * 1.2;
+            for zone in &zones {
+                for reversed in [false, true] {
+                    let mut out = vec![0u32; zone.leds_count as usize];
+                    engine.render_zone(zone, &colors, &config, &tuning, reversed, 1.0, &mut out);
+                    let (mut accent, mut secondary) = (false, false);
+                    for (i, &color) in out.iter().enumerate() {
+                        let as_accent = base_and_white(color, DARK_ACCENT);
+                        let as_secondary = base_and_white(color, DARK_SECONDARY);
+                        assert!(
+                            as_accent.is_some() || as_secondary.is_some(),
+                            "waves {waves} frame {frame} {} LED {i}: a mix {:?}",
+                            zone.leds_count,
+                            channels(color)
+                        );
+                        if as_accent == Some((0.0, 0.0)) || as_secondary == Some((0.0, 0.0)) {
+                            capped += 1;
+                            continue;
+                        }
+                        checked += 1;
+                        // Brighter than the base alone can be: a drum hit, a twinkle or a sparkle is in it.
+                        if channels(color).iter().max().copied().unwrap_or(0) as f32
+                            > 2.0 * quiet_floor + 60.0
+                        {
+                            lit_by_drums += 1;
+                        }
+                        match (as_accent, as_secondary) {
+                            (Some(_), None) => accent = true,
+                            (None, Some(_)) => secondary = true,
+                            _ => {}
+                        }
+                    }
+                    // A strip shows both colours in the same frame (one wave does once the base has flowed off a
+                    // crest boundary).
+                    if zone.leds_count == 60 {
+                        let phase = engine.base_phase.rem_euclid(1.0);
+                        if waves >= 2.0 || (0.05..0.95).contains(&phase) {
+                            assert!(
+                                accent && secondary,
+                                "waves {waves} frame {frame}: accent {accent} secondary {secondary}"
+                            );
+                        }
+                    }
                 }
-                // The accent and the rainbow do not take turns.
-                ColorMode::Accent => assert_eq!(color.packed(), palette().accent.packed()),
-                ColorMode::Rainbow => {}
             }
         }
-        assert_eq!(
-            seconds,
-            [false, true, false, true, false, true, false, true],
-            "{mode:?}"
+        assert!(
+            capped * 20 < checked,
+            "waves {waves}: {capped} capped of {checked}"
         );
-        // `reset` starts the turn again with the accent.
-        engine.reset();
-        let kick = beat(true, false, false);
-        engine.advance(1.0 / 60.0, &level(&silent), &kick, &config, &tuning);
-        assert!(engine
-            .events
-            .iter()
-            .any(|event| event.alive && event.group == LOW && !event.second));
+        assert!(
+            lit_by_drums * 10 > checked,
+            "waves {waves}: only {lit_by_drums} of {checked} lit by the drums"
+        );
     }
 }

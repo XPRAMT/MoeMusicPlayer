@@ -35,10 +35,12 @@
 //! 頻譜 keeps its own colouring by spectrum position ([`crate::lighting`]). 表演 shows both palette colours but never
 //! mixes them at any brightness (a mix at low brightness gives a muddy grey-violet or brown): one crest of its base
 //! wave is the accent, the next the secondary colour, and the colour switches outright in the darkest point of the
-//! trough between; the floor glow and the voice glow of a cell take the base colour of that cell; the kicks are the
-//! accent and the secondary colour in turn (every second kick, counting the kicks alone), the snare and the shimmer
-//! the secondary colour. In the accent mode the layers differ in how much white is mixed in; in the rainbow every
-//! layer takes the hue of its place and the drum hits are whiter.
+//! trough between; every layer of a cell (the floor glow, the voice glow, the kicks, the snares, the twinkles and the
+//! sparkles) takes the base colour of that cell, so a cell is always a multiple of one of the two colours (with
+//! white mixed in), and a drum hit only brightens it. The palette and the rainbow share this rule: every layer
+//! takes the colour of its place (`place_color`), the kicks and snares whiter by `performance_kick_white` /
+//! `performance_snare_white`, the twinkles and sparkles by `performance_shimmer_white`. In the accent mode the
+//! layers differ in how much white is mixed in (the kick the pure accent).
 //!
 //! **Beats only add light.** A pixel is `floor × (1 − base) + base colour + beat colour`, then the brightness cap and
 //! the fade, exactly where [`crate::lighting`] applies them. The floor glow takes the colour the base layer has at
@@ -392,10 +394,10 @@ effect_tuning! {
     performance_hit_inset = 0.08;
     /// Accent mode: share of white mixed into a snare (the kick is the pure accent).
     performance_accent_snare_white = 0.8;
-    /// Rainbow: share of white mixed into a kick.
-    performance_rainbow_kick_white = 0.15;
-    /// Rainbow: share of white mixed into a snare.
-    performance_rainbow_snare_white = 0.35;
+    /// Palette and rainbow: share of white mixed into a kick (over the colour of its place).
+    performance_kick_white = 0.15;
+    /// Palette and rainbow: share of white mixed into a snare (over the colour of its place).
+    performance_snare_white = 0.35;
     /// Rainbow: degrees of hue a snare is away from the hue of its place.
     performance_rainbow_snare_hue_deg = 0.0;
     /// A single light (1×1 canvas) takes about this many drum hits per minute, the strongest ones: a hit lights it
@@ -447,8 +449,6 @@ struct Event {
     v: f32,
     /// 表演: whether a drum hit also lights single lights (within the strongest of the last minute's budget).
     single: bool,
-    /// 表演: whether a kick is an odd one (counting the kicks alone), which the palette paints in the secondary colour.
-    second: bool,
 }
 
 const NO_EVENT: Event = Event {
@@ -461,7 +461,6 @@ const NO_EVENT: Event = Event {
     u: 0.5,
     v: 0.5,
     single: false,
-    second: false,
 };
 
 /// 表演: the centre of a drum hit along the long axis (its place `u` kept `performance_hit_inset` from both ends).
@@ -582,8 +581,6 @@ pub struct EffectEngine {
     high_energy: f32,
     /// 表演: where the last drum hit was placed along the long axis.
     last_hit: f32,
-    /// 表演: kicks launched so far (the palette alternates their colour by it).
-    kicks: u32,
     /// 表演: the clock and strength of every drum hit of the last [`SINGLE_RATE_WINDOW_SECONDS`], oldest first.
     single_window: VecDeque<(f64, f32)>,
 }
@@ -619,7 +616,6 @@ impl EffectEngine {
             voice_primed: false,
             high_energy: 0.0,
             last_hit: 0.5,
-            kicks: 0,
             single_window: VecDeque::with_capacity(SINGLE_RATE_CAPACITY),
         }
     }
@@ -647,7 +643,6 @@ impl EffectEngine {
         self.voice_primed = false;
         self.high_energy = 0.0;
         self.last_hit = 0.5;
-        self.kicks = 0;
         self.single_window.clear();
     }
 
@@ -822,10 +817,6 @@ impl EffectEngine {
                     let single = self.single_takes(unit(state.strength), tuning);
                     let place = self.launch(group, amount, u, hash_unit(self.launched, 3001));
                     self.events[place].single = single;
-                    if group == LOW {
-                        self.events[place].second = self.kicks % 2 == 1;
-                        self.kicks = self.kicks.wrapping_add(1);
-                    }
                 }
                 EffectKind::Comet | EffectKind::Flow | EffectKind::Spectrum => {}
             }
@@ -946,7 +937,6 @@ impl EffectEngine {
             u,
             v,
             single: false,
-            second: false,
         };
         self.launched = self.launched.wrapping_add(1);
         place
@@ -1413,26 +1403,27 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// 表演: the colour of the drum hit `event` (kick or snare) at long-axis place `u`. The palette paints the kicks
-    /// the accent and the secondary colour in turn, the snares the secondary colour.
-    fn hit_color(&self, event: &Event, u: f32) -> Rgb {
+    /// 表演: the colour of the drum hit `event` (kick or snare) at the place `u` / `v`. The palette and the rainbow
+    /// take the colour of that place (`place_color`) with white mixed in, `performance_kick_white` for a kick and
+    /// `performance_snare_white` for a snare (the rainbow's snare `performance_rainbow_snare_hue_deg` round the
+    /// wheel), so a hit only brightens the colour its cell already has. The accent mode keeps the kick the pure
+    /// accent and whitens the snare by `performance_accent_snare_white`.
+    fn hit_color(&self, event: &Event, u: f32, v: f32) -> Rgb {
         let t = self.tuning;
-        match (self.mode, event.group) {
-            (ColorMode::Accent, LOW) => self.palette.accent,
-            (ColorMode::Palette, LOW) if event.second => self.palette.secondary,
-            (ColorMode::Palette, LOW) => self.palette.accent,
-            (ColorMode::Accent, _) => self
-                .palette
-                .accent
-                .mix(WHITE, unit(t.performance_accent_snare_white)),
-            (ColorMode::Palette, _) => self.palette.secondary,
-            (ColorMode::Rainbow, LOW) => Rgb::hue(self.drift_hue + t.rainbow_span_deg * u)
-                .mix(WHITE, unit(t.performance_rainbow_kick_white)),
-            (ColorMode::Rainbow, _) => Rgb::hue(
-                self.drift_hue + t.rainbow_span_deg * u + t.performance_rainbow_snare_hue_deg,
-            )
-            .mix(WHITE, unit(t.performance_rainbow_snare_white)),
-        }
+        let snare = event.group != LOW;
+        let (color, white) = match self.mode {
+            ColorMode::Accent if snare => (self.palette.accent, t.performance_accent_snare_white),
+            ColorMode::Accent => return self.palette.accent,
+            ColorMode::Rainbow if snare => (
+                Rgb::hue(
+                    self.drift_hue + t.rainbow_span_deg * u + t.performance_rainbow_snare_hue_deg,
+                ),
+                t.performance_snare_white,
+            ),
+            _ if snare => (self.place_color(u, v), t.performance_snare_white),
+            _ => (self.place_color(u, v), t.performance_kick_white),
+        };
+        color.mix(WHITE, unit(white))
     }
 
     /// 表演: the brightness of a drum hit's centre now.
@@ -1455,14 +1446,20 @@ impl<'a> Painter<'a> {
         let engine = self.engine;
         if canvas.long <= 1 {
             // A single light: only the drum hits over the floor glow (in the colour at the centre), and of those only
-            // the ones marked `single` (within the strongest of the last minute's budget). Each hit takes the
-            // colour of its own place, as its centre has on a strip, so in the rainbow successive hits differ in hue.
+            // the ones marked `single` (within the strongest of the last minute's budget). In the palette every hit
+            // takes the colour at the centre too, as the floor glow does, so the light is always one of the two
+            // colours; in the rainbow each hit takes the hue of its own place, as its centre has on a strip, so
+            // successive hits differ in hue.
             let mut beat = Rgb::BLACK;
             for event in engine.events.iter().filter(|event| event.alive) {
                 if event.group != HIGH && event.single {
+                    let place = match self.mode {
+                        ColorMode::Rainbow => hit_centre(event, t),
+                        _ => 0.5,
+                    };
                     beat = add(
                         beat,
-                        self.hit_color(event, hit_centre(event, t)),
+                        self.hit_color(event, place, 0.0),
                         self.hit_amount(event),
                     );
                 }
@@ -1504,12 +1501,9 @@ impl<'a> Painter<'a> {
             }
         }
 
-        // 3. The shimmer: twinkles from the high energy (every cell has its own slots), sparkles from high onsets.
-        let shimmer_color = match self.mode {
-            ColorMode::Palette => self.palette.secondary,
-            _ => place_color,
-        }
-        .mix(WHITE, unit(t.performance_shimmer_white));
+        // 3. The shimmer: twinkles from the high energy (every cell has its own slots), sparkles from high onsets,
+        // both in the colour of the cell.
+        let shimmer_color = place_color.mix(WHITE, unit(t.performance_shimmer_white));
         let cell = (across * canvas.long + along) as u32;
         let energy = unit(engine.high_energy * t.performance_shimmer_energy_gain) * self.rhythm;
         if energy > DEAD_LEVEL {
@@ -1570,7 +1564,7 @@ impl<'a> Painter<'a> {
             let dv = v - (event.v - 0.5) * across_scale;
             let shape = (-(du * du + dv * dv) / (width * width)).exp();
             if shape > DEAD_LEVEL {
-                light = add(light, self.hit_color(event, u), amount * shape);
+                light = add(light, self.hit_color(event, u, v), amount * shape);
             }
         }
         self.pack(place_color, place_color.scale(level), level, light)
