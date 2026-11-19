@@ -126,6 +126,14 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 - 鼓點的代理標準答案：混音減去人聲後的起音。這是代理，不是人工標記的鼓點。
 - 離線工具是暫存工具，不在版本庫裡；版本庫裡只有讀真實分析輸出原始 PCM 的範例 `crates/player-visualizer/examples/bands_dump.rs`。
 
+### D11 送給燈具前的螢幕色轉 LED 色
+
+- **為什麼**：燈效的顏色都是 sRGB 值（介面主色、圖片取色、彩虹色相），螢幕顯示時會套 sRGB 曲線，LED 卻依數值線性發光，所以同一個值在 LED 上明顯偏白。例：`#805D75` 在螢幕上實際發光約 (22%, 11%, 18%)，是紫色；原樣送出時 LED 發 (50%, 36%, 46%)，變成白粉色。已確認使用者的 WLED（E1.31 即時資料）不做 gamma，不會雙重轉換。使用者核准「跟螢幕一樣的效果」。
+- **公式**：三通道最大值 m 不變；每個通道 c 先取比例 c/m，以標準 sRGB 轉線性曲線（IEC 61966-2-1：x ≤ 0.04045 時 x/12.92，否則 ((x+0.055)/1.055)^2.4）轉換後乘回 m；m＝0 輸出黑。例：`#805D75` → (128, 62, 104)≈(50%, 24%, 41%)；純色、白色與灰色（各通道相等）不變。
+- **保留最亮通道**：只套曲線在比例上，亮度（最亮通道）不變，亮度上限、底光與漸變的效果照舊；色相比例與螢幕上看到的一致。固定的標準曲線，不是選項、沒有可調數值。
+- **唯一出口**：所有燈效、所有燈具的每一幀，在 `src-tauri/src/openrgb.rs` 的 `draw` 中 `render_device` 之後、`UpdateLEDs` 之前一次轉換（`lighting::frame_to_led`）。引擎、色盤與測試都在螢幕色裡畫與比對；轉換在 8 位元的最終幀上做。
+- **不套用**：還原燈具原本的顏色（ADR 0061）是燈具自己的 LED 值，逐位元原樣寫回（`restore_plan` 直接帶出讀回的顏色）；介面「色盤」預覽方塊、`OpenRgbStatus.palette` 與 `openrgb_debug_status` 的主色／次要顏色是螢幕色；`examples/render_effects.rs` 輸出的 PNG 也是螢幕色（就是燈具現在要呈現的樣子）。
+
 ## 3. 實作對照
 
 數值（預設值、範圍、各燈效的固定參數）一律以程式與設定檔為準，本節只記名稱與位置。
@@ -136,12 +144,13 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 |---|---|
 | 燈效引擎（一個狀態、每個區域一張畫布） | `crates/player-openrgb/src/effects.rs`：`EffectEngine`（`advance` 每幀一次、`render_device` 每台一次、`reset`）、`EffectConfig`、`EffectKind`、固定參數 `EffectTuning`（`FIELDS`／`get`／`set`） |
 | 頻譜畫法與顏色型別 | `crates/player-openrgb/src/lighting.rs`：`ColorMode`（`Accent`／`Palette`／`Rainbow`）、`Palette`、`Spectrum` |
+| 螢幕色轉 LED 色（D11） | `crates/player-openrgb/src/lighting.rs`：`srgb_to_linear`、`screen_to_led`、`screen_to_led_packed`、整幀 `frame_to_led`（測試向量 `LED_VECTORS`）；唯一呼叫點 `src-tauri/src/openrgb.rs` `draw` |
 | 節拍事件（D3）與鼓點（D9） | `crates/player-visualizer/src/onset.rs`：`OnsetDetector`（`step` 回傳 `BeatFrame`，之後 `drums()` 回傳同一幀的 `DrumFrame { kick, snare }`）、參數 `OnsetParams`（`FIELDS`／`get`／`set`）；在 `src-tauri/src/visualizer.rs` 的 `moe-visualizer` 執行緒逐幀執行 |
 | 人聲估計（D8） | `crates/player-visualizer/src/lib.rs`：`BandAnalyzer::stereo_bands_with_voice(&mut VoiceSpectrum)`（燈效在畫時才用，頁面只要頻帶時仍走 `stereo_bands`）；`crates/player-visualizer/src/melody.rs`：`MelodyTracker::step` 回傳 `MelodyFrame { level, position, confidence, pitch_hz }`、參數 `MelodyParams`（`FIELDS`／`get`／`set`）；與起音偵測同一執行緒、在分析器的鎖外執行，兩者在同一處重設 |
 | 表演燈效（D1、D8） | `crates/player-openrgb/src/effects.rs`：`EffectKind::Performance`、`VoiceInput { level, position, confidence }`、`EffectEngine::advance_with_voice(dt, 頻譜, BeatFrame, DrumFrame, VoiceInput, …)`（`advance` 是沒有人聲、鼓點取自三組的版本：`drums_of`＝大鼓低頻、小鼓中頻）、`EffectEngine::voice()`（平滑後的歌聲大小與柔光位置） |
 | 交給燈效的一幀 | `src-tauri/src/openrgb.rs` 的 `LightFrame { bands, beat, drums, melody, at }`，經 `offer_frame` 單格信箱；覆蓋未讀的幀時，`BeatFrame` 與 `DrumFrame` 都以 `keep_onsets_of` 保留兩幀的起音，人聲取最新的。沒有新幀時（淡出、設定或顏色改變）沿用最後的人聲、不帶節拍與鼓點 |
 | 燈光的兩色（D4） | `crates/player-accent`：`LightColours`、`pick_light_colours_rgba_with`、`AccentService::light_colours_for`（依介面主色找它所屬的圖片投票：各槽目前的圖優先，再依快取由新到舊；找不到＝`LightColours::of_accent`）、`AccentService::set_secondary_min_hue_distance`／`set_led_min_value`，預設 `SECONDARY_MIN_HUE_DISTANCE_DEG`／`LED_MIN_VALUE`，固定主色的互補色 `complement_accent`；接線 `src-tauri/src/openrgb.rs` `light_colours`（`lyrics-accent-color` 事件的介面主色＝鍵，燈效引擎與 `OpenRgbStatus.palette` 都拿燈光這兩色） |
-| 燈效執行緒 | `src-tauri/src/openrgb.rs`（`moe-openrgb`）：設定轉引擎參數 `effect_config`、每幀 `draw` |
+| 燈效執行緒 | `src-tauri/src/openrgb.rs`（`moe-openrgb`）：設定轉引擎參數 `effect_config`、每幀 `draw`（送出前 `frame_to_led`，D11） |
 | 設定（D5），`settings.json` 的 `openrgb` | `effect.kind`（`flow`／`pulse`／`comet`／`spectrum`）、`effect.colorMode`（`accent`／`palette`／`rainbow`；舊值 `gradient` 讀成 `palette`）、`effect.rhythmPercent`、`effect.flowSpeedPercent`，以及原有的 `brightnessPercent`／`smoothingPercent`／`floorPercent`（`sensitivityPercent` 已移除，見 D5）；`effect.kind` 另有 `performance`（預設）；每台裝置 `devices[].reversed`。預設值與範圍：`src-tauri/src/settings.rs` 的 `OpenRgbEffect`、`src/lib/openrgb-settings.js`，由 `tests/fixtures/openrgb-settings-defaults.json` 鎖定 |
 | 即時調整入口（D6） | `src-tauri/src/openrgb_tuning.rs`：指令 `openrgb_tuning_get`、`openrgb_tuning_set`、`openrgb_tuning_reset` |
 | 不看燈光的檢查（D7） | `src-tauri/src/openrgb.rs`：指令 `openrgb_debug_status` |
