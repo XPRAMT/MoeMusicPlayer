@@ -41,10 +41,10 @@ pub const ACCENT_TONE_STEP: f64 = 1.0;
 /// The chroma asked of the HCT solver; far above what sRGB can show, so the solver returns the most colourful colour
 /// the gamut has at the hue and tone ("the closest available colour").
 pub const REQUESTED_CHROMA: f64 = 200.0;
-/// Default of the secondary colour's minimum hue distance: the secondary hue is at least this far (circular
-/// distance, in the vote's HSV hue) from the primary hue; pixels
-/// nearer than this do not vote for it. Any vote above zero qualifies (owner's decision: no minimum count).
-pub const SECONDARY_MIN_HUE_DISTANCE_DEG: f64 = 30.0;
+/// Default of the secondary colour's minimum hue distance (owner's decision: 50 degrees): the secondary hue is at
+/// least this far (circular distance, in the vote's HSV hue) from the primary hue; pixels nearer than this do not
+/// vote for it. Any vote above zero qualifies (owner's decision: no minimum count).
+pub const SECONDARY_MIN_HUE_DISTANCE_DEG: f64 = 50.0;
 
 /// The picked accent and the numbers behind it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -749,11 +749,11 @@ mod tests {
 
     #[test]
     fn a_hue_just_past_the_minimum_distance_qualifies() {
-        // HSV hues 0 and 40: two separate peaks, and 40 is far enough from 0.
-        let orange_only = pick_palette_rgba(&image(&[([255, 170, 0, 255], 1.0)])).unwrap();
+        // HSV hues 0 and 55: two separate peaks, and 55 is far enough from 0.
+        let orange_only = pick_palette_rgba(&image(&[([255, 234, 0, 255], 1.0)])).unwrap();
         let pick = pick_palette_rgba(&image(&[
             ([255, 0, 0, 255], 0.6),
-            ([255, 170, 0, 255], 0.4),
+            ([255, 234, 0, 255], 0.4),
         ]))
         .unwrap();
         assert_eq!(pick.primary.hex(), "#FF8A78");
@@ -867,6 +867,30 @@ mod tests {
         // A single-hue image: the complement of its pick.
         let yellow = parse_hex(&service.accent("cover", "track-b").unwrap()).unwrap();
         assert_eq!(service.secondary_for(yellow), complement_accent(yellow));
+    }
+
+    #[test]
+    fn the_default_minimum_hue_distance_is_fifty_degrees() {
+        assert_eq!(SECONDARY_MIN_HUE_DISTANCE_DEG, 50.0);
+        // HSV hues: red 0 (primary), amber 40 (large, 40 degrees away), blue 240 (small).
+        let pixels = image(&[
+            ([255, 0, 0, 255], 0.50),
+            ([255, 170, 0, 255], 0.40),
+            ([0, 0, 255, 255], 0.02),
+            (WHITE, 0.08),
+        ]);
+        let default = pick_palette_rgba(&pixels).unwrap();
+        let thirty = pick_palette_rgba_with(&pixels, 30.0).unwrap();
+        // 40 degrees is not enough by default: the far blue wins; at 30 degrees the amber would.
+        assert!(default.secondary_from_image);
+        assert!(thirty.secondary_from_image);
+        assert_ne!(default.secondary, thirty.secondary);
+        assert_eq!(
+            Some(default),
+            pick_palette_rgba_with(&pixels, SECONDARY_MIN_HUE_DISTANCE_DEG)
+        );
+        let blue_only = pick_palette_rgba(&image(&[([0, 0, 255, 255], 1.0)])).unwrap();
+        assert_eq!(default.secondary, blue_only.primary);
     }
 
     #[test]
