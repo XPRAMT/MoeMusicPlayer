@@ -4,7 +4,8 @@
 //!
 //! - **Inputs** reach the one worker thread (`moe-openrgb`) through a mutex that is only ever held for a few field
 //!   writes: the settings (`settings.json` `openrgb`), whether audio plays ([`set_playing`], fed by each platform's
-//!   playback state), the accent the page really uses (the `lyrics-accent-color` event) with its secondary colour,
+//!   playback state), the lighting's two colours that go with the accent the page really uses (the
+//!   `lyrics-accent-color` event; [`light_colours`]),
 //!   and the newest band frame with its beat events, drum hits and voice estimate ([`offer_frame`], from the
 //!   visualizer emitter, a one-slot mailbox: an older frame is overwritten, never queued; an unread frame's onsets
 //!   and hits move to the frame that replaces it, the voice is the newest). Nothing that feeds it ever waits for the network.
@@ -105,8 +106,8 @@ pub struct OpenRgbStatus {
     /// The lighting is drawing now (connected, playing, at least one device engaged).
     pub lights_active: bool,
     pub devices: Vec<OpenRgbDeviceStatus>,
-    /// The colours the lighting draws with now (the accent in use and its secondary colour); `None` while not
-    /// connected. A change of either colour is a status change, so the event carries it (once per change).
+    /// The colours the lighting draws with now (its primary and secondary colour, [`light_colours`]); `None` while
+    /// not connected. A change of either colour is a status change, so the event carries it (once per change).
     pub palette: Option<OpenRgbPalette>,
 }
 
@@ -171,10 +172,11 @@ struct Inputs {
     playing: bool,
     /// Counts the starts of playing (each one is a `resume` trigger).
     resumes: u64,
+    /// The lighting's primary colour ([`light_colours`]).
     accent: Rgb,
-    /// `accent` as the page published it (the key of its secondary colour).
+    /// The interface accent as the page published it (the key of the lighting's two colours).
     accent_bytes: [u8; 3],
-    /// The secondary colour that goes with `accent` ([`accent_pair`]).
+    /// The lighting's secondary colour ([`light_colours`]).
     secondary: Rgb,
     frame: Option<LightFrame>,
     /// Counts the requests to try connecting again ([`openrgb_reconnect`]).
@@ -443,9 +445,9 @@ pub struct OpenRgbDebugVoice {
 /// The lighting's colours, in [`OpenRgbStatus`] and [`OpenRgbDebugStatus`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct OpenRgbPalette {
-    /// `#RRGGBB`: the accent in use.
+    /// `#RRGGBB`: the lighting's primary colour.
     pub primary: String,
-    /// `#RRGGBB`: its secondary colour.
+    /// `#RRGGBB`: the lighting's secondary colour.
     pub secondary: String,
 }
 
@@ -490,32 +492,43 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The accent in use (`#RRGGBB`, whatever chose it: an image pick, the fixed accent or the fallback) and the secondary
-/// colour that goes with it: the second hue of the image the accent was picked from, otherwise the accent's
-/// complement (`AccentService::secondary_for`). The page's published accent stays the one source of truth.
-fn accent_pair(hex: &str) -> Option<([u8; 3], Rgb, Rgb)> {
+/// The interface accent in use (`#RRGGBB`, whatever chose it: an image pick, the fixed accent or the fallback) and
+/// the lighting's two colours that go with it (`AccentService::light_colours_for`): when the accent is an image's pick,
+/// that image's own primary and secondary colours (raised to the minimum value when too dark); otherwise the accent
+/// itself and its complement, unchanged. The page's published accent stays the one key.
+fn light_colours(hex: &str) -> Option<([u8; 3], Rgb, Rgb)> {
+    light_colours_with(crate::accent_service(), hex)
+}
+
+fn light_colours_with(
+    service: &player_accent::AccentService,
+    hex: &str,
+) -> Option<([u8; 3], Rgb, Rgb)> {
     let accent = player_accent::parse_hex(hex)?;
-    Some((accent, rgb_of(accent), secondary_of(accent)))
+    let (primary, secondary) = light_pair(service, accent);
+    Some((accent, primary, secondary))
+}
+
+fn light_pair(service: &player_accent::AccentService, accent: [u8; 3]) -> (Rgb, Rgb) {
+    let lights = service.light_colours_for(accent);
+    (rgb_of(lights.primary), rgb_of(lights.secondary))
 }
 
 fn rgb_of([r, g, b]: [u8; 3]) -> Rgb {
     Rgb::from_bytes(r, g, b)
 }
 
-fn secondary_of(accent: [u8; 3]) -> Rgb {
-    rgb_of(crate::accent_service().secondary_for(accent))
-}
-
-/// The rule for the secondary colour changed (the live tuning's minimum hue distance): take the secondary colour of
-/// the accent in use again. The accent service is asked outside the inputs' lock.
-pub fn refresh_secondary() {
+/// The rule for the lighting's colours changed (the live tuning's minimum hue distance or minimum value): take both
+/// colours of the accent in use again. The accent service is asked outside the inputs' lock.
+pub fn refresh_light_colours() {
     let Some(shared) = SHARED.get() else {
         return;
     };
-    let accent = lock(&shared.inputs).accent_bytes;
-    let secondary = secondary_of(accent);
+    let accent_bytes = lock(&shared.inputs).accent_bytes;
+    let (accent, secondary) = light_pair(crate::accent_service(), accent_bytes);
     with_inputs(|inputs| {
-        if inputs.accent_bytes == accent {
+        if inputs.accent_bytes == accent_bytes {
+            inputs.accent = accent;
             inputs.secondary = secondary;
         }
     });
@@ -526,8 +539,8 @@ pub fn start(app: &AppHandle, settings: OpenRgbSettings, accent_hex: &str) {
     if SHARED.get().is_some() {
         return;
     }
-    let (accent_bytes, accent, secondary) = accent_pair(accent_hex)
-        .or_else(|| accent_pair("#A9C3FE"))
+    let (accent_bytes, accent, secondary) = light_colours(accent_hex)
+        .or_else(|| light_colours("#A9C3FE"))
         .unwrap_or_default();
     let shared = Arc::new(Shared {
         inputs: Mutex::new(Inputs {
@@ -559,7 +572,7 @@ pub fn start(app: &AppHandle, settings: OpenRgbSettings, accent_hex: &str) {
         if let Some((accent_bytes, accent, secondary)) =
             serde_json::from_str::<String>(event.payload())
                 .ok()
-                .and_then(|hex| accent_pair(&hex))
+                .and_then(|hex| light_colours(&hex))
         {
             with_inputs(|inputs| {
                 inputs.accent = accent;
@@ -1701,6 +1714,51 @@ mod tests {
         assert!(json.get("lightsActive").is_some());
         assert!(json.get("protocolVersion").is_some());
         assert!(json["palette"].is_null(), "no colours before connecting");
+    }
+
+    fn test_png(parts: &[([u8; 4], f64)]) -> Vec<u8> {
+        let side = player_accent::SAMPLE_SIZE;
+        let total = (side * side) as usize;
+        let mut pixels = Vec::with_capacity(total * 4);
+        for (colour, share) in parts {
+            for _ in 0..(total as f64 * share).round() as usize {
+                pixels.extend_from_slice(colour);
+            }
+        }
+        pixels.resize(total * 4, 255);
+        let buffer = image::RgbaImage::from_raw(side, side, pixels).unwrap();
+        let mut out = std::io::Cursor::new(Vec::new());
+        buffer.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn the_lights_use_the_picked_images_own_colours_and_a_fixed_accent_with_its_complement() {
+        let service = player_accent::AccentService::new();
+        // A fixed (or fallback) accent: the accent itself and its complement, not raised.
+        let fixed = [0x20, 0x18, 0x40];
+        let (key, primary, secondary) = light_colours_with(&service, "#201840").unwrap();
+        assert_eq!(key, fixed);
+        assert_eq!(primary, rgb_of(fixed));
+        assert_eq!(secondary, rgb_of(player_accent::complement_accent(fixed)));
+        assert_eq!(light_colours_with(&service, "not a colour"), None);
+        // An image's pick: the interface accent stays the accent rule's colour, the lights get the image's colours.
+        service.stash(
+            "cover",
+            "t",
+            test_png(&[([255, 0, 0, 255], 0.6), ([0, 0, 120, 255], 0.3)]),
+        );
+        let accent = service.accent("cover", "t").unwrap();
+        assert_eq!(accent, "#FF8A78");
+        let (key, primary, secondary) = light_colours_with(&service, &accent).unwrap();
+        assert_eq!(key, [0xFF, 0x8A, 0x78]);
+        assert_eq!(primary, Rgb::from_bytes(255, 0, 0));
+        // The dark blue (HSV value 120/255) is raised to the minimum value, keeping its hue and saturation.
+        assert_eq!(secondary, Rgb::from_bytes(0, 0, 128));
+        // The status shows the lights' two colours.
+        let palette = palette_status(true, primary, secondary).unwrap();
+        assert_eq!(palette.primary, "#FF0000");
+        assert_eq!(palette.secondary, "#000080");
     }
 
     #[test]
