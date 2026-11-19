@@ -129,13 +129,15 @@ fn brightness(color: u32) -> i32 {
     channels(color).iter().sum()
 }
 
-/// 表演 on a single light without hits: the floor glow in the colour of the canvas centre (the accent, or the
-/// rainbow hue at the centre, which drifts).
+/// 表演 on a single light without hits: the floor glow in the colour of the canvas centre (the accent; the rainbow
+/// hue at the centre, which drifts; in the palette the colour of the base crest at the centre, which flows by).
 fn performance_single_floor(engine: &EffectEngine, mode: ColorMode) -> u32 {
     let color = match mode {
         ColorMode::Rainbow => {
             Rgb::hue(engine.drift as f32 + EffectTuning::DEFAULT.rainbow_span_deg * 0.5)
         }
+        // The centre sits at `-base_phase` on the base wave: the crest at 0 (the accent) up to half a cycle.
+        ColorMode::Palette if engine.base_phase.rem_euclid(1.0) as f32 > 0.5 => palette().secondary,
         _ => palette().accent,
     };
     color.scale(0.1).scale(1.0).packed()
@@ -1261,7 +1263,7 @@ fn a_single_light_takes_each_drum_hit_in_the_colour_of_its_place() {
                 .copied()
                 .expect("the hit");
             let painter = Painter::new(&engine, &colors, &config, &tuning, false, 1.0);
-            let place = painter.hit_color(event.group, hit_centre(&event, &tuning));
+            let place = painter.hit_color(&event, hit_centre(&event, &tuning));
             shots.push((channels(out[0]), place));
         }
         shots
@@ -1288,16 +1290,14 @@ fn a_single_light_takes_each_drum_hit_in_the_colour_of_its_place() {
         "the hits spread over the wheel: {hues:?}"
     );
 
-    // The accent and the palette: every kick and every snare in the same colour as before.
+    // The accent and the palette: every snare in the same colour as before, and so every kick of the accent mode;
+    // the palette's kicks take the accent and the secondary colour in turn.
     for mode in [ColorMode::Accent, ColorMode::Palette] {
         for frame_beat in [beat(true, false, false), beat(false, true, false)] {
             let shots = hits(mode, frame_beat);
-            let first = shots[0].0;
-            for (rgb, place) in &shots {
-                for c in 0..3 {
-                    assert!((rgb[c] - first[c]).abs() <= 3, "{mode:?} {rgb:?} {first:?}");
-                }
+            for (index, (rgb, place)) in shots.iter().enumerate() {
                 let expected = match (mode, frame_beat.low.onset) {
+                    (ColorMode::Palette, true) if index % 2 == 1 => palette().secondary,
                     (_, true) => palette().accent,
                     (ColorMode::Palette, false) => palette().secondary,
                     _ => palette()
@@ -1305,6 +1305,12 @@ fn a_single_light_takes_each_drum_hit_in_the_colour_of_its_place() {
                         .mix(WHITE, unit(tuning.performance_accent_snare_white)),
                 };
                 assert_eq!(place.packed(), expected.packed(), "{mode:?}");
+                // The last of the previous hit (half a second old) is still in the light; in the palette it is the
+                // other colour, so the light may differ from its like by a little more than rounding.
+                let same = &shots[index % 2].0;
+                for c in 0..3 {
+                    assert!((rgb[c] - same[c]).abs() <= 8, "{mode:?} {rgb:?} {same:?}");
+                }
             }
         }
     }
@@ -1834,7 +1840,7 @@ fn the_floor_glow_takes_the_colour_of_its_place_not_the_accent() {
                 assert_eq!(c.iter().max(), Some(&255), "{kind:?} rainbow: {c:?}");
                 assert!(*c.iter().min().unwrap() <= 1, "{kind:?} rainbow: {c:?}");
             }
-            // Palette: every LED stays near one of the two colours; 表演's base is the accent alone.
+            // Palette: every LED stays near one of the two colours; 表演's is exactly one of them.
             let (_, out) = shoot(kind, ColorMode::Palette, zone);
             let near = |color: u32, target: (u8, u8, u8)| {
                 let c = channels(color);
@@ -1843,7 +1849,11 @@ fn the_floor_glow_takes_the_colour_of_its_place_not_the_accent() {
             };
             for &color in &out {
                 if kind == EffectKind::Performance {
-                    assert_eq!(color, palette().accent.packed(), "{kind:?} palette");
+                    assert!(
+                        color == palette().accent.packed() || color == palette().secondary.packed(),
+                        "{kind:?} palette: {:?}",
+                        channels(color)
+                    );
                 } else {
                     assert!(
                         near(color, ACCENT) || near(color, SECONDARY),
@@ -2177,4 +2187,192 @@ fn measure_single_light_rate_on_dumped_onsets() {
         all_hits as f64 / all_minutes,
         all_lit as f64 / all_minutes
     );
+}
+
+/// FNV-1a over 表演's frames in `mode` on a strip, a single light and a matrix: the music of [`perform`] with a voice,
+/// every tenth frame of four seconds.
+fn performance_fingerprint(mode: ColorMode) -> u64 {
+    let config = config(EffectKind::Performance, mode);
+    let mut engine = EffectEngine::new();
+    let zones = [strip(30), single(), full_matrix(21, 6)];
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    perform(
+        &mut engine,
+        &config,
+        60,
+        240,
+        true,
+        true,
+        |engine, frame| {
+            if frame % 10 != 0 {
+                return;
+            }
+            for zone in &zones {
+                for reversed in [false, true] {
+                    for color in draw(engine, zone, &config, reversed) {
+                        for byte in color.to_le_bytes() {
+                            hash ^= u64::from(byte);
+                            hash = hash.wrapping_mul(0x0100_0000_01b3);
+                        }
+                    }
+                }
+            }
+        },
+    );
+    hash
+}
+
+#[test]
+fn performance_in_the_accent_and_the_rainbow_is_unchanged() {
+    // The frames of 表演 in the accent and the rainbow modes from before the palette's base took both colours and
+    // its kicks took turns: only the palette changed.
+    assert_eq!(
+        performance_fingerprint(ColorMode::Accent),
+        0xf5fd_1657_c170_2aa9
+    );
+    assert_eq!(
+        performance_fingerprint(ColorMode::Rainbow),
+        0x2808_1145_b274_2011
+    );
+}
+
+/// Which palette colour `color` is a multiple of (`Some(false)` the accent, `Some(true)` the secondary colour), or
+/// `None` when it is a mix (or black, which is both).
+fn palette_multiple(color: u32) -> Option<bool> {
+    let c = channels(color);
+    let fits = |target: (u8, u8, u8)| {
+        let t = [target.0, target.1, target.2].map(i32::from);
+        let scale = c.iter().sum::<i32>() as f32 / t.iter().sum::<i32>() as f32;
+        c.iter()
+            .zip(t)
+            .all(|(&c, t)| (c as f32 - scale * t as f32).abs() <= 2.0)
+    };
+    match (fits(ACCENT), fits(SECONDARY)) {
+        (true, false) => Some(false),
+        (false, true) => Some(true),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_palette_base_of_performance_takes_both_colours_crest_by_crest_and_never_a_mix() {
+    // No beats, no voice, music that moves the base: the base and the floor glow alone.
+    let bands = [0.4f32; 48];
+    for waves in [1.0, 2.0, 3.5] {
+        let tuning = EffectTuning {
+            performance_base_waves: waves,
+            ..EffectTuning::DEFAULT
+        };
+        let config = config(EffectKind::Performance, ColorMode::Palette);
+        let mut engine = EffectEngine::new();
+        let zone = strip(60);
+        for frame in 0..600 {
+            engine.advance(1.0 / 60.0, &level(&bands), &QUIET, &config, &tuning);
+            if frame % 25 != 0 {
+                continue;
+            }
+            let mut out = vec![0u32; 60];
+            engine.render_zone(&zone, &palette(), &config, &tuning, false, 1.0, &mut out);
+            let phase = engine.base_phase.rem_euclid(1.0) as f32;
+            let mut switches = 0;
+            for (i, &color) in out.iter().enumerate() {
+                // Each LED is a multiple of one of the two colours, never a mix of them.
+                let second = palette_multiple(color)
+                    .unwrap_or_else(|| panic!("{waves} LED {i}: a mix {:?}", channels(color)));
+                // The colour of its crest: the crests at even wave numbers the accent, at odd ones the secondary.
+                let p = (i as f32 / 59.0 - 0.5) * waves - phase;
+                let crest = (p + 0.5).floor() as i64;
+                // Exactly on a trough either colour is right.
+                if (p + 0.5 - (p + 0.5).round()).abs() > 1e-3 {
+                    assert_eq!(second, crest.rem_euclid(2) == 1, "{waves} LED {i} p {p}");
+                }
+                if i > 0 && palette_multiple(out[i - 1]) != Some(second) {
+                    switches += 1;
+                    // The colour switches in the trough, where the base is darkest.
+                    let dark = brightness(color).min(brightness(out[i - 1]));
+                    let crest_light = out.iter().map(|&c| brightness(c)).max().unwrap();
+                    assert!(
+                        dark * 4 < crest_light * 3,
+                        "{waves}: {dark} vs {crest_light}"
+                    );
+                }
+            }
+            // Both colours at once on the strip (one wave shows both once the base has flowed a little).
+            if waves >= 2.0 {
+                assert!(switches >= 1, "{waves}: {switches}");
+                assert!(out.iter().any(|&c| palette_multiple(c) == Some(false)));
+                assert!(out.iter().any(|&c| palette_multiple(c) == Some(true)));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_palette_kicks_of_performance_take_the_two_colours_in_turn() {
+    let silent = [0.0f32; 48];
+    let tuning = EffectTuning::DEFAULT;
+    let dark = Palette {
+        floor: 0.0,
+        ..palette()
+    };
+    for mode in MODES {
+        let config = config(EffectKind::Performance, mode);
+        let mut engine = EffectEngine::new();
+        let mut seconds = Vec::new();
+        // Kicks with snares between some of them: the turn counts the kicks alone.
+        for (index, with_snare) in [false, true, true, false, true, false, false, true]
+            .into_iter()
+            .enumerate()
+        {
+            if with_snare {
+                engine.advance(0.25, &level(&silent), &QUIET, &config, &tuning);
+                let snare = beat(false, true, false);
+                engine.advance(1.0 / 60.0, &level(&silent), &snare, &config, &tuning);
+            }
+            engine.advance(1.0, &level(&silent), &QUIET, &config, &tuning);
+            let kick = beat(true, false, false);
+            engine.advance(1.0 / 60.0, &level(&silent), &kick, &config, &tuning);
+            let event = engine
+                .events
+                .iter()
+                .filter(|event| event.alive && event.group == LOW)
+                .min_by(|a, b| a.age.total_cmp(&b.age))
+                .copied()
+                .expect("the kick");
+            let painter = Painter::new(&engine, &dark, &config, &tuning, false, 1.0);
+            let color = painter.hit_color(&event, hit_centre(&event, &tuning));
+            seconds.push(event.second);
+            match mode {
+                ColorMode::Palette => {
+                    let expected = if index % 2 == 1 {
+                        palette().secondary
+                    } else {
+                        palette().accent
+                    };
+                    assert_eq!(color.packed(), expected.packed(), "kick {index}");
+                    // On a strip the kick's light is that colour: blue for the accent, orange for the other.
+                    let mut out = vec![0u32; 30];
+                    engine.render_zone(&strip(30), &dark, &config, &tuning, false, 1.0, &mut out);
+                    let lit = channels(out[brightest(&out)]);
+                    assert_eq!(lit[0] > lit[2], index % 2 == 1, "kick {index}: {lit:?}");
+                }
+                // The accent and the rainbow do not take turns.
+                ColorMode::Accent => assert_eq!(color.packed(), palette().accent.packed()),
+                ColorMode::Rainbow => {}
+            }
+        }
+        assert_eq!(
+            seconds,
+            [false, true, false, true, false, true, false, true],
+            "{mode:?}"
+        );
+        // `reset` starts the turn again with the accent.
+        engine.reset();
+        let kick = beat(true, false, false);
+        engine.advance(1.0 / 60.0, &level(&silent), &kick, &config, &tuning);
+        assert!(engine
+            .events
+            .iter()
+            .any(|event| event.alive && event.group == LOW && !event.second));
+    }
 }
