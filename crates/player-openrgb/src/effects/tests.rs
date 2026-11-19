@@ -129,21 +129,39 @@ fn brightness(color: u32) -> i32 {
     channels(color).iter().sum()
 }
 
+/// Whether `a` and `b` differ by at most `tolerance` in every channel.
+fn near(a: u32, b: u32, tolerance: i32) -> bool {
+    channels(a)
+        .iter()
+        .zip(channels(b))
+        .all(|(&a, b)| (a - b).abs() <= tolerance)
+}
+
 /// 表演 on a single light without hits: the floor glow in the colour of the canvas centre (the accent; the rainbow
-/// hue at the centre, which drifts; in the palette the colour of the base crest at the centre, which flows by).
+/// hue at the centre, which drifts; in the palette the base's blend at the centre, which flows by).
 fn performance_single_floor(engine: &EffectEngine, mode: ColorMode) -> u32 {
     let color = match mode {
         ColorMode::Rainbow => {
             Rgb::hue(engine.drift as f32 + EffectTuning::DEFAULT.rainbow_span_deg * 0.5)
         }
-        // The centre sits at `-base_phase` on the base wave: the crest nearest it, even the accent, odd the secondary
-        // (from the unwrapped phase, so the expectation does not depend on how the painter wraps it).
-        ColorMode::Palette if (0.5 - engine.base_phase).floor().rem_euclid(2.0) == 1.0 => {
-            palette().secondary
-        }
+        // The centre sits at `-base_phase` on the base wave.
+        ColorMode::Palette => centre_palette(engine.base_phase),
         _ => palette().accent,
     };
     color.scale(0.1).scale(1.0).packed()
+}
+
+/// The palette's base colour at the wave coordinate `p`: the accent at even crests, the secondary colour at odd ones,
+/// an even blend in the troughs.
+fn palette_at(p: f32) -> Rgb {
+    let mix = 0.5 - 0.5 * (std::f32::consts::PI * p).cos();
+    palette().accent.mix(palette().secondary, mix)
+}
+
+/// The palette's base colour at the canvas centre for the flow phase `phase` (which sits at `-phase` on the wave),
+/// wrapped as the painter wraps it so the expectation is exact.
+fn centre_palette(phase: f64) -> Rgb {
+    palette_at(-(phase.rem_euclid(2.0) as f32))
 }
 
 fn draw(engine: &EffectEngine, zone: &Zone, config: &EffectConfig, reversed: bool) -> Vec<u32> {
@@ -252,13 +270,7 @@ fn the_picture_does_not_depend_on_the_frame_rate() {
         for mode in [ColorMode::Accent, ColorMode::Palette, ColorMode::Rainbow] {
             let config = config(kind, mode);
             // The pictures every sixth of a second for three seconds.
-            // In the palette the floor glow switches between the two colours in the trough between two crests (it
-            // never blends them), so a pixel at that switch may change colour a frame earlier or later; everything
-            // else is compared without the floor there.
-            let colors = Palette {
-                floor: if mode == ColorMode::Palette { 0.0 } else { 0.1 },
-                ..palette()
-            };
+            let colors = palette();
             let shots = |fps: usize| {
                 let mut shots = Vec::new();
                 let mut engine = EffectEngine::new();
@@ -614,20 +626,23 @@ fn a_matrix_lights_only_the_cells_its_map_names() {
         map: vec![0, MATRIX_NO_LED, 1, 2, 3, 4, 5, 6, 7, 8, MATRIX_NO_LED, 99],
     };
     let zone = zone(ZONE_TYPE_MATRIX, 10, Some(matrix));
-    // The floor at the centre: one of the two palette colours, never a blend.
-    let floors = [
-        palette().accent.scale(0.1).packed(),
-        palette().secondary.scale(0.1).packed(),
-    ];
+    // The floor at the centre: the base's palette blend there (表演's base wave, the others' flow).
     for kind in MOVING {
         let config = config(kind, ColorMode::Palette);
         let mut engine = EffectEngine::new();
         play(&mut engine, &config, 60, 90, true, |engine, _| {
             let out = draw(engine, &zone, &config, false);
             assert_eq!(out.len(), 10);
+            let phase = match kind {
+                EffectKind::Performance => engine.base_phase,
+                _ => engine.phase,
+            };
+            let floor = centre_palette(phase).scale(0.1).packed();
             assert!(
-                floors.contains(&out[9]),
-                "{kind:?}: an LED without a cell keeps the floor"
+                near(out[9], floor, 0),
+                "{kind:?}: an LED without a cell keeps the floor {:?} vs {:?}",
+                channels(out[9]),
+                channels(floor)
             );
         });
     }
@@ -1327,13 +1342,6 @@ fn a_single_light_takes_each_drum_hit_in_the_colour_of_its_place() {
                     assert!((rgb[c] - want[c]).abs() <= 12, "{mode:?} {rgb:?} {want:?}");
                 }
             }
-            // In the palette the centre is the colour of whichever crest of the base is there: always one of the two.
-            if mode == ColorMode::Palette {
-                assert!(shots.iter().all(|(_, _, centre)| {
-                    centre.packed() == palette().accent.packed()
-                        || centre.packed() == palette().secondary.packed()
-                }));
-            }
         }
     }
 }
@@ -1705,12 +1713,12 @@ fn performance_on_a_matrix_lights_only_mapped_cells_and_is_two_dimensional() {
         map: vec![0, MATRIX_NO_LED, 1, 2, 3, 4, 5, 6, 7, 8, MATRIX_NO_LED, 99],
     };
     let zone = zone(ZONE_TYPE_MATRIX, 10, Some(matrix));
-    let floor = palette().accent.scale(0.1).packed();
     let config = config(EffectKind::Performance, ColorMode::Palette);
     let mut engine = EffectEngine::new();
     perform(&mut engine, &config, 60, 120, true, true, |engine, _| {
         let out = draw(engine, &zone, &config, false);
         assert_eq!(out.len(), 10);
+        let floor = centre_palette(engine.base_phase).scale(0.1).packed();
         assert_eq!(out[9], floor, "an LED without a cell keeps the floor");
     });
     // A drum hit is a round patch somewhere, not a full column; the hits land in different rows.
@@ -1862,27 +1870,30 @@ fn the_floor_glow_takes_the_colour_of_its_place_not_the_accent() {
                 assert_eq!(c.iter().max(), Some(&255), "{kind:?} rainbow: {c:?}");
                 assert!(*c.iter().min().unwrap() <= 1, "{kind:?} rainbow: {c:?}");
             }
-            // Palette: every LED stays near one of the two colours; 表演's is exactly one of them.
-            let (_, out) = shoot(kind, ColorMode::Palette, zone);
-            let near = |color: u32, target: (u8, u8, u8)| {
-                let c = channels(color);
-                let t = [target.0, target.1, target.2].map(i32::from);
-                c.iter().zip(t).all(|(&c, t)| (c - t).abs() <= 80)
-            };
-            for &color in &out {
-                if kind == EffectKind::Performance {
-                    assert!(
-                        color == palette().accent.packed() || color == palette().secondary.packed(),
-                        "{kind:?} palette: {:?}",
-                        channels(color)
-                    );
-                } else {
-                    assert!(
-                        near(color, ACCENT) || near(color, SECONDARY),
-                        "{kind:?} palette: {:?}",
-                        channels(color)
-                    );
-                }
+            // Palette: every LED is the base's blend of the two colours at its place, at full brightness (the floor
+            // glow takes the base's colour, so nothing washes it toward one colour).
+            let (engine, out) = shoot(kind, ColorMode::Palette, zone);
+            let painter = Painter::new(
+                &engine,
+                &full,
+                &config(kind, ColorMode::Palette),
+                &tuning,
+                false,
+                1.0,
+            );
+            for (i, &color) in out.iter().enumerate() {
+                let (u, v) = led_place(zone, i, false);
+                let want = match kind {
+                    EffectKind::Performance => painter.place_color(u, v),
+                    EffectKind::Pulse => painter.flow(((u - 0.5) * (u - 0.5) + v * v).sqrt()).1,
+                    _ => painter.flow(u - 0.5 + v * tuning.flow_diagonal).1,
+                };
+                assert!(
+                    near(color, want.packed(), 1),
+                    "{kind:?} palette LED {i}: {:?} vs {:?}",
+                    channels(color),
+                    channels(want.packed())
+                );
             }
             // The accent: the accent everywhere (unchanged).
             let (_, out) = shoot(kind, ColorMode::Accent, zone);
@@ -2214,7 +2225,12 @@ fn measure_single_light_rate_on_dumped_onsets() {
 /// FNV-1a over 表演's frames in `mode` on a strip, a single light and a matrix: the music of [`perform`] with a voice,
 /// every tenth frame of four seconds.
 fn performance_fingerprint(mode: ColorMode) -> u64 {
-    let config = config(EffectKind::Performance, mode);
+    effect_fingerprint(EffectKind::Performance, mode)
+}
+
+/// FNV-1a over the frames of `kind` in `mode`, as [`performance_fingerprint`] takes them.
+fn effect_fingerprint(kind: EffectKind, mode: ColorMode) -> u64 {
+    let config = config(kind, mode);
     let mut engine = EffectEngine::new();
     let zones = [strip(30), single(), full_matrix(21, 6)];
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
@@ -2259,191 +2275,209 @@ fn performance_in_the_accent_and_the_rainbow_is_unchanged() {
     );
 }
 
-/// Which palette colour `color` is a multiple of (`Some(false)` the accent, `Some(true)` the secondary colour), or
-/// `None` when it is a mix (or black, which is both).
-fn palette_multiple(color: u32) -> Option<bool> {
-    let c = channels(color);
-    let fits = |target: (u8, u8, u8)| {
-        let t = [target.0, target.1, target.2].map(i32::from);
-        let scale = c.iter().sum::<i32>() as f32 / t.iter().sum::<i32>() as f32;
-        c.iter()
-            .zip(t)
-            .all(|(&c, t)| (c as f32 - scale * t as f32).abs() <= 2.0)
-    };
-    match (fits(ACCENT), fits(SECONDARY)) {
-        (true, false) => Some(false),
-        (false, true) => Some(true),
-        _ => None,
+#[test]
+fn the_other_effects_outside_the_palette_are_unchanged() {
+    // The frames of every effect in the accent and the rainbow modes, and of 頻譜 in every mode (it keeps its own
+    // colouring), from before the palette's base blended its two colours: only the palette changed.
+    let expected = [
+        (
+            EffectKind::Flow,
+            ColorMode::Accent,
+            0x2b4c_9581_8b57_a011u64,
+        ),
+        (EffectKind::Flow, ColorMode::Rainbow, 0x6ce3_bb6a_1cf6_e685),
+        (EffectKind::Pulse, ColorMode::Accent, 0x2566_71ee_0575_78c5),
+        (EffectKind::Pulse, ColorMode::Rainbow, 0x2879_acbb_a30a_34a5),
+        (EffectKind::Comet, ColorMode::Accent, 0xf08d_f468_0558_0a05),
+        (EffectKind::Comet, ColorMode::Rainbow, 0x1b10_0040_6ceb_027d),
+        (
+            EffectKind::Spectrum,
+            ColorMode::Accent,
+            0xed2c_a688_e9b1_48d9,
+        ),
+        (
+            EffectKind::Spectrum,
+            ColorMode::Palette,
+            0x08b8_11e2_7acd_18ed,
+        ),
+        (
+            EffectKind::Spectrum,
+            ColorMode::Rainbow,
+            0xc67b_f5f8_4b14_42f9,
+        ),
+    ];
+    for (kind, mode, fingerprint) in expected {
+        assert_eq!(
+            effect_fingerprint(kind, mode),
+            fingerprint,
+            "{kind:?} {mode:?}"
+        );
     }
 }
 
-#[test]
-fn the_palette_base_of_performance_takes_both_colours_crest_by_crest_and_never_a_mix() {
-    // No beats, no voice, music that moves the base: the base and the floor glow alone.
-    let bands = [0.4f32; 48];
-    for waves in [1.0, 2.0, 3.5] {
-        let tuning = EffectTuning {
-            performance_base_waves: waves,
-            ..EffectTuning::DEFAULT
-        };
-        let config = config(EffectKind::Performance, ColorMode::Palette);
-        let mut engine = EffectEngine::new();
-        let zone = strip(60);
-        for frame in 0..600 {
-            engine.advance(1.0 / 60.0, &level(&bands), &QUIET, &config, &tuning);
-            if frame % 25 != 0 {
-                continue;
-            }
-            let mut out = vec![0u32; 60];
-            engine.render_zone(&zone, &palette(), &config, &tuning, false, 1.0, &mut out);
-            let phase = engine.base_phase as f32;
-            let mut switches = 0;
-            for (i, &color) in out.iter().enumerate() {
-                // Each LED is a multiple of one of the two colours, never a mix of them.
-                let second = palette_multiple(color)
-                    .unwrap_or_else(|| panic!("{waves} LED {i}: a mix {:?}", channels(color)));
-                // The colour of its crest: the crests at even wave numbers the accent, at odd ones the secondary.
-                let p = (i as f32 / 59.0 - 0.5) * waves - phase;
-                let crest = (p + 0.5).floor() as i64;
-                // Exactly on a trough either colour is right.
-                if (p + 0.5 - (p + 0.5).round()).abs() > 1e-3 {
-                    assert_eq!(second, crest.rem_euclid(2) == 1, "{waves} LED {i} p {p}");
-                }
-                if i > 0 && palette_multiple(out[i - 1]) != Some(second) {
-                    switches += 1;
-                    // The colour switches in the trough, where the base is darkest.
-                    let dark = brightness(color).min(brightness(out[i - 1]));
-                    let crest_light = out.iter().map(|&c| brightness(c)).max().unwrap();
-                    assert!(
-                        dark * 4 < crest_light * 3,
-                        "{waves}: {dark} vs {crest_light}"
-                    );
-                }
-            }
-            // Both colours at once on the strip (one wave shows both once the base has flowed a little).
-            if waves >= 2.0 {
-                assert!(switches >= 1, "{waves}: {switches}");
-                assert!(out.iter().any(|&c| palette_multiple(c) == Some(false)));
-                assert!(out.iter().any(|&c| palette_multiple(c) == Some(true)));
-            }
+/// The place `u` / `v` the painter gives LED `led` of `zone` (a single light the canvas centre; a strip along its
+/// length; a full matrix, wider than tall, along its rows), as `Painter::cell` works it out.
+fn led_place(zone: &Zone, led: usize, reversed: bool) -> (f32, f32) {
+    let (long, short, along, across) = match zone_kind(zone) {
+        ZoneKind::Single => return (0.5, 0.0),
+        ZoneKind::Linear => (zone.leds_count as usize, 1, led, 0),
+        ZoneKind::Matrix => {
+            let matrix = zone.matrix.as_ref().unwrap();
+            let width = matrix.width as usize;
+            assert!(width >= matrix.height as usize);
+            (width, matrix.height as usize, led % width, led / width)
         }
-    }
+    };
+    let along = if reversed { long - 1 - along } else { along };
+    let pitch = (long.max(2) - 1) as f32;
+    (
+        along as f32 / pitch,
+        (across as f32 - (short - 1) as f32 * 0.5) / pitch,
+    )
 }
 
 #[test]
-fn the_palette_base_of_performance_never_flips_its_colours_when_the_phase_wraps() {
-    // No beats, no voice: the base and the floor glow alone, flowing fast enough to pass several whole phases
-    // (1.0, 2.0, 3.0 among them) in small steps. Each frame at most one LED per trough may change colour; a strip of
-    // `waves` waves holds `waves` troughs, one more when a phase puts troughs exactly on both ends (at a whole
-    // phase with whole `waves`, where both end LEDs cross their own trough in the same frame).
-    let bands = [0.4f32; 48];
-    let dt = 1.0 / 240.0;
-    for (waves, most) in [(1.0f32, 2usize), (2.0, 3)] {
-        let tuning = EffectTuning {
-            performance_base_waves: waves,
-            performance_base_cycles: 0.6,
-            ..EffectTuning::DEFAULT
-        };
-        let config = config(EffectKind::Performance, ColorMode::Palette);
-        let mut engine = EffectEngine::new();
-        let zone = strip(60);
-        let place = |i: usize, phase: f64| (i as f64 / 59.0 - 0.5) * f64::from(waves) - phase;
-        let mut previous: Option<(Vec<Option<bool>>, f64)> = None;
-        let mut frames = 0;
-        while engine.base_phase < 3.5 {
-            frames += 1;
-            assert!(frames < 100_000, "{waves}: the base does not flow");
-            engine.advance(dt, &level(&bands), &QUIET, &config, &tuning);
-            let mut out = vec![0u32; 60];
-            engine.render_zone(&zone, &palette(), &config, &tuning, false, 1.0, &mut out);
-            let colours: Vec<Option<bool>> = out.iter().map(|&c| palette_multiple(c)).collect();
-            let phase = engine.base_phase;
-            if let Some((before, before_phase)) = &previous {
-                let crest_light = out.iter().map(|&c| brightness(c)).max().unwrap();
-                let mut changed = 0;
-                let mut crossed: Vec<f64> = Vec::new();
-                for i in 0..60 {
-                    let (Some(was), Some(now)) = (before[i], colours[i]) else {
-                        continue;
-                    };
-                    if was == now {
-                        continue;
-                    }
-                    changed += 1;
-                    // It changes colour only where its place just crossed a trough (a half-integer place).
-                    let from = place(i, *before_phase) + 0.5;
-                    let to = place(i, phase) + 0.5;
-                    assert!(
-                        from.floor() != to.floor(),
-                        "{waves}: LED {i} changed colour at phase {before_phase:.4}..{phase:.4} without crossing a \
-                         trough (place {from:.4}..{to:.4})"
-                    );
-                    // One LED per trough: the switch point moves along the strip, it never jumps.
-                    let trough = from.floor().max(to.floor());
-                    assert!(
-                        !crossed.contains(&trough),
-                        "{waves}: two LEDs changed colour at trough {trough} at phase {before_phase:.4}..{phase:.4}"
-                    );
-                    crossed.push(trough);
-                    // And it is dark there.
-                    assert!(
-                        brightness(out[i]) * 4 < crest_light * 3,
-                        "{waves}: LED {i} changed colour while bright at phase {phase:.4}"
-                    );
-                }
+fn the_palette_blends_its_two_colours_between_the_crests() {
+    // The shared rule of the flow and 表演's base: the accent at even crests, the secondary colour at odd ones, an
+    // even blend in the troughs, smooth in between.
+    let tuning = EffectTuning::DEFAULT;
+    let colors = palette();
+    let half = colors.accent.mix(colors.secondary, 0.5).packed();
+    let mut engine = EffectEngine::new();
+    let silent = [0.0f32; 48];
+    for kind in [EffectKind::Performance, EffectKind::Flow] {
+        let config = config(kind, ColorMode::Palette);
+        engine.advance(0.3, &level(&silent), &QUIET, &config, &tuning);
+        let painter = Painter::new(&engine, &colors, &config, &tuning, false, 1.0);
+        for crest in [-2.0f32, 0.0, 2.0, 4.0] {
+            assert_eq!(painter.palette_wave(crest).packed(), colors.accent.packed());
+            assert_eq!(
+                painter.palette_wave(crest + 1.0).packed(),
+                colors.secondary.packed()
+            );
+            for trough in [crest + 0.5, crest + 1.5] {
                 assert!(
-                    changed <= most,
-                    "{waves}: {changed} LEDs changed colour at once at phase {before_phase:.4}..{phase:.4}"
+                    near(painter.palette_wave(trough).packed(), half, 1),
+                    "{trough}"
                 );
             }
-            previous = Some((colours, phase));
+        }
+        // Between a crest and a trough it is strictly between the two colours, and moves steadily from one to the
+        // other (the red channel: the accent 40, the secondary colour 255).
+        let mut last = channels(painter.palette_wave(0.0).packed())[0];
+        for step in 1..=100 {
+            let red = channels(painter.palette_wave(step as f32 / 100.0).packed())[0];
+            assert!(red >= last, "{step}: {red} after {last}");
+            assert!(red - last <= 6, "{step}: {red} after {last}");
+            last = red;
+        }
+        assert_eq!(last, 255);
+        // The flow's floor glow takes the base's colour; 表演's layers take `place_color`, the base's colour there.
+        for s in [-0.7f32, -0.25, 0.0, 0.1, 0.45, 0.8] {
+            let (_, color, floor) = painter.flow(s);
+            assert_eq!(color.packed(), floor.packed(), "{s}");
+        }
+        for (u, v) in [
+            (0.0f32, 0.0f32),
+            (0.3, 0.1),
+            (0.5, 0.0),
+            (0.9, -0.2),
+            (1.0, 0.0),
+        ] {
+            assert_eq!(
+                painter.place_color(u, v).packed(),
+                painter.palette_wave(painter.base_place(u, v)).packed()
+            );
         }
     }
 }
 
 #[test]
-fn the_default_palette_performance_always_shows_both_colours_in_equal_shares() {
-    // Default tuning, no beats, no voice: the base and the floor glow alone, through more than two whole palette
-    // periods of the base phase (the colours repeat every 2 phase units). Two waves across the strip hold one crest of
-    // each colour, so at every moment each colour covers half the strip.
+fn the_palette_colour_never_jumps_while_the_base_flows() {
+    // No beats, no voice: the base and the floor glow alone, flowing in small steps past several whole phases
+    // (1.0, 2.0, 3.0 and the wrap at 2 among them). The colour of every LED changes only a little from one frame to
+    // the next: no LED jumps from one colour to the other, at a trough or when the phase wraps.
+    let bands = [0.4f32; 48];
+    let dt = 1.0 / 240.0;
+    let mut kinds = vec![EffectKind::Performance];
+    kinds.extend(MOVING);
+    for kind in kinds {
+        for waves in [1.0f32, 2.0] {
+            let tuning = EffectTuning {
+                performance_base_waves: waves,
+                performance_base_cycles: 0.6,
+                ..EffectTuning::DEFAULT
+            };
+            let config = config(kind, ColorMode::Palette);
+            let mut engine = EffectEngine::new();
+            let zone = strip(60);
+            let phase = |engine: &EffectEngine| match kind {
+                EffectKind::Performance => engine.base_phase,
+                _ => engine.phase,
+            };
+            let mut previous: Option<Vec<u32>> = None;
+            let mut frames = 0;
+            while phase(&engine) < 4.5 {
+                frames += 1;
+                assert!(frames < 200_000, "{kind:?} {waves}: the base does not flow");
+                engine.advance(dt, &level(&bands), &QUIET, &config, &tuning);
+                let mut out = vec![0u32; 60];
+                engine.render_zone(&zone, &palette(), &config, &tuning, false, 1.0, &mut out);
+                if let Some(before) = &previous {
+                    for i in 0..60 {
+                        assert!(
+                            near(before[i], out[i], 4),
+                            "{kind:?} {waves}: LED {i} jumped {:?} -> {:?} at phase {:.4}",
+                            channels(before[i]),
+                            channels(out[i]),
+                            phase(&engine)
+                        );
+                    }
+                }
+                previous = Some(out);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_default_palette_performance_always_shows_both_colours() {
+    // Default tuning: two waves across the canvas always hold a crest of each colour, so at every moment some place
+    // of the strip is (nearly) the accent and some (nearly) the secondary colour, through more than two whole palette
+    // periods of the base phase.
     let tuning = EffectTuning::DEFAULT;
-    let waves = f64::from(tuning.performance_base_waves);
     let bands = [0.4f32; 48];
     let config = config(EffectKind::Performance, ColorMode::Palette);
+    let colors = palette();
     for leds in [12usize, 60] {
         let mut engine = EffectEngine::new();
         let zone = strip(leds as u32);
-        let spacing = waves / (leds - 1) as f64;
         let mut frames = 0;
         while engine.base_phase < 4.5 {
             frames += 1;
             assert!(frames < 100_000, "{leds}: the base does not flow");
             engine.advance(1.0 / 60.0, &level(&bands), &QUIET, &config, &tuning);
-            let mut out = vec![0u32; leds];
-            engine.render_zone(&zone, &palette(), &config, &tuning, false, 1.0, &mut out);
+            let painter = Painter::new(&engine, &colors, &config, &tuning, false, 1.0);
+            let places: Vec<u32> = (0..leds)
+                .map(|i| {
+                    let (u, v) = led_place(&zone, i, false);
+                    painter.place_color(u, v).packed()
+                })
+                .collect();
+            // Within one LED of a crest the blend has barely left its colour.
+            let tolerance = if leds == 12 { 40 } else { 4 };
             let phase = engine.base_phase;
-            let (mut accent, mut secondary, mut either) = (0usize, 0usize, 0usize);
-            for (i, &color) in out.iter().enumerate() {
-                // An LED within half an LED of a trough (where the colour switches) may count as either colour.
-                let p = (i as f64 / (leds - 1) as f64 - 0.5) * waves - phase + 0.5;
-                let at_trough = (p - p.round()).abs() < spacing / 2.0;
-                match palette_multiple(color) {
-                    _ if at_trough => either += 1,
-                    Some(false) => accent += 1,
-                    Some(true) => secondary += 1,
-                    None => panic!(
-                        "{leds}: LED {i} a mix {:?} at phase {phase:.4}",
-                        channels(color)
-                    ),
-                }
-            }
             assert!(
-                accent > 0 && secondary > 0,
-                "{leds}: not both colours at phase {phase:.4} ({accent}/{secondary}/{either})"
+                places
+                    .iter()
+                    .any(|&c| near(c, colors.accent.packed(), tolerance)),
+                "{leds}: no accent at phase {phase:.4}"
             );
             assert!(
-                accent.abs_diff(secondary) <= 2 + either,
-                "{leds}: {accent} accent vs {secondary} secondary ({either} at a trough) at phase {phase:.4}"
+                places
+                    .iter()
+                    .any(|&c| near(c, colors.secondary.packed(), tolerance)),
+                "{leds}: no secondary colour at phase {phase:.4}"
             );
         }
     }
@@ -2452,9 +2486,9 @@ fn the_default_palette_performance_always_shows_both_colours_in_equal_shares() {
 /// `color` taken apart as `a × base + w × white` (0..255 channels): `Some((a, w))` when it is that, within rounding,
 /// with `a` and `w` not negative; channels at 255 (the cap) only have to reach it. `None` when it is not (a mix with
 /// another hue), and `Some((0, 0))` when too few channels are below the cap to tell.
-fn base_and_white(color: u32, base: (u8, u8, u8)) -> Option<(f32, f32)> {
+fn base_and_white(color: u32, base: Rgb) -> Option<(f32, f32)> {
     let c = channels(color).map(|c| c as f32);
-    let b = [base.0, base.1, base.2].map(f32::from);
+    let b = [base.r, base.g, base.b].map(|b| b * 255.0);
     let free: Vec<usize> = (0..3).filter(|&i| c[i] < 254.5).collect();
     if free.len() < 2 {
         return Some((0.0, 0.0));
@@ -2467,8 +2501,17 @@ fn base_and_white(color: u32, base: (u8, u8, u8)) -> Option<(f32, f32)> {
         sbc += b[i] * c[i];
         sc += c[i];
     }
+    // A plain multiple of the base (no white) first: near-grey blends make the fit with white ill-conditioned.
+    let scale = sbc / sbb.max(1e-6);
+    if (0..3).all(|i| (c[i] - scale * b[i]).abs() <= 1.5) {
+        return Some((scale, 0.0));
+    }
     let n = free.len() as f32;
     let det = sbb * n - sb * sb;
+    if det.abs() < 1.0 {
+        // The uncapped channels of the base are equal (a blend can make them so): base and white look alike.
+        return Some((0.0, 0.0));
+    }
     let a = (sbc * n - sb * sc) / det;
     let w = (sbb * sc - sb * sbc) / det / 255.0;
     if a < -0.02 || w < -0.01 {
@@ -2489,13 +2532,11 @@ fn base_and_white(color: u32, base: (u8, u8, u8)) -> Option<(f32, f32)> {
 }
 
 #[test]
-fn every_palette_cell_of_performance_is_one_colour_with_white_whatever_the_drums() {
+fn every_palette_cell_of_performance_is_its_base_colour_with_white_whatever_the_drums() {
     // Dark palette colours, so the layers rarely reach the cap and all three channels can be checked.
-    const DARK_ACCENT: (u8, u8, u8) = (20, 50, 120);
-    const DARK_SECONDARY: (u8, u8, u8) = (120, 55, 10);
     let colors = Palette {
-        accent: Rgb::from_bytes(DARK_ACCENT.0, DARK_ACCENT.1, DARK_ACCENT.2),
-        secondary: Rgb::from_bytes(DARK_SECONDARY.0, DARK_SECONDARY.1, DARK_SECONDARY.2),
+        accent: Rgb::from_bytes(20, 50, 120),
+        secondary: Rgb::from_bytes(120, 55, 10),
         ..palette()
     };
     let bands = [0.5f32; 48];
@@ -2529,19 +2570,23 @@ fn every_palette_cell_of_performance_is_one_colour_with_white_whatever_the_drums
             let quiet_floor = colors.floor * 255.0 * 1.2;
             for zone in &zones {
                 for reversed in [false, true] {
+                    let painter = Painter::new(&engine, &colors, &config, &tuning, reversed, 1.0);
                     let mut out = vec![0u32; zone.leds_count as usize];
                     engine.render_zone(zone, &colors, &config, &tuning, reversed, 1.0, &mut out);
-                    let (mut accent, mut secondary) = (false, false);
                     for (i, &color) in out.iter().enumerate() {
-                        let as_accent = base_and_white(color, DARK_ACCENT);
-                        let as_secondary = base_and_white(color, DARK_SECONDARY);
-                        assert!(
-                            as_accent.is_some() || as_secondary.is_some(),
-                            "waves {waves} frame {frame} {} LED {i}: a mix {:?}",
-                            zone.leds_count,
-                            channels(color)
-                        );
-                        if as_accent == Some((0.0, 0.0)) || as_secondary == Some((0.0, 0.0)) {
+                        // Every layer of a cell takes the base colour of its place, so the cell is that colour
+                        // with white mixed in: a drum hit only brightens it.
+                        let (u, v) = led_place(zone, i, reversed);
+                        let base = painter.place_color(u, v);
+                        let parts = base_and_white(color, base).unwrap_or_else(|| {
+                            panic!(
+                                "waves {waves} frame {frame} {} LED {i}: {:?} is not {:?} with white",
+                                zone.leds_count,
+                                channels(color),
+                                channels(base.packed())
+                            )
+                        });
+                        if parts == (0.0, 0.0) {
                             capped += 1;
                             continue;
                         }
@@ -2551,22 +2596,6 @@ fn every_palette_cell_of_performance_is_one_colour_with_white_whatever_the_drums
                             > 2.0 * quiet_floor + 60.0
                         {
                             lit_by_drums += 1;
-                        }
-                        match (as_accent, as_secondary) {
-                            (Some(_), None) => accent = true,
-                            (None, Some(_)) => secondary = true,
-                            _ => {}
-                        }
-                    }
-                    // A strip shows both colours in the same frame (one wave does once the base has flowed off a
-                    // crest boundary).
-                    if zone.leds_count == 60 {
-                        let phase = engine.base_phase.rem_euclid(1.0);
-                        if waves >= 2.0 || (0.05..0.95).contains(&phase) {
-                            assert!(
-                                accent && secondary,
-                                "waves {waves} frame {frame}: accent {accent} secondary {secondary}"
-                            );
                         }
                     }
                 }

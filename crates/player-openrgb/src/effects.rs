@@ -32,23 +32,21 @@
 //! **Colour** ([`ColorMode`]): the accent alone (onset groups differ only in how much white is mixed in); the palette
 //! (low onsets the accent, high onsets the secondary colour, mid onsets a mix; the flow alternates between the two);
 //! or the rainbow (the hue changes across the canvas and drifts over time; onset groups are a fixed hue step apart).
-//! 頻譜 keeps its own colouring by spectrum position ([`crate::lighting`]). 表演 shows both palette colours but never
-//! mixes them at any brightness (a mix at low brightness gives a muddy grey-violet or brown): one crest of its base
-//! wave is the accent, the next the secondary colour, and the colour switches outright in the darkest point of the
-//! trough between; every layer of a cell (the floor glow, the voice glow, the kicks, the snares, the twinkles and the
-//! sparkles) takes the base colour of that cell, so a cell is always a multiple of one of the two colours (with
-//! white mixed in), and a drum hit only brightens it. The palette and the rainbow share this rule: every layer
-//! takes the colour of its place (`place_color`), the kicks and snares whiter by `performance_kick_white` /
-//! `performance_snare_white`, the twinkles and sparkles by `performance_shimmer_white`. In the accent mode the
-//! layers differ in how much white is mixed in (the kick the pure accent).
+//! 頻譜 keeps its own colouring by spectrum position ([`crate::lighting`]). In the palette the flowing base (the
+//! flow's and 表演's alike, `palette_wave`) makes one crest the accent and the next the secondary colour and blends
+//! smoothly between them (an even blend in the trough); the colours are sRGB values and [`crate::lighting`] turns
+//! them linear before they reach the LEDs, so a blend at low brightness stays clean. In 表演 every layer of a cell
+//! (the floor glow, the voice glow, the kicks, the snares, the twinkles and the sparkles) takes the base colour of
+//! that cell, so a drum hit only brightens it. The palette and the rainbow share this rule: every layer takes the
+//! colour of its place (`place_color`), the kicks and snares whiter by `performance_kick_white` /
+//! `performance_snare_white`, the twinkles and sparkles by `performance_shimmer_white`. In the accent mode the layers
+//! differ in how much white is mixed in (the kick the pure accent).
 //!
 //! **Beats only add light.** A pixel is `floor × (1 − base) + base colour + beat colour`, then the brightness cap and
 //! the fade, exactly where [`crate::lighting`] applies them. The floor glow takes the colour the base layer has at
-//! that place (the accent; in the rainbow the hue there; in the palette the accent or the secondary colour, whichever
-//! the base has there — for 表演 the colour of that crest, for the others the one the flow is nearer — never a
-//! blend of the two), so raising it brightens without washing every LED toward the accent. A single light and the
-//! LEDs no zone covers take the colour at the canvas centre (`u` 0.5, `v` 0; in 表演's palette it changes colour as
-//! the base flows past). `base` is the part that flows without beats; everything a beat causes is multiplied by the
+//! that place (the accent; in the rainbow the hue there; in the palette the base's blend there), so raising it
+//! brightens without washing every LED toward the accent. A single light and the LEDs no zone covers take the colour
+//! at the canvas centre (`u` 0.5, `v` 0; in the palette it changes colour as the base flows past). `base` is the part that flows without beats; everything a beat causes is multiplied by the
 //! rhythm strength (律動強度) and *added*, so a beat never makes any channel darker than the same frame without it,
 //! and at strength 0 the effect still flows but ignores beats.
 //!
@@ -1170,8 +1168,16 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// The palette's colour at the wave coordinate `p` (wave cycles): the accent at every even crest, the secondary
+    /// colour at every odd one, an even blend at the troughs between, changing smoothly in between. `cos(π·p)` has a
+    /// period of 2, so a phase taken modulo 2 never makes it jump. The flow and 表演's base share it.
+    fn palette_wave(&self, p: f32) -> Rgb {
+        let mix = 0.5 - 0.5 * (std::f32::consts::PI * p).cos();
+        self.palette.accent.mix(self.palette.secondary, mix)
+    }
+
     /// The flowing base light at flow coordinate `s` (long-axis lengths; the waves move toward larger `s`): the wave
-    /// height 0..1, the colour there and the floor glow's colour there (the palette's nearer colour, never a blend).
+    /// height 0..1, the colour there and the floor glow's colour there (the same colour as the base).
     fn flow(&self, s: f32) -> (f32, Rgb, Rgb) {
         let t = self.tuning;
         let p = s * t.flow_waves - self.phase;
@@ -1180,19 +1186,10 @@ impl<'a> Painter<'a> {
             .powf(t.flow_sharpness.max(0.01));
         match self.mode {
             ColorMode::Accent => (wave, self.palette.accent, self.palette.accent),
-            // One crest the accent, the next the secondary colour, blending in the troughs between.
+            // One crest the accent, the next the secondary colour, blending smoothly between.
             ColorMode::Palette => {
-                let mix = 0.5 - 0.5 * (std::f32::consts::PI * p).cos();
-                let floor = if mix < 0.5 {
-                    self.palette.accent
-                } else {
-                    self.palette.secondary
-                };
-                (
-                    wave,
-                    self.palette.accent.mix(self.palette.secondary, mix),
-                    floor,
-                )
+                let color = self.palette_wave(p);
+                (wave, color, color)
             }
             ColorMode::Rainbow => {
                 let color = Rgb::hue(self.flow_hue + t.rainbow_span_deg * s);
@@ -1208,20 +1205,13 @@ impl<'a> Painter<'a> {
         (u - 0.5 + v * t.flow_diagonal) * t.performance_base_waves - self.base_phase
     }
 
-    /// 表演: the colour of the base at the place `u` / `v` (one colour, never a mix of the two palette colours); the
-    /// floor glow and the voice glow of that cell take it too. The palette gives each crest of the base wave one
-    /// colour, the accent and the secondary colour in turn, and switches in the darkest point of the trough between.
+    /// 表演: the colour of the base at the place `u` / `v`; every layer of that cell takes it too. The palette makes
+    /// the crests of the base wave the accent and the secondary colour in turn and blends smoothly between them
+    /// (`palette_wave`, the flow's rule).
     fn place_color(&self, u: f32, v: f32) -> Rgb {
         match self.mode {
             ColorMode::Accent => self.palette.accent,
-            ColorMode::Palette => {
-                let crest = (self.base_place(u, v) + 0.5).floor() as i64;
-                if crest.rem_euclid(2) == 0 {
-                    self.palette.accent
-                } else {
-                    self.palette.secondary
-                }
-            }
+            ColorMode::Palette => self.palette_wave(self.base_place(u, v)),
             ColorMode::Rainbow => Rgb::hue(self.drift_hue + self.tuning.rainbow_span_deg * u),
         }
     }
@@ -1457,9 +1447,9 @@ impl<'a> Painter<'a> {
         if canvas.long <= 1 {
             // A single light: only the drum hits over the floor glow (in the colour at the centre), and of those only
             // the ones marked `single` (within the strongest of the last minute's budget). In the palette every hit
-            // takes the colour at the centre too, as the floor glow does, so the light is always one of the two
-            // colours; in the rainbow each hit takes the hue of its own place, as its centre has on a strip, so
-            // successive hits differ in hue.
+            // takes the colour at the centre too, as the floor glow does, so a hit only brightens the light's colour;
+            // in the rainbow each hit takes the hue of its own place, as its centre has on a strip, so successive
+            // hits differ in hue.
             let mut beat = Rgb::BLACK;
             for event in engine.events.iter().filter(|event| event.alive) {
                 if event.group != HIGH && event.single {
@@ -1479,7 +1469,7 @@ impl<'a> Painter<'a> {
         let pitch = (canvas.long - 1) as f32;
         let across_scale = (canvas.short - 1) as f32 / pitch;
 
-        // 1. The base: a dim wave, each cell in one colour (never a mix of the two palette colours).
+        // 1. The base: a dim wave in the colour of its place (in the palette a smooth blend between crests).
         let p = self.base_place(u, v);
         let wave = (0.5 + 0.5 * (std::f32::consts::TAU * p).cos())
             .max(0.0)
