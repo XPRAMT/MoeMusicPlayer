@@ -46,3 +46,20 @@ test('sizes and format names match the rest of the panel', () => {
   assert.equal(formatCoverBytes(1536), '2 KB');
   assert.equal(coverFormatLabel('image/webp'), 'WEBP');
 });
+
+test('預覽 is a one-shot action: no toggle state, busy while processing, any later change clears it', async () => {
+  const { readFileSync } = await import('node:fs');
+  const source = readFileSync(new URL('../src/lib/TrackDetailsDialog.svelte', import.meta.url), 'utf8');
+  const button = source.match(/<button[^>]*onclick=\{previewCover\}[^>]*>/)?.[0] ?? '';
+  assert.ok(button, 'the 預覽 button calls previewCover');
+  assert.doesNotMatch(button, /aria-pressed/);
+  assert.match(button, /disabled=\{!canPreviewCover \|\| coverPreviewBusy\}/);
+  // No effect re-runs the preview when the options change; changing them clears it instead.
+  assert.doesNotMatch(source, /coverPreviewOn/);
+  assert.match(source, /function updateCoverOptions[^}]*endCoverPreview\(\);/);
+  for (const fn of ['pasteCover', 'pickCover', 'resetAll', 'load']) {
+    const body = source.match(new RegExp(String.raw`function ${fn}\(\)[\s\S]*?\n  \}`))?.[0] ?? '';
+    assert.match(body, /endCoverPreview\(\)/, `${fn} clears the preview`);
+  }
+  assert.match(source, /onDestroy\([^\n]*endCoverPreview\(\)/);
+});
