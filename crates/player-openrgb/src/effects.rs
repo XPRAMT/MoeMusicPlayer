@@ -1069,7 +1069,9 @@ struct Painter<'a> {
     drift_hue: f32,
     /// 流光: the brightening of the canvas by the beats.
     flash: f32,
-    /// 表演: the base flow's phase modulo one cycle.
+    /// 表演: the base flow's phase modulo 2 cycles. The palette colours the crests in turn (accent, secondary), so
+    /// the colour pattern repeats every 2 waves; wrapping at 1 would swap the two colours along the whole canvas at
+    /// once each time the phase passes a whole number. The wrap only keeps `f32` precise; it must be a whole pattern.
     base_phase: f32,
     /// 表演: the clock in twinkle slots.
     twinkle: f64,
@@ -1105,7 +1107,7 @@ impl<'a> Painter<'a> {
             flow_hue: (engine.drift - carried).rem_euclid(360.0) as f32,
             drift_hue: engine.drift as f32,
             flash: (flash * tuning.flow_beat_boost * rhythm).max(0.0),
-            base_phase: engine.base_phase.rem_euclid(1.0) as f32,
+            base_phase: engine.base_phase.rem_euclid(2.0) as f32,
             twinkle: engine.time * f64::from(tuning.performance_shimmer_rate.max(0.0)),
         }
     }

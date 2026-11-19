@@ -136,8 +136,11 @@ fn performance_single_floor(engine: &EffectEngine, mode: ColorMode) -> u32 {
         ColorMode::Rainbow => {
             Rgb::hue(engine.drift as f32 + EffectTuning::DEFAULT.rainbow_span_deg * 0.5)
         }
-        // The centre sits at `-base_phase` on the base wave: the crest at 0 (the accent) up to half a cycle.
-        ColorMode::Palette if engine.base_phase.rem_euclid(1.0) as f32 > 0.5 => palette().secondary,
+        // The centre sits at `-base_phase` on the base wave: the crest nearest it, even the accent, odd the secondary
+        // (from the unwrapped phase, so the expectation does not depend on how the painter wraps it).
+        ColorMode::Palette if (0.5 - engine.base_phase).floor().rem_euclid(2.0) == 1.0 => {
+            palette().secondary
+        }
         _ => palette().accent,
     };
     color.scale(0.1).scale(1.0).packed()
@@ -2292,7 +2295,7 @@ fn the_palette_base_of_performance_takes_both_colours_crest_by_crest_and_never_a
             }
             let mut out = vec![0u32; 60];
             engine.render_zone(&zone, &palette(), &config, &tuning, false, 1.0, &mut out);
-            let phase = engine.base_phase.rem_euclid(1.0) as f32;
+            let phase = engine.base_phase as f32;
             let mut switches = 0;
             for (i, &color) in out.iter().enumerate() {
                 // Each LED is a multiple of one of the two colours, never a mix of them.
@@ -2322,6 +2325,77 @@ fn the_palette_base_of_performance_takes_both_colours_crest_by_crest_and_never_a
                 assert!(out.iter().any(|&c| palette_multiple(c) == Some(false)));
                 assert!(out.iter().any(|&c| palette_multiple(c) == Some(true)));
             }
+        }
+    }
+}
+
+#[test]
+fn the_palette_base_of_performance_never_flips_its_colours_when_the_phase_wraps() {
+    // No beats, no voice: the base and the floor glow alone, flowing fast enough to pass several whole phases
+    // (1.0, 2.0, 3.0 among them) in small steps. Each frame at most one LED per trough may change colour; a strip of
+    // `waves` waves holds `waves` troughs, one more when a phase puts troughs exactly on both ends (at a whole
+    // phase with whole `waves`, where both end LEDs cross their own trough in the same frame).
+    let bands = [0.4f32; 48];
+    let dt = 1.0 / 240.0;
+    for (waves, most) in [(1.0f32, 2usize), (2.0, 3)] {
+        let tuning = EffectTuning {
+            performance_base_waves: waves,
+            performance_base_cycles: 0.6,
+            ..EffectTuning::DEFAULT
+        };
+        let config = config(EffectKind::Performance, ColorMode::Palette);
+        let mut engine = EffectEngine::new();
+        let zone = strip(60);
+        let place = |i: usize, phase: f64| (i as f64 / 59.0 - 0.5) * f64::from(waves) - phase;
+        let mut previous: Option<(Vec<Option<bool>>, f64)> = None;
+        let mut frames = 0;
+        while engine.base_phase < 3.5 {
+            frames += 1;
+            assert!(frames < 100_000, "{waves}: the base does not flow");
+            engine.advance(dt, &level(&bands), &QUIET, &config, &tuning);
+            let mut out = vec![0u32; 60];
+            engine.render_zone(&zone, &palette(), &config, &tuning, false, 1.0, &mut out);
+            let colours: Vec<Option<bool>> = out.iter().map(|&c| palette_multiple(c)).collect();
+            let phase = engine.base_phase;
+            if let Some((before, before_phase)) = &previous {
+                let crest_light = out.iter().map(|&c| brightness(c)).max().unwrap();
+                let mut changed = 0;
+                let mut crossed: Vec<f64> = Vec::new();
+                for i in 0..60 {
+                    let (Some(was), Some(now)) = (before[i], colours[i]) else {
+                        continue;
+                    };
+                    if was == now {
+                        continue;
+                    }
+                    changed += 1;
+                    // It changes colour only where its place just crossed a trough (a half-integer place).
+                    let from = place(i, *before_phase) + 0.5;
+                    let to = place(i, phase) + 0.5;
+                    assert!(
+                        from.floor() != to.floor(),
+                        "{waves}: LED {i} changed colour at phase {before_phase:.4}..{phase:.4} without crossing a \
+                         trough (place {from:.4}..{to:.4})"
+                    );
+                    // One LED per trough: the switch point moves along the strip, it never jumps.
+                    let trough = from.floor().max(to.floor());
+                    assert!(
+                        !crossed.contains(&trough),
+                        "{waves}: two LEDs changed colour at trough {trough} at phase {before_phase:.4}..{phase:.4}"
+                    );
+                    crossed.push(trough);
+                    // And it is dark there.
+                    assert!(
+                        brightness(out[i]) * 4 < crest_light * 3,
+                        "{waves}: LED {i} changed colour while bright at phase {phase:.4}"
+                    );
+                }
+                assert!(
+                    changed <= most,
+                    "{waves}: {changed} LEDs changed colour at once at phase {before_phase:.4}..{phase:.4}"
+                );
+            }
+            previous = Some((colours, phase));
         }
     }
 }
