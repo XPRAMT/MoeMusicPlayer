@@ -1220,9 +1220,9 @@ export interface OpenRgbPalette {
 /** One tunable of the live tuning entry (ADR 0066 D6; no interface shows it, memory only, defaults again after a restart). */
 export interface OpenRgbTuningField {
   /** effect: Rust `EffectTuning`; onset: Rust `OnsetParams`; melody: Rust `MelodyParams` (the voice estimator);
-   * accent: the secondary colour's minimum hue distance. */
+   * accent: the lighting colours' secondary minimum hue distance and minimum HSV value. */
   group: 'effect' | 'onset' | 'melody' | 'accent';
-  /** The full name: `effect.<field>`, `onset.<field>`, `melody.<field>` or `accent.secondaryMinHueDistanceDeg`. */
+  /** The full name: `effect.<field>`, `onset.<field>`, `melody.<field>`, `accent.secondaryMinHueDistanceDeg` or `accent.ledMinValue`. */
   name: string;
   value: number;
   default: number;

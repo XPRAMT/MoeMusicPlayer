@@ -52,12 +52,13 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 
 ### D4 顏色：次要顏色與顏色模式
 
-主色模組 `crates/player-accent` 額外輸出**一個**次要顏色：
+主色模組 `crates/player-accent` 用挑介面主色的同一次投票，另外輸出燈光的**兩個**顏色（`LightColours`；介面主色不受影響）：
 
-- 取票數最高、且與主色色相相差至少 50 度的色相（使用者指定 50 度；數值以 `SECONDARY_MIN_HUE_DISTANCE_DEG` 為準）。
-- **不設最低票數**（使用者決定不加票數門檻）。後果：封面上一小塊不同顏色的區域就可能成為次要顏色。
-- 找不到時（單一色相或灰階封面、沒有圖片的固定主色）：次要顏色＝目前使用中主色的互補色（色相 + 180°）。
-- 明度（tone）與彩度（chroma）的規則與主色相同（ADR 0057）。
+- **燈光用圖片原色，不套介面主色的明度規則**（使用者決定）：燈光主色＝投票第一名峰值（與介面主色同一段 ±15 格）那群像素的原色：精確 HSV 色相的圓周平均、平均 HSV 飽和度、平均 HSV 亮度，轉回 sRGB。
+- 燈光次要顏色＝次要峰值那群像素的原色（同樣算法）：次要峰值取票數最高、且與主色色相相差至少 50 度的色相（使用者指定 50 度；數值以 `SECONDARY_MIN_HUE_DISTANCE_DEG` 為準）。**不設最低票數**（使用者決定不加票數門檻）。後果：封面上一小塊不同顏色的區域就可能成為次要顏色。
+- 找不到第二個色相（單一色相或接近單一色相的封面）：次要顏色＝燈光主色的補色（HSV 色相 + 180°，飽和度與亮度不變）。
+- **太暗才拉亮**（使用者核准）：兩色任一個的 HSV 亮度（最大通道／255）低於門檻時，色相與飽和度不變、只把亮度拉到門檻；其餘直接輸出原色。門檻 `LED_MIN_VALUE`（使用者核准的暫定值），可由即時調整入口改（`accent.ledMinValue`）。
+- 介面主色不是圖片挑出來的（使用者的固定主色、取不到顏色時的備援色）：燈光主色＝該介面主色本身、次要顏色＝它的互補色（`complement_accent`，HCT 色相 + 180°），不套太暗規則。
 
 燈效的顏色模式：
 
@@ -139,7 +140,7 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 | 人聲估計（D8） | `crates/player-visualizer/src/lib.rs`：`BandAnalyzer::stereo_bands_with_voice(&mut VoiceSpectrum)`（燈效在畫時才用，頁面只要頻帶時仍走 `stereo_bands`）；`crates/player-visualizer/src/melody.rs`：`MelodyTracker::step` 回傳 `MelodyFrame { level, position, confidence, pitch_hz }`、參數 `MelodyParams`（`FIELDS`／`get`／`set`）；與起音偵測同一執行緒、在分析器的鎖外執行，兩者在同一處重設 |
 | 表演燈效（D1、D8） | `crates/player-openrgb/src/effects.rs`：`EffectKind::Performance`、`VoiceInput { level, position, confidence }`、`EffectEngine::advance_with_voice(dt, 頻譜, BeatFrame, DrumFrame, VoiceInput, …)`（`advance` 是沒有人聲、鼓點取自三組的版本：`drums_of`＝大鼓低頻、小鼓中頻）、`EffectEngine::voice()`（平滑後的歌聲大小與柔光位置） |
 | 交給燈效的一幀 | `src-tauri/src/openrgb.rs` 的 `LightFrame { bands, beat, drums, melody, at }`，經 `offer_frame` 單格信箱；覆蓋未讀的幀時，`BeatFrame` 與 `DrumFrame` 都以 `keep_onsets_of` 保留兩幀的起音，人聲取最新的。沒有新幀時（淡出、設定或顏色改變）沿用最後的人聲、不帶節拍與鼓點 |
-| 次要顏色（D4） | `crates/player-accent`：`pick_palette_rgba_with`、`AccentService::secondary_for`、`AccentService::set_secondary_min_hue_distance`，預設距離 `SECONDARY_MIN_HUE_DISTANCE_DEG`，互補色 `complement_accent` |
+| 燈光的兩色（D4） | `crates/player-accent`：`LightColours`、`pick_light_colours_rgba_with`、`AccentService::light_colours_for`（依介面主色找它所屬的圖片投票：各槽目前的圖優先，再依快取由新到舊；找不到＝`LightColours::of_accent`）、`AccentService::set_secondary_min_hue_distance`／`set_led_min_value`，預設 `SECONDARY_MIN_HUE_DISTANCE_DEG`／`LED_MIN_VALUE`，固定主色的互補色 `complement_accent`；接線 `src-tauri/src/openrgb.rs` `light_colours`（`lyrics-accent-color` 事件的介面主色＝鍵，燈效引擎與 `OpenRgbStatus.palette` 都拿燈光這兩色） |
 | 燈效執行緒 | `src-tauri/src/openrgb.rs`（`moe-openrgb`）：設定轉引擎參數 `effect_config`、每幀 `draw` |
 | 設定（D5），`settings.json` 的 `openrgb` | `effect.kind`（`flow`／`pulse`／`comet`／`spectrum`）、`effect.colorMode`（`accent`／`palette`／`rainbow`；舊值 `gradient` 讀成 `palette`）、`effect.rhythmPercent`、`effect.flowSpeedPercent`，以及原有的 `brightnessPercent`／`smoothingPercent`／`floorPercent`（`sensitivityPercent` 已移除，見 D5）；`effect.kind` 另有 `performance`（預設）；每台裝置 `devices[].reversed`。預設值與範圍：`src-tauri/src/settings.rs` 的 `OpenRgbEffect`、`src/lib/openrgb-settings.js`，由 `tests/fixtures/openrgb-settings-defaults.json` 鎖定 |
 | 即時調整入口（D6） | `src-tauri/src/openrgb_tuning.rs`：指令 `openrgb_tuning_get`、`openrgb_tuning_set`、`openrgb_tuning_reset` |
@@ -148,16 +149,16 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 ### 色相的算法（D4）
 
 - 「相差至少 50 度」量的是**投票用的 HSV 色相**（圖片像素的 HSV 色相直方圖，與挑主色的同一份投票），取環狀距離；不是 HCT 色相。
-- 互補色是**主色的 HCT 色相 + 180°**，再用與主色相同的規則（同一段明度範圍內彩度最高的 sRGB 顏色）做成顏色。
+- 圖片的燈光補色是**燈光主色的 HSV 色相 + 180°**（飽和度與亮度不變）；固定主色或備援色的補色是**主色的 HCT 色相 + 180°**，再用與主色相同的規則（同一段明度範圍內彩度最高的 sRGB 顏色）做成顏色（`complement_accent`）。
 - 兩者用的色相空間不同是現況，不是刻意的設計；HSV 的 50° 與 HCT 的 50° 在不同色相上差距不一樣。
 
 ### 即時調整入口（D6）
 
-- 一個扁平的名稱清單，四組：`effect.<欄位>`＝`EffectTuning` 的每個欄位、`onset.<欄位>`＝`OnsetParams` 的每個欄位、`melody.<欄位>`＝`MelodyParams` 的每個欄位（欄位名與 Rust 相同）、`accent.secondaryMinHueDistanceDeg`＝次要顏色的最小色相距離。
+- 一個扁平的名稱清單，四組：`effect.<欄位>`＝`EffectTuning` 的每個欄位、`onset.<欄位>`＝`OnsetParams` 的每個欄位、`melody.<欄位>`＝`MelodyParams` 的每個欄位（欄位名與 Rust 相同）、`accent.secondaryMinHueDistanceDeg`＝次要顏色的最小色相距離、`accent.ledMinValue`＝燈光兩色的最低 HSV 亮度（太暗規則的門檻）。
 - `openrgb_tuning_get()` 回傳 `{ fields: [{ group, name, value, default }] }`；`openrgb_tuning_set({ values: { 名稱: 數字, … } })` 與 `openrgb_tuning_reset()` 回傳同一種清單。
-- 名稱不存在、值不是有限數字、或色相距離不在 0–180 之間時整筆拒絕：錯誤訊息列出每個有問題的名稱，一個值都不套用。
+- 名稱不存在、值不是有限數字、色相距離不在 0–180 之間、或最低亮度不在 0–1 之間時整筆拒絕：錯誤訊息列出每個有問題的名稱，一個值都不套用。
 - 只在記憶體：一個共用結構，燈效執行緒與視覺分析執行緒（起音與人聲參數）每幀各複製一次（短暫讀鎖），音訊執行緒不碰；不寫任何儲存位置，重新啟動即回到預設值。
-- 色相距離改變後不需要重新解碼圖片：主色服務保存每張已挑過的圖的色相投票，`secondary_for` 每次都用目前的距離從投票重算，所以目前主色的次要顏色立刻更新（`openrgb::refresh_secondary`）。
+- 色相距離或最低亮度改變後不需要重新解碼圖片：主色服務保存每張已挑過的圖的色相投票，`light_colours_for` 每次都用目前的距離與門檻從投票重算，所以目前主色的燈光兩色立刻更新（`openrgb::refresh_light_colours`）。
 - `openrgb_debug_status()` 回傳目前連線與播放狀態、使用中的燈效與顏色模式、每台裝置（LED 數、是否反轉、已送幀數、最後一次送出花了多久與距今多久）、最近一秒的幀率、最近十秒低／中／高的節拍數（`beatCounts`）與大鼓／小鼓數（`drumCounts { kick, snare }`）、響度、存活的節拍事件數、人聲（`voice`：引擎平滑後的 `level`／`position`，估計器最新一幀的 `confidence`／`pitchHz`，以及未平滑的 `rawLevel`／`rawPosition`）、主色與次要顏色。計數由燈效執行緒順手更新，不逐幀寫日誌。
 
 ### 執行緒與時鐘

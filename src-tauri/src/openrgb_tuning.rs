@@ -1,24 +1,26 @@
 //! The live tuning entry of the OpenRGB lighting (ADR 0066 D6): every fixed number of the effects, of the beat (onset)
-//! detection, of the voice (melody) estimator and of the secondary colour, readable and changeable by name while the
-//! lights run.
+//! detection, of the voice (melody) estimator and of the lighting's two colours, readable and changeable by name while
+//! the lights run.
 //!
 //! - **Not a setting.** No interface shows it; it is in every build; the values live only in this process's memory
 //!   (never `settings.json` or any other storage) and are the defaults again after a restart.
 //! - **One flat list of names** in four groups: `effect.<field>` = every field of
 //!   [`EffectTuning`] (`player_openrgb::effects`), `onset.<field>` = every field of [`OnsetParams`]
 //!   (`player_visualizer::onset`), `melody.<field>` = every field of [`MelodyParams`]
-//!   (`player_visualizer::melody`), and [`ACCENT_DISTANCE`] = the secondary colour's minimum hue distance
-//!   (`player_accent`).
+//!   (`player_visualizer::melody`), [`ACCENT_DISTANCE`] = the secondary colour's minimum hue distance and
+//!   [`LED_MIN_VALUE_NAME`] = the lighting colours' minimum HSV value (`player_accent`).
 //! - **Readers copy once per frame**: the lighting worker ([`effect`]) and the visualizer's emitter thread
-//!   ([`onset`], [`melody`]) take a short read lock; the audio thread never touches it. The hue distance is handed to the accent
-//!   service, which keeps every picked image's hue vote, so the secondary colour of the accent in use is taken again
-//!   at once ([`crate::openrgb::refresh_secondary`]) without decoding an image.
+//!   ([`onset`], [`melody`]) take a short read lock; the audio thread never touches it. The hue distance and the
+//!   minimum value are handed to the accent service, which keeps every picked image's hue vote, so the lighting's two
+//!   colours of the accent in use are taken again at once ([`crate::openrgb::refresh_light_colours`]) without
+//!   decoding an image.
 //! - **A change is all or nothing**: [`openrgb_tuning_set`] with an unknown name, a value that is not a finite
-//!   number, or a hue distance outside 0..=180 changes nothing and names every offender.
+//!   number, a hue distance outside 0..=180 or a minimum value outside 0..=1 changes nothing and names every
+//!   offender.
 
 use std::sync::{LazyLock, RwLock};
 
-use player_accent::SECONDARY_MIN_HUE_DISTANCE_DEG;
+use player_accent::{LED_MIN_VALUE, SECONDARY_MIN_HUE_DISTANCE_DEG};
 use player_openrgb::effects::EffectTuning;
 use player_visualizer::melody::MelodyParams;
 use player_visualizer::onset::OnsetParams;
@@ -34,6 +36,9 @@ const MELODY_PREFIX: &str = "melody.";
 pub const ACCENT_DISTANCE: &str = "accent.secondaryMinHueDistanceDeg";
 /// The hue distance is a circular distance.
 const ACCENT_DISTANCE_RANGE: (f32, f32) = (0.0, 180.0);
+/// The lighting colours' minimum HSV value (0..=1).
+pub const LED_MIN_VALUE_NAME: &str = "accent.ledMinValue";
+const LED_MIN_VALUE_RANGE: (f32, f32) = (0.0, 1.0);
 
 /// Everything the entry can change.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +47,7 @@ pub struct LiveTuning {
     pub onset: OnsetParams,
     pub melody: MelodyParams,
     pub secondary_min_hue_distance_deg: f32,
+    pub led_min_value: f32,
 }
 
 impl Default for LiveTuning {
@@ -51,6 +57,7 @@ impl Default for LiveTuning {
             onset: OnsetParams::default(),
             melody: MelodyParams::default(),
             secondary_min_hue_distance_deg: SECONDARY_MIN_HUE_DISTANCE_DEG as f32,
+            led_min_value: LED_MIN_VALUE as f32,
         }
     }
 }
@@ -98,7 +105,7 @@ pub struct TuningListing {
 
 fn listing(tuning: &LiveTuning) -> TuningListing {
     let mut fields = Vec::with_capacity(
-        EffectTuning::FIELDS.len() + OnsetParams::FIELDS.len() + MelodyParams::FIELDS.len() + 1,
+        EffectTuning::FIELDS.len() + OnsetParams::FIELDS.len() + MelodyParams::FIELDS.len() + 2,
     );
     for field in EffectTuning::FIELDS {
         fields.push(TuningFieldValue {
@@ -130,6 +137,12 @@ fn listing(tuning: &LiveTuning) -> TuningListing {
         value: tuning.secondary_min_hue_distance_deg,
         default: SECONDARY_MIN_HUE_DISTANCE_DEG as f32,
     });
+    fields.push(TuningFieldValue {
+        group: "accent",
+        name: LED_MIN_VALUE_NAME.to_owned(),
+        value: tuning.led_min_value,
+        default: LED_MIN_VALUE as f32,
+    });
     TuningListing { fields }
 }
 
@@ -154,7 +167,7 @@ fn applied(
         } else if let Some(field) = name.strip_prefix(MELODY_PREFIX) {
             next.melody.get(field).is_some()
         } else {
-            name == ACCENT_DISTANCE
+            name == ACCENT_DISTANCE || name == LED_MIN_VALUE_NAME
         };
         if !known {
             unknown.push(name);
@@ -170,8 +183,14 @@ fn applied(
             next.onset.set(field, number);
         } else if let Some(field) = name.strip_prefix(MELODY_PREFIX) {
             next.melody.set(field, number);
-        } else if (ACCENT_DISTANCE_RANGE.0..=ACCENT_DISTANCE_RANGE.1).contains(&number) {
-            next.secondary_min_hue_distance_deg = number;
+        } else if name == ACCENT_DISTANCE {
+            if (ACCENT_DISTANCE_RANGE.0..=ACCENT_DISTANCE_RANGE.1).contains(&number) {
+                next.secondary_min_hue_distance_deg = number;
+            } else {
+                unusable.push(name);
+            }
+        } else if (LED_MIN_VALUE_RANGE.0..=LED_MIN_VALUE_RANGE.1).contains(&number) {
+            next.led_min_value = number;
         } else {
             unusable.push(name);
         }
@@ -185,9 +204,11 @@ fn applied(
     }
     if !unusable.is_empty() {
         parts.push(format!(
-            "不是可用的有限數值（{ACCENT_DISTANCE} 須在 {}–{} 之間）：{}",
+            "不是可用的有限數值（{ACCENT_DISTANCE} 須在 {}–{} 之間，{LED_MIN_VALUE_NAME} 須在 {}–{} 之間）：{}",
             ACCENT_DISTANCE_RANGE.0,
             ACCENT_DISTANCE_RANGE.1,
+            LED_MIN_VALUE_RANGE.0,
+            LED_MIN_VALUE_RANGE.1,
             unusable.join("、")
         ));
     }
@@ -196,18 +217,20 @@ fn applied(
 
 /// Makes `next` the tuning in use and tells the parts that do not read it per frame.
 fn store(next: LiveTuning) -> TuningListing {
-    let distance_changed = {
+    let colours_changed = {
         let mut tuning = TUNING
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let changed = tuning.secondary_min_hue_distance_deg != next.secondary_min_hue_distance_deg;
+        let changed = tuning.secondary_min_hue_distance_deg != next.secondary_min_hue_distance_deg
+            || tuning.led_min_value != next.led_min_value;
         *tuning = next;
         changed
     };
-    if distance_changed {
-        crate::accent_service()
-            .set_secondary_min_hue_distance(f64::from(next.secondary_min_hue_distance_deg));
-        crate::openrgb::refresh_secondary();
+    if colours_changed {
+        let service = crate::accent_service();
+        service.set_secondary_min_hue_distance(f64::from(next.secondary_min_hue_distance_deg));
+        service.set_led_min_value(f64::from(next.led_min_value));
+        crate::openrgb::refresh_light_colours();
     }
     listing(&next)
 }
@@ -249,7 +272,7 @@ mod tests {
         assert_eq!(count("effect"), EffectTuning::FIELDS.len());
         assert_eq!(count("onset"), OnsetParams::FIELDS.len());
         assert_eq!(count("melody"), MelodyParams::FIELDS.len());
-        assert_eq!(count("accent"), 1);
+        assert_eq!(count("accent"), 2);
         let mut names: Vec<&str> = listing.fields.iter().map(|f| f.name.as_str()).collect();
         names.sort_unstable();
         names.dedup();
@@ -262,6 +285,7 @@ mod tests {
         assert!(names.contains(&"onset.threshold_factor"));
         assert!(names.contains(&"melody.pitch_low_hz"));
         assert!(names.contains(&ACCENT_DISTANCE));
+        assert!(names.contains(&LED_MIN_VALUE_NAME));
         let json = serde_json::to_value(&listing).unwrap();
         let first = &json["fields"][0];
         for key in ["group", "name", "value", "default"] {
@@ -273,7 +297,13 @@ mod tests {
     fn every_listed_name_can_be_set() {
         let defaults = LiveTuning::default();
         for field in listing(&defaults).fields {
-            let next = applied(&defaults, &values(json!({ field.name.clone(): 7 }))).unwrap();
+            // A value inside every field's range (the minimum value is 0..=1).
+            let wanted: f32 = if field.name == LED_MIN_VALUE_NAME {
+                0.75
+            } else {
+                7.0
+            };
+            let next = applied(&defaults, &values(json!({ field.name.clone(): wanted }))).unwrap();
             let shown = listing(&next);
             let changed: Vec<_> = shown
                 .fields
@@ -282,7 +312,7 @@ mod tests {
                 .collect();
             assert_eq!(changed.len(), 1, "{}", field.name);
             assert_eq!(changed[0].name, field.name);
-            assert_eq!(changed[0].value, 7.0);
+            assert_eq!(changed[0].value, wanted);
         }
     }
 
@@ -300,6 +330,7 @@ mod tests {
                 "melody.nope": 1.0,
                 "melody.harmonics": null,
                 ACCENT_DISTANCE: 200,
+                LED_MIN_VALUE_NAME: 1.5,
             })),
         )
         .unwrap_err();
@@ -311,6 +342,7 @@ mod tests {
             "melody.nope",
             "melody.harmonics",
             ACCENT_DISTANCE,
+            LED_MIN_VALUE_NAME,
         ] {
             assert!(error.contains(name), "{name}: {error}");
         }
@@ -323,6 +355,7 @@ mod tests {
                 "onset.threshold_factor": 1.25,
                 "melody.stay_ratio": 0.3,
                 ACCENT_DISTANCE: 45,
+                LED_MIN_VALUE_NAME: 0.35,
             })),
         )
         .unwrap();
@@ -330,6 +363,7 @@ mod tests {
         assert_eq!(next.onset.threshold_factor, 1.25);
         assert_eq!(next.melody.stay_ratio, 0.3);
         assert_eq!(next.secondary_min_hue_distance_deg, 45.0);
+        assert_eq!(next.led_min_value, 0.35);
         assert_eq!(applied(&defaults, &values(json!({}))), Ok(defaults));
     }
 }
