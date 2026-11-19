@@ -148,7 +148,7 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 | 節拍事件（D3）與鼓點（D9） | `crates/player-visualizer/src/onset.rs`：`OnsetDetector`（`step` 回傳 `BeatFrame`，之後 `drums()` 回傳同一幀的 `DrumFrame { kick, snare }`）、參數 `OnsetParams`（`FIELDS`／`get`／`set`）；在 `src-tauri/src/visualizer.rs` 的 `moe-visualizer` 執行緒逐幀執行 |
 | 人聲估計（D8） | `crates/player-visualizer/src/lib.rs`：`BandAnalyzer::stereo_bands_with_voice(&mut VoiceSpectrum)`（燈效在畫時才用，頁面只要頻帶時仍走 `stereo_bands`）；`crates/player-visualizer/src/melody.rs`：`MelodyTracker::step` 回傳 `MelodyFrame { level, position, confidence, pitch_hz }`、參數 `MelodyParams`（`FIELDS`／`get`／`set`）；與起音偵測同一執行緒、在分析器的鎖外執行，兩者在同一處重設 |
 | 表演燈效（D1、D8） | `crates/player-openrgb/src/effects.rs`：`EffectKind::Performance`、`VoiceInput { level, position, confidence }`、`EffectEngine::advance_with_voice(dt, 頻譜, BeatFrame, DrumFrame, VoiceInput, …)`（`advance` 是沒有人聲、鼓點取自三組的版本：`drums_of`＝大鼓低頻、小鼓中頻）、`EffectEngine::voice()`（平滑後的歌聲大小與柔光位置） |
-| 交給燈效的一幀 | `src-tauri/src/openrgb.rs` 的 `LightFrame { bands, beat, drums, melody, at }`，經 `offer_frame` 單格信箱；覆蓋未讀的幀時，`BeatFrame` 與 `DrumFrame` 都以 `keep_onsets_of` 保留兩幀的起音，人聲取最新的。沒有新幀時（淡出、設定或顏色改變）沿用最後的人聲、不帶節拍與鼓點 |
+| 交給燈效的一幀 | `src-tauri/src/openrgb.rs` 的 `LightFrame { bands, beat, drums, melody, at }`，經 `offer_frame` 單格信箱；覆蓋未讀的幀時，`BeatFrame` 與 `DrumFrame` 都以 `keep_onsets_of` 保留兩幀的起音，人聲取最新的。燈光依自己的幀時鐘送出（`LIGHT_FRAME_INTERVAL`、`LightClock`），新幀只更新輸入；兩次送出之間沒有新幀時沿用最後的頻譜與人聲、不帶節拍與鼓點 |
 | 燈光的兩色（D4） | `crates/player-accent`：`LightColours`、`pick_light_colours_rgba_with`、`AccentService::light_colours_for`（依介面主色找它所屬的圖片投票：各槽目前的圖優先，再依快取由新到舊；找不到＝`LightColours::of_accent`）、`AccentService::set_secondary_min_hue_distance`／`set_led_min_value`，預設 `SECONDARY_MIN_HUE_DISTANCE_DEG`／`LED_MIN_VALUE`，固定主色的互補色 `complement_accent`；接線 `src-tauri/src/openrgb.rs` `light_colours`（`lyrics-accent-color` 事件的介面主色＝鍵，燈效引擎與 `OpenRgbStatus.palette` 都拿燈光這兩色） |
 | 燈效執行緒 | `src-tauri/src/openrgb.rs`（`moe-openrgb`）：設定轉引擎參數 `effect_config`、每幀 `draw`（送出前 `frame_to_led`，D11） |
 | 設定（D5），`settings.json` 的 `openrgb` | `effect.kind`（`flow`／`pulse`／`comet`／`spectrum`）、`effect.colorMode`（`accent`／`palette`／`rainbow`；舊值 `gradient` 讀成 `palette`）、`effect.rhythmPercent`、`effect.flowSpeedPercent`，以及原有的 `brightnessPercent`／`smoothingPercent`／`floorPercent`（`sensitivityPercent` 已移除，見 D5）；`effect.kind` 另有 `performance`（預設）；每台裝置 `devices[].reversed`。預設值與範圍：`src-tauri/src/settings.rs` 的 `OpenRgbEffect`、`src/lib/openrgb-settings.js`，由 `tests/fixtures/openrgb-settings-defaults.json` 鎖定 |
@@ -173,7 +173,7 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 ### 執行緒與時鐘
 
 - 燈效執行緒擁有唯一一個 `EffectEngine`：每幀 `advance_with_voice` 一次，再對每台勾選的裝置 `render_device` 一次（每台自己的顏色緩衝區重複使用）。
-- 時間基準是幀的到達時間。沒有新幀時（暫停／停止後的淡出以執行緒自己的 60 fps 計時器推進，或設定、顏色改變）以當下時間推進，不帶節拍。最後一台裝置放開時 `reset`。
+- 時間基準是燈光自己的幀時鐘 `LIGHT_FRAME_INTERVAL`（`src-tauri/src/openrgb.rs`；使用者指定每秒 30 幀，為了降低 OpenRGB 伺服器的 CPU，它的負擔隨更新次數增加）：只要有裝置在驅動中（亮著、淡入或淡出），就只依這個時鐘畫一幀並送出，有沒有新的分析幀都一樣，任何狀態（播放、淡入淡出、設定或顏色改變）兩次送出的間隔都不短於它；分析幀只更新輸入（追隨器每幀照舊推進、最新的人聲、等待下一幀的節拍與鼓點，`LightClock` 以 `keep_onsets_of` 合併兩次送出之間所有分析幀的起音，一個都不丟；同一組起音有不應期 `OnsetParams::refractory_seconds`，預設比一幀長，所以一次送出內不會有同組兩下被併成一下）。每次送出把引擎推進到送出的時間，時間軸與動畫速度不變（流動相位依實際經過時間累加，30 幀與 60 幀走到同一處），只是取樣較疏，節拍最多晚一幀出現。靜音或很安靜的段落：分析照樣把每個播放頭有動的幀（含靜音幀）交給燈光；播放頭停住（緩衝、換曲、取樣率改變後的第一個視窗、一大塊才到的音訊之間）就沒有新幀，以前燈光因此停畫、恢復時引擎一次跳過整段（上限 `MAX_STEP_SECONDS`），現在照樣每秒 30 幀、沿用最後的頻譜與人聲且不帶節拍，底色流動依響度規則變慢而不停住。Windows 上有逾時的條件變數等待會晚約一個系統計時刻度（實測約 13 ms），所以送出前最後一段改用精確的 `thread::sleep`（`WAIT_TIMEOUT_LATENESS`）；依此推算，舊的 60 fps 淡出計時器實際只有約 30 fps。淡入淡出步長依實際經過時間，`FADE_DONE` 讓幀時間的捨入不會多出一整幀，淡出仍在 `FADE` 內完成。最後一台裝置放開時 `reset`。
 
 ### 實作與原決定的偏差
 

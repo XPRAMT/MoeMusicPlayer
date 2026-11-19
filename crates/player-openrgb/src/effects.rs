@@ -653,6 +653,12 @@ impl EffectEngine {
         self.time
     }
 
+    /// The flow phase (流光's waves) and 表演's base phase, in cycles moved so far (not wrapped): they only grow while
+    /// the clock moves, faster when loud and slower when quiet.
+    pub fn phases(&self) -> (f64, f64) {
+        (self.phase, self.base_phase)
+    }
+
     /// The smoothed loudness 0..1.
     pub fn loudness(&self) -> f32 {
         self.loudness
