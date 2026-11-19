@@ -316,8 +316,10 @@ effect_tuning! {
     performance_base = 0.12;
     /// Brightness the crests of that flow add.
     performance_base_depth = 0.25;
-    /// Wavelengths of that flow across the long axis.
-    performance_base_waves = 1.0;
+    /// Wavelengths of that flow across the long axis. 2 (the owner's choice): the palette gives one crest the accent and
+    /// the next the secondary colour, so its pattern spans 2 waves; with exactly 2 waves across the canvas each colour
+    /// always covers half the long axis and both are on the lights at every moment.
+    performance_base_waves = 2.0;
     /// Wave cycles per second passing a fixed point (at motion scale 1); it does not follow the loudness.
     performance_base_cycles = 0.12;
 

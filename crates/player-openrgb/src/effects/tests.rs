@@ -2247,14 +2247,15 @@ fn performance_fingerprint(mode: ColorMode) -> u64 {
 #[test]
 fn performance_in_the_accent_and_the_rainbow_is_unchanged() {
     // The frames of 表演 in the accent and the rainbow modes from before the palette's base took both colours and
-    // every palette layer took the colour of its cell: only the palette changed.
+    // every palette layer took the colour of its cell: only the palette changed. Taken again when the default
+    // `performance_base_waves` went from 1 to 2 (the owner's choice), which moves the base wave in every mode.
     assert_eq!(
         performance_fingerprint(ColorMode::Accent),
-        0xf5fd_1657_c170_2aa9
+        0x650a_110c_ccb0_ab89
     );
     assert_eq!(
         performance_fingerprint(ColorMode::Rainbow),
-        0x2808_1145_b274_2011
+        0xa75f_1699_fb12_211d
     );
 }
 
@@ -2396,6 +2397,54 @@ fn the_palette_base_of_performance_never_flips_its_colours_when_the_phase_wraps(
                 );
             }
             previous = Some((colours, phase));
+        }
+    }
+}
+
+#[test]
+fn the_default_palette_performance_always_shows_both_colours_in_equal_shares() {
+    // Default tuning, no beats, no voice: the base and the floor glow alone, through more than two whole palette
+    // periods of the base phase (the colours repeat every 2 phase units). Two waves across the strip hold one crest of
+    // each colour, so at every moment each colour covers half the strip.
+    let tuning = EffectTuning::DEFAULT;
+    let waves = f64::from(tuning.performance_base_waves);
+    let bands = [0.4f32; 48];
+    let config = config(EffectKind::Performance, ColorMode::Palette);
+    for leds in [12usize, 60] {
+        let mut engine = EffectEngine::new();
+        let zone = strip(leds as u32);
+        let spacing = waves / (leds - 1) as f64;
+        let mut frames = 0;
+        while engine.base_phase < 4.5 {
+            frames += 1;
+            assert!(frames < 100_000, "{leds}: the base does not flow");
+            engine.advance(1.0 / 60.0, &level(&bands), &QUIET, &config, &tuning);
+            let mut out = vec![0u32; leds];
+            engine.render_zone(&zone, &palette(), &config, &tuning, false, 1.0, &mut out);
+            let phase = engine.base_phase;
+            let (mut accent, mut secondary, mut either) = (0usize, 0usize, 0usize);
+            for (i, &color) in out.iter().enumerate() {
+                // An LED within half an LED of a trough (where the colour switches) may count as either colour.
+                let p = (i as f64 / (leds - 1) as f64 - 0.5) * waves - phase + 0.5;
+                let at_trough = (p - p.round()).abs() < spacing / 2.0;
+                match palette_multiple(color) {
+                    _ if at_trough => either += 1,
+                    Some(false) => accent += 1,
+                    Some(true) => secondary += 1,
+                    None => panic!(
+                        "{leds}: LED {i} a mix {:?} at phase {phase:.4}",
+                        channels(color)
+                    ),
+                }
+            }
+            assert!(
+                accent > 0 && secondary > 0,
+                "{leds}: not both colours at phase {phase:.4} ({accent}/{secondary}/{either})"
+            );
+            assert!(
+                accent.abs_diff(secondary) <= 2 + either,
+                "{leds}: {accent} accent vs {secondary} secondary ({either} at a trough) at phase {phase:.4}"
+            );
         }
     }
 }
