@@ -32,18 +32,23 @@
 //! **Colour** ([`ColorMode`]): the accent alone (onset groups differ only in how much white is mixed in); the palette
 //! (low onsets the accent, high onsets the secondary colour, mid onsets a mix; the flow alternates between the two);
 //! or the rainbow (the hue changes across the canvas and drifts over time; onset groups are a fixed hue step apart).
-//! 頻譜 keeps its own colouring by spectrum position ([`crate::lighting`]). 表演 never mixes the two palette colours
-//! at low brightness (that gives a muddy brown): its base and voice glow are the accent, the kick the accent, the
-//! snare and the shimmer the secondary colour; in the accent mode the layers differ in how much white is mixed in,
-//! in the rainbow every layer takes the hue of its place and the drum hits are whiter.
+//! 頻譜 keeps its own colouring by spectrum position ([`crate::lighting`]). 表演 shows both palette colours but never
+//! mixes them at any brightness (a mix at low brightness gives a muddy grey-violet or brown): one crest of its base
+//! wave is the accent, the next the secondary colour, and the colour switches outright in the darkest point of the
+//! trough between; the floor glow and the voice glow of a cell take the base colour of that cell; the kicks are the
+//! accent and the secondary colour in turn (every second kick, counting the kicks alone), the snare and the shimmer
+//! the secondary colour. In the accent mode the layers differ in how much white is mixed in; in the rainbow every
+//! layer takes the hue of its place and the drum hits are whiter.
 //!
 //! **Beats only add light.** A pixel is `floor × (1 − base) + base colour + beat colour`, then the brightness cap and
 //! the fade, exactly where [`crate::lighting`] applies them. The floor glow takes the colour the base layer has at
 //! that place (the accent; in the rainbow the hue there; in the palette the accent or the secondary colour, whichever
-//! the base is nearer there, never a blend of the two), so raising it brightens without washing every LED toward
-//! the accent. A single light and the LEDs no zone covers take the colour at the canvas centre. `base` is the part that flows without beats; everything
-//! a beat causes is multiplied by the rhythm strength (律動強度) and *added*, so a beat never makes any channel darker
-//! than the same frame without it, and at strength 0 the effect still flows but ignores beats.
+//! the base has there — for 表演 the colour of that crest, for the others the one the flow is nearer — never a
+//! blend of the two), so raising it brightens without washing every LED toward the accent. A single light and the
+//! LEDs no zone covers take the colour at the canvas centre (`u` 0.5, `v` 0; in 表演's palette it changes colour as
+//! the base flows past). `base` is the part that flows without beats; everything a beat causes is multiplied by the
+//! rhythm strength (律動強度) and *added*, so a beat never makes any channel darker than the same frame without it,
+//! and at strength 0 the effect still flows but ignores beats.
 //!
 //! **Properties.** Deterministic: the same inputs give the same frames (sparkle places and comet rows come from a
 //! hash of the event's serial number, not from a random generator). Frame-rate independent: everything is integrated
@@ -442,6 +447,8 @@ struct Event {
     v: f32,
     /// 表演: whether a drum hit also lights single lights (within the strongest of the last minute's budget).
     single: bool,
+    /// 表演: whether a kick is an odd one (counting the kicks alone), which the palette paints in the secondary colour.
+    second: bool,
 }
 
 const NO_EVENT: Event = Event {
@@ -454,6 +461,7 @@ const NO_EVENT: Event = Event {
     u: 0.5,
     v: 0.5,
     single: false,
+    second: false,
 };
 
 /// 表演: the centre of a drum hit along the long axis (its place `u` kept `performance_hit_inset` from both ends).
@@ -574,6 +582,8 @@ pub struct EffectEngine {
     high_energy: f32,
     /// 表演: where the last drum hit was placed along the long axis.
     last_hit: f32,
+    /// 表演: kicks launched so far (the palette alternates their colour by it).
+    kicks: u32,
     /// 表演: the clock and strength of every drum hit of the last [`SINGLE_RATE_WINDOW_SECONDS`], oldest first.
     single_window: VecDeque<(f64, f32)>,
 }
@@ -609,6 +619,7 @@ impl EffectEngine {
             voice_primed: false,
             high_energy: 0.0,
             last_hit: 0.5,
+            kicks: 0,
             single_window: VecDeque::with_capacity(SINGLE_RATE_CAPACITY),
         }
     }
@@ -636,6 +647,7 @@ impl EffectEngine {
         self.voice_primed = false;
         self.high_energy = 0.0;
         self.last_hit = 0.5;
+        self.kicks = 0;
         self.single_window.clear();
     }
 
@@ -810,6 +822,10 @@ impl EffectEngine {
                     let single = self.single_takes(unit(state.strength), tuning);
                     let place = self.launch(group, amount, u, hash_unit(self.launched, 3001));
                     self.events[place].single = single;
+                    if group == LOW {
+                        self.events[place].second = self.kicks % 2 == 1;
+                        self.kicks = self.kicks.wrapping_add(1);
+                    }
                 }
                 EffectKind::Comet | EffectKind::Flow | EffectKind::Spectrum => {}
             }
@@ -930,6 +946,7 @@ impl EffectEngine {
             u,
             v,
             single: false,
+            second: false,
         };
         self.launched = self.launched.wrapping_add(1);
         place
@@ -1148,7 +1165,7 @@ impl<'a> Painter<'a> {
     /// The floor colour of a single light and of the LEDs no zone covers: the floor colour at the canvas centre.
     fn centre_floor(&self) -> Rgb {
         match self.kind {
-            EffectKind::Performance => self.place_color(0.5),
+            EffectKind::Performance => self.place_color(0.5, 0.0),
             _ => self.flow(0.0).2,
         }
     }
@@ -1184,11 +1201,27 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// 表演: the colour of the base at long-axis place `u` (one hue, never a mix of the two palette colours); the
-    /// voice glow and the floor glow take it too.
-    fn place_color(&self, u: f32) -> Rgb {
+    /// 表演: the base wave's coordinate at the place `u` / `v` (wave cycles; a crest at every whole number, a trough
+    /// halfway between).
+    fn base_place(&self, u: f32, v: f32) -> f32 {
+        let t = self.tuning;
+        (u - 0.5 + v * t.flow_diagonal) * t.performance_base_waves - self.base_phase
+    }
+
+    /// 表演: the colour of the base at the place `u` / `v` (one colour, never a mix of the two palette colours); the
+    /// floor glow and the voice glow of that cell take it too. The palette gives each crest of the base wave one
+    /// colour, the accent and the secondary colour in turn, and switches in the darkest point of the trough between.
+    fn place_color(&self, u: f32, v: f32) -> Rgb {
         match self.mode {
-            ColorMode::Accent | ColorMode::Palette => self.palette.accent,
+            ColorMode::Accent => self.palette.accent,
+            ColorMode::Palette => {
+                let crest = (self.base_place(u, v) + 0.5).floor() as i64;
+                if crest.rem_euclid(2) == 0 {
+                    self.palette.accent
+                } else {
+                    self.palette.secondary
+                }
+            }
             ColorMode::Rainbow => Rgb::hue(self.drift_hue + self.tuning.rainbow_span_deg * u),
         }
     }
@@ -1380,11 +1413,14 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// 表演: the colour of a drum hit of `group` (kick or snare) at long-axis place `u`.
-    fn hit_color(&self, group: u8, u: f32) -> Rgb {
+    /// 表演: the colour of the drum hit `event` (kick or snare) at long-axis place `u`. The palette paints the kicks
+    /// the accent and the secondary colour in turn, the snares the secondary colour.
+    fn hit_color(&self, event: &Event, u: f32) -> Rgb {
         let t = self.tuning;
-        match (self.mode, group) {
-            (ColorMode::Accent, LOW) | (ColorMode::Palette, LOW) => self.palette.accent,
+        match (self.mode, event.group) {
+            (ColorMode::Accent, LOW) => self.palette.accent,
+            (ColorMode::Palette, LOW) if event.second => self.palette.secondary,
+            (ColorMode::Palette, LOW) => self.palette.accent,
             (ColorMode::Accent, _) => self
                 .palette
                 .accent
@@ -1426,23 +1462,23 @@ impl<'a> Painter<'a> {
                 if event.group != HIGH && event.single {
                     beat = add(
                         beat,
-                        self.hit_color(event.group, hit_centre(event, t)),
+                        self.hit_color(event, hit_centre(event, t)),
                         self.hit_amount(event),
                     );
                 }
             }
-            return self.pack(self.place_color(0.5), Rgb::BLACK, 0.0, beat);
+            return self.pack(self.place_color(0.5, 0.0), Rgb::BLACK, 0.0, beat);
         }
         let pitch = (canvas.long - 1) as f32;
         let across_scale = (canvas.short - 1) as f32 / pitch;
 
-        // 1. The base: a dim wave of one hue (never a mix of the two palette colours).
-        let p = (u - 0.5 + v * t.flow_diagonal) * t.performance_base_waves - self.base_phase;
+        // 1. The base: a dim wave, each cell in one colour (never a mix of the two palette colours).
+        let p = self.base_place(u, v);
         let wave = (0.5 + 0.5 * (std::f32::consts::TAU * p).cos())
             .max(0.0)
             .powf(t.flow_sharpness.max(0.01));
         let level = unit((t.performance_base + t.performance_base_depth * wave) * self.level);
-        let place_color = self.place_color(u);
+        let place_color = self.place_color(u, v);
         let mut light = Rgb::BLACK;
 
         // 2. The voice glow.
@@ -1534,7 +1570,7 @@ impl<'a> Painter<'a> {
             let dv = v - (event.v - 0.5) * across_scale;
             let shape = (-(du * du + dv * dv) / (width * width)).exp();
             if shape > DEAD_LEVEL {
-                light = add(light, self.hit_color(event.group, u), amount * shape);
+                light = add(light, self.hit_color(event, u), amount * shape);
             }
         }
         self.pack(place_color, place_color.scale(level), level, light)
