@@ -23,6 +23,7 @@ fn config(kind: EffectKind, color_mode: ColorMode) -> EffectConfig {
         color_mode,
         rhythm: 1.0,
         flow_speed: 0.5,
+        parts: PerformanceParts::ALL,
     }
 }
 
@@ -2609,5 +2610,329 @@ fn every_palette_cell_of_performance_is_its_base_colour_with_white_whatever_the_
             lit_by_drums * 10 > checked,
             "waves {waves}: only {lit_by_drums} of {checked} lit by the drums"
         );
+    }
+}
+
+// ---- 表演's parts (聲部) ----
+
+/// Which inputs of the scripted music reach the engine: the drum hits, the sung melody and the highs (their onsets
+/// and their energy).
+#[derive(Clone, Copy, Debug)]
+struct Feed {
+    drums: bool,
+    voice: bool,
+    highs: bool,
+}
+
+const FED: Feed = Feed {
+    drums: true,
+    voice: true,
+    highs: true,
+};
+
+const UNFED: Feed = Feed {
+    drums: false,
+    voice: false,
+    highs: false,
+};
+
+/// Frame `frame` (1-based, 60 fps) of the music of [`perform`]: a kick every half second, a high onset a sixth of a
+/// second after each (never on a snare's frame), a snare every second from one third, a steady high energy and the
+/// melody, each only when `feed` lets it through.
+fn feed_frame(engine: &mut EffectEngine, config: &EffectConfig, frame: usize, feed: Feed) {
+    let t = frame as f32 / 60.0;
+    let bands = [0.2 + 0.15 * (t * 1.3).sin(); 48];
+    let mut frame_beat = beat(
+        frame.is_multiple_of(30),
+        frame % 60 == 20,
+        feed.highs && frame % 30 == 10,
+    );
+    if feed.highs {
+        frame_beat.high.energy = 0.6;
+    }
+    let drums = if feed.drums {
+        drums_of(&frame_beat)
+    } else {
+        DrumFrame::default()
+    };
+    let voice = if feed.voice {
+        melody(t)
+    } else {
+        VoiceInput::SILENT
+    };
+    engine.advance_with_voice(
+        1.0 / 60.0,
+        &level(&bands),
+        &frame_beat,
+        &drums,
+        &voice,
+        config,
+        &EffectTuning::DEFAULT,
+    );
+}
+
+/// One frame on a strip, a matrix and a single light, one after another.
+fn shots(engine: &EffectEngine, config: &EffectConfig) -> Vec<u32> {
+    let mut out = draw(engine, &strip(20), config, false);
+    out.extend(draw(engine, &full_matrix(8, 4), config, false));
+    out.extend(draw(engine, &single(), config, false));
+    out
+}
+
+/// Every frame of a run of `frames`, with the parts and the feed of each frame from `plan`.
+fn run_parts(
+    kind: EffectKind,
+    mode: ColorMode,
+    frames: usize,
+    mut plan: impl FnMut(usize) -> (PerformanceParts, Feed),
+    mut check: impl FnMut(&EffectEngine, usize),
+) -> Vec<Vec<u32>> {
+    let mut engine = EffectEngine::new();
+    let mut out = Vec::new();
+    for frame in 1..=frames {
+        let (parts, feed) = plan(frame);
+        let config = EffectConfig {
+            parts,
+            ..config(kind, mode)
+        };
+        feed_frame(&mut engine, &config, frame, feed);
+        check(&engine, frame);
+        out.push(shots(&engine, &config));
+    }
+    out
+}
+
+/// The live drum hits and the live sparkles.
+fn live_groups(engine: &EffectEngine) -> (usize, usize) {
+    let alive = || engine.events.iter().filter(|event| event.alive);
+    let drums = alive().filter(|event| event.group != HIGH).count();
+    (drums, alive().count() - drums)
+}
+
+#[test]
+fn performance_parts_default_on() {
+    assert_eq!(PerformanceParts::default(), PerformanceParts::ALL);
+    assert_eq!(EffectConfig::default().parts, PerformanceParts::ALL);
+    let all = PerformanceParts::ALL;
+    assert!(all.drums && all.voice && all.shimmer);
+    let none = PerformanceParts::NONE;
+    assert!(!none.drums && !none.voice && !none.shimmer);
+}
+
+#[test]
+fn a_performance_part_that_is_off_is_gone_and_the_others_stay_pixel_for_pixel() {
+    let parts_of = |drums: bool, voice: bool, shimmer: bool| PerformanceParts {
+        drums,
+        voice,
+        shimmer,
+    };
+    // (the parts drawn, the feed that draws the same picture with every part on)
+    let cases = [
+        (
+            parts_of(false, true, true),
+            Feed {
+                drums: false,
+                ..FED
+            },
+        ),
+        (
+            parts_of(true, false, true),
+            Feed {
+                voice: false,
+                ..FED
+            },
+        ),
+        (
+            parts_of(true, true, false),
+            Feed {
+                highs: false,
+                ..FED
+            },
+        ),
+        (PerformanceParts::NONE, UNFED),
+    ];
+    for mode in MODES {
+        let full = run_parts(
+            EffectKind::Performance,
+            mode,
+            180,
+            |_| (PerformanceParts::ALL, FED),
+            |_, _| {},
+        );
+        for (parts, feed) in cases {
+            let drawn = run_parts(
+                EffectKind::Performance,
+                mode,
+                180,
+                |_| (parts, FED),
+                |engine, frame| {
+                    let (drums, highs) = live_groups(engine);
+                    if !parts.drums {
+                        assert_eq!(drums, 0, "{mode:?} {parts:?} frame {frame}: a drum hit");
+                    }
+                    if !parts.shimmer {
+                        assert_eq!(highs, 0, "{mode:?} {parts:?} frame {frame}: a sparkle");
+                    }
+                    if !parts.voice {
+                        assert_eq!(engine.voice().0, 0.0, "{mode:?} {parts:?}: a voice glow");
+                    }
+                },
+            );
+            let expected = run_parts(
+                EffectKind::Performance,
+                mode,
+                180,
+                |_| (PerformanceParts::ALL, feed),
+                |_, _| {},
+            );
+            assert_eq!(
+                drawn, expected,
+                "{mode:?} {parts:?}: the other layers changed"
+            );
+            assert_ne!(drawn, full, "{mode:?} {parts:?}: the part never showed");
+        }
+        // Every part off: the flowing base alone, as in silence without a voice.
+        let plain = config(EffectKind::Performance, mode);
+        let mut engine = EffectEngine::new();
+        let mut base = Vec::new();
+        perform(&mut engine, &plain, 60, 180, false, false, |engine, _| {
+            base.push(shots(engine, &plain))
+        });
+        let bare = run_parts(
+            EffectKind::Performance,
+            mode,
+            180,
+            |_| (PerformanceParts::NONE, FED),
+            |_, _| {},
+        );
+        assert_eq!(bare, base, "{mode:?}: more than the flowing base");
+    }
+}
+
+#[test]
+fn a_single_light_without_drums_shows_only_its_floor_glow() {
+    for mode in MODES {
+        let all = config(EffectKind::Performance, mode);
+        let config = EffectConfig {
+            parts: PerformanceParts {
+                drums: false,
+                ..PerformanceParts::ALL
+            },
+            ..all
+        };
+        let mut engine = EffectEngine::new();
+        let mut with_drums = EffectEngine::new();
+        let mut lit_with_drums = false;
+        for frame in 1..=180 {
+            feed_frame(&mut engine, &config, frame, FED);
+            assert_eq!(
+                draw(&engine, &single(), &config, false)[0],
+                performance_single_floor(&engine, mode),
+                "{mode:?} frame {frame}"
+            );
+            feed_frame(&mut with_drums, &all, frame, FED);
+            lit_with_drums |= draw(&with_drums, &single(), &all, false)[0]
+                != performance_single_floor(&with_drums, mode);
+        }
+        assert!(
+            lit_with_drums,
+            "{mode:?}: with the drums on the hits light it"
+        );
+    }
+}
+
+/// One part switched on (`true`) or off, with every other part on, and the feed that leaves only that part's input
+/// out instead.
+type Switch = fn(bool) -> (PerformanceParts, Feed);
+
+const SWITCHES: [Switch; 3] = [
+    |on| {
+        (
+            PerformanceParts {
+                drums: on,
+                ..PerformanceParts::ALL
+            },
+            Feed { drums: on, ..FED },
+        )
+    },
+    |on| {
+        (
+            PerformanceParts {
+                voice: on,
+                ..PerformanceParts::ALL
+            },
+            Feed { voice: on, ..FED },
+        )
+    },
+    |on| {
+        (
+            PerformanceParts {
+                shimmer: on,
+                ..PerformanceParts::ALL
+            },
+            Feed { highs: on, ..FED },
+        )
+    },
+];
+
+#[test]
+fn switching_a_part_live_is_as_if_its_input_stopped_and_started() {
+    // On for the first second, off for the next, on again for the last.
+    let on = |frame: usize| !(61..=120).contains(&frame);
+    for mode in MODES {
+        for switch in SWITCHES {
+            let name = switch(false).0;
+            let toggled = run_parts(
+                EffectKind::Performance,
+                mode,
+                180,
+                |frame| (switch(on(frame)).0, FED),
+                |_, _| {},
+            );
+            // What was lit before the switch fades as it would have (no cut, no jump), nothing builds up while
+            // off, and the part is back with its next input.
+            let fed = run_parts(
+                EffectKind::Performance,
+                mode,
+                180,
+                |frame| (PerformanceParts::ALL, switch(on(frame)).1),
+                |_, _| {},
+            );
+            assert_eq!(toggled, fed, "{mode:?} {name:?}");
+            let never_back = run_parts(
+                EffectKind::Performance,
+                mode,
+                180,
+                |frame| (switch(frame <= 60).0, FED),
+                |_, _| {},
+            );
+            assert_ne!(
+                toggled[120..],
+                never_back[120..],
+                "{mode:?} {name:?}: not back on"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_performance_parts_change_no_other_effect() {
+    for kind in [
+        EffectKind::Flow,
+        EffectKind::Pulse,
+        EffectKind::Comet,
+        EffectKind::Spectrum,
+    ] {
+        for mode in MODES {
+            let all = run_parts(kind, mode, 120, |_| (PerformanceParts::ALL, FED), |_, _| {});
+            let none = run_parts(
+                kind,
+                mode,
+                120,
+                |_| (PerformanceParts::NONE, FED),
+                |_, _| {},
+            );
+            assert_eq!(all, none, "{kind:?} {mode:?}");
+        }
     }
 }

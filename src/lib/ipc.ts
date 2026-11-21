@@ -1165,6 +1165,12 @@ export interface OpenRgbEffectSettings {
   smoothingPercent: number;
   /** 0..100: accent glow kept while quiet. */
   floorPercent: number;
+  /** 表演 › 聲部: the drum highlights (on by default). */
+  performanceDrums: boolean;
+  /** 表演 › 聲部: the voice glow (on by default). */
+  performanceVoice: boolean;
+  /** 表演 › 聲部: the high shimmer, twinkles and sparkles (on by default). */
+  performanceShimmer: boolean;
 }
 /** A device's choices, keyed by name and location; a device that is not listed is checked and not reversed. */
 export interface OpenRgbDeviceChoice {

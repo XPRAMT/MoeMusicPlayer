@@ -30,7 +30,9 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::time::Instant;
 
-use player_openrgb::effects::{EffectConfig, EffectEngine, EffectKind, EffectTuning, VoiceInput};
+use player_openrgb::effects::{
+    EffectConfig, EffectEngine, EffectKind, EffectTuning, PerformanceParts, VoiceInput,
+};
 use player_openrgb::lighting::{ColorMode, Palette, Rgb, Spectrum};
 use player_openrgb::protocol::{
     Matrix, Zone, MATRIX_NO_LED, ZONE_TYPE_LINEAR, ZONE_TYPE_MATRIX, ZONE_TYPE_SINGLE,
@@ -312,6 +314,7 @@ fn main() {
                 color_mode,
                 rhythm,
                 flow_speed,
+                parts: PerformanceParts::ALL,
             };
             let mut engine = EffectEngine::new();
             let mut strips = Image::new(strips_width, FRAMES * ROW);

@@ -149,6 +149,12 @@
     ['palette', tr('色盤'), tr('主色加上次要顏色，開啟自動主色時兩色都取自封面')],
     ['rainbow', tr('彩虹'), tr('色相隨時間緩慢變化')],
   ] as const;
+  // 表演's parts (聲部), each on its own check box: off draws only what is left (all off: the flowing base alone).
+  const PART_CHOICES = [
+    ['performanceDrums', tr('鼓'), tr('大鼓與小鼓在隨機位置打亮燈光；單顆燈的裝置只顯示鼓點')],
+    ['performanceVoice', tr('人聲'), tr('柔光跟著人聲的音高移動，亮度隨歌聲大小')],
+    ['performanceShimmer', tr('高音閃爍'), tr('鈸這類高頻聲音帶來細碎閃爍')],
+  ] as const;
   const SLIDERS = [
     { key: 'rhythmPercent', label: tr('律動強度'), hint: tr('節拍讓燈光變亮的幅度，疊加在底光之上；0% 時不隨節拍變化'), range: OPENRGB_RHYTHM_PERCENT_RANGE },
     { key: 'flowSpeedPercent', label: tr('流動速度'), hint: tr('顏色與光點移動的快慢'), range: OPENRGB_FLOW_SPEED_PERCENT_RANGE },
@@ -368,6 +374,25 @@
       {/each}
     </div>
   </div>
+  {#if s.settings.effect.kind === 'performance'}
+    <div class="cover-corner-setting" role="group" aria-label={tr("RGB 燈效聲部")}>
+      <span class="cover-corner-setting-label"><strong>{tr("聲部")}</strong></span>
+      {#each PART_CHOICES as [key, label, hint] (key)}
+        <label class="settings-check">
+          <input
+            type="checkbox"
+            checked={s.settings.effect[key]}
+            onchange={(event) => saveEffect({ [key]: event.currentTarget.checked }, true)}
+          />
+          <span class="settings-check-copy">
+            <strong>{label}</strong>
+            <small>{hint}</small>
+          </span>
+        </label>
+      {/each}
+      <p class="source-muted-note">{tr("只用在「表演」燈效；全部取消時只剩流動底光。")}</p>
+    </div>
+  {/if}
   {#each SLIDERS as slider (slider.key)}
     <div class="lyrics-preference-range">
       <span><strong>{slider.label}</strong><output>{s.settings.effect[slider.key]}%</output></span>

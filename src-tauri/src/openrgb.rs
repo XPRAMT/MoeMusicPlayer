@@ -36,7 +36,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use player_openrgb::client::{Client, ClientError};
-use player_openrgb::effects::{EffectConfig, EffectEngine, EffectKind, VoiceInput};
+use player_openrgb::effects::{
+    EffectConfig, EffectEngine, EffectKind, PerformanceParts, VoiceInput,
+};
 use player_openrgb::lighting::{self, ColorMode, Palette, Rgb, Spectrum, ZoneKind};
 use player_openrgb::protocol::{Device, Mode};
 use player_output_rules::{Action, FailureClass, RetryTracker, Trigger};
@@ -801,6 +803,11 @@ fn effect_config(effect: &OpenRgbEffect) -> EffectConfig {
         color_mode: color_mode(effect.color_mode),
         rhythm: f32::from(effect.rhythm_percent) / 100.0,
         flow_speed: f32::from(effect.flow_speed_percent) / 100.0,
+        parts: PerformanceParts {
+            drums: effect.performance_drums,
+            voice: effect.performance_voice,
+            shimmer: effect.performance_shimmer,
+        },
     }
 }
 
@@ -1588,6 +1595,40 @@ mod tests {
                 color_mode: ColorMode::Palette,
                 rhythm: 0.4,
                 flow_speed: 1.0,
+                parts: PerformanceParts::ALL,
+            }
+        );
+        // 聲部: each part of the performance reaches the engine on its own.
+        let parts = |drums: bool, voice: bool, shimmer: bool| {
+            effect_config(&OpenRgbEffect {
+                performance_drums: drums,
+                performance_voice: voice,
+                performance_shimmer: shimmer,
+                ..OpenRgbEffect::default()
+            })
+            .parts
+        };
+        assert_eq!(parts(true, true, true), PerformanceParts::ALL);
+        assert_eq!(parts(false, false, false), PerformanceParts::NONE);
+        assert_eq!(
+            parts(false, true, true),
+            PerformanceParts {
+                drums: false,
+                ..PerformanceParts::ALL
+            }
+        );
+        assert_eq!(
+            parts(true, false, true),
+            PerformanceParts {
+                voice: false,
+                ..PerformanceParts::ALL
+            }
+        );
+        assert_eq!(
+            parts(true, true, false),
+            PerformanceParts {
+                shimmer: false,
+                ..PerformanceParts::ALL
             }
         );
         let kinds = [

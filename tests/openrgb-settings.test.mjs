@@ -5,6 +5,7 @@ import {
   DEFAULT_OPENRGB_COLOR_MODE,
   DEFAULT_OPENRGB_EFFECT_KIND,
   DEFAULT_OPENRGB_FLOW_SPEED_PERCENT,
+  DEFAULT_OPENRGB_PERFORMANCE_PART,
   DEFAULT_OPENRGB_RHYTHM_PERCENT,
   DEFAULT_OPENRGB_SETTINGS,
   OPENRGB_BRIGHTNESS_PERCENT_RANGE,
@@ -166,7 +167,8 @@ test('the RGB pages have a control for every stored key', () => {
   assert.match(component, /onclick=\{\(\) => saveEffect\(\{ colorMode \}, true\)\}/);
   const sliderKeys = [...component.matchAll(/\{ key: '(\w+)', label: tr\('([^']+)'\)/g)].map((match) => match[1]);
   const choiceKeys = ['kind', 'colorMode'];
-  assert.deepEqual([...choiceKeys, ...sliderKeys].sort(), Object.keys(fixture.defaults.effect).sort());
+  const partKeys = [...component.matchAll(/\['(performance\w+)', tr\('/g)].map((match) => match[1]);
+  assert.deepEqual([...choiceKeys, ...sliderKeys, ...partKeys].sort(), Object.keys(fixture.defaults.effect).sort());
   assert.match(component, /\{ key: 'rhythmPercent', label: tr\('律動強度'\)/);
   assert.match(component, /\{ key: 'flowSpeedPercent', label: tr\('流動速度'\)/);
   // 燈效 comes first, then the colour, then the sliders.
@@ -179,6 +181,31 @@ test('the RGB pages have a control for every stored key', () => {
   assert.match(loop, /tr\("反轉方向"\)/);
   assert.ok(!/\{#if/.test(loop), 'no condition on the device');
   for (const key of ['enabled', 'host', 'port']) assert.match(component, new RegExp(`s\\.settings\\.${key}\\b`), key);
+});
+
+test('表演 › 聲部: three check boxes under the colour, only for the performance, each on by default on both sides', () => {
+  const effect = DEFAULT_OPENRGB_SETTINGS.effect;
+  for (const key of ['performanceDrums', 'performanceVoice', 'performanceShimmer']) {
+    assert.equal(effect[key], DEFAULT_OPENRGB_PERFORMANCE_PART, key);
+    assert.match(ipc, new RegExp(`\\b${key}: boolean;`), `${key} in the IPC type`);
+  }
+  assert.equal(DEFAULT_OPENRGB_PERFORMANCE_PART, true);
+  assert.match(settingsRs, /pub const DEFAULT_PERFORMANCE_PART: bool = true;/);
+  for (const name of ['performance_drums', 'performance_voice', 'performance_shimmer']) {
+    assert.match(settingsRs, new RegExp(`${name}: Self::DEFAULT_PERFORMANCE_PART,`), `${name} default in Rust`);
+    assert.match(openrgbRs, new RegExp(`: effect\\.${name},`), `${name} reaches the engine`);
+  }
+  assert.match(
+    component,
+    /const PART_CHOICES = \[\s*\['performanceDrums', tr\('鼓'\)[^\n]*\n\s*\['performanceVoice', tr\('人聲'\)[^\n]*\n\s*\['performanceShimmer', tr\('高音閃爍'\)[^\n]*\n\s*\] as const;/,
+  );
+  const start = component.indexOf("{#if s.settings.effect.kind === 'performance'}");
+  const group = component.slice(start, component.indexOf('{/if}', start));
+  assert.ok(start > component.indexOf('{#each COLOR_CHOICES') && start < component.indexOf('{#each SLIDERS'), 'right under the colour');
+  assert.match(group, /<div class="cover-corner-setting" role="group" aria-label=\{tr\("RGB 燈效聲部"\)\}>\s*<span class="cover-corner-setting-label"><strong>\{tr\("聲部"\)\}<\/strong><\/span>/);
+  assert.match(group, /\{#each PART_CHOICES as \[key, label, hint\] \(key\)\}\s*<label class="settings-check">\s*<input\s+type="checkbox"\s+checked=\{s\.settings\.effect\[key\]\}\s+onchange=\{\(event\) => saveEffect\(\{ \[key\]: event\.currentTarget\.checked \}, true\)\}/);
+  assert.match(group, /<span class="settings-check-copy">\s*<strong>\{label\}<\/strong>\s*<small>\{hint\}<\/small>/);
+  assert.match(group, /<p class="source-muted-note">\{tr\("只用在「表演」燈效；全部取消時只剩流動底光。"\)\}<\/p>/);
 });
 
 test('the device line names how the lighting draws it', () => {

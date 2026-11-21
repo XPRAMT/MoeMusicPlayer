@@ -1762,7 +1762,8 @@ pub enum OpenRgbColorMode {
 
 /// The lighting's own look and response (not the page effect's): the effect and its colours, how strongly beats show
 /// and how fast colour moves, the brightness cap, smoothing (the page's follower with this value) and the floor glow
-/// kept while quiet. There is no sound sensitivity (removed, the owner's decision): the lighting reacts at 100 %
+/// kept while quiet, and which parts (聲部) of the performance are drawn: its drums, voice glow and shimmer, each on by
+/// default (a file without them reads them as on; the flowing base is always drawn). There is no sound sensitivity (removed, the owner's decision): the lighting reacts at 100 %
 /// (`OPENRGB_SENSITIVITY_PERCENT` in openrgb.rs); a stored `sensitivityPercent` is ignored and not written back.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -1774,6 +1775,12 @@ pub struct OpenRgbEffect {
     pub brightness_percent: u8,
     pub smoothing_percent: u8,
     pub floor_percent: u8,
+    /// 表演 › 聲部 › 鼓: the kick and snare highlights.
+    pub performance_drums: bool,
+    /// 表演 › 聲部 › 人聲: the voice glow.
+    pub performance_voice: bool,
+    /// 表演 › 聲部 › 高音閃爍: the twinkles and sparkles of the highs.
+    pub performance_shimmer: bool,
 }
 
 impl OpenRgbEffect {
@@ -1788,6 +1795,8 @@ impl OpenRgbEffect {
     pub const DEFAULT_COLOR_MODE: OpenRgbColorMode = OpenRgbColorMode::Palette;
     pub const DEFAULT_RHYTHM_PERCENT: u8 = 70;
     pub const DEFAULT_FLOW_SPEED_PERCENT: u8 = 50;
+    /// Every part of the performance (drums, voice, shimmer) is on by default.
+    pub const DEFAULT_PERFORMANCE_PART: bool = true;
 
     pub fn normalized(self) -> Self {
         let within = |value: u8, (low, high): (u8, u8)| value.clamp(low, high);
@@ -1799,6 +1808,7 @@ impl OpenRgbEffect {
             brightness_percent: within(self.brightness_percent, Self::BRIGHTNESS_PERCENT_RANGE),
             smoothing_percent: within(self.smoothing_percent, Self::SMOOTHING_PERCENT_RANGE),
             floor_percent: within(self.floor_percent, Self::FLOOR_PERCENT_RANGE),
+            ..self
         }
     }
 }
@@ -1815,6 +1825,9 @@ impl Default for OpenRgbEffect {
             brightness_percent: 100,
             smoothing_percent: visualizer.smoothing_percent,
             floor_percent: 10,
+            performance_drums: Self::DEFAULT_PERFORMANCE_PART,
+            performance_voice: Self::DEFAULT_PERFORMANCE_PART,
+            performance_shimmer: Self::DEFAULT_PERFORMANCE_PART,
         }
     }
 }
@@ -1894,6 +1907,11 @@ pub fn lenient_openrgb(value: Option<&serde_json::Value>) -> OpenRgbSettings {
     let percent = |object: Option<&JsonObject>, name: &str, default: u8| {
         number(object, name).map_or(default, |value| value.clamp(0.0, 255.0) as u8)
     };
+    let flag = |object: Option<&JsonObject>, name: &str, default: bool| {
+        field(object, name)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(default)
+    };
     let host = field(root, "host")
         .and_then(|value| value.as_str().map(|host| host.trim().to_owned()))
         .filter(|host| {
@@ -1943,6 +1961,9 @@ pub fn lenient_openrgb(value: Option<&serde_json::Value>) -> OpenRgbSettings {
             brightness_percent: percent(effect, "brightnessPercent", d.brightness_percent),
             smoothing_percent: percent(effect, "smoothingPercent", d.smoothing_percent),
             floor_percent: percent(effect, "floorPercent", d.floor_percent),
+            performance_drums: flag(effect, "performanceDrums", d.performance_drums),
+            performance_voice: flag(effect, "performanceVoice", d.performance_voice),
+            performance_shimmer: flag(effect, "performanceShimmer", d.performance_shimmer),
         }
         .normalized(),
     }
@@ -5495,6 +5516,53 @@ mod tests {
             store.snapshot().unwrap().openrgb,
             OpenRgbSettings::default()
         );
+        store
+            .update(|settings| {
+                settings.openrgb = read.clone();
+                Ok(())
+            })
+            .unwrap();
+        let reopened = SettingsStore::open(&path, AppSettings::default()).unwrap();
+        assert_eq!(reopened.snapshot().unwrap().openrgb, read);
+    }
+
+    #[test]
+    fn openrgb_performance_parts_default_on_and_round_trip() {
+        let defaults = OpenRgbEffect::default();
+        assert!(
+            defaults.performance_drums
+                && defaults.performance_voice
+                && defaults.performance_shimmer
+        );
+        // A file written before the parts existed reads every part as on.
+        let old = lenient_openrgb(Some(&serde_json::json!({
+            "effect": { "kind": "performance", "colorMode": "rainbow" }
+        })));
+        assert!(old.effect.performance_drums);
+        assert!(old.effect.performance_voice);
+        assert!(old.effect.performance_shimmer);
+        let derived: OpenRgbEffect = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(derived, defaults, "the derived reader agrees");
+        // Each part is kept on its own; a value that is not a boolean reads as on.
+        let read = lenient_openrgb(Some(&serde_json::json!({
+            "effect": { "performanceDrums": false, "performanceVoice": "no", "performanceShimmer": false }
+        })));
+        assert!(!read.effect.performance_drums);
+        assert!(read.effect.performance_voice);
+        assert!(!read.effect.performance_shimmer);
+        let saved = serde_json::to_value(&read).unwrap();
+        assert_eq!(saved["effect"]["performanceDrums"], false);
+        assert_eq!(saved["effect"]["performanceVoice"], true);
+        assert_eq!(saved["effect"]["performanceShimmer"], false);
+        assert_eq!(
+            read.effect.normalized(),
+            read.effect,
+            "normalizing keeps the parts"
+        );
+        // Through the settings file itself (the file the backup carries).
+        let directory = test_directory("openrgb-performance-parts");
+        let path = directory.join("settings.json");
+        let store = SettingsStore::open(&path, AppSettings::default()).unwrap();
         store
             .update(|settings| {
                 settings.openrgb = read.clone();

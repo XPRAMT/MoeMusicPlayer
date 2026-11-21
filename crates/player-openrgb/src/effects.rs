@@ -20,6 +20,7 @@
 //!   shows only the drum hits over the floor glow, each hit in the colour of its own place, and of those only about
 //!   [`EffectTuning::performance_single_hits_per_minute`]: while the drum hits of the last minute are more than that
 //!   budget, only the strongest of them light it (no minimal gap; a song with fewer hits lights it on every one).
+//!   The drums, the voice glow and the shimmer (聲部) can each be turned off ([`PerformanceParts`]); the flow stays.
 //! - [`EffectKind::Flow`] 流光: colour waves travel along the long axis (slanted on a matrix). The waves move faster
 //!   when the music is louder and never stop; every beat brightens the whole canvas for a moment.
 //! - [`EffectKind::Pulse`] 脈衝: every onset launches a ring from the centre outward (to both ends of a strip, a
@@ -104,6 +105,41 @@ impl EffectKind {
     ];
 }
 
+/// 表演's parts (聲部) the user turned on (ADR 0066 D5); the flowing base is always drawn. A part that is off is not
+/// fed: no drum hit or sparkle is launched for it, the voice glow follows silence and the twinkles see no high energy,
+/// so nothing of it builds up while it is off. What it had already lit fades as it would have (no cut), and it comes
+/// back with the next input once it is on again. Every other effect ignores it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PerformanceParts {
+    /// 鼓: the kick and snare highlights (on a single light the only beat light).
+    pub drums: bool,
+    /// 人聲: the voice glow.
+    pub voice: bool,
+    /// 高音閃爍: the twinkles from the high energy and the sparkles of the high onsets.
+    pub shimmer: bool,
+}
+
+impl PerformanceParts {
+    /// Every part on (the default).
+    pub const ALL: PerformanceParts = PerformanceParts {
+        drums: true,
+        voice: true,
+        shimmer: true,
+    };
+    /// Every part off: only the flowing base.
+    pub const NONE: PerformanceParts = PerformanceParts {
+        drums: false,
+        voice: false,
+        shimmer: false,
+    };
+}
+
+impl Default for PerformanceParts {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 /// The user's settings of the effect. The defaults are provisional (ADR 0066 D5).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EffectConfig {
@@ -115,6 +151,8 @@ pub struct EffectConfig {
     /// 流動速度 0..1: scales every motion between [`EffectTuning::speed_scale_min`] and
     /// [`EffectTuning::speed_scale_max`].
     pub flow_speed: f32,
+    /// 聲部: which parts of 表演 are drawn (the other effects ignore it).
+    pub parts: PerformanceParts,
 }
 
 impl Default for EffectConfig {
@@ -124,6 +162,7 @@ impl Default for EffectConfig {
             color_mode: ColorMode::Accent,
             rhythm: 0.7,
             flow_speed: 0.5,
+            parts: PerformanceParts::ALL,
         }
     }
 }
@@ -759,8 +798,20 @@ impl EffectEngine {
             (self.drift + dt64 * f64::from(tuning.rainbow_drift_deg_per_s)).rem_euclid(360.0);
         self.base_phase += dt64 * f64::from(scale * tuning.performance_base_cycles.max(0.0));
         self.time += dt64;
+        // 表演's parts that are off get no input (`PerformanceParts`): the voice glow follows silence (it fades out
+        // and, once on again, appears where the voice is) and the twinkles see no high energy.
+        let parts = config.parts;
+        let voice = if parts.voice {
+            voice
+        } else {
+            &VoiceInput::SILENT
+        };
         self.follow_voice(dt, voice, tuning);
-        self.high_energy = unit(beat.high.energy);
+        self.high_energy = if parts.shimmer {
+            unit(beat.high.energy)
+        } else {
+            0.0
+        };
 
         let fade = decay(dt, tuning.flow_beat_decay_seconds);
         for flash in &mut self.flash {
@@ -806,8 +857,12 @@ impl EffectEngine {
                     self.launch(group, amount, 0.5, 0.5);
                 }
                 EffectKind::Performance if group == HIGH => {
-                    self.launch(group, amount, 0.5, 0.5);
+                    if parts.shimmer {
+                        self.launch(group, amount, 0.5, 0.5);
+                    }
                 }
+                // Drums that are off launch nothing and do not count for single lights.
+                EffectKind::Performance if !parts.drums => {}
                 EffectKind::Performance => {
                     // Highs that start with a snare belong to it and strengthen it.
                     if group == MID && beat.high.onset {
