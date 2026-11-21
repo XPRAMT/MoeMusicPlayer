@@ -4478,12 +4478,19 @@
     if (!playbackReady || isSendingPlaybackCommand || isSeeking) return;
     if (playback?.isPlaying) {
       await sendPlaybackCommand(() => invokeCommand('playback_pause', {}));
-    } else if (playback?.currentTrack?.id) {
-      const trackId = playback.currentTrack.id;
-      await sendPlaybackCommand(() =>
-        invokeCommand('playback_play', { trackId }),
-      );
+    } else {
+      await playCurrentTrack();
     }
+  }
+
+  /** Play the current track from where it is (the play button's branch; the queue is kept). Playing already: nothing. */
+  async function playCurrentTrack(): Promise<void> {
+    if (!playbackReady || isSendingPlaybackCommand || isSeeking || playback?.isPlaying) return;
+    const trackId = playback?.currentTrack?.id;
+    if (!trackId) return;
+    await sendPlaybackCommand(() =>
+      invokeCommand('playback_play', { trackId }),
+    );
   }
 
   async function controlPlayback(
@@ -6710,6 +6717,7 @@
                   sharedState={lyricsState}
                   layoutFrozen={coverZooming}
                   onSeek={commitPlaybackSeek}
+                  onPlay={playCurrentTrack}
                   durationMs={playback?.durationMs ?? null}
                 />
               {/snippet}

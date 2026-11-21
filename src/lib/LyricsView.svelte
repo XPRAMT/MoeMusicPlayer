@@ -4,10 +4,24 @@
   import { emit, listen } from '@tauri-apps/api/event';
   import { IconPlayerPlay } from '@tabler/icons-svelte-runes';
   import { defaultLyricsApi, type LyricsApi } from './lyrics-api';
-  import { seekPlayback } from './ipc';
+  import { invokeCommand, seekPlayback } from './ipc';
   import { formatDuration } from './format';
   import { appTooltip } from './app-tooltip.js';
-  import { browseButtonIndex, browseButtonOpacity, browseCueAction, browseHoldAfterScroll, browseSeekPositionMs, findBrowseCentreRow } from './lyrics-browse.js';
+  import {
+    accumulateWheelSteps,
+    browseButtonIndex,
+    browseButtonOpacity,
+    browseCueAction,
+    browseHoldAfterScroll,
+    browseSeekPositionMs,
+    centredRowScrollTop,
+    clampScrollTop,
+    findBrowseCentreRow,
+    initialWheelStepState,
+    shouldPlayAfterBrowseSeek,
+    wheelNotches,
+    wheelTargetRow,
+  } from './lyrics-browse.js';
   import type {
     LyricLine,
     LyricsCandidate,
@@ -141,8 +155,11 @@
      *  is rebuilt once, instantly, when this turns false. */
     layoutFrozen?: boolean;
     /** Seeks for the browse-and-seek play button (the shell's own seek, which goes through `seekPlayback`); alone the
-     *  view calls `seekPlayback` itself. */
+     *  view calls `seekPlayback` itself. Resolving to `false` (or throwing) means the seek did not happen. */
     onSeek?: (positionMs: number) => Promise<unknown>;
+    /** After the play button's seek succeeded while the track is not playing: start playing the current track (the
+     *  shell's play command, which keeps the queue); alone the view sends `playback_play` itself. */
+    onPlay?: () => Promise<unknown>;
     /** The track's length: a line whose seek target is at or past it gets no play button. Unknown: not limited. */
     durationMs?: number | null;
   }
@@ -162,6 +179,7 @@
     sharedState,
     layoutFrozen = false,
     onSeek = (positionMs: number) => seekPlayback(positionMs),
+    onPlay = () => (trackId ? invokeCommand('playback_play', { trackId }) : Promise.resolve()),
     durationMs = null,
   }: Props = $props();
 
@@ -240,16 +258,24 @@
   // It replaces the browser's smooth scrollTo, whose length the browser picks, so the scroll can end on the line start.
   // Both the cue advance and the delay-change glide are one retargetable Hermite glide (lyrics-scroll-glide.ts), so a new
   // target taken mid-flight keeps the position and speed continuous. Positions are written in whole device pixels.
+  // The same glide also carries the user's wheel steps (one line per notch); `wheelGliding` tells them apart: while it
+  // is the wheel's, the view is browsing and following the current line never takes it over (`userScrollActive`).
   let cueScrollFrame = 0;
   let cueGlide: ScrollGlide | null = null;
+  let wheelGliding = false;
+  /** The row the running wheel glide goes to (-1: none, or its target was clamped at an end). */
+  let wheelTargetIndex = -1;
   function stopCueScroll(): void {
     if (cueScrollFrame) cancelAnimationFrame(cueScrollFrame);
     cueScrollFrame = 0;
     cueGlide = null;
+    wheelGliding = false;
+    wheelTargetIndex = -1;
     timedSmoothScrolling = false;
   }
-  function runCueGlide(element: HTMLDivElement, glide: ScrollGlide): void {
+  function runCueGlide(element: HTMLDivElement, glide: ScrollGlide, byWheel = false): void {
     cueGlide = glide;
+    wheelGliding = byWheel;
     timedSmoothScrolling = true;
     // Rows the glide brings in are rendered before it moves (union of the view and the glide's range).
     refreshTimedWindow();
@@ -260,10 +286,18 @@
       const top = snapToDevicePixel(glidePosition(current, now), window.devicePixelRatio);
       if (Math.abs(element.scrollTop - top) >= 0.5 / (window.devicePixelRatio || 1)) element.scrollTop = top;
       if (now < current.startedAt + current.durationMs) { cueScrollFrame = requestAnimationFrame(step); return; }
+      const endedWheel = wheelGliding;
       cueScrollFrame = 0;
       cueGlide = null;
+      wheelGliding = false;
+      wheelTargetIndex = -1;
       timedSmoothScrolling = false;
       correctTimedCenter();
+      // The wheel's scroll ended: the browse hold starts (once the scroll event of this last write has been handled).
+      if (endedWheel) {
+        noteBrowseScrollEnded();
+        requestAnimationFrame(() => noteBrowseScrollEnded());
+      }
     };
     cueScrollFrame = requestAnimationFrame(step);
   }
@@ -499,7 +533,7 @@
   }
 
   function userScrollActive(): boolean {
-    return pointerHeld || touchHeld || timedUserScrolling;
+    return pointerHeld || touchHeld || timedUserScrolling || wheelGliding;
   }
   /** Browsing: the row under the viewport centre, from the layout the virtual window already uses (no DOM reads
    *  beyond the scroll position and height the window reads too). */
@@ -518,13 +552,113 @@
     if (!browsing) return;
     browseHoldUntil = browseHoldAfterScroll(browseHoldUntil, { userActive: userScrollActive() || browseScrolling, now: performance.now() });
   }
+  // Wheel steps one line per notch (ADR 0029), on the timed and the plain lyrics alike: the count (`wheelNotches`,
+  // `accumulateWheelSteps`) and the target row (`wheelTargetRow`) are the shared pure functions; the move is the one
+  // lyric glide (`retargetGlide`, LYRIC_OFFSET_GLIDE_MS), so quick notches bend the running glide toward the new line.
+  let wheelSteps = initialWheelStepState();
+  function prefersReducedMotion(): boolean {
+    return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  }
+  /** Whole lines of this wheel event (0 while a notch is still being collected). */
+  function takeWheelSteps(event: WheelEvent, viewportHeight: number): number {
+    const next = accumulateWheelSteps(wheelSteps, { notches: wheelNotches(event, viewportHeight), now: performance.now() });
+    wheelSteps = next.state;
+    return next.steps;
+  }
+  function glideRunning(glide: ScrollGlide | null, now: number): glide is ScrollGlide {
+    return glide !== null && now < glide.startedAt + glide.durationMs;
+  }
+  function onTimedWheel(element: HTMLDivElement, event: WheelEvent): void {
+    if (event.ctrlKey) return; // the zoom gesture
+    event.preventDefault();
+    const height = element.clientHeight || timedViewportHeight;
+    const steps = takeWheelSteps(event, height);
+    if (steps === 0) return;
+    const now = performance.now();
+    const running = glideRunning(cueGlide, now);
+    // A running glide (the wheel's own or the cue's) counts from where it is going, not from where it is now.
+    const reference = running && cueGlide ? cueGlide.to : element.scrollTop;
+    const index = wheelTargetRow(timedLayout, {
+      centreOffset: reference + height / 2 - timedEdgePadding,
+      steps,
+      anchorIndex: running && wheelGliding ? wheelTargetIndex : -1,
+    });
+    if (index < 0) return;
+    const ideal = timedCueScrollTop(timedLayout, index, timedViewportHeight, element.clientHeight);
+    const top = clampScrollTop(ideal, element.scrollHeight - element.clientHeight);
+    // The wheel is the user's scroll: browsing starts (the centre row and its play button follow the scroll events).
+    browsing = true;
+    browseHoldUntil = null;
+    if (prefersReducedMotion()) {
+      stopCueScroll();
+      element.scrollTo({ top, behavior: 'instant' });
+      requestAnimationFrame(() => noteBrowseScrollEnded());
+      return;
+    }
+    runCueGlide(element, retargetGlide(running ? cueGlide : null, element.scrollTop, top, now, LYRIC_OFFSET_GLIDE_MS), true);
+    wheelTargetIndex = Math.abs(top - ideal) < 0.5 ? index : -1;
+  }
+
+  // The plain lyrics' wheel glide (no cue there, nothing else moves the list).
+  let plainGlide: ScrollGlide | null = null;
+  let plainGlideFrame = 0;
+  let plainWheelTargetIndex = -1;
+  function stopPlainGlide(): void {
+    if (plainGlideFrame) cancelAnimationFrame(plainGlideFrame);
+    plainGlideFrame = 0;
+    plainGlide = null;
+    plainWheelTargetIndex = -1;
+  }
+  function runPlainGlide(element: HTMLDivElement, glide: ScrollGlide): void {
+    plainGlide = glide;
+    if (plainGlideFrame) return; // the running frame loop picks up the new glide
+    const step = (now: number) => {
+      const current = plainGlide;
+      if (!current) { stopPlainGlide(); return; }
+      const top = snapToDevicePixel(glidePosition(current, now), window.devicePixelRatio);
+      if (Math.abs(element.scrollTop - top) >= 0.5 / (window.devicePixelRatio || 1)) element.scrollTop = top;
+      if (now < current.startedAt + current.durationMs) { plainGlideFrame = requestAnimationFrame(step); return; }
+      plainGlideFrame = 0;
+      plainGlide = null;
+      plainWheelTargetIndex = -1;
+    };
+    plainGlideFrame = requestAnimationFrame(step);
+  }
+  function onPlainWheel(element: HTMLDivElement, event: WheelEvent): void {
+    if (event.ctrlKey) return; // the zoom gesture
+    event.preventDefault();
+    const height = element.clientHeight || plainViewportHeight;
+    const steps = takeWheelSteps(event, height);
+    if (steps === 0) return;
+    const now = performance.now();
+    const running = glideRunning(plainGlide, now);
+    const reference = running && plainGlide ? plainGlide.to : element.scrollTop;
+    const index = wheelTargetRow(plainLayout, {
+      centreOffset: reference + height / 2,
+      steps,
+      anchorIndex: running ? plainWheelTargetIndex : -1,
+    });
+    if (index < 0) return;
+    const ideal = centredRowScrollTop(plainLayout, index, height, 0, Infinity);
+    const top = clampScrollTop(ideal, element.scrollHeight - element.clientHeight);
+    if (prefersReducedMotion()) {
+      stopPlainGlide();
+      element.scrollTo({ top, behavior: 'instant' });
+      return;
+    }
+    runPlainGlide(element, retargetGlide(running ? plainGlide : null, element.scrollTop, top, now, LYRIC_OFFSET_GLIDE_MS));
+    plainWheelTargetIndex = Math.abs(top - ideal) < 0.5 ? index : -1;
+  }
+
   /** The play button: seek to where the browsed line becomes current (its start and the display offset, no lead).
    *  The seek is a jump, so the view lands on the line at once (the navigation effect below). */
   function seekToBrowsedLine(timelineIndex: number): void {
     const entry = timedLines[timelineIndex];
     if (!entry) return;
     endBrowse();
+    // Paused (or stopped): the seek also starts playing; a seek that failed does not.
     void Promise.resolve(onSeek(browseSeekPositionMs(entry.startMs, timedOffsetMs)))
+      .then((result) => (shouldPlayAfterBrowseSeek(result, isPlaying) ? onPlay() : undefined))
       .catch(() => {})
       .finally(() => requestAnimationFrame(() => correctTimedCenter()));
   }
@@ -900,7 +1034,13 @@
       plainScrollTop = element.scrollTop;
       if (!layoutFrozen) plainViewportHeight = element.clientHeight;
     };
+    const onWheel = (event: WheelEvent) => onPlainWheel(element, event);
+    // A touch or a scrollbar drag takes over from a running wheel glide.
+    const onUserInput = () => stopPlainGlide();
     element.addEventListener('scroll', updateViewport, { passive: true });
+    element.addEventListener('wheel', onWheel, { passive: false });
+    element.addEventListener('pointerdown', onUserInput, { passive: true });
+    element.addEventListener('touchstart', onUserInput, { passive: true });
     const observer = typeof ResizeObserver === 'undefined'
       ? null
       : new ResizeObserver(updateViewport);
@@ -909,7 +1049,11 @@
 
     return () => {
       element.removeEventListener('scroll', updateViewport);
+      element.removeEventListener('wheel', onWheel);
+      element.removeEventListener('pointerdown', onUserInput);
+      element.removeEventListener('touchstart', onUserInput);
       observer?.disconnect();
+      stopPlainGlide();
     };
   });
 
@@ -1020,9 +1164,11 @@
       browseHoldUntil = null; // a new scroll restarts the hold when it ends
       updateBrowseCentre(element);
     };
+    // The wheel steps one line per notch (it cancels the default scroll, so it is not passive).
+    const onWheel = (event: WheelEvent) => onTimedWheel(element, event);
     element.addEventListener('scroll', onScroll, { passive: true });
     element.addEventListener('scrollend', onScrollEnd);
-    element.addEventListener('wheel', onUserScroll, { passive: true });
+    element.addEventListener('wheel', onWheel, { passive: false });
     element.addEventListener('pointerdown', onUserScroll, { passive: true });
     element.addEventListener('touchstart', onUserScroll, { passive: true });
     window.addEventListener('pointerup', onPointerRelease, { passive: true });
@@ -1032,7 +1178,7 @@
     return () => {
       element.removeEventListener('scroll', onScroll);
       element.removeEventListener('scrollend', onScrollEnd);
-      element.removeEventListener('wheel', onUserScroll);
+      element.removeEventListener('wheel', onWheel);
       element.removeEventListener('pointerdown', onUserScroll);
       element.removeEventListener('touchstart', onUserScroll);
       window.removeEventListener('pointerup', onPointerRelease);
@@ -1089,7 +1235,7 @@
     };
   });
 
-  onDestroy(() => { stopCueScroll(); onStatusChange?.(null); if (!sharedController) controller.dispose(); rowObserver?.disconnect(); });
+  onDestroy(() => { stopCueScroll(); stopPlainGlide(); onStatusChange?.(null); if (!sharedController) controller.dispose(); rowObserver?.disconnect(); });
 
   function sourceLabel(lyrics: TrackLyrics): string {
     switch (lyrics.source) {
