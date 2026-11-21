@@ -1259,5 +1259,14 @@
   "原始 {0}×{1} · {2} · {3} → 處理後 {4}×{5} · {6} · {7}（原檔寫入）": "Original {0}×{1} · {2} · {3} → processed {4}×{5} · {6} · {7} (original file written)",
   "處理後的封面預覽": "Processed cover preview",
   "預覽封面": "Preview cover",
-  "預覽資料不完整": "The preview data is incomplete"
+  "預覽資料不完整": "The preview data is incomplete",
+  "RGB 燈效聲部": "RGB lighting parts",
+  "聲部": "Parts",
+  "鼓": "Drums",
+  "大鼓與小鼓在隨機位置打亮燈光；單顆燈的裝置只顯示鼓點": "Kicks and snares light up random spots; devices with a single light show only the drum hits",
+  "人聲": "Vocals",
+  "柔光跟著人聲的音高移動，亮度隨歌聲大小": "A soft glow follows the pitch of the vocals, as bright as the singing is loud",
+  "高音閃爍": "Treble shimmer",
+  "鈸這類高頻聲音帶來細碎閃爍": "High sounds such as cymbals add a fine shimmer",
+  "只用在「表演」燈效；全部取消時只剩流動底光。": "Only for the Performance effect; with every part off only the flowing base light remains."
 }

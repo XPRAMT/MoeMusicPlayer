@@ -27,6 +27,8 @@ export const DEFAULT_OPENRGB_EFFECT_KIND = /** @type {'performance' | 'flow' | '
 export const DEFAULT_OPENRGB_COLOR_MODE = /** @type {'palette' | 'rainbow'} */ ('palette');
 export const DEFAULT_OPENRGB_RHYTHM_PERCENT = 70;
 export const DEFAULT_OPENRGB_FLOW_SPEED_PERCENT = 50;
+/** 表演 › 聲部: every part (drums, voice, shimmer) is on by default, as `OpenRgbEffect::DEFAULT_PERFORMANCE_PART`. */
+export const DEFAULT_OPENRGB_PERFORMANCE_PART = true;
 
 export const DEFAULT_OPENRGB_SETTINGS = Object.freeze({
   enabled: false,
@@ -42,6 +44,9 @@ export const DEFAULT_OPENRGB_SETTINGS = Object.freeze({
     brightnessPercent: 100,
     smoothingPercent: 60,
     floorPercent: 10,
+    performanceDrums: DEFAULT_OPENRGB_PERFORMANCE_PART,
+    performanceVoice: DEFAULT_OPENRGB_PERFORMANCE_PART,
+    performanceShimmer: DEFAULT_OPENRGB_PERFORMANCE_PART,
   }),
 });
 
