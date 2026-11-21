@@ -33,7 +33,7 @@ The smooth scroll's length was chosen by the browser, so it could not be made to
 
 ## Browse and seek
 
-- A scroll by the user (wheel, pointer or touch on the timed lyrics viewport, including the scrollbar) starts
+- A scroll by the user (wheel step, pointer or touch on the timed lyrics viewport, including the scrollbar) starts
   browsing. While browsing, the row under the viewport centre (`findBrowseCentreRow`, a search over the same layout
   the virtual window uses, run in the existing scroll handler) shows an icon-only play button, unless it is the
   current line (`browseButtonIndex`); the seek time is in its tooltip (`appTooltip`) and aria-label. Every timed row
@@ -50,11 +50,32 @@ The smooth scroll's length was chosen by the browser, so it could not be made to
   not change it.
 - The button seeks to the moment the line becomes current: `ceil(startMs - display offset)`, clamped at 0
   (`browseSeekPositionMs`); no `LYRIC_CUE_LEAD_MS`. The seek goes through the shell (`onSeek` →
-  `commitPlaybackSeek` → `seekPlayback`), browsing ends at once, and the jump lands instantly as any seek. A line
+  `commitPlaybackSeek` → `seekPlayback`), browsing ends at once, and the jump lands instantly as any seek. When the
+  track is not playing (paused, stopped), a seek that succeeded also starts playing it (`shouldPlayAfterBrowseSeek`,
+  then `onPlay` → `playCurrentTrack`, the play button's own `playback_play { trackId }` through
+  `sendPlaybackCommand`, so the queue is kept); a seek that failed (resolved `false` or threw) does not play, and
+  while playing nothing else changes. A line
   whose seek target is at or past the track's known duration gets no button, since a seek there would only end the
   track (ADR 0036; an unknown or zero duration does not limit it).
+- Wheel steps one line (`lyrics-browse.js`; timed and plain lyrics alike): a notch moves the centre to the next or
+  previous layout row (a row is one line with its romanization and translation; only `visibleIndices`, so empty rows
+  are skipped), centred like the cue scroll (timed: `timedCueScrollTop`; plain: `centredRowScrollTop` without the
+  edge spacer) and clamped to the scroll range. Notches are `-wheelDeltaY / 120` (a notch is always 120 units,
+  whatever the system's lines-per-notch: a mouse with `deltaY` 66.7 px still sends `wheelDeltaY` 120); without
+  `wheelDeltaY`, `deltaY` in pixels (lines x40, pages x the viewport height) / 100 (`wheelNotches`). Fractions add
+  up and only whole lines move; the fraction is dropped after more than `WHEEL_RESET_MS` (300 ms) since the last wheel
+  event or on a change of direction (`accumulateWheelSteps`). While the glide still runs, the next notch counts from
+  its target line, not from where the list is (`wheelTargetRow` with the previous target as anchor; a target clamped at
+  an end counts from the clamped position instead). Not centred on any row (within `WHEEL_ALIGNED_PX`, e.g. after a
+  touch drag), the first notch goes to the nearest row in its direction (a row whose centre is already that way counts
+  as the next). The move is the one lyric glide (`retargetGlide`, `LYRIC_OFFSET_GLIDE_MS`, whole device pixels per
+  frame, rAF at the display rate; reduced motion: instant), so a quick notch or a reversal bends it with continuous
+  speed. Ctrl + wheel is left to the zoom gesture; every other wheel over the lyrics is `preventDefault` (non-passive
+  listener). On the timed lyrics a wheel step is a user scroll: it starts browsing, the glide is marked as the wheel's
+  (`wheelGliding`, part of `userScrollActive`), so following the current line never retargets it, and the hold starts
+  when it ends. A cue glide running when the wheel comes is taken over (counted from its target).
 - Hold, no timeout (`browseHoldAfterScroll`, `browseCueAction`): when the user's scroll ends (no pointer or finger
-  down, the wheel guard over, the scroll and its momentum at `scrollend`) a hold of `BROWSE_HOLD_MS` (1.5 s) starts;
+  down, the wheel glide ended, the scroll and its momentum at `scrollend`) a hold of `BROWSE_HOLD_MS` (1.5 s) starts;
   every new user scroll clears it and it restarts when that scroll ends. A line change inside the hold, or while the
   user is still scrolling, does not pull back; the hold ending does nothing by itself (no timer); the first line
   change after it ends browsing and the normal cue scroll returns to the current line. Example: scroll ends 0:10, a
@@ -62,7 +83,8 @@ The smooth scroll's length was chosen by the browser, so it could not be made to
   showing meanwhile. A seek or track change while browsing (and the user not scrolling) returns at once, instantly.
   While browsing, `correctTimedCenter` does not recentre and re-measured rows keep the view in place.
 - Pressing the button is not a scroll (it neither stops the cue scroll nor starts browsing) and carries
-  `data-swipe-ignore` for the Now Playing swipe gestures. Plain lyrics and the lyric windows have no browsing.
+  `data-swipe-ignore` for the Now Playing swipe gestures. Plain lyrics and the lyric windows have no browsing (plain
+  lyrics still step one line per wheel notch).
 
 ## 目前設計細節（自 AGENTS.md 移入）
 

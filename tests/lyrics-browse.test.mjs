@@ -1,7 +1,26 @@
 ﻿import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BROWSE_HOLD_MS, browseButtonIndex, browseButtonOpacity, browseCueAction, browseHoldAfterScroll, browseSeekPositionMs, findBrowseCentreRow } from '../src/lib/lyrics-browse.js';
-import { buildLyricsLayout, buildTimedLyricTimeline } from '../src/lib/lyrics-window.js';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  BROWSE_HOLD_MS,
+  WHEEL_RESET_MS,
+  accumulateWheelSteps,
+  browseButtonIndex,
+  browseButtonOpacity,
+  browseCueAction,
+  browseHoldAfterScroll,
+  browseSeekPositionMs,
+  centredRowScrollTop,
+  clampScrollTop,
+  findBrowseCentreRow,
+  initialWheelStepState,
+  shouldPlayAfterBrowseSeek,
+  wheelNotches,
+  wheelTargetRow,
+} from '../src/lib/lyrics-browse.js';
+import { buildLyricsLayout, buildTimedLyricTimeline, getLyricsOffset, timedCueScrollTop } from '../src/lib/lyrics-window.js';
 
 const preferences = { primaryFontSizePx: 20, auxiliaryScalePercent: 90, showTranslation: false, showRomanization: false, primaryLineHeight: 1, auxiliaryLineHeight: 1 };
 
@@ -112,4 +131,140 @@ test('line changes never return while the user scrolls or before the scroll has 
   assert.equal(browseCueAction({ ...at, cueChanged: false, userActive: false, holdUntil: 1000 }), 'keep');
   assert.equal(browseCueAction({ ...at, jumped: true, userActive: false, holdUntil: 60_000 }), 'return', 'a seek or track change');
   assert.equal(browseCueAction({ ...at, browsing: false, userActive: false, holdUntil: null }), 'none');
+});
+
+// Wheel steps one line per notch.
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/** Viewport-centre offset (layout coordinates) at which row `index` is centred. */
+function centreOf(layout, index) {
+  return getLyricsOffset(layout, index) + layout.heights[index] / 2;
+}
+
+test('a notch is 120 wheelDeltaY units whatever the deltaY; without wheelDeltaY deltaY is converted', () => {
+  // The user's mouse: deltaY 66.7 px (Windows lines-per-notch) but wheelDeltaY -120 → one line down.
+  assert.equal(wheelNotches({ wheelDeltaY: -120, deltaY: 66.7, deltaMode: 0 }, 400), 1);
+  assert.equal(wheelNotches({ wheelDeltaY: 120, deltaY: -66.7 }, 400), -1);
+  assert.equal(wheelNotches({ wheelDeltaY: -40 }, 400), 1 / 3);
+  // Fallbacks: pixels / 100, lines x40, pages x the viewport height.
+  assert.equal(wheelNotches({ deltaY: 100, deltaMode: 0 }, 400), 1);
+  assert.equal(wheelNotches({ deltaY: 5, deltaMode: 1 }, 400), 2);
+  assert.equal(wheelNotches({ deltaY: -1, deltaMode: 2 }, 400), -4);
+});
+
+test('ctrl + wheel (zoom) is not handled', () => {
+  assert.equal(wheelNotches({ ctrlKey: true, wheelDeltaY: -120, deltaY: 100 }, 400), 0);
+  const view = readFileSync(path.join(root, 'src/lib/LyricsView.svelte'), 'utf8');
+  // Both lists: ctrl returns before preventDefault, the listener is not passive.
+  assert.equal(view.match(/if \(event\.ctrlKey\) return; \/\/ the zoom gesture\n\s*event\.preventDefault\(\);/g)?.length, 2);
+  assert.equal(view.match(/addEventListener\('wheel', onWheel, \{ passive: false \}\)/g)?.length, 2);
+});
+
+test('one notch is one line; fractions add up to whole lines', () => {
+  let state = initialWheelStepState();
+  let result = accumulateWheelSteps(state, { notches: 1, now: 0 });
+  assert.equal(result.steps, 1);
+  state = result.state;
+  const steps = [];
+  for (let i = 0; i < 3; i += 1) {
+    result = accumulateWheelSteps(state, { notches: 1 / 3, now: 10 + i * 10 });
+    state = result.state;
+    steps.push(result.steps);
+  }
+  assert.deepEqual(steps, [0, 0, 1]);
+  result = accumulateWheelSteps(state, { notches: 2.5, now: 50 });
+  assert.equal(result.steps, 2);
+  assert.ok(Math.abs(result.state.remainder - 0.5) < 1e-9);
+  // 0 notches change nothing.
+  assert.deepEqual(accumulateWheelSteps(result.state, { notches: 0, now: 60 }), { state: result.state, steps: 0 });
+});
+
+test('the carried fraction is dropped after a pause or a change of direction', () => {
+  let { state } = accumulateWheelSteps(initialWheelStepState(), { notches: 0.6, now: 0 });
+  // Later than WHEEL_RESET_MS: starts again from 0.
+  let result = accumulateWheelSteps(state, { notches: 0.6, now: WHEEL_RESET_MS + 1 });
+  assert.equal(result.steps, 0);
+  // Within it: 0.6 + 0.6 is a line.
+  result = accumulateWheelSteps(result.state, { notches: 0.6, now: WHEEL_RESET_MS + 100 });
+  assert.equal(result.steps, 1);
+  ({ state } = accumulateWheelSteps(initialWheelStepState(), { notches: 0.6, now: 0 }));
+  // Direction changed: the 0.6 down is dropped, -0.6 alone is no line.
+  result = accumulateWheelSteps(state, { notches: -0.6, now: 10 });
+  assert.equal(result.steps, 0);
+  result = accumulateWheelSteps(result.state, { notches: -0.6, now: 20 });
+  assert.equal(result.steps, -1);
+});
+
+test('the target is the next / previous row of the centred one, empty rows skipped, clamped at both ends', () => {
+  const layout = layoutOf(['a', 'b', '', 'd', 'e']);
+  assert.equal(wheelTargetRow(layout, { centreOffset: centreOf(layout, 1), steps: 1 }), 3);
+  assert.equal(wheelTargetRow(layout, { centreOffset: centreOf(layout, 3), steps: -1 }), 1);
+  assert.equal(wheelTargetRow(layout, { centreOffset: centreOf(layout, 0), steps: 2 }), 3);
+  assert.equal(wheelTargetRow(layout, { centreOffset: centreOf(layout, 0), steps: -1 }), 0);
+  assert.equal(wheelTargetRow(layout, { centreOffset: centreOf(layout, 4), steps: 3 }), 4);
+  assert.equal(wheelTargetRow(layout, { centreOffset: centreOf(layout, 1), steps: 0 }), -1);
+  assert.equal(wheelTargetRow(layoutOf([]), { centreOffset: 0, steps: 1 }), -1);
+});
+
+test('quick notches while the glide runs count from the previous target, not from where the list is', () => {
+  const layout = layoutOf(['a', 'b', 'c', 'd', 'e', 'f']);
+  // The list is still near row 1, the glide goes to row 3: the next notch goes to row 4.
+  assert.equal(wheelTargetRow(layout, { centreOffset: centreOf(layout, 1) + 3, steps: 1, anchorIndex: 3 }), 4);
+  assert.equal(wheelTargetRow(layout, { centreOffset: centreOf(layout, 1) + 3, steps: -2, anchorIndex: 3 }), 1);
+  // An anchor that is not a visible row is ignored.
+  const withEmpty = layoutOf(['a', '', 'c']);
+  assert.equal(wheelTargetRow(withEmpty, { centreOffset: centreOf(withEmpty, 0), steps: 1, anchorIndex: 1 }), 2);
+});
+
+test('not centred on a row: the first notch goes to the nearest row in its direction', () => {
+  const layout = layoutOf(['a', 'b', 'c', 'd']);
+  const between = (centreOf(layout, 1) + centreOf(layout, 2)) / 2;
+  assert.equal(wheelTargetRow(layout, { centreOffset: between, steps: 1 }), 2);
+  assert.equal(wheelTargetRow(layout, { centreOffset: between, steps: -1 }), 1);
+  assert.equal(wheelTargetRow(layout, { centreOffset: between, steps: 2 }), 3);
+  // Just past row 1's centre (more than the tolerance): down is row 2, up is row 1 itself.
+  assert.equal(wheelTargetRow(layout, { centreOffset: centreOf(layout, 1) + 3, steps: 1 }), 2);
+  assert.equal(wheelTargetRow(layout, { centreOffset: centreOf(layout, 1) + 3, steps: -1 }), 1);
+  // Within a pixel of row 1's centre it counts as centred.
+  assert.equal(wheelTargetRow(layout, { centreOffset: centreOf(layout, 1) + 0.5, steps: 1 }), 2);
+  assert.equal(wheelTargetRow(layout, { centreOffset: centreOf(layout, 1) + 0.5, steps: -1 }), 0);
+});
+
+test('the target scroll position centres the row and stays within the scroll range', () => {
+  const layout = layoutOf(['a', 'b', 'c', 'd']);
+  const row = layout.heights[0];
+  // Timed list: the head spacer is half the viewport, so this equals the cue scroll target.
+  assert.equal(centredRowScrollTop(layout, 2, 400, 200, 1e6), timedCueScrollTop(layout, 2, 400, 400));
+  // Plain list (no spacer): the first rows cannot be centred, the target is clamped at 0 and at the end.
+  assert.equal(centredRowScrollTop(layout, 0, 400, 0, layout.totalHeight - 400), 0);
+  assert.equal(centredRowScrollTop(layout, 3, 2 * row, 0, 2 * row), 2 * row);
+  assert.equal(clampScrollTop(-5, 100), 0);
+  assert.equal(clampScrollTop(150, 100), 100);
+  assert.equal(clampScrollTop(50, -10), 0);
+});
+
+test('wheel glides are the user scroll: browsing, no cue pull, hold after they end', () => {
+  const view = readFileSync(path.join(root, 'src/lib/LyricsView.svelte'), 'utf8');
+  assert.match(view, /return pointerHeld \|\| touchHeld \|\| timedUserScrolling \|\| wheelGliding;/);
+  assert.match(view, /runCueGlide\(element, retargetGlide\(running \? cueGlide : null, element\.scrollTop, top, now, LYRIC_OFFSET_GLIDE_MS\), true\);/);
+  assert.match(view, /if \(endedWheel\) \{\s*noteBrowseScrollEnded\(\);/);
+  assert.match(view, /browsing = true;\s*browseHoldUntil = null;/);
+});
+
+test('the play button plays after a successful seek when the track is not playing', () => {
+  assert.equal(shouldPlayAfterBrowseSeek(true, false), true);
+  assert.equal(shouldPlayAfterBrowseSeek(undefined, false), true);
+  assert.equal(shouldPlayAfterBrowseSeek({ positionMs: 1 }, false), true); // seekPlayback resolves to a snapshot
+  assert.equal(shouldPlayAfterBrowseSeek(false, false), false); // the shell's seek did not happen
+  assert.equal(shouldPlayAfterBrowseSeek(true, true), false); // already playing: unchanged
+  const view = readFileSync(path.join(root, 'src/lib/LyricsView.svelte'), 'utf8');
+  // A seek that throws goes to catch, past the play.
+  assert.match(view, /\.then\(\(result\) => \(shouldPlayAfterBrowseSeek\(result, isPlaying\) \? onPlay\(\) : undefined\)\)\s*\.catch\(\(\) => \{\}\)/);
+  const app = readFileSync(path.join(root, 'src/App.svelte'), 'utf8');
+  assert.match(app, /onSeek=\{commitPlaybackSeek\}\s*onPlay=\{playCurrentTrack\}/);
+  const play = app.slice(app.indexOf('async function playCurrentTrack('), app.indexOf('async function controlPlayback('));
+  assert.match(play, /isSendingPlaybackCommand \|\| isSeeking \|\| playback\?\.isPlaying\) return;/);
+  assert.match(play, /sendPlaybackCommand\(\(\) =>\s*invokeCommand\('playback_play', \{ trackId \}\)/);
+  assert.match(app.slice(app.indexOf('async function togglePlayback('), app.indexOf('async function playCurrentTrack(')), /await playCurrentTrack\(\);/);
 });
