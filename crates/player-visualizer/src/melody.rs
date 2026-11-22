@@ -38,11 +38,23 @@
 //!   [`MelodyParams::position_high_hz`] (1). It follows the pick with [`MelodyParams::position_seconds`] only while
 //!   the unsmoothed level is at least [`MelodyParams::position_gate`]; otherwise it holds, so it does not wander in
 //!   breaths and gaps.
+//! - **Range** (a prototype, off by default): with [`MelodyParams::position_adaptive`] at 0.5 or more the position is
+//!   measured in the singer's own recent range instead of that fixed one, so a song that uses a few notes still moves
+//!   the position over most of 0..1. The range is two followers of the log pitch, a low and a high end. They only
+//!   move in frames whose unsmoothed level is at least [`MelodyParams::position_gate`] and whose confidence is at
+//!   least [`MelodyParams::range_confidence`]: a pitch outside the range pulls the end it passed out to it with
+//!   [`MelodyParams::range_expand_seconds`], and a pitch inside draws both ends slowly toward it with
+//!   [`MelodyParams::range_shrink_seconds`], so the range forgets notes that are no longer sung. The range the
+//!   position is measured in is never narrower than [`MelodyParams::range_min_semitones`]: a narrower one is widened
+//!   about its middle. It starts that wide around [`MelodyParams::register_start_hz`]. The followers run whether or
+//!   not the position reads them, so turning it on in the middle of a song uses the range sung so far; the smoothing
+//!   and the gate of the position are the same either way. [`MelodyFrame::range_low_hz`] and
+//!   [`MelodyFrame::range_high_hz`] tell the pitches at position 0 and 1.
 //!
 //! Every smoothing is a time constant applied with the frame's time step, so the result does not depend on the frame
 //! rate. The first frame after [`MelodyTracker::new`] / [`MelodyTracker::reset`], and a frame that comes more than
-//! [`MelodyParams::max_gap_seconds`] after the previous one, start over. A frame with a zero, negative or non-finite
-//! time step changes nothing and returns the previous result.
+//! [`MelodyParams::max_gap_seconds`] after the previous one, start over (the range too: it is the starting one
+//! again). A frame with a zero, negative or non-finite time step changes nothing and returns the previous result.
 //!
 //! Nothing allocates; the same inputs always give the same outputs.
 
@@ -114,6 +126,19 @@ pub struct MelodyParams {
     pub position_low_hz: f32,
     /// The pitch at position 1.
     pub position_high_hz: f32,
+    /// 0.5 or more: the position is measured in the singer's recent range instead of
+    /// `position_low_hz`..`position_high_hz`.
+    pub position_adaptive: f32,
+    /// The range only moves while the confidence is at least this (and the unsmoothed level at least
+    /// `position_gate`).
+    pub range_confidence: f32,
+    /// Time constant with which an end of the range follows a pitch outside it.
+    pub range_expand_seconds: f32,
+    /// Time constant with which both ends of the range close in on a pitch inside it.
+    pub range_shrink_seconds: f32,
+    /// The range the position is measured in is at least this wide (widened about its middle), and starts this wide
+    /// around `register_start_hz`.
+    pub range_min_semitones: f32,
     /// A frame that comes later than this after the previous one starts over.
     pub max_gap_seconds: f32,
 }
@@ -185,6 +210,11 @@ melody_fields! {
     position_gate = 0.1;
     position_low_hz = 130.0;
     position_high_hz = 1050.0;
+    position_adaptive = 0.0;
+    range_confidence = 0.2;
+    range_expand_seconds = 1.0;
+    range_shrink_seconds = 25.0;
+    range_min_semitones = 7.0;
     max_gap_seconds = 0.25;
 }
 
@@ -193,13 +223,19 @@ melody_fields! {
 pub struct MelodyFrame {
     /// Singing strength, 0..1; near 0 in breaths and gaps.
     pub level: f32,
-    /// Pitch height, 0..1 (log scale between [`MelodyParams::position_low_hz`] and
-    /// [`MelodyParams::position_high_hz`]); smooth, holds while the level is low.
+    /// Pitch height, 0..1 (log scale between [`MelodyFrame::range_low_hz`] and [`MelodyFrame::range_high_hz`]);
+    /// smooth, holds while the level is low.
     pub position: f32,
     /// How clearly one pitch stands out, 0..1.
     pub confidence: f32,
     /// The picked pitch of this frame, unsmoothed (0 before the first frame).
     pub pitch_hz: f32,
+    /// The pitch at position 0 in this frame (0 before the first frame): [`MelodyParams::position_low_hz`], or the
+    /// low end of the singer's recent range with [`MelodyParams::position_adaptive`].
+    pub range_low_hz: f32,
+    /// The pitch at position 1 in this frame (0 before the first frame): [`MelodyParams::position_high_hz`], or the
+    /// high end of the singer's recent range with [`MelodyParams::position_adaptive`].
+    pub range_high_hz: f32,
 }
 
 /// The tracker's state.
@@ -215,6 +251,9 @@ pub struct MelodyTracker {
     reference_db: f32,
     /// The unsmoothed level of the previous frame.
     raw_level: f32,
+    /// The ends of the singer's recent range, in octaves (the base-2 logarithm of the pitch in Hz).
+    range_low: f32,
+    range_high: f32,
     /// Whether the position has taken over a pitch since the last start.
     placed: bool,
     primed: bool,
@@ -258,6 +297,11 @@ fn finite_or(value: f32, fallback: f32) -> f32 {
     }
 }
 
+/// The narrowest range the position is measured in, in octaves (never under a cent, so it can be divided by).
+fn range_min_octaves(params: &MelodyParams) -> f32 {
+    (finite_or(params.range_min_semitones, 0.0) / 12.0).max(1.0 / 1200.0)
+}
+
 impl MelodyTracker {
     pub fn new() -> Self {
         Self {
@@ -267,6 +311,8 @@ impl MelodyTracker {
             floor_db: 0.0,
             reference_db: 0.0,
             raw_level: 0.0,
+            range_low: 0.0,
+            range_high: 0.0,
             placed: false,
             primed: false,
             last: MelodyFrame::default(),
@@ -293,6 +339,12 @@ impl MelodyTracker {
             self.placed = placed;
             self.last.position = position;
             self.register = grid_point(params.register_start_hz);
+            let middle = finite_or(params.register_start_hz, VOICE_LOW_HZ)
+                .max(1.0)
+                .log2();
+            let half = 0.5 * range_min_octaves(params);
+            self.range_low = middle - half;
+            self.range_high = middle + half;
         }
         // A start takes the frame's values over without smoothing.
         let dt = if start { f32::INFINITY } else { dt };
@@ -455,13 +507,43 @@ impl MelodyTracker {
             self.last.level + (raw_level - self.last.level) * follow_factor(dt, level_tau)
         };
 
-        // Position.
+        // The singer's recent range: a pitch outside pulls that end out, a pitch inside draws both ends in slowly.
+        // A start keeps the starting range (it has no time step to follow with).
+        let pitch = pitch_hz.log2();
+        if !start && raw_level >= params.position_gate && confidence >= params.range_confidence {
+            let low_tau = if pitch < self.range_low {
+                params.range_expand_seconds
+            } else {
+                params.range_shrink_seconds
+            };
+            self.range_low += (pitch - self.range_low) * follow_factor(dt, low_tau);
+            let high_tau = if pitch > self.range_high {
+                params.range_expand_seconds
+            } else {
+                params.range_shrink_seconds
+            };
+            self.range_high += (pitch - self.range_high) * follow_factor(dt, high_tau);
+        }
+
+        // Position: the pitch in the fixed range, or in the singer's recent one.
         let position_low = finite_or(params.position_low_hz, 1.0).max(1.0);
-        let octaves = (finite_or(params.position_high_hz, 2.0).max(1.0) / position_low).log2();
-        let target = if octaves > 0.0 {
-            ((pitch_hz / position_low).log2() / octaves).clamp(0.0, 1.0)
+        let position_high = finite_or(params.position_high_hz, 2.0).max(1.0);
+        let (target, range_low_hz, range_high_hz) = if params.position_adaptive >= 0.5 {
+            let span = (self.range_high - self.range_low).max(range_min_octaves(params));
+            let low = 0.5 * (self.range_low + self.range_high - span);
+            (
+                ((pitch - low) / span).clamp(0.0, 1.0),
+                low.exp2(),
+                (low + span).exp2(),
+            )
         } else {
-            0.0
+            let octaves = (position_high / position_low).log2();
+            let target = if octaves > 0.0 {
+                ((pitch_hz / position_low).log2() / octaves).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (target, position_low, position_high)
         };
         let mut position = self.last.position;
         if raw_level >= params.position_gate {
@@ -478,6 +560,8 @@ impl MelodyTracker {
             position: position.clamp(0.0, 1.0),
             confidence,
             pitch_hz,
+            range_low_hz,
+            range_high_hz,
         };
         self.last
     }
@@ -525,9 +609,14 @@ mod tests {
             position_gate: _,
             position_low_hz: _,
             position_high_hz: _,
+            position_adaptive: _,
+            range_confidence: _,
+            range_expand_seconds: _,
+            range_shrink_seconds: _,
+            range_min_semitones: _,
             max_gap_seconds: _,
         } = defaults;
-        assert_eq!(MelodyParams::FIELDS.len(), 31);
+        assert_eq!(MelodyParams::FIELDS.len(), 36);
         for (index, &(name, default)) in MelodyParams::FIELDS.iter().enumerate() {
             assert_eq!(defaults.get(name), Some(default), "{name}");
             let value = 100.0 + index as f32;
@@ -751,6 +840,248 @@ mod tests {
             frame = tracker.step(&spectrum(Some(440.0)), 1.0 / 60.0, &narrow);
         }
         assert!((frame.position - 0.5).abs() < 0.02, "{frame:?}");
+    }
+
+    fn adaptive() -> MelodyParams {
+        MelodyParams {
+            position_adaptive: 1.0,
+            ..MelodyParams::default()
+        }
+    }
+
+    /// The range before anything was sung: `range_min_semitones` wide around `register_start_hz`.
+    fn starting_range(params: &MelodyParams) -> (f32, f32) {
+        let half = params.range_min_semitones / 24.0;
+        (
+            params.register_start_hz * (-half).exp2(),
+            params.register_start_hz * half.exp2(),
+        )
+    }
+
+    fn octaves_apart(a: f32, b: f32) -> f32 {
+        (a / b).log2().abs()
+    }
+
+    /// Accompaniment for a second, then phrases of 0.7 s with breaths of 0.3 s (a voice that never breathes becomes
+    /// the accompaniment to the level): 330 Hz for two seconds, 660 Hz for seven, then 440 Hz.
+    fn three_notes(time: f64) -> Option<f32> {
+        if time < 1.0 || time.fract() >= 0.7 {
+            return None;
+        }
+        Some(match time {
+            t if t < 3.0 => 330.0,
+            t if t < 10.0 => 660.0,
+            _ => 440.0,
+        })
+    }
+
+    #[test]
+    fn the_adaptive_position_is_off_by_default_and_then_nothing_reads_the_range() {
+        let params = MelodyParams::default();
+        assert_eq!(params.position_adaptive, 0.0);
+        // The range's own numbers change nothing while it is off: every value of every frame is the same.
+        let other = MelodyParams {
+            range_confidence: 0.0,
+            range_expand_seconds: 0.1,
+            range_shrink_seconds: 0.5,
+            range_min_semitones: 3.0,
+            ..params
+        };
+        let frames = run(60.0, 3.5, &params, two_phrases);
+        let others = run(60.0, 3.5, &other, two_phrases);
+        assert_eq!(frames, others);
+        for (time, frame) in &frames {
+            assert_eq!(frame.range_low_hz, params.position_low_hz, "at {time}");
+            assert_eq!(frame.range_high_hz, params.position_high_hz, "at {time}");
+        }
+        // Turned on, the same song gives the same level, confidence and pitch; only the position differs.
+        let moved = run(60.0, 3.5, &adaptive(), two_phrases);
+        for ((time, fixed), (_, own)) in frames.iter().zip(&moved) {
+            assert_eq!(fixed.level, own.level, "at {time}");
+            assert_eq!(fixed.confidence, own.confidence, "at {time}");
+            assert_eq!(fixed.pitch_hz, own.pitch_hz, "at {time}");
+        }
+        assert!(at(&moved, 3.4).position > at(&frames, 3.4).position + 0.2);
+    }
+
+    #[test]
+    fn the_adaptive_range_grows_to_a_pitch_outside_it_and_closes_in_slowly() {
+        let params = adaptive();
+        let (start_low, start_high) = starting_range(&params);
+        let frames = run(60.0, 11.0, &params, three_notes);
+        // Before anybody sings: the starting range.
+        let quiet = at(&frames, 0.9);
+        assert!(
+            octaves_apart(quiet.range_low_hz, start_low) < 1e-4,
+            "{quiet:?}"
+        );
+        assert!(
+            octaves_apart(quiet.range_high_hz, start_high) < 1e-4,
+            "{quiet:?}"
+        );
+        // 330 Hz lies inside it, under the middle.
+        let first = at(&frames, 2.65);
+        assert!(first.level > 0.5, "{first:?}");
+        assert!((0.3..0.45).contains(&first.position), "{first:?}");
+        // 660 Hz lies above it: the position goes to the top at once and the high end follows within seconds.
+        assert!(at(&frames, 3.3).position > 0.95);
+        let mut last = at(&frames, 3.2).range_high_hz;
+        for (time, frame) in frames
+            .iter()
+            .filter(|(time, _)| *time > 3.2 && *time < 10.0)
+        {
+            assert!(frame.range_high_hz >= last - 0.01, "at {time}: {frame:?}");
+            assert!(frame.range_high_hz <= 660.0 * 1.02, "at {time}: {frame:?}");
+            last = frame.range_high_hz;
+        }
+        // One second of singing (3.0 to 3.7 and 4.0 to 4.3) brings it most of the way.
+        let after_one_second = at(&frames, 4.3).range_high_hz;
+        assert!(
+            after_one_second > start_high * 1.2 && after_one_second < 660.0 * 0.92,
+            "{after_one_second}"
+        );
+        let grown = at(&frames, 9.65);
+        assert!(
+            octaves_apart(grown.range_high_hz, grown.pitch_hz) < 0.02,
+            "{grown:?}"
+        );
+        assert!(grown.position > 0.95, "{grown:?}");
+        // Meanwhile the low end only crept toward the sung pitch.
+        assert!(
+            grown.range_low_hz > first.range_low_hz && grown.range_low_hz < 360.0,
+            "{grown:?}"
+        );
+        // 440 Hz lies inside: the position drops into the range, and the ends barely move.
+        let inside = at(&frames, 10.65);
+        assert!(inside.level > 0.5, "{inside:?}");
+        assert!((0.2..0.7).contains(&inside.position), "{inside:?}");
+        assert!(
+            octaves_apart(inside.range_high_hz, grown.range_high_hz)
+                < 0.06 * octaves_apart(grown.range_high_hz, inside.pitch_hz),
+            "{inside:?}"
+        );
+        // With a short time constant the ends meet at the pitch, and the range keeps its smallest width around it.
+        let quick = MelodyParams {
+            range_shrink_seconds: 0.5,
+            ..params
+        };
+        let closed = at(&run(60.0, 16.0, &quick, three_notes), 15.65);
+        let half = (params.range_min_semitones / 24.0).exp2();
+        assert!(
+            octaves_apart(closed.range_low_hz, closed.pitch_hz / half) < 0.02,
+            "{closed:?}"
+        );
+        assert!(
+            octaves_apart(closed.range_high_hz, closed.pitch_hz * half) < 0.02,
+            "{closed:?}"
+        );
+        assert!((closed.position - 0.5).abs() < 0.03, "{closed:?}");
+        // A wider smallest width is kept the same way.
+        let wide = MelodyParams {
+            range_min_semitones: 12.0,
+            ..quick
+        };
+        let closed = at(&run(60.0, 16.0, &wide, three_notes), 15.65);
+        assert!(
+            (octaves_apart(closed.range_high_hz, closed.range_low_hz) - 1.0).abs() < 1e-3,
+            "{closed:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_sure_and_sounding_voice_moves_the_range() {
+        let params = adaptive();
+        let (start_low, start_high) = starting_range(&params);
+        let unmoved = |frames: &[(f64, MelodyFrame)]| {
+            for (time, frame) in frames {
+                assert!(
+                    octaves_apart(frame.range_low_hz, start_low) < 1e-4
+                        && octaves_apart(frame.range_high_hz, start_high) < 1e-4,
+                    "at {time}: {frame:?}"
+                );
+            }
+        };
+        // Nobody sings.
+        unmoved(&run(60.0, 3.0, &params, |_| None));
+        // The pitch is never sure enough.
+        let unsure = MelodyParams {
+            range_confidence: 2.0,
+            ..params
+        };
+        unmoved(&run(60.0, 11.0, &unsure, three_notes));
+        // The level never opens the gate (the position does not move either).
+        let gated = MelodyParams {
+            position_gate: 2.0,
+            ..params
+        };
+        unmoved(&run(60.0, 11.0, &gated, three_notes));
+    }
+
+    #[test]
+    fn the_adaptive_range_does_not_depend_on_the_frame_rate() {
+        let params = adaptive();
+        let reference = run(60.0, 11.0, &params, three_notes);
+        for frame_hz in [30.0, 144.0] {
+            let frames = run(frame_hz, 11.0, &params, three_notes);
+            for time in [0.9, 2.0, 2.65, 3.5, 4.3, 5.0, 9.65, 10.5, 10.65] {
+                let (a, b) = (at(&reference, time), at(&frames, time));
+                assert!(
+                    (a.position - b.position).abs() < 0.03,
+                    "{frame_hz} Hz at {time}: {a:?} {b:?}"
+                );
+                assert!(
+                    octaves_apart(a.range_low_hz, b.range_low_hz) < 0.02
+                        && octaves_apart(a.range_high_hz, b.range_high_hz) < 0.02,
+                    "{frame_hz} Hz at {time}: {a:?} {b:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_gap_or_a_reset_starts_the_range_over() {
+        let params = adaptive();
+        let (start_low, start_high) = starting_range(&params);
+        let mut tracker = MelodyTracker::new();
+        tracker.step(&spectrum(None), 0.0, &params);
+        let mut sung = MelodyFrame::default();
+        for _ in 0..240 {
+            sung = tracker.step(&spectrum(Some(700.0)), 1.0 / 60.0, &params);
+        }
+        assert!(sung.range_high_hz > 600.0, "{sung:?}");
+        let started = |frame: MelodyFrame| {
+            assert!(
+                octaves_apart(frame.range_low_hz, start_low) < 1e-4,
+                "{frame:?}"
+            );
+            assert!(
+                octaves_apart(frame.range_high_hz, start_high) < 1e-4,
+                "{frame:?}"
+            );
+        };
+        started(tracker.step(
+            &spectrum(Some(700.0)),
+            params.max_gap_seconds + 0.01,
+            &params,
+        ));
+        let mut tracker = MelodyTracker::new();
+        tracker.step(&spectrum(None), 0.0, &params);
+        for _ in 0..240 {
+            sung = tracker.step(&spectrum(Some(700.0)), 1.0 / 60.0, &params);
+        }
+        assert!(sung.range_high_hz > 600.0, "{sung:?}");
+        tracker.reset();
+        started(tracker.step(&spectrum(Some(700.0)), 1.0 / 60.0, &params));
+        // The starting range follows its two numbers.
+        let other = MelodyParams {
+            register_start_hz: 500.0,
+            range_min_semitones: 12.0,
+            ..params
+        };
+        tracker.reset();
+        let frame = tracker.step(&spectrum(None), 0.0, &other);
+        assert!(octaves_apart(frame.range_low_hz, 500.0 / 2f32.sqrt()) < 1e-4);
+        assert!(octaves_apart(frame.range_high_hz, 500.0 * 2f32.sqrt()) < 1e-4);
     }
 
     fn tone(hz: f32, harmonics: usize, amplitude: f32, frames: usize, rate: u32) -> Vec<f32> {

@@ -2936,3 +2936,515 @@ fn the_performance_parts_change_no_other_effect() {
         }
     }
 }
+
+// ---- 表演: the voice glow's prototypes (the afterglow, the wider glow of a louder voice) ----
+
+const SILENT_BANDS: [f32; 48] = [0.0; 48];
+
+/// The afterglow turned on.
+fn trailing() -> EffectTuning {
+    EffectTuning {
+        performance_voice_trail_seconds: 0.35,
+        ..EffectTuning::DEFAULT
+    }
+}
+
+/// One frame of silence in which only `voice` sounds.
+fn sing(
+    engine: &mut EffectEngine,
+    dt: f32,
+    voice: VoiceInput,
+    config: &EffectConfig,
+    tuning: &EffectTuning,
+) {
+    engine.advance_with_voice(
+        dt,
+        &level(&SILENT_BANDS),
+        &QUIET,
+        &drums_of(&QUIET),
+        &voice,
+        config,
+        tuning,
+    );
+}
+
+/// The zone without a floor glow (its clipping would skew the shapes).
+fn draw_dark(
+    engine: &EffectEngine,
+    zone: &Zone,
+    config: &EffectConfig,
+    tuning: &EffectTuning,
+) -> Vec<u32> {
+    let mut out = vec![0u32; zone.leds_count as usize];
+    let dark = Palette {
+        floor: 0.0,
+        ..palette()
+    };
+    engine.render_zone(zone, &dark, config, tuning, false, 1.0, &mut out);
+    out
+}
+
+/// What the voice adds to every LED: the picture of `engine` over that of `plain` (the same frames without a voice).
+fn voice_light(
+    engine: &EffectEngine,
+    plain: &EffectEngine,
+    zone: &Zone,
+    config: &EffectConfig,
+    tuning: &EffectTuning,
+) -> Vec<i32> {
+    draw_dark(engine, zone, config, tuning)
+        .iter()
+        .zip(draw_dark(plain, zone, config, tuning))
+        .map(|(&lit, plain)| (brightness(lit) - brightness(plain)).max(0))
+        .collect()
+}
+
+/// [`perform`] with a tuning of its own.
+fn perform_tuned(
+    engine: &mut EffectEngine,
+    config: &EffectConfig,
+    tuning: &EffectTuning,
+    fps: usize,
+    frames: usize,
+    mut see: impl FnMut(&EffectEngine, usize),
+) {
+    assert_eq!(fps % 6, 0);
+    let dt = 1.0 / fps as f32;
+    for frame in 1..=frames {
+        let t = frame as f32 / fps as f32;
+        let bands = [0.2 + 0.15 * (t * 1.3).sin(); 48];
+        let frame_beat = beat(
+            frame % (fps / 2) == 0,
+            frame % fps == fps / 3,
+            frame % (fps / 2) == fps / 6,
+        );
+        engine.advance_with_voice(
+            dt,
+            &level(&bands),
+            &frame_beat,
+            &drums_of(&frame_beat),
+            &melody(t),
+            config,
+            tuning,
+        );
+        see(engine, frame);
+    }
+}
+
+#[test]
+fn the_voice_prototypes_are_off_by_default_and_then_nothing_changes() {
+    let tuning = EffectTuning::DEFAULT;
+    assert_eq!(tuning.performance_voice_trail_seconds, 0.0);
+    assert_eq!(tuning.performance_voice_trail_level, 0.6);
+    assert_eq!(tuning.performance_voice_loud_width, 0.0);
+    let zones = [strip(30), strip(12), single(), full_matrix(21, 6)];
+    for mode in MODES {
+        let config = config(EffectKind::Performance, mode);
+        let shots = |tuning: &EffectTuning| {
+            let mut shots = Vec::new();
+            let mut engine = EffectEngine::new();
+            perform_tuned(&mut engine, &config, tuning, 60, 240, |engine, _| {
+                assert_eq!(engine.voice_trail, [0.0; VOICE_TRAIL_CELLS]);
+                assert_eq!(engine.voice_trail_peak, 0.0);
+                for zone in &zones {
+                    let mut out = vec![0u32; zone.leds_count as usize];
+                    engine.render_zone(zone, &palette(), &config, tuning, false, 1.0, &mut out);
+                    shots.push(out);
+                }
+            });
+            shots
+        };
+        let reference = shots(&tuning);
+        // The same frames as the entry that knows nothing of a tuning of its own.
+        let mut old = Vec::new();
+        let mut engine = EffectEngine::new();
+        perform(&mut engine, &config, 60, 240, true, true, |engine, _| {
+            for zone in &zones {
+                old.push(draw(engine, zone, &config, false));
+            }
+        });
+        assert_eq!(reference, old, "{mode:?}");
+        // The afterglow's brightness alone is nothing without its time constant; a negative one is off too.
+        for (level, seconds) in [(0.9, 0.0), (0.6, -1.0), (2.0, f32::NAN)] {
+            let other = EffectTuning {
+                performance_voice_trail_level: level,
+                performance_voice_trail_seconds: seconds,
+                ..tuning
+            };
+            assert_eq!(shots(&other), reference, "{mode:?} {level} {seconds}");
+        }
+        // Turned on and off again in the middle: from the next frame on the picture is the default one again.
+        let mut engine = EffectEngine::new();
+        let mut plain = EffectEngine::new();
+        let dt = 1.0 / 60.0;
+        for frame in 1..=180 {
+            let voice = melody(frame as f32 * dt);
+            let live = if (60..120).contains(&frame) {
+                trailing()
+            } else {
+                tuning
+            };
+            sing(&mut engine, dt, voice, &config, &live);
+            sing(&mut plain, dt, voice, &config, &tuning);
+            if frame == 90 {
+                assert!(engine.voice_trail_peak > 0.1);
+            }
+            if frame >= 120 {
+                assert_eq!(engine.voice_trail_peak, 0.0);
+                assert_eq!(
+                    draw(&engine, &strip(30), &config, false),
+                    draw(&plain, &strip(30), &config, false),
+                    "{mode:?} frame {frame}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_voice_glow_leaves_an_afterglow_that_fades() {
+    let tuning = trailing();
+    let dt = 1.0 / 60.0;
+    for mode in MODES {
+        let config = EffectConfig {
+            rhythm: 0.0,
+            ..config(EffectKind::Performance, mode)
+        };
+        let mut engine = EffectEngine::new();
+        let mut plain = EffectEngine::new();
+        let step = |engine: &mut EffectEngine, plain: &mut EffectEngine, voice: VoiceInput| {
+            sing(engine, dt, voice, &config, &tuning);
+            sing(plain, dt, VoiceInput::SILENT, &config, &tuning);
+        };
+        // A held note: the afterglow is the glow itself (on a strip long enough not to widen it), so the picture is
+        // the one without an afterglow.
+        for _ in 0..30 {
+            step(&mut engine, &mut plain, sung(1.0, 0.2));
+        }
+        let (centre, width) = voice_glow(0.2, 1.0, &tuning);
+        let held = (centre * (VOICE_TRAIL_CELLS - 1) as f32).round() as usize;
+        for (index, &cell) in engine.voice_trail.iter().enumerate() {
+            let du = (index as f32 / (VOICE_TRAIL_CELLS - 1) as f32 - centre) / width;
+            let glow = engine.voice().0 * (-du * du).exp();
+            assert!(
+                (cell - glow).abs() < 2e-3,
+                "{mode:?} cell {index}: {cell} {glow}"
+            );
+        }
+        assert_eq!(
+            draw_dark(&engine, &strip(41), &config, &tuning),
+            draw_dark(&engine, &strip(41), &config, &EffectTuning::DEFAULT),
+            "{mode:?}"
+        );
+        // The note jumps up: the glow glides away and what it left fades with the time constant.
+        for _ in 0..15 {
+            step(&mut engine, &mut plain, sung(1.0, 0.8));
+        }
+        let early = engine.voice_trail[held];
+        let mut last = early;
+        for _ in 0..21 {
+            step(&mut engine, &mut plain, sung(1.0, 0.8));
+            assert!(engine.voice_trail[held] < last, "{mode:?}");
+            last = engine.voice_trail[held];
+        }
+        let late = engine.voice_trail[held];
+        assert!(early > 0.3 && early < 1.0, "{mode:?}: {early}");
+        assert!(
+            (late / early - (-1.0f32).exp()).abs() < 0.01,
+            "{mode:?}: {early} {late}"
+        );
+        // The lights: the LEDs the glow left and passed still glow, dimmer than the glow; without the afterglow
+        // they are dark.
+        let zone = strip(21);
+        let with = voice_light(&engine, &plain, &zone, &config, &tuning);
+        let without = voice_light(&engine, &plain, &zone, &config, &EffectTuning::DEFAULT);
+        let now = peak(&with.iter().map(|&v| v as u32).collect::<Vec<_>>());
+        assert!((14..=16).contains(&now), "{mode:?}: {with:?}");
+        assert_eq!(with[now], without[now], "{mode:?}");
+        for led in 3..=9 {
+            assert!(
+                with[led] > 0 && with[led] < with[now] / 2,
+                "{mode:?} LED {led}: {with:?}"
+            );
+            assert_eq!(without[led], 0, "{mode:?} LED {led}: {without:?}");
+        }
+        // Its brightness is `performance_voice_trail_level` of what the glow left.
+        let dimmer = EffectTuning {
+            performance_voice_trail_level: 0.3,
+            ..tuning
+        };
+        let half = voice_light(&engine, &plain, &zone, &config, &dimmer);
+        assert!(
+            (half[5] * 2 - with[5]).abs() <= 3 && half[5] > 0,
+            "{mode:?}: {half:?} {with:?}"
+        );
+        // On a matrix it has the glow's shape across: brightest in the middle rows.
+        let keys = full_matrix(21, 6);
+        let blob = voice_light(&engine, &plain, &keys, &config, &tuning);
+        assert!(
+            blob[2 * 21 + 5] > blob[5] && blob[5] > 0,
+            "{mode:?}: {blob:?}"
+        );
+        // A single light shows no voice at all, with or without it.
+        assert_eq!(
+            draw_dark(&engine, &single(), &config, &tuning),
+            draw_dark(&plain, &single(), &config, &tuning),
+            "{mode:?}"
+        );
+        // Silence: everything fades to the picture without a voice, and then the afterglow is empty.
+        for _ in 0..180 {
+            step(&mut engine, &mut plain, VoiceInput::SILENT);
+        }
+        assert_eq!(
+            draw_dark(&engine, &zone, &config, &tuning),
+            draw_dark(&plain, &zone, &config, &tuning),
+            "{mode:?}"
+        );
+        for _ in 0..240 {
+            step(&mut engine, &mut plain, VoiceInput::SILENT);
+        }
+        assert_eq!(engine.voice_trail_peak, 0.0, "{mode:?}");
+        assert_eq!(engine.voice_trail, [0.0; VOICE_TRAIL_CELLS], "{mode:?}");
+    }
+}
+
+/// The voice glow of `engine` in every cell of the afterglow (what a glow that stands still leaves there).
+fn glow_cells(engine: &EffectEngine, tuning: &EffectTuning) -> [f32; VOICE_TRAIL_CELLS] {
+    let (level, place) = engine.voice();
+    let (centre, width) = voice_glow(place, level, tuning);
+    std::array::from_fn(|index| {
+        let du = (index as f32 / (VOICE_TRAIL_CELLS - 1) as f32 - centre) / width;
+        level * (-du * du).exp()
+    })
+}
+
+#[test]
+fn the_afterglow_does_not_depend_on_the_frame_rate() {
+    let zones = [strip(20), strip(12), single(), full_matrix(21, 6)];
+    let wider = EffectTuning {
+        performance_voice_loud_width: 0.1,
+        ..trailing()
+    };
+    for (name, tuning) in [("afterglow", trailing()), ("and wider", wider)] {
+        for mode in MODES {
+            let config = config(EffectKind::Performance, mode);
+            // Every thirtieth of a second: the afterglow and the glow; six times a second: the pictures.
+            let shots = |fps: usize| {
+                let mut shots = Vec::new();
+                let mut trails = Vec::new();
+                let mut engine = EffectEngine::new();
+                perform_tuned(
+                    &mut engine,
+                    &config,
+                    &tuning,
+                    fps,
+                    fps * 4,
+                    |engine, frame| {
+                        if frame % (fps / 30) == 0 {
+                            trails.push((engine.voice_trail, glow_cells(engine, &tuning)));
+                        }
+                        if frame % (fps / 6) == 0 {
+                            for zone in &zones {
+                                let mut out = vec![0u32; zone.leds_count as usize];
+                                engine.render_zone(
+                                    zone,
+                                    &palette(),
+                                    &config,
+                                    &tuning,
+                                    false,
+                                    1.0,
+                                    &mut out,
+                                );
+                                shots.push(out);
+                            }
+                        }
+                    },
+                );
+                (shots, trails)
+            };
+            let (reference, reference_trails) = shots(60);
+            assert!(reference_trails
+                .iter()
+                .any(|(trail, glow)| trail.iter().zip(glow).any(|(&t, &g)| t > g + 0.15)));
+            for fps in [30, 120] {
+                let (other, trails) = shots(fps);
+                assert_eq!(other.len(), reference.len());
+                assert_eq!(trails.len(), reference_trails.len());
+                // The glow itself is not quite the same at two frame rates (its glide); the afterglow it leaves
+                // differs by no more than that.
+                let mut worst_trail = 0.0f32;
+                let mut worst_glow = 0.0f32;
+                for ((trail_a, glow_a), (trail_b, glow_b)) in reference_trails.iter().zip(&trails) {
+                    for cell in 0..VOICE_TRAIL_CELLS {
+                        worst_trail = worst_trail.max((trail_a[cell] - trail_b[cell]).abs());
+                        worst_glow = worst_glow.max((glow_a[cell] - glow_b[cell]).abs());
+                    }
+                }
+                assert!(
+                    worst_trail <= worst_glow + 0.01 && worst_trail < 0.08,
+                    "{name} {mode:?} at {fps} fps: the afterglow differs by {worst_trail}, the glow by {worst_glow}"
+                );
+                let mut worst = 0;
+                for (a, b) in reference.iter().zip(&other) {
+                    for (&a, &b) in a.iter().zip(b) {
+                        for (a, b) in channels(a).into_iter().zip(channels(b)) {
+                            worst = worst.max((a - b).abs());
+                        }
+                    }
+                }
+                assert!(
+                    worst <= 10,
+                    "{name} {mode:?} at {fps} fps differs by {worst}/255"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_glow_that_jumps_between_two_frames_leaves_no_gap_at_a_slow_frame_rate() {
+    // The fastest the glow moves is right after a jump of the pitch; at 30 frames per second it then passes more
+    // than its own width per frame. The afterglow between the two places is as even as at a fast frame rate.
+    let tuning = trailing();
+    let config = config(EffectKind::Performance, ColorMode::Accent);
+    let trail = |fps: usize| {
+        let dt = 1.0 / fps as f32;
+        let mut engine = EffectEngine::new();
+        for _ in 0..fps / 2 {
+            sing(&mut engine, dt, sung(1.0, 0.0), &config, &tuning);
+        }
+        for _ in 0..fps / 3 {
+            sing(&mut engine, dt, sung(1.0, 1.0), &config, &tuning);
+        }
+        engine.voice_trail
+    };
+    let slow = trail(30);
+    let fast = trail(240);
+    // The cells the glow has left behind (it is around cell 87 now, and the glide itself arrives a little later
+    // at a slow frame rate).
+    for index in 0..=70 {
+        assert!(
+            (slow[index] - fast[index]).abs() < 0.04,
+            "cell {index}: {} {}",
+            slow[index],
+            fast[index]
+        );
+        // From the first place on nothing is darker than what that place has faded to, and no cell is much darker
+        // than the one beside it.
+        if index >= 6 {
+            assert!(slow[index] > 0.3, "cell {index}: {}", slow[index]);
+            assert!(
+                (slow[index] - slow[index - 1]).abs() < 0.03,
+                "cell {index}: {} after {}",
+                slow[index],
+                slow[index - 1]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_voice_part_turned_off_and_a_reset_treat_the_afterglow_like_the_glow() {
+    let tuning = trailing();
+    let dt = 1.0 / 60.0;
+    let on = config(EffectKind::Performance, ColorMode::Palette);
+    let off = EffectConfig {
+        parts: PerformanceParts {
+            voice: false,
+            ..PerformanceParts::ALL
+        },
+        ..on
+    };
+    let mut engine = EffectEngine::new();
+    for _ in 0..30 {
+        sing(&mut engine, dt, sung(1.0, 0.3), &on, &tuning);
+    }
+    let before = engine.voice_trail_peak;
+    assert!(before > 0.95);
+    // The part goes off while the voice still sings: nothing is cut, the afterglow fades by its own time constant.
+    let mut last = before;
+    for _ in 0..21 {
+        sing(&mut engine, dt, sung(1.0, 0.3), &off, &tuning);
+        assert!(engine.voice_trail_peak < last && engine.voice_trail_peak > 0.3);
+        last = engine.voice_trail_peak;
+    }
+    assert!((last / before - (-1.0f32).exp()).abs() < 0.01, "{last}");
+    // While it is off nothing new is left behind, wherever the voice goes.
+    for _ in 0..600 {
+        sing(&mut engine, dt, sung(1.0, 0.9), &off, &tuning);
+    }
+    assert_eq!(engine.voice_trail, [0.0; VOICE_TRAIL_CELLS]);
+    // On again it is back with the voice.
+    for _ in 0..30 {
+        sing(&mut engine, dt, sung(1.0, 0.9), &on, &tuning);
+    }
+    assert!(engine.voice_trail_peak > 0.95);
+    engine.reset();
+    assert_eq!(engine.voice_trail_peak, 0.0);
+    assert_eq!(engine.voice_trail, [0.0; VOICE_TRAIL_CELLS]);
+}
+
+#[test]
+fn a_louder_voice_is_a_wider_glow() {
+    let wide = EffectTuning {
+        performance_voice_loud_width: 0.1,
+        ..EffectTuning::DEFAULT
+    };
+    for mode in MODES {
+        let config = EffectConfig {
+            rhythm: 0.0,
+            ..config(EffectKind::Performance, mode)
+        };
+        // The first frame takes the voice over as it is.
+        let shot = |voice: VoiceInput, tuning: &EffectTuning, zone: &Zone| {
+            let mut engine = EffectEngine::new();
+            let mut plain = EffectEngine::new();
+            sing(&mut engine, 0.0, voice, &config, tuning);
+            sing(&mut plain, 0.0, VoiceInput::SILENT, &config, tuning);
+            voice_light(&engine, &plain, zone, &config, tuning)
+        };
+        let zone = strip(41);
+        let narrow_loud = shot(sung(1.0, 0.5), &EffectTuning::DEFAULT, &zone);
+        let loud = shot(sung(1.0, 0.5), &wide, &zone);
+        let soft = shot(sung(0.5, 0.5), &wide, &zone);
+        let narrow_soft = shot(sung(0.5, 0.5), &EffectTuning::DEFAULT, &zone);
+        // The centre is as bright as ever; the LEDs beside it are brighter, the more the louder the voice.
+        assert_eq!(loud[20], narrow_loud[20], "{mode:?}");
+        assert_eq!(soft[20], narrow_soft[20], "{mode:?}");
+        assert!(
+            narrow_loud[26] > 0 && loud[26] > 3 * narrow_loud[26],
+            "{mode:?}: {loud:?} {narrow_loud:?}"
+        );
+        assert!(soft[26] > narrow_soft[26], "{mode:?}");
+        let share = |light: &[i32]| light[26] as f32 / light[20] as f32;
+        assert!(
+            share(&loud) > share(&soft) + 0.1 && share(&soft) > share(&narrow_soft) + 0.1,
+            "{mode:?}: {} {} {}",
+            share(&loud),
+            share(&soft),
+            share(&narrow_soft)
+        );
+        // A short strip's smallest width in LEDs still holds: where it is the wider one, nothing changes.
+        let short = strip(4);
+        assert_eq!(
+            shot(sung(1.0, 0.5), &wide, &short),
+            shot(sung(1.0, 0.5), &EffectTuning::DEFAULT, &short),
+            "{mode:?}"
+        );
+    }
+    // The half width is `performance_voice_width + performance_voice_loud_width × level`, in the glow and in the
+    // afterglow it leaves.
+    assert_eq!(voice_glow(0.5, 1.0, &wide).1, 0.09 + 0.1);
+    assert_eq!(voice_glow(0.5, 0.5, &wide).1, 0.09 + 0.05);
+    assert_eq!(voice_glow(0.5, 1.0, &EffectTuning::DEFAULT).1, 0.09);
+    let both = EffectTuning {
+        performance_voice_loud_width: 0.1,
+        ..trailing()
+    };
+    let config = config(EffectKind::Performance, ColorMode::Accent);
+    let mut engine = EffectEngine::new();
+    sing(&mut engine, 0.0, sung(1.0, 0.5), &config, &both);
+    let cell = 62;
+    let du = (cell as f32 / (VOICE_TRAIL_CELLS - 1) as f32 - 0.5) / 0.19;
+    assert!((engine.voice_trail[cell] - (-du * du).exp()).abs() < 1e-3);
+}

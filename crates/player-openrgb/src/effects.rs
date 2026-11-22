@@ -21,6 +21,10 @@
 //!   [`EffectTuning::performance_single_hits_per_minute`]: while the drum hits of the last minute are more than that
 //!   budget, only the strongest of them light it (no minimal gap; a song with fewer hits lights it on every one).
 //!   The drums, the voice glow and the shimmer (聲部) can each be turned off ([`PerformanceParts`]); the flow stays.
+//!   Two prototypes for the voice glow, both off by default: it may leave an afterglow where it was
+//!   ([`EffectTuning::performance_voice_trail_seconds`]; one strip of [`VOICE_TRAIL_CELLS`] cells along the long axis
+//!   in the shared state, so every canvas shows the same one) and widen with the voice level
+//!   ([`EffectTuning::performance_voice_loud_width`]).
 //! - [`EffectKind::Flow`] 流光: colour waves travel along the long axis (slanted on a matrix). The waves move faster
 //!   when the music is louder and never stop; every beat brightens the whole canvas for a moment.
 //! - [`EffectKind::Pulse`] 脈衝: every onset launches a ring from the centre outward (to both ends of a strip, a
@@ -387,6 +391,13 @@ effect_tuning! {
     performance_voice_inset = 0.06;
     /// Matrix: half height of the glow as a share of half the short side.
     performance_voice_across = 1.2;
+    /// Prototype: what the glow's half width gains at voice level 1 (in proportion to the level), so a louder voice is a
+    /// wider glow; 0 = the same width at every level.
+    performance_voice_loud_width = 0.0;
+    /// Prototype: time constant with which the afterglow fades that the glow leaves where it was; 0 = no afterglow.
+    performance_voice_trail_seconds = 0.0;
+    /// Prototype: brightness of the afterglow as a share of the glow that left it.
+    performance_voice_trail_level = 0.6;
 
     // ---- 表演: shimmer ----
     /// Twinkle slots per second: every cell may light once per slot.
@@ -465,6 +476,10 @@ pub const SINGLE_RATE_WINDOW_SECONDS: f64 = 60.0;
 const SINGLE_RATE_MIN_SECONDS: f64 = 1.0;
 /// 表演: the most drum hits the window keeps (the oldest goes first); far above any song, so the memory is fixed.
 const SINGLE_RATE_CAPACITY: usize = 2048;
+/// 表演: cells of the voice glow's afterglow along the long axis (cell `i` lies at `u = i / (cells − 1)`).
+pub const VOICE_TRAIL_CELLS: usize = 96;
+/// 表演: an afterglow cell fainter than this is dark (far under anything a light shows).
+const VOICE_TRAIL_DARK: f32 = 1e-6;
 
 const LOW: u8 = 0;
 const MID: u8 = 1;
@@ -506,6 +521,16 @@ const NO_EVENT: Event = Event {
 fn hit_centre(event: &Event, tuning: &EffectTuning) -> f32 {
     let inset = tuning.performance_hit_inset.clamp(0.0, 0.45);
     inset + event.u * (1.0 - 2.0 * inset)
+}
+
+/// 表演: the centre of the voice glow along the long axis (its place kept `performance_voice_inset` from both ends)
+/// and its half width at the voice level `level`, before a canvas widens it to `performance_voice_min_leds`.
+fn voice_glow(place: f32, level: f32, tuning: &EffectTuning) -> (f32, f32) {
+    let inset = tuning.performance_voice_inset.clamp(0.0, 0.45);
+    (
+        inset + place * (1.0 - 2.0 * inset),
+        tuning.performance_voice_width + tuning.performance_voice_loud_width * level,
+    )
 }
 
 /// A well-mixed 32-bit hash of an event's serial number and an index.
@@ -616,6 +641,10 @@ pub struct EffectEngine {
     voice_stage: f32,
     voice_target: f32,
     voice_primed: bool,
+    /// 表演: the afterglow the voice glow left along the long axis (a share of the glow's brightness per cell), and
+    /// its largest cell. All dark while `performance_voice_trail_seconds` is not positive.
+    voice_trail: [f32; VOICE_TRAIL_CELLS],
+    voice_trail_peak: f32,
     /// 表演: the high group's energy of the last frame.
     high_energy: f32,
     /// 表演: where the last drum hit was placed along the long axis.
@@ -653,6 +682,8 @@ impl EffectEngine {
             voice_stage: 0.5,
             voice_target: 0.5,
             voice_primed: false,
+            voice_trail: [0.0; VOICE_TRAIL_CELLS],
+            voice_trail_peak: 0.0,
             high_energy: 0.0,
             last_hit: 0.5,
             single_window: VecDeque::with_capacity(SINGLE_RATE_CAPACITY),
@@ -680,6 +711,8 @@ impl EffectEngine {
         self.voice_stage = 0.5;
         self.voice_target = 0.5;
         self.voice_primed = false;
+        self.voice_trail = [0.0; VOICE_TRAIL_CELLS];
+        self.voice_trail_peak = 0.0;
         self.high_energy = 0.0;
         self.last_hit = 0.5;
         self.single_window.clear();
@@ -934,6 +967,9 @@ impl EffectEngine {
         } else {
             self.voice_target
         };
+        // Where the glow was and how bright, for the afterglow of the way it went in this frame.
+        let (was_place, was_level) = (self.voice_place, self.voice_level);
+        let mut glided = false;
         if !self.voice_primed {
             self.voice_primed = true;
             self.voice_level = level;
@@ -945,6 +981,7 @@ impl EffectEngine {
                 self.voice_place = target;
                 self.voice_stage = target;
             } else {
+                glided = true;
                 let tau = tuning.performance_voice_glide_seconds;
                 let stage = follow_line(self.voice_stage, self.voice_target, target, dt, tau);
                 self.voice_place = unit(follow_line(
@@ -971,6 +1008,77 @@ impl EffectEngine {
         }
         self.voice_level_target = level;
         self.voice_target = target;
+        // A glow that appeared somewhere (the first frame, or while too dim to see) did not travel there.
+        let from_place = if glided { was_place } else { self.voice_place };
+        self.leave_voice_trail(dt, from_place, was_level, tuning);
+    }
+
+    /// 表演: fades the voice glow's afterglow by `dt` and lets the glow leave its light in it: every cell keeps the
+    /// larger of what it had (faded with `performance_voice_trail_seconds`) and the glow there, `level × shape` with
+    /// the glow's place, inset and width but not `performance_voice_min_leds` (which belongs to a canvas). Between
+    /// two frames the glow counts as having gone in a straight line from `from_place` at `from_level` to where it is
+    /// now (as [`follow_line`] takes its input): besides the glow of this frame, a cell takes the glow from the point
+    /// of that way nearest to it, faded for the time since, so a slow frame rate leaves no gaps where the glow passed
+    /// between two frames. Not positive `performance_voice_trail_seconds`: no afterglow at all.
+    fn leave_voice_trail(
+        &mut self,
+        dt: f32,
+        from_place: f32,
+        from_level: f32,
+        tuning: &EffectTuning,
+    ) {
+        let tau = tuning.performance_voice_trail_seconds;
+        if tau.is_nan() || tau <= 0.0 {
+            if self.voice_trail_peak > 0.0 {
+                self.voice_trail = [0.0; VOICE_TRAIL_CELLS];
+                self.voice_trail_peak = 0.0;
+            }
+            return;
+        }
+        let fade = decay(dt, tau);
+        let (to_place, to_level) = (self.voice_place, self.voice_level);
+        let from = voice_glow(from_place, from_level, tuning).0;
+        let (to, to_width) = voice_glow(to_place, to_level, tuning);
+        let way = to - from;
+        let last = (VOICE_TRAIL_CELLS - 1) as f32;
+        let mut peak = 0.0f32;
+        for (index, cell) in self.voice_trail.iter_mut().enumerate() {
+            let u = index as f32 / last;
+            let du = (u - to) / to_width.max(1e-4);
+            let mut glow = to_level * (-du * du).exp();
+            // The share of the frame after which the glow was nearest to this cell; under 1: it passed the cell (or
+            // left it behind) in this frame, and was there this bright, this long ago.
+            let share = if way != 0.0 {
+                ((u - from) / way).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if share < 1.0 {
+                let level = lerp(from_level, to_level, share);
+                let (centre, width) = voice_glow(lerp(from_place, to_place, share), level, tuning);
+                let du = (u - centre) / width.max(1e-4);
+                glow = glow.max(level * (-du * du).exp() * decay((1.0 - share) * dt, tau));
+            }
+            let value = (*cell * fade).max(glow);
+            *cell = if value >= VOICE_TRAIL_DARK {
+                value
+            } else {
+                0.0
+            };
+            peak = peak.max(*cell);
+        }
+        self.voice_trail_peak = peak;
+    }
+
+    /// 表演: the afterglow at the place `u` along the long axis (a straight line between two cells).
+    fn voice_trail_at(&self, u: f32) -> f32 {
+        let x = unit(u) * (VOICE_TRAIL_CELLS - 1) as f32;
+        let index = (x as usize).min(VOICE_TRAIL_CELLS - 2);
+        lerp(
+            self.voice_trail[index],
+            self.voice_trail[index + 1],
+            x - index as f32,
+        )
     }
 
     /// Puts a new event into a free place, or in place of the oldest.
@@ -1533,20 +1641,31 @@ impl<'a> Painter<'a> {
         let place_color = self.place_color(u, v);
         let mut light = Rgb::BLACK;
 
-        // 2. The voice glow.
-        if engine.voice_level > DEAD_LEVEL {
-            let width = t
-                .performance_voice_width
-                .max(t.performance_voice_min_leds / pitch)
-                .max(1e-4);
-            let inset = t.performance_voice_inset.clamp(0.0, 0.45);
-            let du = (u - (inset + engine.voice_place * (1.0 - 2.0 * inset))) / width;
-            let mut shape = (-du * du).exp();
-            if canvas.short > 1 {
+        // 2. The voice glow, and the afterglow it left where it was (the brighter of the two; both have the glow's
+        // shape across a matrix).
+        let trail = if t.performance_voice_trail_seconds > 0.0 && engine.voice_trail_peak > 0.0 {
+            t.performance_voice_trail_level.max(0.0) * engine.voice_trail_at(u)
+        } else {
+            0.0
+        };
+        if engine.voice_level > DEAD_LEVEL || trail > DEAD_LEVEL {
+            let across = if canvas.short > 1 {
                 let dv = v / (0.5 * across_scale * t.performance_voice_across).max(1e-4);
-                shape *= (-dv * dv).exp();
+                (-dv * dv).exp()
+            } else {
+                1.0
+            };
+            let mut glow = 0.0f32;
+            if engine.voice_level > DEAD_LEVEL {
+                let (centre, width) = voice_glow(engine.voice_place, engine.voice_level, t);
+                let width = width.max(t.performance_voice_min_leds / pitch).max(1e-4);
+                let du = (u - centre) / width;
+                let shape = (-du * du).exp() * across;
+                glow = engine.voice_level * t.performance_voice_amount * shape;
             }
-            let glow = engine.voice_level * t.performance_voice_amount * shape;
+            if trail > DEAD_LEVEL {
+                glow = glow.max(trail * across * t.performance_voice_amount);
+            }
             if glow > DEAD_LEVEL {
                 let color = match self.mode {
                     ColorMode::Rainbow => place_color,

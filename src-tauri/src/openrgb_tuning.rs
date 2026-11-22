@@ -273,7 +273,8 @@ mod tests {
     fn every_listed_name_can_be_set() {
         let defaults = LiveTuning::default();
         for field in listing(&defaults).fields {
-            let next = applied(&defaults, &values(json!({ field.name.clone(): 7 }))).unwrap();
+            // A value no field has as its default (one field's default is 7).
+            let next = applied(&defaults, &values(json!({ field.name.clone(): 7.5 }))).unwrap();
             let shown = listing(&next);
             let changed: Vec<_> = shown
                 .fields
@@ -282,7 +283,7 @@ mod tests {
                 .collect();
             assert_eq!(changed.len(), 1, "{}", field.name);
             assert_eq!(changed[0].name, field.name);
-            assert_eq!(changed[0].value, 7.0);
+            assert_eq!(changed[0].value, 7.5);
         }
     }
 

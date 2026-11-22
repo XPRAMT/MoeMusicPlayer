@@ -445,6 +445,8 @@ impl Debug {
                 pitch_hz: self.melody.pitch_hz,
                 raw_level: self.melody.level,
                 raw_position: self.melody.position,
+                range_low_hz: self.melody.range_low_hz,
+                range_high_hz: self.melody.range_high_hz,
             },
             palette: OpenRgbPalette {
                 primary: hex(self.accent),
@@ -515,6 +517,11 @@ pub struct OpenRgbDebugVoice {
     pub raw_level: f32,
     /// The estimate's pitch height 0..1.
     pub raw_position: f32,
+    /// The pitch at `raw_position` 0: the fixed low end, or that of the singer's recent range when the estimate
+    /// measures the position in it (`melody.position_adaptive`). 0 before the first frame.
+    pub range_low_hz: f32,
+    /// The pitch at `raw_position` 1 (see `range_low_hz`).
+    pub range_high_hz: f32,
 }
 
 /// The lighting's colours, in [`OpenRgbStatus`] and [`OpenRgbDebugStatus`].
@@ -1730,6 +1737,8 @@ mod tests {
             "pitchHz",
             "rawLevel",
             "rawPosition",
+            "rangeLowHz",
+            "rangeHighHz",
         ] {
             assert!(json["voice"].get(key).is_some(), "voice.{key}");
         }
