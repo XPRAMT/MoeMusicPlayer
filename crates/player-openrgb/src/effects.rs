@@ -21,10 +21,13 @@
 //!   [`EffectTuning::performance_single_hits_per_minute`]: while the drum hits of the last minute are more than that
 //!   budget, only the strongest of them light it (no minimal gap; a song with fewer hits lights it on every one).
 //!   The drums, the voice glow and the shimmer (聲部) can each be turned off ([`PerformanceParts`]); the flow stays.
-//!   Two prototypes for the voice glow, both off by default: it may leave an afterglow where it was
+//!   Prototypes for the voice glow, all off by default: it may leave an afterglow where it was
 //!   ([`EffectTuning::performance_voice_trail_seconds`]; one strip of [`VOICE_TRAIL_CELLS`] cells along the long axis
 //!   in the shared state, so every canvas shows the same one) and widen with the voice level
-//!   ([`EffectTuning::performance_voice_loud_width`]).
+//!   ([`EffectTuning::performance_voice_loud_width`]). And the layers may share the channels anew: the colour belongs
+//!   to the voice ([`EffectTuning::performance_voice_pitch_color`]: the glow's colour is the pitch, it covers the
+//!   light under it, and a drum hit is a white flash over whatever colour its cell shows), on a single light too
+//!   ([`EffectTuning::performance_single_voice`]).
 //! - [`EffectKind::Flow`] 流光: colour waves travel along the long axis (slanted on a matrix). The waves move faster
 //!   when the music is louder and never stop; every beat brightens the whole canvas for a moment.
 //! - [`EffectKind::Pulse`] 脈衝: every onset launches a ring from the centre outward (to both ends of a strip, a
@@ -398,6 +401,14 @@ effect_tuning! {
     performance_voice_trail_seconds = 0.0;
     /// Prototype: brightness of the afterglow as a share of the glow that left it.
     performance_voice_trail_level = 0.6;
+    /// Prototype (on from 0.5): the colour belongs to the voice. The glow takes the colour the colour mode's scale has
+    /// at the pitch (the afterglow the one of the pitch that left it) with `performance_voice_white` of white, covers
+    /// the light under it instead of adding to it (so `performance_voice_amount` caps its brightness), and a drum hit
+    /// on it whitens that colour instead of the cell's own. 0 = every layer takes the cell's own colour.
+    performance_voice_pitch_color = 0.0;
+    /// Prototype (on from 0.5): a single light (1×1 canvas) shows the voice too, as if the glow always reached it
+    /// (brightness = the voice level, no afterglow), under the drum hits. 0 = a single light shows only the drum hits.
+    performance_single_voice = 0.0;
 
     // ---- 表演: shimmer ----
     /// Twinkle slots per second: every cell may light once per slot.
@@ -645,6 +656,8 @@ pub struct EffectEngine {
     /// its largest cell. All dark while `performance_voice_trail_seconds` is not positive.
     voice_trail: [f32; VOICE_TRAIL_CELLS],
     voice_trail_peak: f32,
+    /// 表演: per afterglow cell, the place 0..1 (the pitch height) the glow had when it left that cell's light.
+    voice_trail_place: [f32; VOICE_TRAIL_CELLS],
     /// 表演: the high group's energy of the last frame.
     high_energy: f32,
     /// 表演: where the last drum hit was placed along the long axis.
@@ -684,6 +697,7 @@ impl EffectEngine {
             voice_primed: false,
             voice_trail: [0.0; VOICE_TRAIL_CELLS],
             voice_trail_peak: 0.0,
+            voice_trail_place: [0.5; VOICE_TRAIL_CELLS],
             high_energy: 0.0,
             last_hit: 0.5,
             single_window: VecDeque::with_capacity(SINGLE_RATE_CAPACITY),
@@ -713,6 +727,7 @@ impl EffectEngine {
         self.voice_primed = false;
         self.voice_trail = [0.0; VOICE_TRAIL_CELLS];
         self.voice_trail_peak = 0.0;
+        self.voice_trail_place = [0.5; VOICE_TRAIL_CELLS];
         self.high_energy = 0.0;
         self.last_hit = 0.5;
         self.single_window.clear();
@@ -1019,7 +1034,9 @@ impl EffectEngine {
     /// two frames the glow counts as having gone in a straight line from `from_place` at `from_level` to where it is
     /// now (as [`follow_line`] takes its input): besides the glow of this frame, a cell takes the glow from the point
     /// of that way nearest to it, faded for the time since, so a slow frame rate leaves no gaps where the glow passed
-    /// between two frames. Not positive `performance_voice_trail_seconds`: no afterglow at all.
+    /// between two frames. Not positive `performance_voice_trail_seconds`: no afterglow at all. Beside its light every
+    /// cell keeps the glow's place (the pitch height) at the moment that light was left, for the colour of the
+    /// afterglow under `performance_voice_pitch_color`: the place of the way's point for light left in passing.
     fn leave_voice_trail(
         &mut self,
         dt: f32,
@@ -1042,10 +1059,13 @@ impl EffectEngine {
         let way = to - from;
         let last = (VOICE_TRAIL_CELLS - 1) as f32;
         let mut peak = 0.0f32;
-        for (index, cell) in self.voice_trail.iter_mut().enumerate() {
+        let cells = self.voice_trail.iter_mut().zip(&mut self.voice_trail_place);
+        for (index, (cell, held)) in cells.enumerate() {
             let u = index as f32 / last;
             let du = (u - to) / to_width.max(1e-4);
             let mut glow = to_level * (-du * du).exp();
+            // The place (pitch height) of the glow that leaves this light.
+            let mut place = to_place;
             // The share of the frame after which the glow was nearest to this cell; under 1: it passed the cell (or
             // left it behind) in this frame, and was there this bright, this long ago.
             let share = if way != 0.0 {
@@ -1055,11 +1075,21 @@ impl EffectEngine {
             };
             if share < 1.0 {
                 let level = lerp(from_level, to_level, share);
-                let (centre, width) = voice_glow(lerp(from_place, to_place, share), level, tuning);
+                let passing = lerp(from_place, to_place, share);
+                let (centre, width) = voice_glow(passing, level, tuning);
                 let du = (u - centre) / width.max(1e-4);
-                glow = glow.max(level * (-du * du).exp() * decay((1.0 - share) * dt, tau));
+                let passed = level * (-du * du).exp() * decay((1.0 - share) * dt, tau);
+                if passed > glow {
+                    place = passing;
+                }
+                glow = glow.max(passed);
             }
-            let value = (*cell * fade).max(glow);
+            // The cell keeps the pitch of whichever light it keeps.
+            let faded = *cell * fade;
+            if glow >= faded {
+                *held = place;
+            }
+            let value = faded.max(glow);
             *cell = if value >= VOICE_TRAIL_DARK {
                 value
             } else {
@@ -1078,6 +1108,22 @@ impl EffectEngine {
             self.voice_trail[index],
             self.voice_trail[index + 1],
             x - index as f32,
+        )
+    }
+
+    /// 表演: the places (pitch heights) at which the afterglow at `u` was left: those of the two cells around `u`, and
+    /// the share 0..1 of the second cell in the light of [`EffectEngine::voice_trail_at`] there.
+    fn voice_trail_places_at(&self, u: f32) -> (f32, f32, f32) {
+        let x = unit(u) * (VOICE_TRAIL_CELLS - 1) as f32;
+        let index = (x as usize).min(VOICE_TRAIL_CELLS - 2);
+        let share = x - index as f32;
+        let first = self.voice_trail[index] * (1.0 - share);
+        let second = self.voice_trail[index + 1] * share;
+        let light = first + second;
+        (
+            self.voice_trail_place[index],
+            self.voice_trail_place[index + 1],
+            if light > 0.0 { second / light } else { 0.0 },
         )
     }
 
@@ -1214,6 +1260,24 @@ struct Canvas {
     long: usize,
     short: usize,
 }
+
+/// 表演: what the voice (its glow or the afterglow, whichever is brighter) puts on one cell.
+#[derive(Clone, Copy)]
+struct VoiceLight {
+    /// The voice's colour there.
+    color: Rgb,
+    /// The brightness it adds in that colour (`performance_voice_amount` included).
+    amount: f32,
+    /// How much of the cell the voice covers, 0..1: the light under it is dimmed by this share and a drum hit takes
+    /// this share of the voice's colour. 0 while every layer takes the cell's own colour.
+    cover: f32,
+}
+
+const NO_VOICE: VoiceLight = VoiceLight {
+    color: Rgb::BLACK,
+    amount: 0.0,
+    cover: 0.0,
+};
 
 /// Everything that is the same for every LED of one device in one frame.
 struct Painter<'a> {
@@ -1376,6 +1440,69 @@ impl<'a> Painter<'a> {
             ColorMode::Accent => self.palette.accent,
             ColorMode::Palette => self.palette_wave(self.base_place(u, v)),
             ColorMode::Rainbow => Rgb::hue(self.drift_hue + self.tuning.rainbow_span_deg * u),
+        }
+    }
+
+    /// 表演 (`performance_voice_pitch_color`): the colour the colour mode's scale has at the pitch height `place`
+    /// 0..1. The palette runs from the accent (lowest) to the secondary colour (highest); the rainbow takes the hue a
+    /// cell at `place` along the long axis has (`place_color`); the accent mode has no scale, so it is the accent.
+    fn pitch_color(&self, place: f32) -> Rgb {
+        match self.mode {
+            ColorMode::Palette => self.palette.accent.mix(self.palette.secondary, place),
+            ColorMode::Accent | ColorMode::Rainbow => self.place_color(place, 0.0),
+        }
+    }
+
+    /// 表演: the voice on a cell whose own colour is `own`, where the glow has the share `shape` of its brightness
+    /// and the afterglow is `left` (0 = none; `performance_voice_trail_level` and the shape across included) at the
+    /// place `u` along the long axis.
+    ///
+    /// By default the brighter of the two is added in the cell's own colour (whitened by `performance_voice_white`
+    /// outside the rainbow). Under `performance_voice_pitch_color` its colour is the pitch (`pitch_color` of the
+    /// glow's place, or for the afterglow of the place that left it) whitened by `performance_voice_white` in every
+    /// mode, and it covers the cell by its brightness before `performance_voice_amount` (at most all of it).
+    fn voice_light(&self, own: Rgb, shape: f32, left: f32, u: f32) -> VoiceLight {
+        let t = self.tuning;
+        let engine = self.engine;
+        let level = engine.voice_level;
+        if t.performance_voice_pitch_color < 0.5 {
+            let mut glow = 0.0f32;
+            if level > DEAD_LEVEL {
+                glow = level * t.performance_voice_amount * shape;
+            }
+            if left > 0.0 {
+                glow = glow.max(left * t.performance_voice_amount);
+            }
+            let color = match self.mode {
+                ColorMode::Rainbow => own,
+                _ => own.mix(WHITE, unit(t.performance_voice_white)),
+            };
+            return VoiceLight {
+                color,
+                amount: glow,
+                cover: 0.0,
+            };
+        }
+        let now = if level > DEAD_LEVEL {
+            level * shape
+        } else {
+            0.0
+        };
+        let bright = now.max(left);
+        if bright <= DEAD_LEVEL {
+            return NO_VOICE;
+        }
+        let color = if left > now {
+            // Between two afterglow cells: their colours in the shares of their light.
+            let (first, second, share) = engine.voice_trail_places_at(u);
+            self.pitch_color(first).mix(self.pitch_color(second), share)
+        } else {
+            self.pitch_color(engine.voice_place)
+        };
+        VoiceLight {
+            color: color.mix(WHITE, unit(t.performance_voice_white)),
+            amount: bright * t.performance_voice_amount,
+            cover: unit(bright),
         }
     }
 
@@ -1570,13 +1697,15 @@ impl<'a> Painter<'a> {
     /// take the colour of that place (`place_color`) with white mixed in, `performance_kick_white` for a kick and
     /// `performance_snare_white` for a snare (the rainbow's snare `performance_rainbow_snare_hue_deg` round the
     /// wheel), so a hit only brightens the colour its cell already has. The accent mode keeps the kick the pure
-    /// accent and whitens the snare by `performance_accent_snare_white`.
-    fn hit_color(&self, event: &Event, u: f32, v: f32) -> Rgb {
+    /// accent and whitens the snare by `performance_accent_snare_white`. `voice` is the voice on that cell
+    /// ([`NO_VOICE`] for none): where it covers the cell (`voice.cover`, `performance_voice_pitch_color`), that share
+    /// of the colour under the white is the voice's, so the hit whitens the colour the cell shows.
+    fn hit_color(&self, event: &Event, u: f32, v: f32, voice: &VoiceLight) -> Rgb {
         let t = self.tuning;
         let snare = event.group != LOW;
         let (color, white) = match self.mode {
             ColorMode::Accent if snare => (self.palette.accent, t.performance_accent_snare_white),
-            ColorMode::Accent => return self.palette.accent,
+            ColorMode::Accent => (self.palette.accent, 0.0),
             ColorMode::Rainbow if snare => (
                 Rgb::hue(
                     self.drift_hue + t.rainbow_span_deg * u + t.performance_rainbow_snare_hue_deg,
@@ -1585,6 +1714,11 @@ impl<'a> Painter<'a> {
             ),
             _ if snare => (self.place_color(u, v), t.performance_snare_white),
             _ => (self.place_color(u, v), t.performance_kick_white),
+        };
+        let color = if voice.cover > 0.0 {
+            color.mix(voice.color, voice.cover)
+        } else {
+            color
         };
         color.mix(WHITE, unit(white))
     }
@@ -1613,7 +1747,18 @@ impl<'a> Painter<'a> {
             // takes the colour at the centre too, as the floor glow does, so a hit only brightens the light's colour;
             // in the rainbow each hit takes the hue of its own place, as its centre has on a strip, so successive
             // hits differ in hue.
+            let own = self.place_color(0.5, 0.0);
+            // `performance_single_voice`: the canvas has no places, so the glow always reaches its one cell (its
+            // whole brightness, no afterglow); everything else is the voice's rule of every canvas.
+            let voice = if t.performance_single_voice >= 0.5 && engine.voice_level > DEAD_LEVEL {
+                self.voice_light(own, 1.0, 0.0, 0.5)
+            } else {
+                NO_VOICE
+            };
             let mut beat = Rgb::BLACK;
+            if voice.amount > DEAD_LEVEL {
+                beat = add(beat, voice.color, voice.amount);
+            }
             for event in engine.events.iter().filter(|event| event.alive) {
                 if event.group != HIGH && event.single {
                     let place = match self.mode {
@@ -1622,12 +1767,12 @@ impl<'a> Painter<'a> {
                     };
                     beat = add(
                         beat,
-                        self.hit_color(event, place, 0.0),
+                        self.hit_color(event, place, 0.0, &voice),
                         self.hit_amount(event),
                     );
                 }
             }
-            return self.pack(self.place_color(0.5, 0.0), Rgb::BLACK, 0.0, beat);
+            return self.pack(own.scale(1.0 - voice.cover), Rgb::BLACK, 0.0, beat);
         }
         let pitch = (canvas.long - 1) as f32;
         let across_scale = (canvas.short - 1) as f32 / pitch;
@@ -1648,6 +1793,7 @@ impl<'a> Painter<'a> {
         } else {
             0.0
         };
+        let mut voice = NO_VOICE;
         if engine.voice_level > DEAD_LEVEL || trail > DEAD_LEVEL {
             let across = if canvas.short > 1 {
                 let dv = v / (0.5 * across_scale * t.performance_voice_across).max(1e-4);
@@ -1655,23 +1801,22 @@ impl<'a> Painter<'a> {
             } else {
                 1.0
             };
-            let mut glow = 0.0f32;
-            if engine.voice_level > DEAD_LEVEL {
+            let shape = if engine.voice_level > DEAD_LEVEL {
                 let (centre, width) = voice_glow(engine.voice_place, engine.voice_level, t);
                 let width = width.max(t.performance_voice_min_leds / pitch).max(1e-4);
                 let du = (u - centre) / width;
-                let shape = (-du * du).exp() * across;
-                glow = engine.voice_level * t.performance_voice_amount * shape;
-            }
-            if trail > DEAD_LEVEL {
-                glow = glow.max(trail * across * t.performance_voice_amount);
-            }
-            if glow > DEAD_LEVEL {
-                let color = match self.mode {
-                    ColorMode::Rainbow => place_color,
-                    _ => place_color.mix(WHITE, unit(t.performance_voice_white)),
-                };
-                light = add(light, color, glow);
+                (-du * du).exp() * across
+            } else {
+                0.0
+            };
+            let left = if trail > DEAD_LEVEL {
+                trail * across
+            } else {
+                0.0
+            };
+            voice = self.voice_light(place_color, shape, left, u);
+            if voice.amount > DEAD_LEVEL {
+                light = add(light, voice.color, voice.amount);
             }
         }
 
@@ -1738,10 +1883,17 @@ impl<'a> Painter<'a> {
             let dv = v - (event.v - 0.5) * across_scale;
             let shape = (-(du * du + dv * dv) / (width * width)).exp();
             if shape > DEAD_LEVEL {
-                light = add(light, self.hit_color(event, u, v), amount * shape);
+                light = add(light, self.hit_color(event, u, v, &voice), amount * shape);
             }
         }
-        self.pack(place_color, place_color.scale(level), level, light)
+        // What the voice covers of the cell, the floor glow and the base under it lose.
+        let keep = 1.0 - voice.cover;
+        self.pack(
+            place_color.scale(keep),
+            place_color.scale(level).scale(keep),
+            level,
+            light,
+        )
     }
 }
 

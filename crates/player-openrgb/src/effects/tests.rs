@@ -1289,8 +1289,10 @@ fn a_single_light_takes_each_drum_hit_in_the_colour_of_its_place() {
                 .expect("the hit");
             let painter = Painter::new(&engine, &colors, &config, &tuning, false, 1.0);
             let place = match mode {
-                ColorMode::Rainbow => painter.hit_color(&event, hit_centre(&event, &tuning), 0.0),
-                _ => painter.hit_color(&event, 0.5, 0.0),
+                ColorMode::Rainbow => {
+                    painter.hit_color(&event, hit_centre(&event, &tuning), 0.0, &NO_VOICE)
+                }
+                _ => painter.hit_color(&event, 0.5, 0.0, &NO_VOICE),
             };
             let centre = painter.place_color(0.5, 0.0);
             shots.push((channels(out[0]), place, centre));
@@ -2640,6 +2642,17 @@ const UNFED: Feed = Feed {
 /// second after each (never on a snare's frame), a snare every second from one third, a steady high energy and the
 /// melody, each only when `feed` lets it through.
 fn feed_frame(engine: &mut EffectEngine, config: &EffectConfig, frame: usize, feed: Feed) {
+    feed_frame_tuned(engine, config, &EffectTuning::DEFAULT, frame, feed);
+}
+
+/// [`feed_frame`] with a tuning of its own.
+fn feed_frame_tuned(
+    engine: &mut EffectEngine,
+    config: &EffectConfig,
+    tuning: &EffectTuning,
+    frame: usize,
+    feed: Feed,
+) {
     let t = frame as f32 / 60.0;
     let bands = [0.2 + 0.15 * (t * 1.3).sin(); 48];
     let mut frame_beat = beat(
@@ -2667,7 +2680,7 @@ fn feed_frame(engine: &mut EffectEngine, config: &EffectConfig, frame: usize, fe
         &drums,
         &voice,
         config,
-        &EffectTuning::DEFAULT,
+        tuning,
     );
 }
 
@@ -3447,4 +3460,931 @@ fn a_louder_voice_is_a_wider_glow() {
     let cell = 62;
     let du = (cell as f32 / (VOICE_TRAIL_CELLS - 1) as f32 - 0.5) / 0.19;
     assert!((engine.voice_trail[cell] - (-du * du).exp()).abs() < 1e-3);
+}
+
+// ---- 表演: the voice's colour prototypes (the colour by pitch, the voice on a single light) ----
+
+/// The set the owner compares on real lights (without the afterglow and the wider glow, which are their own
+/// prototypes): the colour belongs to the voice, the drums are white flashes, a single light shows the voice.
+fn recoloured() -> EffectTuning {
+    EffectTuning {
+        performance_voice_pitch_color: 1.0,
+        performance_voice_white: 0.0,
+        performance_voice_amount: 0.55,
+        performance_kick_white: 0.5,
+        performance_snare_white: 0.9,
+        performance_single_voice: 1.0,
+        ..EffectTuning::DEFAULT
+    }
+}
+
+/// `tuning` without the flowing base: drawn without a floor glow ([`draw_dark`]) a cell then shows only the voice and
+/// the drums.
+fn bare(tuning: EffectTuning) -> EffectTuning {
+    EffectTuning {
+        performance_base: 0.0,
+        performance_base_depth: 0.0,
+        ..tuning
+    }
+}
+
+/// [`draw`] with a tuning of its own.
+fn draw_tuned(
+    engine: &EffectEngine,
+    zone: &Zone,
+    config: &EffectConfig,
+    tuning: &EffectTuning,
+) -> Vec<u32> {
+    let mut out = vec![0u32; zone.leds_count as usize];
+    engine.render_zone(zone, &palette(), config, tuning, false, 1.0, &mut out);
+    out
+}
+
+/// The colour the colour mode's scale has at the pitch height `place` while the rainbow has drifted `drift` degrees:
+/// the accent mode has none (the accent), the palette runs from the accent to the secondary colour, the rainbow once
+/// round the wheel.
+fn scale_color(mode: ColorMode, place: f32, drift: f32) -> Rgb {
+    match mode {
+        ColorMode::Accent => palette().accent,
+        ColorMode::Palette => palette().accent.mix(palette().secondary, place),
+        ColorMode::Rainbow => Rgb::hue(drift + EffectTuning::DEFAULT.rainbow_span_deg * place),
+    }
+}
+
+/// The largest difference of a channel between two pictures.
+fn worst_difference(a: &[u32], b: &[u32]) -> i32 {
+    assert_eq!(a.len(), b.len());
+    let mut worst = 0;
+    for (&a, &b) in a.iter().zip(b) {
+        for (a, b) in channels(a).into_iter().zip(channels(b)) {
+            worst = worst.max((a - b).abs());
+        }
+    }
+    worst
+}
+
+#[test]
+fn the_voice_colour_prototypes_are_off_by_default_and_then_nothing_changes() {
+    let tuning = EffectTuning::DEFAULT;
+    assert_eq!(tuning.performance_voice_pitch_color, 0.0);
+    assert_eq!(tuning.performance_single_voice, 0.0);
+    // The set to compare is reached by name and taken as it is (nothing clamps it).
+    let mut named = EffectTuning::DEFAULT;
+    for (name, value) in [
+        ("performance_voice_pitch_color", 1.0),
+        ("performance_voice_white", 0.0),
+        ("performance_voice_amount", 0.55),
+        ("performance_kick_white", 0.5),
+        ("performance_snare_white", 0.9),
+        ("performance_single_voice", 1.0),
+    ] {
+        assert!(named.set(name, value), "{name}");
+        assert_eq!(named.get(name), Some(value), "{name}");
+    }
+    assert_eq!(named, recoloured());
+
+    let zones = [strip(30), strip(12), single(), full_matrix(21, 6)];
+    const SINGLE: usize = 2;
+    for mode in MODES {
+        let config = config(EffectKind::Performance, mode);
+        // Per frame, per zone: the music advanced with `advanced`, drawn with `drawn`.
+        let shots = |advanced: &EffectTuning, drawn: &EffectTuning| {
+            let mut shots = Vec::new();
+            let mut engine = EffectEngine::new();
+            perform_tuned(&mut engine, &config, advanced, 60, 240, |engine, _| {
+                shots.push(
+                    zones
+                        .iter()
+                        .map(|zone| draw_tuned(engine, zone, &config, drawn))
+                        .collect::<Vec<_>>(),
+                );
+            });
+            shots
+        };
+        for (name, base) in [("default", tuning), ("afterglow", trailing())] {
+            let reference = shots(&base, &base);
+            // Under one half both are off, whatever the value.
+            for value in [0.49, -1.0] {
+                let off = EffectTuning {
+                    performance_voice_pitch_color: value,
+                    performance_single_voice: value,
+                    ..base
+                };
+                assert_eq!(shots(&off, &off), reference, "{name} {mode:?} {value}");
+            }
+            let both = EffectTuning {
+                performance_voice_pitch_color: 1.0,
+                performance_single_voice: 1.0,
+                ..base
+            };
+            // Neither changes what the engine keeps: on while the music played and off again, the picture is the
+            // default one at once.
+            assert_eq!(shots(&both, &base), reference, "{name} {mode:?}");
+            // Each changes only its own canvases: the voice's colour those with places, the single light's voice the
+            // single light.
+            let pitched = shots(
+                &base,
+                &EffectTuning {
+                    performance_single_voice: 0.0,
+                    ..both
+                },
+            );
+            let voiced = shots(
+                &base,
+                &EffectTuning {
+                    performance_voice_pitch_color: 0.0,
+                    ..both
+                },
+            );
+            let mut changed = [false; 4];
+            let mut single_voiced = false;
+            for ((reference, pitched), voiced) in reference.iter().zip(&pitched).zip(&voiced) {
+                for zone in 0..zones.len() {
+                    if zone == SINGLE {
+                        assert_eq!(pitched[zone], reference[zone], "{name} {mode:?}");
+                        single_voiced |= voiced[zone] != reference[zone];
+                    } else {
+                        assert_eq!(voiced[zone], reference[zone], "{name} {mode:?}");
+                        changed[zone] |= pitched[zone] != reference[zone];
+                    }
+                }
+            }
+            assert!(single_voiced, "{name} {mode:?}");
+            assert_eq!(changed, [true, true, false, true], "{name} {mode:?}");
+        }
+    }
+}
+
+#[test]
+fn the_voice_glow_takes_the_colour_of_its_pitch() {
+    let zone = strip(101);
+    for white in [0.0, 0.35] {
+        let tuning = bare(EffectTuning {
+            performance_voice_pitch_color: 1.0,
+            performance_voice_white: white,
+            ..EffectTuning::DEFAULT
+        });
+        for mode in MODES {
+            let config = EffectConfig {
+                rhythm: 0.0,
+                ..config(EffectKind::Performance, mode)
+            };
+            for position in [0.0, 0.25, 0.5, 0.8, 1.0] {
+                // The first frame takes the voice over as it is; nothing has drifted yet.
+                let mut engine = EffectEngine::new();
+                sing(&mut engine, 0.0, sung(1.0, position), &config, &tuning);
+                assert_eq!(engine.voice(), (1.0, position));
+                // The scale's colour at the pitch, whitened in every mode (the rainbow too).
+                let color = scale_color(mode, position, 0.0).mix(WHITE, white);
+                let (centre, width) = voice_glow(position, 1.0, &tuning);
+                let leds = draw_dark(&engine, &zone, &config, &tuning);
+                let middle = (centre * 100.0).round() as usize;
+                assert!(brightness(leds[middle]) > 200, "{mode:?} {position}");
+                // The whole glow has that one colour, whatever colours its cells have themselves.
+                for (led, &lit) in leds.iter().enumerate() {
+                    let du = (led as f32 / 100.0 - centre) / width;
+                    let want = color.scale((-du * du).exp()).packed();
+                    assert!(
+                        near(lit, want, 1),
+                        "{mode:?} white {white} pitch {position} LED {led}: {:?} {:?}",
+                        channels(lit),
+                        channels(want)
+                    );
+                }
+            }
+        }
+        // Without the prototype the glow is the colour of the cells it lies on: in the palette at the lowest pitch
+        // that is nearly the secondary colour, where the pitch's colour is the accent.
+        let config = EffectConfig {
+            rhythm: 0.0,
+            ..config(EffectKind::Performance, ColorMode::Palette)
+        };
+        let mut engine = EffectEngine::new();
+        sing(&mut engine, 0.0, sung(1.0, 0.0), &config, &tuning);
+        let plain = EffectTuning {
+            performance_voice_pitch_color: 0.0,
+            ..tuning
+        };
+        let by_place = channels(draw_dark(&engine, &zone, &config, &plain)[6]);
+        let by_pitch = channels(draw_dark(&engine, &zone, &config, &tuning)[6]);
+        assert!(by_place[0] > by_place[2] && by_pitch[2] > by_pitch[0]);
+    }
+}
+
+/// The afterglow's light and the pitch heights that left it after a note held at 0.2 for half a second and then one
+/// at 0.8 for a fifth of a second, at `fps`.
+fn jumped(fps: usize, config: &EffectConfig, tuning: &EffectTuning) -> EffectEngine {
+    let dt = 1.0 / fps as f32;
+    let mut engine = EffectEngine::new();
+    for _ in 0..fps / 2 {
+        sing(&mut engine, dt, sung(1.0, 0.2), config, tuning);
+    }
+    // A held note leaves its own pitch everywhere it lights.
+    for (cell, &left) in engine.voice_trail.iter().enumerate() {
+        if left > VOICE_TRAIL_DARK {
+            assert_eq!(engine.voice_trail_place[cell], 0.2, "cell {cell}");
+        }
+    }
+    for _ in 0..fps / 5 {
+        sing(&mut engine, dt, sung(1.0, 0.8), config, tuning);
+    }
+    engine
+}
+
+#[test]
+fn the_afterglow_keeps_the_colour_of_the_pitch_that_left_it() {
+    let tuning = bare(EffectTuning {
+        performance_voice_pitch_color: 1.0,
+        performance_voice_white: 0.0,
+        ..trailing()
+    });
+    let zone = strip(101);
+    let cell_at = |u: f32| (u * (VOICE_TRAIL_CELLS - 1) as f32).round() as usize;
+    for mode in MODES {
+        let config = EffectConfig {
+            rhythm: 0.0,
+            ..config(EffectKind::Performance, mode)
+        };
+        let engine = jumped(60, &config, &tuning);
+        let (level, place) = engine.voice();
+        assert!(level > 0.99 && place > 0.6 && place < 0.8, "{place}");
+        let old = voice_glow(0.2, 1.0, &tuning).0;
+        let (now, width) = voice_glow(place, level, &tuning);
+        // Where the glow was the cells still hold the old pitch, where it is the new one, and every cell it passed
+        // the pitch whose glow had its centre about there (a glow that still lingers nearby is the brighter light
+        // for a while): the pitch rises along the way.
+        assert!((engine.voice_trail_place[cell_at(old)] - 0.2).abs() < 0.01);
+        assert!((engine.voice_trail_place[cell_at(now)] - place).abs() < 0.01);
+        let mut passed = 0;
+        for cell in cell_at(old)..cell_at(now) {
+            let u = cell as f32 / (VOICE_TRAIL_CELLS - 1) as f32;
+            let held = engine.voice_trail_place[cell];
+            assert!(
+                engine.voice_trail_place[cell + 1] >= held - 1e-6,
+                "{mode:?} cell {cell}"
+            );
+            // (Near where the glow is now its own light is the brighter one again, with the pitch of now.)
+            let du = (u - now) / width;
+            if engine.voice_trail[cell] > 1.05 * level * (-du * du).exp() {
+                passed += 1;
+                assert!(
+                    (voice_glow(held, 1.0, &tuning).0 - u).abs() < 0.03,
+                    "{mode:?} cell {cell} at {u}: pitch {held}"
+                );
+            }
+        }
+        assert!(passed > 25, "{mode:?}: {passed}");
+        // The lights: every LED the afterglow lights has the colour of the pitch that left it, not the colour of the
+        // pitch now and not its own.
+        let drift = engine.drift as f32;
+        let leds = draw_dark(&engine, &zone, &config, &tuning);
+        let mut seen = 0;
+        for (led, &lit) in leds.iter().enumerate() {
+            let u = led as f32 / 100.0;
+            let du = (u - now) / width;
+            let glow = level * (-du * du).exp();
+            let left = tuning.performance_voice_trail_level * engine.voice_trail_at(u);
+            let want = if left > glow {
+                // Between two cells: their colours in the shares of their light.
+                let (first, second, share) = engine.voice_trail_places_at(u);
+                scale_color(mode, first, drift)
+                    .mix(scale_color(mode, second, drift), share)
+                    .scale(left)
+            } else {
+                scale_color(mode, place, drift).scale(glow)
+            };
+            assert!(
+                near(lit, want.packed(), 3),
+                "{mode:?} LED {led}: {:?} {:?}",
+                channels(lit),
+                channels(want.packed())
+            );
+            if left > glow && left > 0.1 {
+                seen += 1;
+            }
+        }
+        assert!(seen > 30, "{mode:?}: {seen}");
+        // The LED where the note was held shows that note's colour, at the afterglow's brightness.
+        let held = (old * 100.0).round() as usize;
+        let left =
+            tuning.performance_voice_trail_level * engine.voice_trail_at(held as f32 / 100.0);
+        assert!(left > 0.3);
+        assert!(
+            near(
+                leds[held],
+                scale_color(mode, 0.2, drift).scale(left).packed(),
+                6
+            ),
+            "{mode:?}"
+        );
+        // A reset forgets the pitches with the light.
+        let mut engine = engine;
+        engine.reset();
+        assert_eq!(engine.voice_trail_place, [0.5; VOICE_TRAIL_CELLS]);
+    }
+}
+
+#[test]
+fn the_pitches_the_afterglow_keeps_do_not_depend_on_the_frame_rate() {
+    let tuning = EffectTuning {
+        performance_voice_pitch_color: 1.0,
+        ..trailing()
+    };
+    let config = config(EffectKind::Performance, ColorMode::Palette);
+    let reference = jumped(60, &config, &tuning);
+    for fps in [30, 120, 240] {
+        let other = jumped(fps, &config, &tuning);
+        let mut lit = 0;
+        let mut worst = 0.0f32;
+        for cell in 0..VOICE_TRAIL_CELLS {
+            let (a, b) = (reference.voice_trail[cell], other.voice_trail[cell]);
+            if a.max(b) < 0.02 {
+                continue;
+            }
+            lit += 1;
+            let (a, b) = (
+                reference.voice_trail_place[cell],
+                other.voice_trail_place[cell],
+            );
+            worst = worst.max((a - b).abs());
+        }
+        println!("{fps} fps: {lit} cells lit, the pitches differ by at most {worst}");
+        assert!(lit > 60, "{fps} fps: {lit}");
+        assert!(worst < 0.03, "{fps} fps: {worst}");
+    }
+}
+
+#[test]
+fn the_voice_covers_the_light_under_it_and_its_amount_only_dims_the_voice() {
+    let zone = strip(101);
+    for mode in MODES {
+        let config = EffectConfig {
+            rhythm: 0.0,
+            ..config(EffectKind::Performance, mode)
+        };
+        let amount = |amount: f32| EffectTuning {
+            performance_voice_pitch_color: 1.0,
+            performance_voice_white: 0.0,
+            performance_voice_amount: amount,
+            ..EffectTuning::DEFAULT
+        };
+        let mut engine = EffectEngine::new();
+        let mut plain = EffectEngine::new();
+        sing(&mut engine, 0.0, sung(1.0, 0.25), &config, &amount(1.0));
+        sing(&mut plain, 0.0, VoiceInput::SILENT, &config, &amount(1.0));
+        let (centre, width) = voice_glow(0.25, 1.0, &amount(1.0));
+        let cover = |led: usize| {
+            let du = (led as f32 / 100.0 - centre) / width;
+            (-du * du).exp()
+        };
+        // The floor glow and the flowing base without a voice.
+        let under = draw(&plain, &zone, &config, false);
+        // A voice of no brightness still covers: the light under it is dimmed by the glow's shape, to nothing at
+        // its centre, and is whole where the glow does not reach.
+        let covered = draw_tuned(&engine, &zone, &config, &amount(0.0));
+        for led in 0..101 {
+            let keep = 1.0 - cover(led);
+            for (covered, under) in channels(covered[led]).into_iter().zip(channels(under[led])) {
+                assert!(
+                    (covered as f32 - under as f32 * keep).abs() <= 1.0,
+                    "{mode:?} LED {led}: {covered} {under} {keep}"
+                );
+            }
+        }
+        assert_eq!(covered[28], 0, "{mode:?}");
+        assert_eq!(covered[90], under[90], "{mode:?}");
+        assert!(brightness(under[28]) > 20, "{mode:?}");
+        // Its brightness is the voice's light on top, in the pitch's colour: `performance_voice_amount` caps it and
+        // changes nothing of what is covered.
+        let color = scale_color(mode, 0.25, 0.0);
+        for share in [0.55, 1.0] {
+            let lit = draw_tuned(&engine, &zone, &config, &amount(share));
+            for led in 0..101 {
+                let voice = channels(color.scale(cover(led) * share).packed());
+                for ((lit, covered), voice) in channels(lit[led])
+                    .into_iter()
+                    .zip(channels(covered[led]))
+                    .zip(voice)
+                {
+                    assert!(
+                        (lit - (covered + voice).min(255)).abs() <= 1,
+                        "{mode:?} amount {share} LED {led}: {lit} {covered} {voice}"
+                    );
+                }
+            }
+            assert!(
+                near(lit[28], color.scale(share).packed(), 1),
+                "{mode:?} amount {share}"
+            );
+        }
+        // Without the prototype the voice only adds: no channel is under the picture without a voice.
+        let added = draw_tuned(&engine, &zone, &config, &EffectTuning::DEFAULT);
+        for led in 0..101 {
+            for (added, under) in channels(added[led]).into_iter().zip(channels(under[led])) {
+                assert!(added >= under, "{mode:?} LED {led}");
+            }
+        }
+        // On a matrix the cover has the glow's shape across: the middle rows lose more than the outer ones.
+        let keys = full_matrix(21, 6);
+        let under = draw(&plain, &keys, &config, false);
+        let covered = draw_tuned(&engine, &keys, &config, &amount(0.0));
+        let column = (centre * 20.0).round() as usize;
+        let share = |row: usize| {
+            brightness(covered[row * 21 + column]) as f32
+                / brightness(under[row * 21 + column]) as f32
+        };
+        assert!(
+            share(2) < 0.15 && share(0) > share(2) + 0.2 && share(0) < 0.9,
+            "{mode:?}: {} {}",
+            share(0),
+            share(2)
+        );
+    }
+}
+
+#[test]
+fn a_drum_hit_whitens_the_colour_its_cell_shows() {
+    let zone = strip(101);
+    let dark = Palette {
+        floor: 0.0,
+        ..palette()
+    };
+    for mode in MODES {
+        let config = config(EffectKind::Performance, mode);
+        for pitched in [false, true] {
+            // The drums dim enough for the sum not to clip.
+            let tuning = bare(EffectTuning {
+                performance_voice_pitch_color: if pitched { 1.0 } else { 0.0 },
+                performance_kick_amount: 0.4,
+                performance_snare_amount: 0.4,
+                ..recoloured()
+            });
+            for (kick, on_the_glow) in [(true, true), (true, false), (false, true), (false, false)]
+            {
+                // One frame: the lowest pitch, sung at full level, and one drum hit.
+                let frame = beat(kick, !kick, false);
+                let mut engine = EffectEngine::new();
+                engine.advance_with_voice(
+                    0.0,
+                    &level(&SILENT_BANDS),
+                    &frame,
+                    &drums_of(&frame),
+                    &sung(1.0, 0.0),
+                    &config,
+                    &tuning,
+                );
+                // Put the hit beside the glow's centre, or at the other end of the strip.
+                let event = engine
+                    .events
+                    .iter_mut()
+                    .find(|event| event.alive)
+                    .expect("the hit");
+                event.u = if on_the_glow { 0.0 } else { 1.0 };
+                let event = *event;
+                let led = if on_the_glow { 8 } else { 92 };
+                let u = led as f32 / 100.0;
+                assert!((hit_centre(&event, &tuning) - u).abs() < 1e-6);
+                let painter = Painter::new(&engine, &dark, &config, &tuning, false, 1.0);
+                let own = painter.place_color(u, 0.0);
+                let (centre, width) = voice_glow(0.0, 1.0, &tuning);
+                let glow = (-((u - centre) / width).powi(2)).exp();
+                assert!(if on_the_glow { glow > 0.9 } else { glow < 1e-6 });
+                // The colour the cell shows under the hit: by default its own; with the prototype the voice's
+                // where the voice covers it.
+                let pitch = scale_color(mode, 0.0, 0.0);
+                let (voice, shown) = if pitched {
+                    (pitch, own.mix(pitch, glow))
+                } else {
+                    (own, own)
+                };
+                let white = match (mode, kick) {
+                    (ColorMode::Accent, true) => 0.0,
+                    (ColorMode::Accent, false) => tuning.performance_accent_snare_white,
+                    (_, true) => tuning.performance_kick_white,
+                    (_, false) => tuning.performance_snare_white,
+                };
+                let hit = painter.hit_amount(&event);
+                assert!((hit - 0.4).abs() < 1e-6);
+                let want = add(
+                    voice.scale(glow * tuning.performance_voice_amount),
+                    shown.mix(WHITE, white),
+                    hit,
+                )
+                .packed();
+                let leds = draw_dark(&engine, &zone, &config, &tuning);
+                assert!(
+                    near(leds[led], want, 1),
+                    "{mode:?} pitched {pitched} kick {kick} on the glow {on_the_glow}: {:?} {:?}",
+                    channels(leds[led]),
+                    channels(want)
+                );
+                // Away from the glow the prototype changes nothing of the hit.
+                if !on_the_glow {
+                    let plain = EffectTuning {
+                        performance_voice_pitch_color: 0.0,
+                        ..tuning
+                    };
+                    assert_eq!(
+                        leds[80..],
+                        draw_dark(&engine, &zone, &config, &plain)[80..],
+                        "{mode:?} kick {kick}"
+                    );
+                }
+            }
+        }
+    }
+    // In the palette the difference is plain: on the glow of the lowest pitch (the accent, blue) a kick is a whitened
+    // blue, where the cell's own colour there is nearly the secondary one (orange).
+    let config = config(EffectKind::Performance, ColorMode::Palette);
+    let frame = beat(true, false, false);
+    let shot = |tuning: &EffectTuning| {
+        let mut engine = EffectEngine::new();
+        engine.advance_with_voice(
+            0.0,
+            &level(&SILENT_BANDS),
+            &frame,
+            &drums_of(&frame),
+            &sung(1.0, 0.0),
+            &config,
+            tuning,
+        );
+        let event = engine.events.iter_mut().find(|event| event.alive).unwrap();
+        event.u = 0.0;
+        channels(draw_dark(&engine, &zone, &config, tuning)[8])
+    };
+    let whitened = shot(&bare(recoloured()));
+    assert!(
+        whitened[2] > whitened[0] && whitened[0] > 100,
+        "{whitened:?}"
+    );
+    let own = shot(&bare(EffectTuning {
+        performance_voice_pitch_color: 0.0,
+        ..recoloured()
+    }));
+    assert!(own[0] > own[2], "{own:?}");
+}
+
+/// What a single light shows of a voice at `level` and the pitch height `place`: the pixel of the floor glow under
+/// it and the voice's light, under `tuning` (drawn with [`palette`]).
+fn single_voice(
+    engine: &EffectEngine,
+    config: &EffectConfig,
+    tuning: &EffectTuning,
+) -> (Rgb, VoiceLight) {
+    let colors = palette();
+    let painter = Painter::new(engine, &colors, config, tuning, false, 1.0);
+    let own = painter.place_color(0.5, 0.0);
+    let (level, place) = engine.voice();
+    let drift = engine.drift as f32;
+    let voice = if tuning.performance_voice_pitch_color >= 0.5 {
+        VoiceLight {
+            color: scale_color(config.color_mode, place, drift)
+                .mix(WHITE, tuning.performance_voice_white),
+            amount: level * tuning.performance_voice_amount,
+            cover: level,
+        }
+    } else {
+        VoiceLight {
+            // The rule of every canvas: the cell's own colour, whitened outside the rainbow.
+            color: match config.color_mode {
+                ColorMode::Rainbow => own,
+                _ => own.mix(WHITE, tuning.performance_voice_white),
+            },
+            amount: level * tuning.performance_voice_amount,
+            cover: 0.0,
+        }
+    };
+    (own.scale(colors.floor * (1.0 - voice.cover)), voice)
+}
+
+#[test]
+fn a_single_light_shows_the_voice_under_the_drum_hits() {
+    let dt = 1.0 / 60.0;
+    for mode in MODES {
+        let config = config(EffectKind::Performance, mode);
+        for pitched in [false, true] {
+            let tuning = EffectTuning {
+                performance_voice_pitch_color: if pitched { 1.0 } else { 0.0 },
+                performance_voice_white: 0.2,
+                performance_kick_amount: 0.3,
+                performance_snare_amount: 0.3,
+                ..recoloured()
+            };
+            let name = format!("{mode:?} pitched {pitched}");
+            let shown = |engine: &EffectEngine, config: &EffectConfig| {
+                draw_tuned(engine, &single(), config, &tuning)[0]
+            };
+            // The voice alone: the brightness is the voice level (the glow always reaches the one cell), the colour
+            // the rule of every canvas (by default the light's own colour, added; with the prototype the pitch's,
+            // covering the floor glow).
+            for (level, position) in [(1.0, 0.25), (0.5, 0.25), (1.0, 0.75), (0.1, 0.75)] {
+                let mut engine = EffectEngine::new();
+                sing(&mut engine, 0.0, sung(level, position), &config, &tuning);
+                assert_eq!(engine.voice(), (level, position));
+                let (floor, voice) = single_voice(&engine, &config, &tuning);
+                let want = add(floor, voice.color, voice.amount).packed();
+                let lit = shown(&engine, &config);
+                assert!(
+                    near(lit, want, 1),
+                    "{name} level {level} pitch {position}: {:?} {:?}",
+                    channels(lit),
+                    channels(want)
+                );
+                // Without `performance_single_voice` it shows no voice.
+                let off = EffectTuning {
+                    performance_single_voice: 0.0,
+                    ..tuning
+                };
+                assert_eq!(
+                    draw_tuned(&engine, &single(), &config, &off)[0],
+                    performance_single_floor(&engine, mode),
+                    "{name}"
+                );
+            }
+            // The colour follows the pitch only with the prototype (in the accent mode there is no scale).
+            let at = |position: f32| {
+                let mut engine = EffectEngine::new();
+                sing(&mut engine, 0.0, sung(1.0, position), &config, &tuning);
+                shown(&engine, &config)
+            };
+            assert_eq!(
+                at(0.25) != at(0.75),
+                pitched && mode != ColorMode::Accent,
+                "{name}"
+            );
+
+            // A drum hit lies on top: its colour is the hit's own rule over what the light shows (by default the
+            // light's own colour; with the prototype the voice's by its cover), whitened.
+            for kick in [true, false] {
+                let frame = beat(kick, !kick, false);
+                let mut engine = EffectEngine::new();
+                engine.advance_with_voice(
+                    0.0,
+                    &level(&SILENT_BANDS),
+                    &frame,
+                    &drums_of(&frame),
+                    &sung(0.6, 0.25),
+                    &config,
+                    &tuning,
+                );
+                let event = *engine.events.iter().find(|event| event.alive).unwrap();
+                assert!(event.single);
+                let colors = palette();
+                let painter = Painter::new(&engine, &colors, &config, &tuning, false, 1.0);
+                let (floor, voice) = single_voice(&engine, &config, &tuning);
+                let own = match mode {
+                    ColorMode::Rainbow => painter.place_color(hit_centre(&event, &tuning), 0.0),
+                    _ => painter.place_color(0.5, 0.0),
+                };
+                let white = match (mode, kick) {
+                    (ColorMode::Accent, true) => 0.0,
+                    (ColorMode::Accent, false) => tuning.performance_accent_snare_white,
+                    (_, true) => tuning.performance_kick_white,
+                    (_, false) => tuning.performance_snare_white,
+                };
+                let hit = own.mix(voice.color, voice.cover).mix(WHITE, white);
+                let want = add(
+                    add(floor, voice.color, voice.amount),
+                    hit,
+                    painter.hit_amount(&event),
+                )
+                .packed();
+                let lit = shown(&engine, &config);
+                assert!(
+                    near(lit, want, 1),
+                    "{name} kick {kick}: {:?} {:?}",
+                    channels(lit),
+                    channels(want)
+                );
+                // The hit only adds to the voice.
+                let mut quiet = EffectEngine::new();
+                sing(&mut quiet, 0.0, sung(0.6, 0.25), &config, &tuning);
+                let under = channels(shown(&quiet, &config));
+                assert!(
+                    channels(lit)
+                        .iter()
+                        .zip(under)
+                        .all(|(&lit, under)| lit >= under)
+                        && brightness(lit) > under.iter().sum::<i32>() + 60,
+                    "{name} kick {kick}"
+                );
+                // With the drums off the light shows the voice alone.
+                let no_drums = EffectConfig {
+                    parts: PerformanceParts {
+                        drums: false,
+                        ..PerformanceParts::ALL
+                    },
+                    ..config
+                };
+                let mut engine = EffectEngine::new();
+                engine.advance_with_voice(
+                    0.0,
+                    &level(&SILENT_BANDS),
+                    &frame,
+                    &drums_of(&frame),
+                    &sung(0.6, 0.25),
+                    &no_drums,
+                    &tuning,
+                );
+                assert_eq!(engine.live_events(), 0);
+                assert_eq!(shown(&engine, &no_drums), shown(&quiet, &config), "{name}");
+            }
+
+            // The afterglow is not sampled: once the voice is silent the light is down to its floor glow while the
+            // afterglow still lies on the strips.
+            let trailed = EffectTuning {
+                performance_voice_trail_seconds: 0.35,
+                ..tuning
+            };
+            let mut engine = EffectEngine::new();
+            for _ in 0..30 {
+                sing(&mut engine, dt, sung(1.0, 0.3), &config, &trailed);
+            }
+            for frame in 0..72 {
+                sing(&mut engine, dt, VoiceInput::SILENT, &config, &trailed);
+                let lit = draw_tuned(&engine, &single(), &config, &trailed)[0];
+                // On the way down it is the voice level alone...
+                if frame == 10 {
+                    assert!(engine.voice().0 > 0.3 && engine.voice().0 < 0.5);
+                    let (floor, voice) = single_voice(&engine, &config, &trailed);
+                    let want = add(floor, voice.color, voice.amount).packed();
+                    assert!(near(lit, want, 1), "{name}");
+                }
+                // ...also once the afterglow is the brighter one on a strip: with it and without it the single
+                // light is the same.
+                assert_eq!(lit, shown(&engine, &config), "{name} frame {frame}");
+                if frame == 30 {
+                    let with = draw_tuned(&engine, &strip(30), &config, &trailed);
+                    let without = draw_tuned(&engine, &strip(30), &config, &tuning);
+                    assert!(brightness(with[9]) > brightness(without[9]) + 3, "{name}");
+                }
+            }
+            assert!(engine.voice_trail_peak > 0.02, "{name}");
+            assert!(engine.voice().0 < DEAD_LEVEL, "{name}");
+            assert_eq!(
+                draw_tuned(&engine, &single(), &config, &trailed)[0],
+                performance_single_floor(&engine, mode),
+                "{name}"
+            );
+
+            // The voice part turned off while the voice still sings: the light dims frame by frame, as the glow
+            // does, down to its floor glow; nothing is cut.
+            let off = EffectConfig {
+                parts: PerformanceParts {
+                    voice: false,
+                    ..PerformanceParts::ALL
+                },
+                ..config
+            };
+            let mut engine = EffectEngine::new();
+            for _ in 0..30 {
+                sing(&mut engine, dt, sung(1.0, 0.25), &config, &tuning);
+            }
+            assert_ne!(
+                shown(&engine, &config),
+                performance_single_floor(&engine, mode),
+                "{name}"
+            );
+            let mut last = engine.voice().0;
+            for frame in 0..120 {
+                sing(&mut engine, dt, sung(1.0, 0.25), &off, &tuning);
+                let level = engine.voice().0;
+                assert!(level < last || level == 0.0, "{name} frame {frame}");
+                last = level;
+                let (floor, voice) = single_voice(&engine, &off, &tuning);
+                let want = add(floor, voice.color, voice.amount).packed();
+                assert!(near(shown(&engine, &off), want, 1), "{name} frame {frame}");
+                if frame == 0 {
+                    assert!(level > 0.85, "{name}: {level}");
+                }
+            }
+            assert_eq!(
+                shown(&engine, &off),
+                performance_single_floor(&engine, mode),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_parts_switch_the_recoloured_performance_as_if_their_input_stopped() {
+    // The parts are cut off at the source, so with the prototypes on a part that is off still equals music without
+    // that part's input, on every canvas.
+    let tuning = EffectTuning {
+        performance_voice_trail_seconds: 0.35,
+        performance_voice_loud_width: 0.1,
+        ..recoloured()
+    };
+    let zones = [strip(20), full_matrix(8, 4), single()];
+    for mode in MODES {
+        let all = config(EffectKind::Performance, mode);
+        for (parts, feed) in [
+            (
+                PerformanceParts {
+                    voice: false,
+                    ..PerformanceParts::ALL
+                },
+                Feed {
+                    voice: false,
+                    ..FED
+                },
+            ),
+            (
+                PerformanceParts {
+                    drums: false,
+                    ..PerformanceParts::ALL
+                },
+                Feed {
+                    drums: false,
+                    ..FED
+                },
+            ),
+        ] {
+            let off = EffectConfig { parts, ..all };
+            let mut switched = EffectEngine::new();
+            let mut unfed = EffectEngine::new();
+            let mut whole = EffectEngine::new();
+            let mut differs = false;
+            for frame in 1..=240 {
+                // The part goes off after a second and a half, in the middle of a phrase.
+                let (config, feed) = if frame > 90 {
+                    (&off, feed)
+                } else {
+                    (&all, FED)
+                };
+                feed_frame_tuned(&mut switched, config, &tuning, frame, FED);
+                feed_frame_tuned(&mut unfed, &all, &tuning, frame, feed);
+                feed_frame_tuned(&mut whole, &all, &tuning, frame, FED);
+                for zone in &zones {
+                    let shown = draw_tuned(&switched, zone, config, &tuning);
+                    assert_eq!(
+                        shown,
+                        draw_tuned(&unfed, zone, &all, &tuning),
+                        "{mode:?} {parts:?} frame {frame}"
+                    );
+                    differs |= shown != draw_tuned(&whole, zone, &all, &tuning);
+                }
+            }
+            assert!(differs, "{mode:?} {parts:?}");
+        }
+    }
+}
+
+#[test]
+fn the_recoloured_performance_does_not_depend_on_the_frame_rate() {
+    let zones = [strip(20), strip(12), single(), full_matrix(21, 6)];
+    let trailed = EffectTuning {
+        performance_voice_trail_seconds: 0.35,
+        performance_voice_loud_width: 0.1,
+        ..recoloured()
+    };
+    for (name, tuning) in [("recoloured", recoloured()), ("and afterglow", trailed)] {
+        for mode in MODES {
+            let config = config(EffectKind::Performance, mode);
+            // Six times a second: the pictures of every canvas.
+            let shots = |fps: usize| {
+                let mut shots = Vec::new();
+                let mut engine = EffectEngine::new();
+                perform_tuned(
+                    &mut engine,
+                    &config,
+                    &tuning,
+                    fps,
+                    fps * 4,
+                    |engine, frame| {
+                        if frame % (fps / 6) == 0 {
+                            for zone in &zones {
+                                shots.push(draw_tuned(engine, zone, &config, &tuning));
+                            }
+                        }
+                    },
+                );
+                shots
+            };
+            let reference = shots(60);
+            for fps in [30, 120] {
+                let other = shots(fps);
+                assert_eq!(other.len(), reference.len());
+                let mut worst = 0;
+                let mut total = 0i64;
+                let mut count = 0i64;
+                for (a, b) in reference.iter().zip(&other) {
+                    worst = worst.max(worst_difference(a, b));
+                    for (&a, &b) in a.iter().zip(b) {
+                        for (a, b) in channels(a).into_iter().zip(channels(b)) {
+                            total += i64::from((a - b).abs());
+                            count += 1;
+                        }
+                    }
+                }
+                let mean = total as f64 / count as f64;
+                println!("{name} {mode:?} at {fps} fps: worst {worst}/255, mean {mean:.3}/255");
+                assert!(
+                    worst <= 10,
+                    "{name} {mode:?} at {fps} fps differs by {worst}/255"
+                );
+            }
+        }
+    }
 }
