@@ -16,13 +16,14 @@ export const OPENRGB_COLOR_MODES = Object.freeze(/** @type {const} */ (['palette
 export const OPENRGB_PORT_RANGE = Object.freeze([1, 65535]);
 export const OPENRGB_BRIGHTNESS_PERCENT_RANGE = Object.freeze([1, 100]);
 export const OPENRGB_SMOOTHING_PERCENT_RANGE = Object.freeze([0, 100]);
-export const OPENRGB_FLOOR_PERCENT_RANGE = Object.freeze([0, 100]);
 export const OPENRGB_RHYTHM_PERCENT_RANGE = Object.freeze([0, 100]);
 export const OPENRGB_FLOW_SPEED_PERCENT_RANGE = Object.freeze([0, 100]);
 
 // Provisional defaults of the lighting effects (ADR 0066 D5; the owner fixes them after seeing the real lights). The
 // same values as `OpenRgbEffect::DEFAULT_*` in settings.rs. There is no sound sensitivity (removed, the owner's
-// decision): the backend reacts at a fixed 100 % (`OPENRGB_SENSITIVITY_PERCENT` in src-tauri/src/openrgb.rs).
+// decision): the backend reacts at a fixed 100 % (`OPENRGB_SENSITIVITY_PERCENT` in src-tauri/src/openrgb.rs). Nor a
+// floor glow setting (removed, the owner's decision): every light keeps one fixed dimmest brightness, the same for
+// every effect (`EffectTuning::glow_min` in crates/player-openrgb).
 export const DEFAULT_OPENRGB_EFFECT_KIND = /** @type {'performance' | 'flow' | 'pulse' | 'comet' | 'spectrum'} */ ('performance');
 export const DEFAULT_OPENRGB_COLOR_MODE = /** @type {'palette' | 'rainbow'} */ ('palette');
 export const DEFAULT_OPENRGB_RHYTHM_PERCENT = 70;
@@ -43,7 +44,6 @@ export const DEFAULT_OPENRGB_SETTINGS = Object.freeze({
     flowSpeedPercent: DEFAULT_OPENRGB_FLOW_SPEED_PERCENT,
     brightnessPercent: 100,
     smoothingPercent: 60,
-    floorPercent: 10,
     performanceDrums: DEFAULT_OPENRGB_PERFORMANCE_PART,
     performanceVoice: DEFAULT_OPENRGB_PERFORMANCE_PART,
     performanceShimmer: DEFAULT_OPENRGB_PERFORMANCE_PART,

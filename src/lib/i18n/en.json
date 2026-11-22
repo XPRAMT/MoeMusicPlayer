@@ -1185,10 +1185,8 @@
   "{0} 顆 LED": "{0} LEDs",
   "已連線 · {0} 台裝置": "Connected · {0} devices",
   "目前沒有連線，以下是上次讀到的裝置。": "Not connected; these are the devices read last time.",
-  "安靜時保留的亮度，0% 時沒有聲音就全暗": "Brightness kept while quiet; at 0% the lights go dark in silence",
   "伺服器位址": "Server address",
   "伺服器位址不可空白，也不能含空白字元。": "The server address cannot be empty or contain spaces.",
-  "底光": "Base glow",
   "亮度": "Brightness",
   "若 OpenRGB Effects 外掛也在控制同一台裝置，請先在外掛停用該裝置的效果，否則燈光會互相覆蓋。": "If the OpenRGB Effects plugin also controls a device, turn off its effect for that device in the plugin first, or the two will overwrite each other.",
   "重新連線": "Reconnect",
@@ -1247,7 +1245,7 @@
   "表演": "Performance",
   "柔光跟著人聲的音高移動，鼓點打亮燈光，高音帶來細碎閃爍": "A soft glow follows the pitch of the vocals, drum hits flash highlights and treble adds a fine shimmer",
   "目前使用的燈效暫時不在選單中，仍會照常運作；選擇上方任一種即可切換。": "The effect in use is not in this list for now and keeps working; choose one above to switch.",
-  "節拍讓燈光變亮的幅度，疊加在底光之上；0% 時不隨節拍變化": "How much a beat brightens the lights, on top of the base glow; at 0% the lights do not react to beats",
+  "節拍讓燈光變亮的幅度；0% 時不隨節拍變化": "How much a beat brightens the lights; at 0% the lights do not react to beats",
   "播放時讓 OpenRGB 裝置跟著音樂變化；每台裝置依自己的形狀（單顆燈、燈條、矩陣）畫出選擇的燈效。連線與要控制的裝置在「輸出 › RGB」設定。": "While playing, OpenRGB devices follow the music; each device draws the chosen effect in its own shape (single light, strip or matrix). The connection and the devices to control are set in \"Output › RGB\".",
   "燈效": "Effect",
   "頻譜": "Spectrum",
@@ -1268,5 +1266,5 @@
   "柔光跟著人聲的音高移動，亮度隨歌聲大小": "A soft glow follows the pitch of the vocals, as bright as the singing is loud",
   "高音閃爍": "Treble shimmer",
   "鈸這類高頻聲音帶來細碎閃爍": "High sounds such as cymbals add a fine shimmer",
-  "只用在「表演」燈效；全部取消時只剩流動底光。": "Only for the Performance effect; with every part off only the flowing base light remains."
+  "只用在「表演」燈效；全部取消時只剩底層的流光。": "Only for the Performance effect; with every part off only the flowing light underneath remains."
 }

@@ -1155,7 +1155,7 @@ export interface OpenRgbEffectSettings {
   kind: OpenRgbEffectKind;
   /** palette: the accent the page uses and its secondary colour; rainbow: a hue that drifts with time. */
   colorMode: OpenRgbColorMode;
-  /** 0..100: how strongly beats show on top of the floor glow. */
+  /** 0..100: how strongly beats brighten the lights. */
   rhythmPercent: number;
   /** 0..100: how fast colour moves. */
   flowSpeedPercent: number;
@@ -1163,8 +1163,6 @@ export interface OpenRgbEffectSettings {
   brightnessPercent: number;
   /** 0..100: the page effect's follower with this value. */
   smoothingPercent: number;
-  /** 0..100: accent glow kept while quiet. */
-  floorPercent: number;
   /** 表演 › 聲部: the drum highlights (on by default). */
   performanceDrums: boolean;
   /** 表演 › 聲部: the voice glow (on by default). */

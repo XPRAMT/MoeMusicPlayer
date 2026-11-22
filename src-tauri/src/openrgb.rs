@@ -1280,7 +1280,6 @@ impl Worker {
             accent: self.accent,
             secondary: self.secondary,
             brightness: f32::from(effect.brightness_percent) / 100.0,
-            floor: f32::from(effect.floor_percent) / 100.0,
         }
     }
 

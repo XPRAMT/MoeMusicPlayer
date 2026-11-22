@@ -110,7 +110,6 @@
   import { ensureAndroidLocalNetworkAccess } from './android-local-network-permission.js';
   import {
     OPENRGB_BRIGHTNESS_PERCENT_RANGE,
-    OPENRGB_FLOOR_PERCENT_RANGE,
     OPENRGB_FLOW_SPEED_PERCENT_RANGE,
     OPENRGB_RHYTHM_PERCENT_RANGE,
     OPENRGB_SMOOTHING_PERCENT_RANGE,
@@ -156,11 +155,10 @@
     ['performanceShimmer', tr('高音閃爍'), tr('鈸這類高頻聲音帶來細碎閃爍')],
   ] as const;
   const SLIDERS = [
-    { key: 'rhythmPercent', label: tr('律動強度'), hint: tr('節拍讓燈光變亮的幅度，疊加在底光之上；0% 時不隨節拍變化'), range: OPENRGB_RHYTHM_PERCENT_RANGE },
+    { key: 'rhythmPercent', label: tr('律動強度'), hint: tr('節拍讓燈光變亮的幅度；0% 時不隨節拍變化'), range: OPENRGB_RHYTHM_PERCENT_RANGE },
     { key: 'flowSpeedPercent', label: tr('流動速度'), hint: tr('顏色與光點移動的快慢'), range: OPENRGB_FLOW_SPEED_PERCENT_RANGE },
     { key: 'brightnessPercent', label: tr('亮度'), hint: tr('燈光最亮時的亮度'), range: OPENRGB_BRIGHTNESS_PERCENT_RANGE },
     { key: 'smoothingPercent', label: tr('回落柔和度'), hint: tr('0% 立刻跟著聲音，越高回落越慢、越柔和'), range: OPENRGB_SMOOTHING_PERCENT_RANGE },
-    { key: 'floorPercent', label: tr('底光'), hint: tr('安靜時保留的亮度，0% 時沒有聲音就全暗'), range: OPENRGB_FLOOR_PERCENT_RANGE },
   ] as const;
 
   /** The colours the lights use now, shown next to 色盤 (none while not connected). */
@@ -390,7 +388,7 @@
           </span>
         </label>
       {/each}
-      <p class="source-muted-note">{tr("只用在「表演」燈效；全部取消時只剩流動底光。")}</p>
+      <p class="source-muted-note">{tr("只用在「表演」燈效；全部取消時只剩底層的流光。")}</p>
     </div>
   {/if}
   {#each SLIDERS as slider (slider.key)}

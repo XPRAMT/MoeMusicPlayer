@@ -11,7 +11,6 @@ import {
   OPENRGB_BRIGHTNESS_PERCENT_RANGE,
   OPENRGB_COLOR_MODES,
   OPENRGB_EFFECT_KINDS,
-  OPENRGB_FLOOR_PERCENT_RANGE,
   OPENRGB_FLOW_SPEED_PERCENT_RANGE,
   OPENRGB_PORT_RANGE,
   OPENRGB_RHYTHM_PERCENT_RANGE,
@@ -39,7 +38,6 @@ test('the page defaults of the OpenRGB lighting match the shared fixture', () =>
   assert.deepEqual([...OPENRGB_PORT_RANGE], fixture.ranges.port);
   assert.deepEqual([...OPENRGB_BRIGHTNESS_PERCENT_RANGE], fixture.ranges.brightnessPercent);
   assert.deepEqual([...OPENRGB_SMOOTHING_PERCENT_RANGE], fixture.ranges.smoothingPercent);
-  assert.deepEqual([...OPENRGB_FLOOR_PERCENT_RANGE], fixture.ranges.floorPercent);
   assert.deepEqual([...OPENRGB_EFFECT_KINDS], fixture.effectKinds);
   assert.deepEqual([...OPENRGB_SHOWN_EFFECT_KINDS], fixture.shownEffectKinds);
   assert.deepEqual([...OPENRGB_RHYTHM_PERCENT_RANGE], fixture.ranges.rhythmPercent);
@@ -79,6 +77,31 @@ test('the lighting has no sound sensitivity (fixed at 100 % in the backend) and 
   assert.match(openrgbRs, /const OPENRGB_SENSITIVITY_PERCENT: f64 = 100\.0;/);
   assert.match(openrgbRs, /self\.follower\.step\(\s*&bands,\s*dt,\s*OPENRGB_SENSITIVITY_PERCENT,/);
   assert.equal(DEFAULT_OPENRGB_SETTINGS.effect.smoothingPercent, DEFAULT_VISUALIZER_SETTINGS.particles.smoothingPercent);
+});
+
+test('the lighting has no floor glow setting: one fixed dimmest brightness in the engine for every effect', () => {
+  // Removed (the owner's decision): nothing stores, types or shows it.
+  assert.ok(!('floorPercent' in DEFAULT_OPENRGB_SETTINGS.effect));
+  assert.ok(!('floorPercent' in fixture.defaults.effect) && !('floorPercent' in fixture.ranges));
+  const effectType = ipc.slice(ipc.indexOf('export interface OpenRgbEffectSettings'), ipc.indexOf('export interface OpenRgbDeviceChoice'));
+  assert.ok(effectType.length > 0 && !/floor/i.test(effectType), 'the IPC type has no floor glow');
+  assert.ok(!/floor/i.test(component) && !component.includes('底光'), 'no floor glow slider or wording');
+  const struct = settingsRs.match(/pub struct OpenRgbEffect \{[^}]*\}/)?.[0];
+  assert.ok(struct && !/floor/.test(struct), 'Rust OpenRgbEffect has no floor glow');
+  assert.ok(!/floor_percent|FLOOR_PERCENT_RANGE/.test(settingsRs + openrgbRs), 'Rust reads no floor glow setting');
+  // The dimmest brightness is one tuning field of the shared engine. Every effect reads it through one function:
+  // the moving effects in their painter, the spectrum as the argument the engine passes to its drawing. The palette
+  // (what the app hands the engine) does not carry it, so there is no second number.
+  const effectsRs = readFileSync(new URL('../crates/player-openrgb/src/effects.rs', import.meta.url), 'utf8');
+  const lightingRs = readFileSync(new URL('../crates/player-openrgb/src/lighting.rs', import.meta.url), 'utf8');
+  assert.equal(effectsRs.match(/^ {4}glow_min = /gm)?.length, 1, 'one tuning field');
+  assert.equal(effectsRs.match(/tuning\.glow_min\b/g)?.length, 1, 'read in one place');
+  assert.match(effectsRs, /fn glow_min\(tuning: &EffectTuning\) -> f32 \{\s*unit\(tuning\.glow_min\)\s*\}/);
+  assert.match(effectsRs, /floor: glow_min\(tuning\),/);
+  assert.match(effectsRs, /lighting::render_spectrum_into\(\s*device,\s*&spectrum,\s*&palette,\s*glow_min\(tuning\),/);
+  assert.match(effectsRs, /lighting::draw_zone\(zone, &spectrum, &palette, glow_min\(tuning\), fade, out\)/);
+  const paletteStruct = lightingRs.match(/pub struct Palette \{[^}]*\}/)?.[0];
+  assert.ok(paletteStruct && !/floor/.test(paletteStruct), 'the palette carries no floor glow');
 });
 
 test('the performance is the default effect; the page offers only the performance and the spectrum', () => {
@@ -205,7 +228,7 @@ test('表演 › 聲部: three check boxes under the colour, only for the perfor
   assert.match(group, /<div class="cover-corner-setting" role="group" aria-label=\{tr\("RGB 燈效聲部"\)\}>\s*<span class="cover-corner-setting-label"><strong>\{tr\("聲部"\)\}<\/strong><\/span>/);
   assert.match(group, /\{#each PART_CHOICES as \[key, label, hint\] \(key\)\}\s*<label class="settings-check">\s*<input\s+type="checkbox"\s+checked=\{s\.settings\.effect\[key\]\}\s+onchange=\{\(event\) => saveEffect\(\{ \[key\]: event\.currentTarget\.checked \}, true\)\}/);
   assert.match(group, /<span class="settings-check-copy">\s*<strong>\{label\}<\/strong>\s*<small>\{hint\}<\/small>/);
-  assert.match(group, /<p class="source-muted-note">\{tr\("只用在「表演」燈效；全部取消時只剩流動底光。"\)\}<\/p>/);
+  assert.match(group, /<p class="source-muted-note">\{tr\("只用在「表演」燈效；全部取消時只剩底層的流光。"\)\}<\/p>/);
 });
 
 test('the device line names how the lighting draws it', () => {

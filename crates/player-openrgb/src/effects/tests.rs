@@ -13,7 +13,17 @@ fn palette() -> Palette {
         accent: Rgb::from_bytes(ACCENT.0, ACCENT.1, ACCENT.2),
         secondary: Rgb::from_bytes(SECONDARY.0, SECONDARY.1, SECONDARY.2),
         brightness: 1.0,
-        floor: 0.1,
+    }
+}
+
+/// The floor glow of the tests' pictures: the default dimmest brightness ([`EffectTuning::glow_min`]).
+const GLOW: f32 = EffectTuning::DEFAULT.glow_min;
+
+/// `tuning` without the floor glow, so a picture is only what the layers add.
+fn unlit(tuning: EffectTuning) -> EffectTuning {
+    EffectTuning {
+        glow_min: 0.0,
+        ..tuning
     }
 }
 
@@ -149,7 +159,7 @@ fn performance_single_floor(engine: &EffectEngine, mode: ColorMode) -> u32 {
         ColorMode::Palette => centre_palette(engine.base_phase),
         _ => palette().accent,
     };
-    color.scale(0.1).scale(1.0).packed()
+    color.scale(GLOW).packed()
 }
 
 /// The palette's base colour at the wave coordinate `p`: the accent at even crests, the secondary colour at odd ones,
@@ -396,9 +406,9 @@ fn a_single_light_lights_on_the_frame_of_the_onset() {
                 gains[30]
             );
             // The light is brightest on the onset frame and fades from there (the flow's own colour changes a
-            // little under it).
+            // little under it, and each of the three channels rounds on its own: a step each at most).
             assert!(
-                gains[30..].windows(2).all(|pair| pair[1] <= pair[0] + 2),
+                gains[30..].windows(2).all(|pair| pair[1] <= pair[0] + 3),
                 "{kind:?} {mode:?}: {:?}",
                 &gains[30..]
             );
@@ -442,7 +452,7 @@ fn beats_only_add_light() {
                 }
                 assert!(brighter, "{kind:?} {mode:?}: the beats show");
                 // The floor glow is the darkest any LED gets (blue is the accent's strongest channel).
-                let floor = channels(palette().accent.scale(0.1).packed())[2];
+                let floor = channels(palette().accent.scale(GLOW).packed())[2];
                 assert!(lit
                     .iter()
                     .flatten()
@@ -481,32 +491,66 @@ fn silence_still_flows_and_loudness_flows_faster() {
     let silent = [0.0f32; 48];
     let loud = [0.5f32; 48];
     let tuning = EffectTuning::DEFAULT;
+    let colors = palette();
     for kind in MOVING {
-        let config = config(kind, ColorMode::Accent);
-        let mut quiet_engine = EffectEngine::new();
-        let mut loud_engine = EffectEngine::new();
-        let mut pictures = Vec::new();
-        for frame in 0..=120 {
-            quiet_engine.advance(1.0 / 60.0, &level(&silent), &QUIET, &config, &tuning);
-            loud_engine.advance(1.0 / 60.0, &level(&loud), &QUIET, &config, &tuning);
-            if frame % 30 == 0 {
-                pictures.push(draw(&quiet_engine, &strip(20), &config, false));
+        for mode in MODES {
+            let config = config(kind, mode);
+            let mut quiet_engine = EffectEngine::new();
+            let mut loud_engine = EffectEngine::new();
+            let mut quiet_pictures = Vec::new();
+            let mut loud_pictures = Vec::new();
+            for frame in 0..=120 {
+                quiet_engine.advance(1.0 / 60.0, &level(&silent), &QUIET, &config, &tuning);
+                loud_engine.advance(1.0 / 60.0, &level(&loud), &QUIET, &config, &tuning);
+                if frame % 30 != 0 {
+                    continue;
+                }
+                let quiet = draw(&quiet_engine, &strip(20), &config, false);
+                // Silence is the floor glow alone: every LED the colour of its own place at the dimmest brightness
+                // (so in the accent mode the whole strip is evenly lit).
+                let painter = Painter::new(&quiet_engine, &colors, &config, &tuning, false, 1.0);
+                for (i, &color) in quiet.iter().enumerate() {
+                    let u = i as f32 / 19.0;
+                    let place = match kind {
+                        EffectKind::Pulse => ((u - 0.5) * (u - 0.5)).sqrt(),
+                        _ => u - 0.5,
+                    };
+                    assert_eq!(
+                        color,
+                        painter.flow(place).2.scale(GLOW).packed(),
+                        "{kind:?} {mode:?} LED {i}: silence is the floor glow alone"
+                    );
+                }
+                quiet_pictures.push(quiet);
+                loud_pictures.push(draw(&loud_engine, &strip(20), &config, false));
             }
-        }
-        assert!(quiet_engine.phase > 0.1, "{kind:?}");
-        assert!(loud_engine.phase > quiet_engine.phase * 3.0, "{kind:?}");
-        for pair in pictures.windows(2) {
-            let moved = pair[0]
+            assert!(quiet_engine.phase > 0.1, "{kind:?} {mode:?}");
+            assert!(
+                loud_engine.phase > quiet_engine.phase * 3.0,
+                "{kind:?} {mode:?}"
+            );
+            // With music the waves rise from the floor glow and move.
+            for pair in loud_pictures.windows(2) {
+                let moved = pair[0]
+                    .iter()
+                    .zip(&pair[1])
+                    .any(|(&a, &b)| (brightness(a) - brightness(b)).abs() >= 4);
+                assert!(moved, "{kind:?} {mode:?}: the loud picture moves");
+            }
+            // In silence the colours keep flowing where the mode has more than one; it is never dark.
+            if mode != ColorMode::Accent {
+                for pair in quiet_pictures.windows(2) {
+                    assert_ne!(
+                        pair[0], pair[1],
+                        "{kind:?} {mode:?}: the silent colours flow"
+                    );
+                }
+            }
+            assert!(quiet_pictures
                 .iter()
-                .zip(&pair[1])
-                .any(|(&a, &b)| (brightness(a) - brightness(b)).abs() >= 4);
-            assert!(moved, "{kind:?}: the silent picture moves");
+                .flatten()
+                .all(|&color| brightness(color) > 0));
         }
-        // And it is not dark.
-        assert!(pictures
-            .iter()
-            .flatten()
-            .all(|&color| brightness(color) > 0));
     }
     // The slowest setting of the speed still moves.
     let config = EffectConfig {
@@ -638,7 +682,7 @@ fn a_matrix_lights_only_the_cells_its_map_names() {
                 EffectKind::Performance => engine.base_phase,
                 _ => engine.phase,
             };
-            let floor = centre_palette(phase).scale(0.1).packed();
+            let floor = centre_palette(phase).scale(GLOW).packed();
             assert!(
                 near(out[9], floor, 0),
                 "{kind:?}: an LED without a cell keeps the floor {:?} vs {:?}",
@@ -794,21 +838,20 @@ fn every_effect_is_two_dimensional_on_a_matrix() {
 fn the_three_colour_modes_colour_the_onset_groups() {
     let bands = [0.0f32; 48];
     let tuning = EffectTuning::DEFAULT;
-    let mut dark = palette();
-    dark.floor = 0.0;
+    let dark = unlit(tuning);
     // The colour a single light shows on the frame of an onset of one group, without any base light.
     let flash = |mode: ColorMode, onset_frame: BeatFrame, warm_up: f32| {
         let config = config(EffectKind::Pulse, mode);
         let still = EffectTuning {
             pulse_base: 0.0,
             pulse_base_depth: 0.0,
-            ..tuning
+            ..dark
         };
         let mut engine = EffectEngine::new();
         engine.advance(0.0, &level(&bands), &QUIET, &config, &still);
         engine.advance(warm_up, &level(&bands), &onset_frame, &config, &still);
         let mut out = [0u32; 1];
-        engine.render_zone(&single(), &dark, &config, &still, false, 1.0, &mut out);
+        engine.render_zone(&single(), &palette(), &config, &still, false, 1.0, &mut out);
         channels(out[0])
     };
     let low = beat(true, false, false);
@@ -858,7 +901,7 @@ fn the_three_colour_modes_colour_the_onset_groups() {
         play(&mut engine, &config, 60, 360, false, |engine, frame| {
             if frame % 20 == 0 {
                 let mut out = [0u32; 20];
-                engine.render_zone(&strip(20), &dark, &config, &tuning, false, 1.0, &mut out);
+                engine.render_zone(&strip(20), &palette(), &config, &dark, false, 1.0, &mut out);
                 pixels.push(out);
             }
         });
@@ -914,35 +957,42 @@ fn spectrum_is_the_old_drawing() {
         zone(ZONE_TYPE_MATRIX, 5, Some(matrix)),
     ]);
     device.led_count += 2; // two LEDs no zone covers
-    let tuning = EffectTuning::DEFAULT;
-    for mode in MODES {
-        for fade in [1.0, 0.4] {
-            let old_palette = Palette {
-                mode,
-                brightness: 0.8,
-                ..palette()
-            };
-            let old = lighting::render_device(&device, &spectrum, &old_palette, fade);
-            let config = config(EffectKind::Spectrum, mode);
-            let mut engine = EffectEngine::new();
-            engine.advance(0.016, &spectrum, &beat(true, true, true), &config, &tuning);
-            // The palette's own mode is not read; reversing does not flip the spectrum.
-            let new_palette = Palette {
-                mode: ColorMode::Accent,
-                ..old_palette
-            };
-            let mut new = vec![0u32; device.led_count];
-            engine.render_device(
-                &device,
-                &new_palette,
-                &config,
-                &tuning,
-                true,
-                fade,
-                &mut new,
-            );
-            assert_eq!(new, old, "{mode:?} fade {fade}");
-            assert_eq!(engine.live_events(), 0);
+
+    // The spectrum's floor glow is the engine's one dimmest brightness, whatever it is set to.
+    for glow_min in [GLOW, 0.0, 0.3] {
+        let tuning = EffectTuning {
+            glow_min,
+            ..EffectTuning::DEFAULT
+        };
+        for mode in MODES {
+            for fade in [1.0, 0.4] {
+                let old_palette = Palette {
+                    mode,
+                    brightness: 0.8,
+                    ..palette()
+                };
+                let old = lighting::render_device(&device, &spectrum, &old_palette, glow_min, fade);
+                let config = config(EffectKind::Spectrum, mode);
+                let mut engine = EffectEngine::new();
+                engine.advance(0.016, &spectrum, &beat(true, true, true), &config, &tuning);
+                // The palette's own mode is not read; reversing does not flip the spectrum.
+                let new_palette = Palette {
+                    mode: ColorMode::Accent,
+                    ..old_palette
+                };
+                let mut new = vec![0u32; device.led_count];
+                engine.render_device(
+                    &device,
+                    &new_palette,
+                    &config,
+                    &tuning,
+                    true,
+                    fade,
+                    &mut new,
+                );
+                assert_eq!(new, old, "{mode:?} fade {fade} glow {glow_min}");
+                assert_eq!(engine.live_events(), 0);
+            }
         }
     }
 }
@@ -978,10 +1028,10 @@ fn the_floor_the_cap_and_the_fade_apply_as_in_the_spectrum_drawing() {
             assert!(full[11..].iter().all(|&color| color == full[11]));
             let floor = full[11];
             match mode {
-                ColorMode::Accent => assert_eq!(floor, palette().accent.scale(0.1).packed()),
+                ColorMode::Accent => assert_eq!(floor, palette().accent.scale(GLOW).packed()),
                 ColorMode::Palette => assert!(
-                    floor == palette().accent.scale(0.1).packed()
-                        || floor == palette().secondary.scale(0.1).packed()
+                    floor == palette().accent.scale(GLOW).packed()
+                        || floor == palette().secondary.scale(GLOW).packed()
                 ),
                 ColorMode::Rainbow => {
                     let c = channels(floor);
@@ -1032,7 +1082,7 @@ fn the_floor_the_cap_and_the_fade_apply_as_in_the_spectrum_drawing() {
     let mut out = [0u32; 5];
     engine.render_zone(&strip(5), &palette(), &config, &flat, false, 1.0, &mut out);
     let accent = palette().accent;
-    let expected = accent.scale(0.1).mix(accent, 0.5).packed();
+    let expected = accent.scale(GLOW).mix(accent, 0.5).packed();
     assert!(out.iter().all(|&color| color == expected));
 }
 
@@ -1274,12 +1324,17 @@ fn a_single_light_takes_each_drum_hit_in_the_colour_of_its_place() {
             engine.advance(0.5, &level(&silent), &QUIET, &config, &tuning);
             engine.advance(1.0 / 60.0, &level(&silent), &frame_beat, &config, &tuning);
             // Without the floor glow, so the light is the hit alone (no channel clipped).
-            let colors = Palette {
-                floor: 0.0,
-                ..palette()
-            };
+            let colors = palette();
             let mut out = [0u32];
-            engine.render_zone(&single(), &colors, &config, &tuning, false, 1.0, &mut out);
+            engine.render_zone(
+                &single(),
+                &colors,
+                &config,
+                &unlit(tuning),
+                false,
+                1.0,
+                &mut out,
+            );
             let event = engine
                 .events
                 .iter()
@@ -1371,11 +1426,15 @@ fn the_voice_glow_follows_the_pitch_and_the_level() {
             );
             // Without the floor glow: in the rainbow it has the glow's own hue, and its clipping would skew the shape.
             let mut out = vec![0u32; zone.leds_count as usize];
-            let dark = Palette {
-                floor: 0.0,
-                ..palette()
-            };
-            engine.render_zone(zone, &dark, &config, &tuning, reversed, 1.0, &mut out);
+            engine.render_zone(
+                zone,
+                &palette(),
+                &config,
+                &unlit(tuning),
+                reversed,
+                1.0,
+                &mut out,
+            );
             out
         };
         let gain = |lit: &[u32], plain: &[u32]| -> Vec<u32> {
@@ -1629,40 +1688,182 @@ fn performance_beats_only_add_light_and_rhythm_zero_leaves_base_and_glow() {
 }
 
 #[test]
-fn performance_still_flows_in_silence() {
+fn performance_in_silence_is_the_even_floor_glow_and_its_colours_flow() {
     let silent = [0.0f32; 48];
     let tuning = EffectTuning::DEFAULT;
-    for speed in [0.0, 0.5, 1.0] {
-        let config = EffectConfig {
-            flow_speed: speed,
-            ..config(EffectKind::Performance, ColorMode::Accent)
-        };
+    let colors = palette();
+    let zones = [strip(20), full_matrix(21, 6), single()];
+    for mode in MODES {
+        for speed in [0.0, 0.5, 1.0] {
+            let config = EffectConfig {
+                flow_speed: speed,
+                ..config(EffectKind::Performance, mode)
+            };
+            let mut engine = EffectEngine::new();
+            let mut pictures = Vec::new();
+            let mut phases = Vec::new();
+            for frame in 0..=480 {
+                engine.advance(1.0 / 60.0, &level(&silent), &QUIET, &config, &tuning);
+                if frame % 120 != 0 {
+                    continue;
+                }
+                // Silence is the floor glow alone: every LED the colour of its own place at the dimmest brightness.
+                let painter = Painter::new(&engine, &colors, &config, &tuning, false, 1.0);
+                let mut picture = Vec::new();
+                for zone in &zones {
+                    let out = draw(&engine, zone, &config, false);
+                    for (i, &color) in out.iter().enumerate() {
+                        let (u, v) = led_place(zone, i, false);
+                        assert_eq!(
+                            color,
+                            painter.place_color(u, v).scale(GLOW).packed(),
+                            "{mode:?} speed {speed} LED {i} of {}",
+                            zone.leds_count
+                        );
+                    }
+                    picture.extend(out);
+                }
+                // Evenly lit: one colour has one value everywhere, every rainbow hue the same brightest channel.
+                let dimmest = |color: Rgb| channels(color.scale(GLOW).packed());
+                for &color in &picture {
+                    match mode {
+                        ColorMode::Accent => assert_eq!(channels(color), dimmest(colors.accent)),
+                        ColorMode::Rainbow => assert_eq!(
+                            channels(color).into_iter().max(),
+                            dimmest(Rgb::hue(0.0)).into_iter().max()
+                        ),
+                        ColorMode::Palette => {}
+                    }
+                }
+                pictures.push(picture);
+                phases.push(engine.base_phase);
+            }
+            // The base never stops, so the colours keep flowing where the mode has more than one.
+            assert!(
+                phases.windows(2).all(|pair| pair[1] > pair[0]),
+                "{mode:?} speed {speed}: the base flows on"
+            );
+            if mode != ColorMode::Accent {
+                for pair in pictures.windows(2) {
+                    assert_ne!(
+                        pair[0], pair[1],
+                        "{mode:?} speed {speed}: the silent colours flow"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn performance_at_full_loudness_rises_from_the_floor_glow_to_its_crests() {
+    // The dimmest brightness is 10 %; the base's troughs stay at it and its crests add 25 % at full loudness, taking
+    // their share of the floor glow's place: 0.1 × (1 − 0.25) + 0.25 = 32.5 %.
+    let tuning = EffectTuning::DEFAULT;
+    assert_eq!(tuning.glow_min, 0.10);
+    assert_eq!(tuning.quiet_level, 0.0);
+    assert_eq!(tuning.performance_base, 0.0);
+    assert_eq!(tuning.performance_base_depth, 0.25);
+    // A colour whose shares are whole steps: 200 × 10 % = 20, 200 × 32.5 % = 65.
+    let colors = Palette {
+        accent: Rgb::from_bytes(0, 0, 200),
+        ..palette()
+    };
+    let config = config(EffectKind::Performance, ColorMode::Accent);
+    let blues = |bands: &[f32; 48]| {
         let mut engine = EffectEngine::new();
-        let mut pictures = Vec::new();
-        for frame in 0..=480 {
-            engine.advance(1.0 / 60.0, &level(&silent), &QUIET, &config, &tuning);
-            if frame % 120 == 0 {
-                pictures.push([
-                    draw(&engine, &strip(20), &config, false),
-                    draw(&engine, &full_matrix(21, 6), &config, false),
-                ]);
-            }
+        // Long enough for the loudness to settle.
+        for _ in 0..200 {
+            engine.advance(0.1, &level(bands), &QUIET, &config, &tuning);
         }
-        for pair in pictures.windows(2) {
-            for (before, after) in pair[0].iter().zip(&pair[1]) {
-                let moved = before
-                    .iter()
-                    .zip(after)
-                    .any(|(&a, &b)| (brightness(a) - brightness(b)).abs() >= 2);
-                assert!(moved, "speed {speed}: the silent picture moves");
+        let mut out = vec![0u32; 400];
+        engine.render_zone(&strip(400), &colors, &config, &tuning, false, 1.0, &mut out);
+        assert!(out.iter().all(|&color| color & 0xFFFF == 0));
+        let blues: Vec<i32> = out.iter().map(|&color| channels(color)[2]).collect();
+        (
+            engine.loudness,
+            blues.iter().copied().min().unwrap(),
+            blues.iter().copied().max().unwrap(),
+        )
+    };
+    // Silence: the whole strip evenly at 10 %.
+    assert_eq!(blues(&[0.0; 48]), (0.0, 20, 20));
+    // Full loudness: the troughs at 10 %, the crests at 32.5 %.
+    let (loudness, trough, crest) = blues(&[1.0; 48]);
+    assert!((loudness - 1.0).abs() < 1e-6, "{loudness}");
+    assert_eq!((trough, crest), (20, 65));
+    // In between the crests follow the loudness: at 0.4 they add 10 %, 0.1 × (1 − 0.1) + 0.1 = 19 %.
+    let (loudness, trough, crest) = blues(&[0.2; 48]);
+    assert!((loudness - 0.4).abs() < 1e-6, "{loudness}");
+    assert_eq!((trough, crest), (20, 38));
+}
+
+#[test]
+fn the_brightness_cap_scales_the_finished_picture() {
+    // 亮度 is the last factor: the layers are summed, every channel is limited to full, and only then the cap scales
+    // it. So under a cap every channel is that share of the uncapped picture's, and a channel the layers drove far
+    // past full comes out at the cap, never above it. The layers here are several times too bright on purpose.
+    let tuning = EffectTuning {
+        performance_kick_amount: 4.0,
+        performance_snare_amount: 4.0,
+        performance_single_hits_per_minute: 1e9,
+        flow_beat_boost: 4.0,
+        pulse_low: 4.0,
+        pulse_mid: 4.0,
+        pulse_high: 4.0,
+        sparkle_amount: 4.0,
+        ..EffectTuning::DEFAULT
+    };
+    let loud = [0.8f32; 48];
+    let zones = [strip(30), single(), full_matrix(21, 6)];
+    let cap = 0.4f32;
+    let top = (255.0 * cap).round() as i32;
+    for kind in EffectKind::ALL {
+        for mode in MODES {
+            let config = config(kind, mode);
+            let mut engine = EffectEngine::new();
+            let mut driven_past_full = false;
+            for frame in 0..60 {
+                let frame_beat = beat(frame % 10 == 0, frame % 15 == 5, frame % 6 == 3);
+                engine.advance_with_voice(
+                    1.0 / 60.0,
+                    &level(&loud),
+                    &frame_beat,
+                    &drums_of(&frame_beat),
+                    &sung(1.0, 0.5),
+                    &config,
+                    &tuning,
+                );
+                for zone in &zones {
+                    let render = |brightness: f32| {
+                        let colors = Palette {
+                            brightness,
+                            ..palette()
+                        };
+                        let mut out = vec![0u32; zone.leds_count as usize];
+                        engine.render_zone(zone, &colors, &config, &tuning, false, 1.0, &mut out);
+                        out
+                    };
+                    let full = render(1.0);
+                    let capped = render(cap);
+                    for (&full, &capped) in full.iter().zip(&capped) {
+                        for (full, capped) in channels(full).into_iter().zip(channels(capped)) {
+                            assert!(
+                                (capped as f32 - full as f32 * cap).abs() <= 1.0,
+                                "{kind:?} {mode:?}: {capped} is not {cap} of {full}"
+                            );
+                            assert!(capped <= top, "{kind:?} {mode:?}: {capped} above the cap");
+                            driven_past_full |= full == 255 && capped == top;
+                        }
+                    }
+                }
             }
+            // 頻譜 has no layers to add up; every other effect reached full somewhere.
+            assert!(
+                driven_past_full || kind == EffectKind::Spectrum,
+                "{kind:?} {mode:?}: nothing reached full"
+            );
         }
-        // Never dark, never bright: the base is a dim glow.
-        assert!(pictures
-            .iter()
-            .flatten()
-            .flatten()
-            .all(|&color| brightness(color) > 0 && brightness(color) < 120));
     }
 }
 
@@ -1721,7 +1922,7 @@ fn performance_on_a_matrix_lights_only_mapped_cells_and_is_two_dimensional() {
     perform(&mut engine, &config, 60, 120, true, true, |engine, _| {
         let out = draw(engine, &zone, &config, false);
         assert_eq!(out.len(), 10);
-        let floor = centre_palette(engine.base_phase).scale(0.1).packed();
+        let floor = centre_palette(engine.base_phase).scale(GLOW).packed();
         assert_eq!(out[9], floor, "an LED without a cell keeps the floor");
     });
     // A drum hit is a round patch somewhere, not a full column; the hits land in different rows.
@@ -1846,11 +2047,11 @@ fn performance_takes_its_kicks_and_snares_from_the_drums_and_the_others_ignore_t
 fn the_floor_glow_takes_the_colour_of_its_place_not_the_accent() {
     // No music, no beats, no voice, the floor at full: every LED shows only its own colour, as bright as it goes.
     let silent = [0.0f32; 48];
-    let tuning = EffectTuning::DEFAULT;
-    let full = Palette {
-        floor: 1.0,
-        ..palette()
+    let tuning = EffectTuning {
+        glow_min: 1.0,
+        ..EffectTuning::DEFAULT
     };
+    let full = palette();
     let shoot = |kind: EffectKind, mode: ColorMode, zone: &Zone| {
         let config = config(kind, mode);
         let mut engine = EffectEngine::new();
@@ -2225,41 +2426,46 @@ fn measure_single_light_rate_on_dumped_onsets() {
     );
 }
 
-/// FNV-1a over 表演's frames in `mode` on a strip, a single light and a matrix: the music of [`perform`] with a voice,
-/// every tenth frame of four seconds.
-fn performance_fingerprint(mode: ColorMode) -> u64 {
-    effect_fingerprint(EffectKind::Performance, mode)
+/// The tuning whose base light is lit in silence too and whose troughs in 表演 lie above the floor glow: the values
+/// the first fingerprints below were taken with, before silence became the floor glow alone (`quiet_level` 0) and
+/// 表演's troughs came down to it (`performance_base` 0). The floor glow itself is the same.
+fn lit_base() -> EffectTuning {
+    EffectTuning {
+        quiet_level: 0.45,
+        performance_base: 0.12,
+        ..EffectTuning::DEFAULT
+    }
 }
 
-/// FNV-1a over the frames of `kind` in `mode`, as [`performance_fingerprint`] takes them.
-fn effect_fingerprint(kind: EffectKind, mode: ColorMode) -> u64 {
+/// FNV-1a over 表演's frames in `mode` under `tuning` on a strip, a single light and a matrix: the music of
+/// [`perform`] with a voice, every tenth frame of four seconds.
+fn performance_fingerprint(mode: ColorMode, tuning: &EffectTuning) -> u64 {
+    effect_fingerprint(EffectKind::Performance, mode, tuning)
+}
+
+/// FNV-1a over the frames of `kind` in `mode` under `tuning`, as [`performance_fingerprint`] takes them.
+fn effect_fingerprint(kind: EffectKind, mode: ColorMode, tuning: &EffectTuning) -> u64 {
     let config = config(kind, mode);
     let mut engine = EffectEngine::new();
     let zones = [strip(30), single(), full_matrix(21, 6)];
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    perform(
-        &mut engine,
-        &config,
-        60,
-        240,
-        true,
-        true,
-        |engine, frame| {
-            if frame % 10 != 0 {
-                return;
-            }
-            for zone in &zones {
-                for reversed in [false, true] {
-                    for color in draw(engine, zone, &config, reversed) {
-                        for byte in color.to_le_bytes() {
-                            hash ^= u64::from(byte);
-                            hash = hash.wrapping_mul(0x0100_0000_01b3);
-                        }
+    perform_tuned(&mut engine, &config, tuning, 60, 240, |engine, frame| {
+        if frame % 10 != 0 {
+            return;
+        }
+        for zone in &zones {
+            for reversed in [false, true] {
+                let mut out = vec![0u32; zone.leds_count as usize];
+                engine.render_zone(zone, &palette(), &config, tuning, reversed, 1.0, &mut out);
+                for color in out {
+                    for byte in color.to_le_bytes() {
+                        hash ^= u64::from(byte);
+                        hash = hash.wrapping_mul(0x0100_0000_01b3);
                     }
                 }
             }
-        },
-    );
+        }
+    });
     hash
 }
 
@@ -2268,51 +2474,106 @@ fn performance_in_the_accent_and_the_rainbow_is_unchanged() {
     // The frames of 表演 in the accent and the rainbow modes from before the palette's base took both colours and
     // every palette layer took the colour of its cell: only the palette changed. Taken again when the default
     // `performance_base_waves` went from 1 to 2 (the owner's choice), which moves the base wave in every mode.
-    assert_eq!(
-        performance_fingerprint(ColorMode::Accent),
-        0x650a_110c_ccb0_ab89
-    );
-    assert_eq!(
-        performance_fingerprint(ColorMode::Rainbow),
-        0xa75f_1699_fb12_211d
-    );
+    // With the base lit as it was then ([`lit_base`]) the frames are still those; the defaults (silence is the floor
+    // glow alone, the troughs stay at it) have frames of their own.
+    for (tuning, accent, rainbow) in [
+        (
+            lit_base(),
+            0x650a_110c_ccb0_ab89u64,
+            0xa75f_1699_fb12_211du64,
+        ),
+        (
+            EffectTuning::DEFAULT,
+            0xe01a_cd8b_0574_9579,
+            0xe423_c273_6177_63d1,
+        ),
+    ] {
+        assert_eq!(
+            performance_fingerprint(ColorMode::Accent, &tuning),
+            accent,
+            "quiet level {}",
+            tuning.quiet_level
+        );
+        assert_eq!(
+            performance_fingerprint(ColorMode::Rainbow, &tuning),
+            rainbow,
+            "quiet level {}",
+            tuning.quiet_level
+        );
+    }
 }
 
 #[test]
 fn the_other_effects_outside_the_palette_are_unchanged() {
     // The frames of every effect in the accent and the rainbow modes, and of 頻譜 in every mode (it keeps its own
-    // colouring), from before the palette's base blended its two colours: only the palette changed.
+    // colouring), from before the palette's base blended its two colours: only the palette changed. The first
+    // number is with the base lit as it was then ([`lit_base`]), the second with the defaults (silence is the floor
+    // glow alone); 頻譜 has no base light, so its frames are the same under both.
     let expected = [
         (
             EffectKind::Flow,
             ColorMode::Accent,
             0x2b4c_9581_8b57_a011u64,
+            0x6201_ffbd_7764_879du64,
         ),
-        (EffectKind::Flow, ColorMode::Rainbow, 0x6ce3_bb6a_1cf6_e685),
-        (EffectKind::Pulse, ColorMode::Accent, 0x2566_71ee_0575_78c5),
-        (EffectKind::Pulse, ColorMode::Rainbow, 0x2879_acbb_a30a_34a5),
-        (EffectKind::Comet, ColorMode::Accent, 0xf08d_f468_0558_0a05),
-        (EffectKind::Comet, ColorMode::Rainbow, 0x1b10_0040_6ceb_027d),
+        (
+            EffectKind::Flow,
+            ColorMode::Rainbow,
+            0x6ce3_bb6a_1cf6_e685,
+            0x81b1_b1ad_3b38_e42d,
+        ),
+        (
+            EffectKind::Pulse,
+            ColorMode::Accent,
+            0x2566_71ee_0575_78c5,
+            0xd374_b393_2682_c941,
+        ),
+        (
+            EffectKind::Pulse,
+            ColorMode::Rainbow,
+            0x2879_acbb_a30a_34a5,
+            0x2589_aed8_44da_88f5,
+        ),
+        (
+            EffectKind::Comet,
+            ColorMode::Accent,
+            0xf08d_f468_0558_0a05,
+            0xf49c_0150_e5d3_e2e9,
+        ),
+        (
+            EffectKind::Comet,
+            ColorMode::Rainbow,
+            0x1b10_0040_6ceb_027d,
+            0x6900_293a_cb2d_b349,
+        ),
         (
             EffectKind::Spectrum,
             ColorMode::Accent,
+            0xed2c_a688_e9b1_48d9,
             0xed2c_a688_e9b1_48d9,
         ),
         (
             EffectKind::Spectrum,
             ColorMode::Palette,
             0x08b8_11e2_7acd_18ed,
+            0x08b8_11e2_7acd_18ed,
         ),
         (
             EffectKind::Spectrum,
             ColorMode::Rainbow,
             0xc67b_f5f8_4b14_42f9,
+            0xc67b_f5f8_4b14_42f9,
         ),
     ];
-    for (kind, mode, fingerprint) in expected {
+    for (kind, mode, lit, default) in expected {
         assert_eq!(
-            effect_fingerprint(kind, mode),
-            fingerprint,
+            effect_fingerprint(kind, mode, &lit_base()),
+            lit,
+            "{kind:?} {mode:?} with the base lit"
+        );
+        assert_eq!(
+            effect_fingerprint(kind, mode, &EffectTuning::DEFAULT),
+            default,
             "{kind:?} {mode:?}"
         );
     }
@@ -2520,12 +2781,18 @@ fn base_and_white(color: u32, base: Rgb) -> Option<(f32, f32)> {
     if a < -0.02 || w < -0.01 {
         return None;
     }
+    // Rounding moves every channel by up to half a step, so two uncapped channels give the slope `a` only to within
+    // one step over the distance between them in the base; the capped channel may fall short of the cap by what that
+    // makes at its own distance from them (a near-grey blend has them close together).
+    let low = free.iter().map(|&i| b[i]).fold(f32::MAX, f32::min);
+    let high = free.iter().map(|&i| b[i]).fold(f32::MIN, f32::max);
+    let slope_slack = 1.0 / (high - low).max(1e-3);
     for i in 0..3 {
         let want = a * b[i] + w * 255.0;
         let fits = if free.contains(&i) {
             (c[i] - want).abs() <= 1.5
         } else {
-            want >= 253.0
+            want + slope_slack * (b[i] - sb / n).abs() >= 253.0
         };
         if !fits {
             return None;
@@ -2570,7 +2837,7 @@ fn every_palette_cell_of_performance_is_its_base_colour_with_white_whatever_the_
             if frame % 5 != 0 {
                 continue;
             }
-            let quiet_floor = colors.floor * 255.0 * 1.2;
+            let quiet_floor = tuning.glow_min * 255.0 * 1.2;
             for zone in &zones {
                 for reversed in [false, true] {
                     let painter = Painter::new(&engine, &colors, &config, &tuning, reversed, 1.0);
@@ -2989,11 +3256,15 @@ fn draw_dark(
     tuning: &EffectTuning,
 ) -> Vec<u32> {
     let mut out = vec![0u32; zone.leds_count as usize];
-    let dark = Palette {
-        floor: 0.0,
-        ..palette()
-    };
-    engine.render_zone(zone, &dark, config, tuning, false, 1.0, &mut out);
+    engine.render_zone(
+        zone,
+        &palette(),
+        config,
+        &unlit(*tuning),
+        false,
+        1.0,
+        &mut out,
+    );
     out
 }
 
@@ -3905,10 +4176,7 @@ fn the_voice_covers_the_light_under_it_and_its_amount_only_dims_the_voice() {
 #[test]
 fn a_drum_hit_whitens_the_colour_its_cell_shows() {
     let zone = strip(101);
-    let dark = Palette {
-        floor: 0.0,
-        ..palette()
-    };
+    let dark = palette();
     for mode in MODES {
         let config = config(EffectKind::Performance, mode);
         for pitched in [false, true] {
@@ -4054,7 +4322,7 @@ fn single_voice(
             cover: 0.0,
         }
     };
-    (own.scale(colors.floor * (1.0 - voice.cover)), voice)
+    (own.scale(tuning.glow_min * (1.0 - voice.cover)), voice)
 }
 
 #[test]
