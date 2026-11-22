@@ -45,7 +45,7 @@
 ## 驗證方式
 
 - 自動測試：`node --test tests/cover-zoom.test.mjs tests/cover-reraster.test.mjs tests/cover-pointers.test.mjs tests/lyrics-layout-freeze.test.mjs tests/swipe-dismiss.test.mjs`。
-- Windows CDP（Release exe、埠 9222，啟動方式見 AGENTS.md「工作與驗收規則」）：
+- Windows CDP（Release exe、偵錯埠預設 9222，實際的埠與啟動方式見 AGENTS.md「工作與驗收規則」）：
   - 效能：在 1.0→1.3、1.5→6、1.0→0.5 三段送合成滾輪，比對 `Performance.getMetrics` 的 LayoutCount／RecalcStyleCount／LayoutDuration／ScriptDuration 增量、rAF 間隔直方圖與 LoAF。
   - 還原：雙擊後逐 rAF 讀 `.cover-stage` 的 `getBoundingClientRect`，第 0 幀要與還原前重合，每幀位移不超過 200 ms ease 曲線的一步（120 Hz 約總位移 4%）。
   - 殘留指標：滑鼠按住封面拖到視窗外放開，再放大停 50 ms，`localStorage['moe.debug.coverSwipe']='1'` 時主控台要出現 `[cover-reraster]`。
