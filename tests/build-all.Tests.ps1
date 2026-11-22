@@ -5,16 +5,55 @@ $source = Join-Path $repo 'scripts/build-all.ps1'
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw "Parse errors: $errors" }
-$function = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in @('New-PlayerStartInfo', 'Start-DetachedPlayer') }, $true)
+$function = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in @('New-PlayerStartInfo', 'Start-DetachedPlayer', 'Select-CdpPort') }, $true)
 foreach ($definition in $function) { . ([scriptblock]::Create($definition.Extent.Text)) }
+# CDP port choice (pure function, made-up netsh output; no netsh, no player). The real output of this PC is a fixture:
+# Chinese headings and administered (*) exclusions.
+function Assert-CdpPort([string]$Case, [int]$Expected, [string[]]$Lines, [int[]]$Occupied = @()) {
+    $actual = Select-CdpPort $Lines 9222 $Occupied
+    if ($actual -ne $Expected) { throw "CDP port [$Case]: got $actual, expected $Expected" }
+}
+$realNetsh = [IO.File]::ReadAllLines((Join-Path $PSScriptRoot 'fixtures/netsh-excluded-port-ranges-zh-tw.txt'), [Text.Encoding]::UTF8)
+if (-not ($realNetsh -match '^\s*50000\s+50059\s+\*\s*$') -or -not ($realNetsh -match '[^\x00-\x7F]')) { throw 'The netsh fixture lost its administered rows or its Chinese headings' }
+Assert-CdpPort 'no netsh output' 9222 @()
+Assert-CdpPort '9222 not excluded' 9222 @('      2390        2489', '      5357        5357', '     50000       50059     *')
+Assert-CdpPort '9128-9227 excluded' 9228 @('      9128        9227')
+Assert-CdpPort 'two adjacent ranges' 9328 @('      9128        9227', '      9228        9327')
+Assert-CdpPort 'ranges listed out of order' 9328 @('      9228        9327', '      9128        9227')
+Assert-CdpPort 'one-port range' 9223 @('      9222        9222')
+Assert-CdpPort 'administered (*) range' 9300 @('      9200        9299     *')
+Assert-CdpPort 'real output of this PC' 9228 $realNetsh
+Assert-CdpPort 'real output, 9228 occupied' 9229 $realNetsh @(9228)
+Assert-CdpPort 'preferred port occupied' 9224 @() @(9222, 9223)
+Assert-CdpPort 'occupied port in front of a range' 9328 @('      9223        9327') @(9222)
+Assert-CdpPort 'nothing free within 50 tries' 0 @() @(9222..9271)
+Assert-CdpPort '49 occupied, the 50th is free' 9271 @() @(9222..9270)
+Assert-CdpPort 'ranges run to the last port' 0 @('      9000       65535')
+Write-Host 'PASS: CDP port choice (excluded ranges, occupied ports, real netsh output)'
+# Restart-Windows stops the real player, so it is never run here; its order is checked on the source instead: the port
+# is chosen from the excluded ranges before the old player is stopped (a reserved port must not leave the player
+# closed), and "occupied" is judged only after the stop (until then the old player holds its own port).
+$restart = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Restart-Windows' }, $true)
+$restartCommands = @($restart.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true))
+$order = foreach ($name in @('Get-ExcludedPortRangeLines', 'Select-CdpPort', 'Stop-Process', 'Get-ListeningTcpPorts', 'Start-DetachedPlayer')) {
+    $first = @($restartCommands | Where-Object { $_.GetCommandName() -eq $name } | Sort-Object { $_.Extent.StartOffset })[0]
+    if (-not $first) { throw "Restart-Windows no longer calls $name" }
+    $first.Extent.StartOffset
+}
+if ((@($order | Sort-Object) -join ',') -ne ($order -join ',')) { throw "Restart-Windows order changed (offsets $($order -join ', ')): choose the CDP port before stopping the old player, check occupied ports after" }
+if ($restart.Extent.Text -match '9222') { throw 'Restart-Windows must use the chosen port, not a fixed 9222' }
+Write-Host 'PASS: Restart-Windows chooses the CDP port before it stops the old player'
 $env:MOE_TEST_OVERRIDE = 'must-not-inherit'
 $oldWebview = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--old-debug-flag'
 try {
-    $info = New-PlayerStartInfo 'C:\fixture\release\moemusicplayer.exe'
+    $info = New-PlayerStartInfo 'C:\fixture\release\moemusicplayer.exe' 9228
     if ($info.UseShellExecute -or $info.Arguments -or $info.EnvironmentVariables.ContainsKey('MOE_TEST_OVERRIDE')) { throw 'Unsafe player launch environment/arguments' }
-    if ($info.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] -ne '--remote-debugging-port=9222') { throw 'Missing canonical CDP argument' }
-    Write-Host 'PASS: clean player environment, CDP 9222 and no playback arguments'
+    if ($info.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] -ne '--remote-debugging-port=9228') { throw 'Missing CDP argument for the chosen port' }
+    # No usable port: the player still starts, with no debugging argument at all (never the caller's own).
+    $withoutCdp = New-PlayerStartInfo 'C:\fixture\release\moemusicplayer.exe'
+    if ($withoutCdp.UseShellExecute -or $withoutCdp.Arguments -or $withoutCdp.EnvironmentVariables.ContainsKey('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS')) { throw 'A player started without a CDP port must carry no debugging argument' }
+    Write-Host 'PASS: clean player environment, CDP on the chosen port and no playback arguments'
 } finally {
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $oldWebview
     Remove-Item Env:MOE_TEST_OVERRIDE

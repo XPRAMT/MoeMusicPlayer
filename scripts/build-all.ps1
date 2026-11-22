@@ -37,6 +37,12 @@ $ramInfo = $null
 $logDirectory = Join-Path $repoRoot ('.agent-scratch/build-all-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
 $powershell = Join-Path $PSHOME 'powershell.exe'
+# The player's WebView2 CDP port: this one when Windows has not reserved it and nothing else listens on it, otherwise
+# the next usable port (Restart-Windows). The port actually used goes to the summary and to $cdpPortFile.
+$cdpPreferredPort = 9222
+$cdpPortFile = Join-Path $repoRoot '.agent-scratch/cdp-port.txt'
+$cdpPort = 0
+$restartStep = 'Windows restart + CDP'
 
 function Invoke-Step([string]$Name, [scriptblock]$Action) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -258,7 +264,56 @@ function Backup-Windows {
     Get-ChildItem -LiteralPath $directory -Filter 'backup-*.exe' -File | Sort-Object Name -Descending | Select-Object -Skip $keepExeBackups | Remove-Item -Force
 }
 
-function New-PlayerStartInfo([string]$Exe) {
+# Pure (no system calls, so it can be tested with made-up input): the port the player's CDP should use. Starts at
+# $StartPort and returns the first port that no Windows excluded range covers and that is not in $OccupiedPorts.
+# $ExcludedRangeLines is the text `netsh int ipv4 show excludedportrange protocol=tcp` prints: only lines made of two
+# numbers (start, end; a trailing * marks an administered exclusion) count, so headings in any language are ignored.
+# An excluded range is stepped over in one move; an occupied port costs one of $MaxOccupiedSkips tries. Returns 0 when
+# nothing is usable (that many candidates were occupied, or the ranges run to the last port).
+function Select-CdpPort([string[]]$ExcludedRangeLines, [int]$StartPort, [int[]]$OccupiedPorts = @(), [int]$MaxOccupiedSkips = 50) {
+    $ranges = New-Object 'System.Collections.Generic.List[int[]]'
+    foreach ($line in $ExcludedRangeLines) {
+        if ($line -match '^\s*(\d+)\s+(\d+)\s*\*?\s*$') { $ranges.Add([int[]]@([int]$Matches[1], [int]$Matches[2])) }
+    }
+    $port = $StartPort
+    $skipped = 0
+    while ($port -ge 1 -and $port -le 65535) {
+        $covering = $null
+        foreach ($range in $ranges) {
+            if ($port -ge $range[0] -and $port -le $range[1]) { $covering = $range; break }
+        }
+        if ($covering) { $port = $covering[1] + 1; continue }
+        if ($OccupiedPorts -notcontains $port) { return $port }
+        $skipped++
+        if ($skipped -ge $MaxOccupiedSkips) { return 0 }
+        $port++
+    }
+    return 0
+}
+
+# The excluded ranges change from boot to boot (Hyper-V / WSL reserve them dynamically), so they are read on every
+# restart. No output (netsh missing or failing) means no known range.
+function Get-ExcludedPortRangeLines {
+    try { return @(& netsh int ipv4 show excludedportrange protocol=tcp) } catch { return @() }
+}
+
+function Get-ListeningTcpPorts {
+    try { return @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | ForEach-Object { $_.Port }) } catch { return @() }
+}
+
+# The port the running player was started with, for other tools: digits and one LF, UTF-8 without a BOM. 0 = the
+# player runs without a debugging port, so the file is removed instead of keeping a port nothing listens on.
+function Save-CdpPort([int]$Port) {
+    try {
+        if ($Port -le 0) { Remove-Item -LiteralPath $cdpPortFile -Force -ErrorAction SilentlyContinue; return }
+        New-Item -ItemType Directory -Path (Split-Path -Parent $cdpPortFile) -Force | Out-Null
+        [IO.File]::WriteAllText($cdpPortFile, "$Port`n", (New-Object Text.UTF8Encoding($false)))
+    }
+    catch { Write-Host "WARNING: could not update ${cdpPortFile}: $($_.Exception.Message)" -ForegroundColor Yellow }
+}
+
+# $CdpPort 0 = no debugging port (only when no port is usable; the player still has to start).
+function New-PlayerStartInfo([string]$Exe, [int]$CdpPort = 0) {
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $Exe
     $info.WorkingDirectory = Split-Path -Parent $Exe
@@ -269,8 +324,8 @@ function New-PlayerStartInfo([string]$Exe) {
         $value = [Environment]::GetEnvironmentVariable($name)
         if ($null -ne $value) { $info.EnvironmentVariables[$name] = $value }
     }
-    # Standing project mechanism: WebView2 CDP on localhost:9222, not Chrome/Edge.
-    $info.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--remote-debugging-port=9222'
+    # Standing project mechanism: WebView2 CDP on localhost (the port Restart-Windows chose), not Chrome/Edge.
+    if ($CdpPort -gt 0) { $info.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--remote-debugging-port=$CdpPort" }
     return $info
 }
 
@@ -336,33 +391,58 @@ function Restart-Windows {
     # paused. Force-stop needs nothing from the old process (a normal close can be refused while library work runs);
     # the position comes back from the last session checkpoint. Nothing is paused first, and no playback arguments,
     # settings/DB edits, or play command are used.
-    Get-Process -Name moemusicplayer -ErrorAction SilentlyContinue | ForEach-Object {
-        $null = $_.Handle
-        Stop-Process -Id $_.Id -Force -ErrorAction Stop
-        if (-not $_.WaitForExit(10000)) { throw "Old player PID $($_.Id) did not exit" }
-    }
-    $excluded = & netsh int ipv4 show excludedportrange protocol=tcp
-    foreach ($line in $excluded) {
-        if ($line -match '^\s*(\d+)\s+(\d+)\s*\*?\s*$' -and 9222 -ge [int]$Matches[1] -and 9222 -le [int]$Matches[2]) {
-            throw 'CDP port 9222 is in a Windows excluded port range'
+    # Once the old player is stopped, nothing below may leave it stopped: the CDP port is therefore chosen first,
+    # while the old player still runs, and a missing port never prevents the new player from starting.
+    $excluded = @(Get-ExcludedPortRangeLines)
+    $port = Select-CdpPort $excluded $cdpPreferredPort
+    if ($port -ne $cdpPreferredPort) { Write-Host "CDP port $cdpPreferredPort is in a Windows excluded port range; first port outside the ranges: $port" }
+    $old = @(Get-Process -Name moemusicplayer -ErrorAction SilentlyContinue)
+    $stopError = $null
+    try {
+        foreach ($process in $old) {
+            $null = $process.Handle
+            Stop-Process -Id $process.Id -Force -ErrorAction Stop
+            if (-not $process.WaitForExit(10000)) { throw "Old player PID $($process.Id) did not exit" }
         }
     }
-    $listener = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object Port -eq 9222
-    if ($listener) { throw 'CDP port 9222 is already occupied; refusing to attach to another app' }
-    $player = Start-DetachedPlayer (New-PlayerStartInfo $exe)
+    catch { $stopError = $_ }
+    # A stop error with a player still running is the old failure (nothing was replaced). With none left running
+    # (for example it exited on its own in between), the new player still has to start.
+    if ($stopError -and @(Get-Process -Name moemusicplayer -ErrorAction SilentlyContinue).Count -gt 0) { throw $stopError }
+    # "Already occupied" can only be judged now: until it exited, the old player held its own debugging port, and its
+    # WebView2 processes may take a moment to let go of it.
+    $occupied = @(Get-ListeningTcpPorts)
+    if ($old.Count -gt 0 -and $port -gt 0) {
+        $released = [DateTime]::UtcNow.AddSeconds(5)
+        while (($occupied -contains $port) -and [DateTime]::UtcNow -lt $released) {
+            Start-Sleep -Milliseconds 100
+            $occupied = @(Get-ListeningTcpPorts)
+        }
+    }
+    $free = Select-CdpPort $excluded $cdpPreferredPort $occupied
+    if ($free -ne $port -and $free -gt 0) { Write-Host "CDP port $port is occupied by another program; using $free" }
+    $port = $free
+    if ($port -le 0) {
+        $player = Start-DetachedPlayer (New-PlayerStartInfo $exe)
+        Save-CdpPort 0
+        throw "No usable CDP port from $cdpPreferredPort up (Windows excluded ranges and ports other programs occupy); player PID $($player.Id) was started without a debugging port"
+    }
+    $player = Start-DetachedPlayer (New-PlayerStartInfo $exe $port)
+    $script:cdpPort = $port
+    Save-CdpPort $port
     # Do not wait on the player's lifetime. Verify startup/CDP only, then continue Android.
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
         Start-Sleep -Milliseconds 500
         if ($player.HasExited) { throw "Player exited during startup: $($player.ExitCode)" }
-        try { $version = Invoke-RestMethod 'http://127.0.0.1:9222/json/version' -TimeoutSec 2 } catch { $version = $null }
+        try { $version = Invoke-RestMethod "http://127.0.0.1:$port/json/version" -TimeoutSec 2 } catch { $version = $null }
         if ($version.webSocketDebuggerUrl) {
-            Write-Host "Player PID $($player.Id); CDP http://127.0.0.1:9222"
+            Write-Host "Player PID $($player.Id); CDP http://127.0.0.1:$port (port also in $cdpPortFile)"
             Get-ChildItem (Join-Path $repoRoot 'release') -Filter '.moemusicplayer.previous.*.bak' -File | Sort-Object LastWriteTime -Descending | Select-Object -Skip $keepPreviousExecutables | Remove-Item -Force -ErrorAction SilentlyContinue
             return
         }
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw 'Player started, but CDP port 9222 did not become ready within 45 seconds'
+    throw "Player started, but CDP port $port did not become ready within 45 seconds"
 }
 
 function Find-Adb {
@@ -402,7 +482,7 @@ $buildsFrontend = -not $InstallOnly -and -not ($SkipWindows -and $SkipAndroid)
 if (-not $InstallOnly) { $planned += 'Clean old build data' }
 if ($buildsFrontend) { $planned += 'Frontend build (once, shared)' }
 if (-not $InstallOnly) { $planned += 'Builds: Windows + Android in parallel' }
-if (-not $SkipWindows) { $planned += 'Windows fast build + verified deploy', 'Windows restart + CDP 9222' }
+if (-not $SkipWindows) { $planned += 'Windows fast build + verified deploy', $restartStep }
 # A device is identified by its model (ro.product.model), never by an address alone: an address can be reused by
 # another device. Addresses lists every place it is known to answer; add more as they appear.
 $devices = @(
@@ -439,10 +519,15 @@ try {
                 $results.Add([pscustomobject]@{ Step = 'Windows fast build + verified deploy'; Result = 'OK'; Seconds = $seconds; Detail = $detail })
                 Write-Host ("--- Windows fast build done in {0:N1} s ---" -f $seconds)
                 $timer = [Diagnostics.Stopwatch]::StartNew()
-                Restart-Windows
+                try { Restart-Windows }
+                catch {
+                    $restartSeconds = [math]::Round($timer.Elapsed.TotalSeconds, 1)
+                    $results.Add([pscustomobject]@{ Step = $restartStep; Result = 'FAILED'; Seconds = $restartSeconds; Detail = $_.Exception.Message })
+                    throw
+                }
                 $restartSeconds = [math]::Round($timer.Elapsed.TotalSeconds, 1)
-                $results.Add([pscustomobject]@{ Step = 'Windows restart + CDP 9222'; Result = 'OK'; Seconds = $restartSeconds; Detail = 'started while the Android build was running' })
-                Write-Host ("--- Windows restart done in {0:N1} s ---" -f $restartSeconds)
+                $results.Add([pscustomobject]@{ Step = $restartStep; Result = 'OK'; Seconds = $restartSeconds; Detail = "CDP port $($script:cdpPort); started while the Android build was running" })
+                Write-Host ("--- Windows restart done in {0:N1} s; CDP port {1} ---" -f $restartSeconds, $script:cdpPort)
             }
             if ($script:androidBuild) {
                 $seconds = Wait-Build $script:androidBuild
