@@ -182,30 +182,30 @@ macro_rules! melody_fields {
 melody_fields! {
     pitch_low_hz = 120.0;
     pitch_high_hz = 1000.0;
-    harmonics = 5.0;
-    harmonic_decay = 0.7;
+    harmonics = 7.0;
+    harmonic_decay = 0.75;
     whiten_octaves = 2.0;
     whiten_floor = 0.05;
     salience_seconds = 0.015;
-    stay_ratio = 0.15;
+    stay_ratio = 0.2;
     stay_semitones = 2.0;
     register_semitones = 18.0;
     register_seconds = 2.0;
     register_start_hz = 350.0;
-    confidence_low = 1.8;
-    confidence_high = 4.0;
+    confidence_low = 1.55;
+    confidence_high = 3.8;
     level_low_hz = 300.0;
     level_high_hz = 3000.0;
     level_floor_db = -50.0;
-    floor_fall_seconds = 0.3;
-    floor_rise_seconds = 8.0;
-    floor_margin_db = 9.0;
+    floor_fall_seconds = 0.1;
+    floor_rise_seconds = 24.0;
+    floor_margin_db = 12.0;
     reference_rise_seconds = 0.3;
     reference_fall_seconds = 90.0;
     level_headroom_db = 3.0;
     level_span_db = 3.0;
     level_attack_seconds = 0.06;
-    level_release_seconds = 0.12;
+    level_release_seconds = 0.1;
     position_seconds = 0.05;
     position_gate = 0.1;
     position_low_hz = 130.0;
@@ -754,9 +754,11 @@ mod tests {
     #[test]
     fn a_rising_voice_moves_the_position_up_smoothly() {
         let params = MelodyParams::default();
-        // One octave up in two seconds, after a second of accompaniment.
+        // One octave up in two seconds, after a second of accompaniment. It starts above `level_low_hz`: the test
+        // voice's fundamental is its loudest partial by 6 dB, and without it in the level band the voice reads under
+        // `floor_margin_db` over this (silent) accompaniment, so the level, and with it the position, would wait.
         let frames = run(60.0, 3.0, &params, |time| {
-            (time >= 1.0).then(|| 250.0 * 2f32.powf((time as f32 - 1.0) / 2.0))
+            (time >= 1.0).then(|| 330.0 * 2f32.powf((time as f32 - 1.0) / 2.0))
         });
         let mut last = at(&frames, 1.3).position;
         let mut largest_step = 0.0f32;
@@ -771,7 +773,7 @@ mod tests {
         }
         assert!(largest_step < 0.03, "{largest_step}");
         let end = at(&frames, 2.95);
-        assert!((end.position - expected_position(250.0 * 2f32.powf(0.975), &params)).abs() < 0.03);
+        assert!((end.position - expected_position(330.0 * 2f32.powf(0.975), &params)).abs() < 0.03);
     }
 
     #[test]
