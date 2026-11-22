@@ -21,9 +21,17 @@
 //!   [`MelodyParams::stay_semitones`] wide), and candidates far from the **register** (the slow mean of the picks
 //!   while the voice sounds, time constant [`MelodyParams::register_seconds`]) count less (a bell
 //!   [`MelodyParams::register_semitones`] wide). The pick is refined between grid points by a parabola.
-//! - **Confidence**: how far the picked salience stands above the mean salience of all candidates, mapped from
-//!   [`MelodyParams::confidence_low`]..[`MelodyParams::confidence_high`] to 0..1. It tells how trustworthy the pitch
-//!   is, not whether somebody sings.
+//! - **Confidence**: how far the pick stands out, measured against how far it usually does in this song. The
+//!   **stand-out ratio** of a frame is the picked salience over the mean salience of all candidates. Its usual value
+//!   differs a lot from song to song (a dense arrangement gives every pitch less room), so a fixed scale is too strict
+//!   for some songs and too loose for others. The **usual ratio** is therefore followed per song: the mean of the
+//!   ratio's logarithm (a geometric mean, which a few very clear frames do not pull up) with time constant
+//!   [`MelodyParams::confidence_usual_seconds`], moving only in frames whose unsmoothed level is at least
+//!   [`MelodyParams::position_gate`] (so it describes the singing, and music without a voice barely moves it), and
+//!   starting at [`MelodyParams::confidence_usual_start`]. The confidence is the frame's ratio over the usual ratio as
+//!   it was before this frame, mapped from [`MelodyParams::confidence_low`]..[`MelodyParams::confidence_high`] to
+//!   0..1. It tells how trustworthy the pitch is, not whether somebody sings. [`MelodyFrame::usual_stand_out`] tells
+//!   the usual ratio.
 //! - **Level** (from [`VoiceSpectrum::fast`], the short FFT, so it reacts within a frame or two). The loudness is the
 //!   mean power of the grid points from [`MelodyParams::level_low_hz`] to [`MelodyParams::level_high_hz`] in dB (never
 //!   under [`MelodyParams::level_floor_db`]). Two followers bracket it: the **floor** falls to it fast
@@ -53,8 +61,9 @@
 //!
 //! Every smoothing is a time constant applied with the frame's time step, so the result does not depend on the frame
 //! rate. The first frame after [`MelodyTracker::new`] / [`MelodyTracker::reset`], and a frame that comes more than
-//! [`MelodyParams::max_gap_seconds`] after the previous one, start over (the range too: it is the starting one
-//! again). A frame with a zero, negative or non-finite time step changes nothing and returns the previous result.
+//! [`MelodyParams::max_gap_seconds`] after the previous one, start over (the range and the usual stand-out ratio
+//! too: they are the starting ones again). A frame with a zero, negative or non-finite time step changes nothing and
+//! returns the previous result.
 //!
 //! Nothing allocates; the same inputs always give the same outputs.
 
@@ -90,10 +99,15 @@ pub struct MelodyParams {
     pub register_seconds: f32,
     /// The register before anything was heard.
     pub register_start_hz: f32,
-    /// The picked salience over the mean salience that gives confidence 0.
+    /// The stand-out ratio (the picked salience over the mean salience), as a share of the song's usual one, that
+    /// gives confidence 0.
     pub confidence_low: f32,
-    /// The picked salience over the mean salience that gives confidence 1.
+    /// The stand-out ratio, as a share of the song's usual one, that gives confidence 1.
     pub confidence_high: f32,
+    /// Time constant with which the usual stand-out ratio follows the frames' ratios while the voice sounds.
+    pub confidence_usual_seconds: f32,
+    /// The usual stand-out ratio before anything was heard.
+    pub confidence_usual_start: f32,
     /// Lower edge of the band whose power is the voice's loudness.
     pub level_low_hz: f32,
     /// Upper edge of that band.
@@ -192,8 +206,10 @@ melody_fields! {
     register_semitones = 18.0;
     register_seconds = 2.0;
     register_start_hz = 350.0;
-    confidence_low = 1.55;
-    confidence_high = 3.8;
+    confidence_low = 0.65;
+    confidence_high = 1.37;
+    confidence_usual_seconds = 15.0;
+    confidence_usual_start = 2.7;
     level_low_hz = 300.0;
     level_high_hz = 3000.0;
     level_floor_db = -50.0;
@@ -226,7 +242,7 @@ pub struct MelodyFrame {
     /// Pitch height, 0..1 (log scale between [`MelodyFrame::range_low_hz`] and [`MelodyFrame::range_high_hz`]);
     /// smooth, holds while the level is low.
     pub position: f32,
-    /// How clearly one pitch stands out, 0..1.
+    /// How clearly one pitch stands out for this song, 0..1.
     pub confidence: f32,
     /// The picked pitch of this frame, unsmoothed (0 before the first frame).
     pub pitch_hz: f32,
@@ -236,6 +252,9 @@ pub struct MelodyFrame {
     /// The pitch at position 1 in this frame (0 before the first frame): [`MelodyParams::position_high_hz`], or the
     /// high end of the singer's recent range with [`MelodyParams::position_adaptive`].
     pub range_high_hz: f32,
+    /// The song's usual stand-out ratio the confidence of this frame was measured against (0 before the first
+    /// frame).
+    pub usual_stand_out: f32,
 }
 
 /// The tracker's state.
@@ -254,6 +273,8 @@ pub struct MelodyTracker {
     /// The ends of the singer's recent range, in octaves (the base-2 logarithm of the pitch in Hz).
     range_low: f32,
     range_high: f32,
+    /// The usual stand-out ratio of the picks while the voice sounds.
+    usual_stand_out: f32,
     /// Whether the position has taken over a pitch since the last start.
     placed: bool,
     primed: bool,
@@ -297,6 +318,11 @@ fn finite_or(value: f32, fallback: f32) -> f32 {
     }
 }
 
+/// The usual stand-out ratio before anything was heard (positive, so it can be divided by).
+fn usual_start(params: &MelodyParams) -> f32 {
+    finite_or(params.confidence_usual_start, 1.0).max(1e-3)
+}
+
 /// The narrowest range the position is measured in, in octaves (never under a cent, so it can be divided by).
 fn range_min_octaves(params: &MelodyParams) -> f32 {
     (finite_or(params.range_min_semitones, 0.0) / 12.0).max(1.0 / 1200.0)
@@ -313,6 +339,7 @@ impl MelodyTracker {
             raw_level: 0.0,
             range_low: 0.0,
             range_high: 0.0,
+            usual_stand_out: 1.0,
             placed: false,
             primed: false,
             last: MelodyFrame::default(),
@@ -345,6 +372,7 @@ impl MelodyTracker {
             let half = 0.5 * range_min_octaves(params);
             self.range_low = middle - half;
             self.range_high = middle + half;
+            self.usual_stand_out = usual_start(params);
         }
         // A start takes the frame's values over without smoothing.
         let dt = if start { f32::INFINITY } else { dt };
@@ -454,12 +482,6 @@ impl MelodyTracker {
         } else {
             0.0
         };
-        let confidence_span = params.confidence_high - params.confidence_low;
-        let confidence = if confidence_span > 0.0 {
-            ((stands_out - params.confidence_low) / confidence_span).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
 
         // Level from the fast spectrum's voice band.
         let band_low = (grid_point(finite_or(params.level_low_hz, VOICE_LOW_HZ)).round() as isize)
@@ -506,6 +528,27 @@ impl MelodyTracker {
         } else {
             self.last.level + (raw_level - self.last.level) * follow_factor(dt, level_tau)
         };
+
+        // Confidence: the frame's stand-out ratio against the usual one as it was before this frame. Then the usual one
+        // follows the frame's (the mean of the logarithm), only while the voice sounds. A start keeps the starting
+        // value (it has no time step to follow with).
+        let usual = self.usual_stand_out;
+        let confidence_span = params.confidence_high - params.confidence_low;
+        let confidence = if confidence_span > 0.0 {
+            finite_or(
+                (stands_out / usual - params.confidence_low) / confidence_span,
+                0.0,
+            )
+            .clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if !start && raw_level >= params.position_gate && stands_out > 0.0 && stands_out.is_finite()
+        {
+            let step =
+                (stands_out / usual).ln() * follow_factor(dt, params.confidence_usual_seconds);
+            self.usual_stand_out = finite_or(usual * step.exp(), usual).max(1e-3);
+        }
 
         // The singer's recent range: a pitch outside pulls that end out, a pitch inside draws both ends in slowly.
         // A start keeps the starting range (it has no time step to follow with).
@@ -562,6 +605,7 @@ impl MelodyTracker {
             pitch_hz,
             range_low_hz,
             range_high_hz,
+            usual_stand_out: usual,
         };
         self.last
     }
@@ -593,6 +637,8 @@ mod tests {
             register_start_hz: _,
             confidence_low: _,
             confidence_high: _,
+            confidence_usual_seconds: _,
+            confidence_usual_start: _,
             level_low_hz: _,
             level_high_hz: _,
             level_floor_db: _,
@@ -616,7 +662,7 @@ mod tests {
             range_min_semitones: _,
             max_gap_seconds: _,
         } = defaults;
-        assert_eq!(MelodyParams::FIELDS.len(), 36);
+        assert_eq!(MelodyParams::FIELDS.len(), 38);
         for (index, &(name, default)) in MelodyParams::FIELDS.iter().enumerate() {
             assert_eq!(defaults.get(name), Some(default), "{name}");
             let value = 100.0 + index as f32;
@@ -629,12 +675,21 @@ mod tests {
         assert!(!params.set("nope", 1.0));
     }
 
+    /// The flat accompaniment of [`spectrum`].
+    const QUIET: f32 = 0.002;
+
     /// A quiet, flat accompaniment (in both spectra) plus, when `voice_hz` is given, a voice: harmonics falling by
     /// 6 dB each, spread over the neighbouring grid points like an FFT peak.
     fn spectrum(voice_hz: Option<f32>) -> VoiceSpectrum {
+        spectrum_over(voice_hz, QUIET)
+    }
+
+    /// [`spectrum`] with a flat accompaniment of `centre` in the long window, the one the pitch is read from: the
+    /// more of it, the less the voice stands out. The short window (the level) keeps the quiet one.
+    fn spectrum_over(voice_hz: Option<f32>, centre: f32) -> VoiceSpectrum {
         let mut voice = VoiceSpectrum {
-            centre: [0.002; VOICE_BINS],
-            fast: [0.002; VOICE_BINS],
+            centre: [centre; VOICE_BINS],
+            fast: [QUIET; VOICE_BINS],
         };
         if let Some(hz) = voice_hz {
             for harmonic in 1..=10 {
@@ -665,6 +720,17 @@ mod tests {
         params: &MelodyParams,
         voice: impl Fn(f64) -> Option<f32>,
     ) -> Vec<(f64, MelodyFrame)> {
+        run_over(frame_hz, seconds, params, |time| (voice(time), QUIET))
+    }
+
+    /// [`run`] with the accompaniment of the long window too: `song(time)` is the sung pitch and that accompaniment
+    /// ([`spectrum_over`]).
+    fn run_over(
+        frame_hz: f64,
+        seconds: f64,
+        params: &MelodyParams,
+        song: impl Fn(f64) -> (Option<f32>, f32),
+    ) -> Vec<(f64, MelodyFrame)> {
         let mut tracker = MelodyTracker::new();
         (0..(seconds * frame_hz).round() as usize)
             .map(|frame| {
@@ -674,7 +740,8 @@ mod tests {
                 } else {
                     (1.0 / frame_hz) as f32
                 };
-                let result = tracker.step(&spectrum(voice(time)), dt, params);
+                let (voice, accompaniment) = song(time);
+                let result = tracker.step(&spectrum_over(voice, accompaniment), dt, params);
                 assert!((0.0..=1.0).contains(&result.level));
                 assert!((0.0..=1.0).contains(&result.position));
                 assert!((0.0..=1.0).contains(&result.confidence));
@@ -1084,6 +1151,234 @@ mod tests {
         let frame = tracker.step(&spectrum(None), 0.0, &other);
         assert!(octaves_apart(frame.range_low_hz, 500.0 / 2f32.sqrt()) < 1e-4);
         assert!(octaves_apart(frame.range_high_hz, 500.0 * 2f32.sqrt()) < 1e-4);
+    }
+
+    /// Accompaniment for a second, then phrases of 0.7 s at 440 Hz with breaths of 0.3 s.
+    fn phrases(time: f64) -> Option<f32> {
+        (time >= 1.0 && time.fract() < 0.7).then_some(440.0)
+    }
+
+    /// A thin and a dense arrangement for [`spectrum_over`]: the same voice stands out far more over the first.
+    const THIN: f32 = 0.005;
+    const DENSE: f32 = 0.02;
+
+    /// The confidence of a frame that stands out exactly as much as usual.
+    fn usual_confidence(params: &MelodyParams) -> f32 {
+        (1.0 - params.confidence_low) / (params.confidence_high - params.confidence_low)
+    }
+
+    /// The follower turned off: the usual stand-out ratio stays the starting one.
+    fn fixed_scale(params: MelodyParams) -> MelodyParams {
+        MelodyParams {
+            confidence_usual_seconds: 1e30,
+            ..params
+        }
+    }
+
+    #[test]
+    fn the_confidence_is_measured_against_the_song_s_own_usual_stand_out() {
+        // A short time constant, so a test song settles within seconds.
+        let params = MelodyParams {
+            confidence_usual_seconds: 2.0,
+            ..MelodyParams::default()
+        };
+        let usual = usual_confidence(&params);
+        assert!((0.3..0.7).contains(&usual), "{usual}");
+        // On one fixed scale the dense song never gets sure, the thin one always is.
+        let fixed = fixed_scale(params);
+        let thin_fixed = at(&run_over(60.0, 30.0, &fixed, |t| (phrases(t), THIN)), 29.5);
+        let dense_fixed = at(&run_over(60.0, 30.0, &fixed, |t| (phrases(t), DENSE)), 29.5);
+        assert!(thin_fixed.confidence > 0.6, "{thin_fixed:?}");
+        assert!(dense_fixed.confidence < 0.15, "{dense_fixed:?}");
+        // Against its own usual ratio each song's ordinary frame gets the same, middling confidence.
+        let thin = at(&run_over(60.0, 30.0, &params, |t| (phrases(t), THIN)), 29.5);
+        let dense = at(
+            &run_over(60.0, 30.0, &params, |t| (phrases(t), DENSE)),
+            29.5,
+        );
+        assert!((thin.confidence - usual).abs() < 0.03, "{thin:?}");
+        assert!((dense.confidence - usual).abs() < 0.03, "{dense:?}");
+        assert!(thin.usual_stand_out > 2.9, "{thin:?}");
+        assert!(dense.usual_stand_out < 2.1, "{dense:?}");
+        // Nothing else of the frame depends on it.
+        assert_eq!(dense.level, dense_fixed.level);
+        assert_eq!(dense.position, dense_fixed.position);
+        assert_eq!(dense.pitch_hz, dense_fixed.pitch_hz);
+        // A frame that stands out less than the song's usual one is unsure, one that stands out more is sure.
+        let thin_then_dense = run_over(60.0, 31.0, &params, |t| {
+            (phrases(t), if t < 30.0 { THIN } else { DENSE })
+        });
+        assert!(at(&thin_then_dense, 30.2).confidence < 0.05);
+        let dense_then_thin = run_over(60.0, 31.0, &params, |t| {
+            (phrases(t), if t < 30.0 { DENSE } else { THIN })
+        });
+        assert!(at(&dense_then_thin, 30.2).confidence > 0.95);
+    }
+
+    #[test]
+    fn the_usual_stand_out_starts_at_its_starting_value() {
+        let params = MelodyParams::default();
+        // Before the first frame there is none.
+        assert_eq!(MelodyFrame::default().usual_stand_out, 0.0);
+        let frames = run_over(60.0, 2.0, &params, |t| (phrases(t), THIN));
+        assert_eq!(frames[0].1.usual_stand_out, params.confidence_usual_start);
+        // The first sung frame is still measured against it.
+        let first = frames
+            .iter()
+            .find(|(time, _)| *time >= 1.0)
+            .expect("a sung frame")
+            .1;
+        assert_eq!(first.usual_stand_out, params.confidence_usual_start);
+        // With the follower off it stays, and the confidence is the stand-out ratio on that one scale: another
+        // starting value reads the same frame against another usual ratio.
+        let fixed = fixed_scale(params);
+        let other = MelodyParams {
+            confidence_usual_start: 3.3,
+            ..fixed
+        };
+        let a = run_over(60.0, 10.0, &fixed, |t| (phrases(t), THIN));
+        let b = run_over(60.0, 10.0, &other, |t| (phrases(t), THIN));
+        for (time, frame) in &a {
+            assert_eq!(
+                frame.usual_stand_out, params.confidence_usual_start,
+                "at {time}"
+            );
+        }
+        let (a, b) = (at(&a, 9.5), at(&b, 9.5));
+        assert_eq!(b.usual_stand_out, 3.3);
+        assert!(a.confidence > b.confidence + 0.1 && b.confidence > 0.1 && a.confidence < 0.9);
+        let span = params.confidence_high - params.confidence_low;
+        let ratio = |frame: MelodyFrame| {
+            (frame.confidence * span + params.confidence_low) * frame.usual_stand_out
+        };
+        assert!((ratio(a) / ratio(b) - 1.0).abs() < 1e-3, "{a:?} {b:?}");
+        // A starting value that cannot be divided by is not used as it is.
+        for start in [0.0, -1.0] {
+            let broken = MelodyParams {
+                confidence_usual_start: start,
+                ..params
+            };
+            for (_, frame) in run_over(60.0, 3.0, &broken, |t| (phrases(t), THIN)) {
+                assert!(frame.usual_stand_out > 0.0 && frame.confidence.is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_sounding_voice_moves_the_usual_stand_out() {
+        let params = MelodyParams::default();
+        let start = params.confidence_usual_start;
+        // Nobody sings: it stays, however dense the accompaniment.
+        for accompaniment in [QUIET, THIN, DENSE] {
+            for (time, frame) in run_over(60.0, 5.0, &params, |_| (None, accompaniment)) {
+                assert_eq!(frame.usual_stand_out, start, "at {time}");
+            }
+        }
+        // The level never opens the gate.
+        let gated = MelodyParams {
+            position_gate: 2.0,
+            ..params
+        };
+        for (time, frame) in run_over(60.0, 10.0, &gated, |t| (phrases(t), DENSE)) {
+            assert_eq!(frame.usual_stand_out, start, "at {time}");
+        }
+        // The dense song's own ratio, from a quick follower.
+        let quick = MelodyParams {
+            confidence_usual_seconds: 0.5,
+            ..params
+        };
+        let own = at(&run_over(60.0, 10.0, &quick, |t| (phrases(t), DENSE)), 9.65).usual_stand_out;
+        assert!(own < 0.8 * start, "{own}");
+        // Sung, it goes there with its time constant, counted in seconds of sounding voice: it holds in every
+        // breath, and after 15 s of singing (21 phrases of 0.7 s and 0.3 s more, at 22.3 s) it has gone
+        // 1 - 1/e of the way (in the logarithm).
+        let frames = run_over(60.0, 23.0, &params, |t| (phrases(t), DENSE));
+        let mut last = start;
+        for (time, frame) in &frames {
+            assert!(
+                frame.usual_stand_out <= last,
+                "at {time}: {} after {last}",
+                frame.usual_stand_out
+            );
+            // The frame's value is the one from before it, so a breath's first frame may still differ.
+            if *time > 2.0 && (0.75..0.98).contains(&time.fract()) {
+                assert_eq!(frame.usual_stand_out, last, "at {time}");
+            }
+            last = frame.usual_stand_out;
+        }
+        let gone = (at(&frames, 22.3).usual_stand_out / start).ln() / (own / start).ln();
+        assert!((gone - (1.0 - (-1.0f32).exp())).abs() < 0.03, "{gone}");
+    }
+
+    #[test]
+    fn the_usual_stand_out_does_not_depend_on_the_frame_rate() {
+        let params = MelodyParams {
+            confidence_usual_seconds: 5.0,
+            ..MelodyParams::default()
+        };
+        let song = |t: f64| (phrases(t), if t < 12.0 { DENSE } else { THIN });
+        let reference = run_over(60.0, 24.0, &params, song);
+        let moved = at(&reference, 11.5).usual_stand_out;
+        assert!(moved < 0.9 * params.confidence_usual_start, "{moved}");
+        for frame_hz in [30.0, 144.0] {
+            let frames = run_over(frame_hz, 24.0, &params, song);
+            for time in [0.9, 1.5, 3.5, 7.5, 11.5, 12.5, 16.5, 23.5] {
+                let (a, b) = (at(&reference, time), at(&frames, time));
+                assert!(
+                    (a.usual_stand_out / b.usual_stand_out - 1.0).abs() < 0.01,
+                    "{frame_hz} Hz at {time}: {a:?} {b:?}"
+                );
+                assert!(
+                    (a.confidence - b.confidence).abs() < 0.03,
+                    "{frame_hz} Hz at {time}: {a:?} {b:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_gap_or_a_reset_starts_the_usual_stand_out_over() {
+        let params = MelodyParams {
+            confidence_usual_seconds: 2.0,
+            ..MelodyParams::default()
+        };
+        let start = params.confidence_usual_start;
+        let sing = |tracker: &mut MelodyTracker| {
+            tracker.step(&spectrum_over(None, DENSE), 0.0, &params);
+            let mut sung = MelodyFrame::default();
+            for _ in 0..300 {
+                sung = tracker.step(&spectrum_over(Some(440.0), DENSE), 1.0 / 60.0, &params);
+            }
+            assert!(sung.usual_stand_out < 0.9 * start, "{sung:?}");
+            sung
+        };
+        let mut tracker = MelodyTracker::new();
+        let sung = sing(&mut tracker);
+        // After a gap the frame is measured against the starting value again, so the same voice is less sure.
+        let after = tracker.step(
+            &spectrum_over(Some(440.0), DENSE),
+            params.max_gap_seconds + 0.01,
+            &params,
+        );
+        assert_eq!(after.usual_stand_out, start);
+        assert!(after.confidence < sung.confidence - 0.1, "{after:?}");
+        let mut tracker = MelodyTracker::new();
+        sing(&mut tracker);
+        tracker.reset();
+        let fresh = tracker.step(&spectrum_over(Some(440.0), DENSE), 1.0 / 60.0, &params);
+        assert_eq!(fresh.usual_stand_out, start);
+        // The start takes the starting value of the frame it happens on.
+        let other = MelodyParams {
+            confidence_usual_start: 2.0,
+            ..params
+        };
+        tracker.reset();
+        assert_eq!(
+            tracker
+                .step(&spectrum_over(None, DENSE), 0.0, &other)
+                .usual_stand_out,
+            2.0
+        );
     }
 
     fn tone(hz: f32, harmonics: usize, amplitude: f32, frames: usize, rate: u32) -> Vec<f32> {

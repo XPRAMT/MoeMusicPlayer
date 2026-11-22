@@ -1277,7 +1277,7 @@ export interface OpenRgbDebugStatus {
     level: number;
     /** Smoothed place 0..1 of the voice glow. */
     position: number;
-    /** The estimate's confidence 0..1. */
+    /** The estimate's confidence 0..1: how far the pitch stands out against `usualStandOut`. */
     confidence: number;
     /** The estimate's pitch of its last frame, unsmoothed (0 before the first one). */
     pitchHz: number;
@@ -1289,6 +1289,8 @@ export interface OpenRgbDebugStatus {
     rangeLowHz: number;
     /** The pitch at `rawPosition` 1 (see `rangeLowHz`). */
     rangeHighHz: number;
+    /** How far a picked pitch usually stands out in this song (`melody.confidence_usual_start` at first; 0 before the first frame). */
+    usualStandOut: number;
   };
   palette: OpenRgbPalette;
 }
