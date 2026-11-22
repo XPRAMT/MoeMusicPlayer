@@ -1285,6 +1285,10 @@ export interface OpenRgbDebugStatus {
     rawLevel: number;
     /** The estimate's pitch height 0..1. */
     rawPosition: number;
+    /** The pitch at `rawPosition` 0: the fixed low end, or that of the singer's recent range (`melody.position_adaptive`). */
+    rangeLowHz: number;
+    /** The pitch at `rawPosition` 1 (see `rangeLowHz`). */
+    rangeHighHz: number;
   };
   palette: OpenRgbPalette;
 }
