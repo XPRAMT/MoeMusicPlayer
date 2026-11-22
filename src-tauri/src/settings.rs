@@ -1761,10 +1761,13 @@ pub enum OpenRgbColorMode {
 }
 
 /// The lighting's own look and response (not the page effect's): the effect and its colours, how strongly beats show
-/// and how fast colour moves, the brightness cap, smoothing (the page's follower with this value) and the floor glow
-/// kept while quiet, and which parts (聲部) of the performance are drawn: its drums, voice glow and shimmer, each on by
-/// default (a file without them reads them as on; the flowing base is always drawn). There is no sound sensitivity (removed, the owner's decision): the lighting reacts at 100 %
-/// (`OPENRGB_SENSITIVITY_PERCENT` in openrgb.rs); a stored `sensitivityPercent` is ignored and not written back.
+/// and how fast colour moves, the brightness cap, smoothing (the page's follower with this value), and which parts
+/// (聲部) of the performance are drawn: its drums, voice glow and shimmer, each on by default (a file without them
+/// reads them as on; the flowing base is always drawn). There is no sound sensitivity (removed, the owner's
+/// decision): the lighting reacts at 100 % (`OPENRGB_SENSITIVITY_PERCENT` in openrgb.rs). Nor a floor glow setting
+/// (removed, the owner's decision): the dimmest brightness is one fixed number for every effect
+/// (`EffectTuning::glow_min` in `player-openrgb`). A stored `sensitivityPercent` or `floorPercent` is ignored and
+/// not written back.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct OpenRgbEffect {
@@ -1774,7 +1777,6 @@ pub struct OpenRgbEffect {
     pub flow_speed_percent: u8,
     pub brightness_percent: u8,
     pub smoothing_percent: u8,
-    pub floor_percent: u8,
     /// 表演 › 聲部 › 鼓: the kick and snare highlights.
     pub performance_drums: bool,
     /// 表演 › 聲部 › 人聲: the voice glow.
@@ -1786,7 +1788,6 @@ pub struct OpenRgbEffect {
 impl OpenRgbEffect {
     pub const BRIGHTNESS_PERCENT_RANGE: (u8, u8) = (1, 100);
     pub const SMOOTHING_PERCENT_RANGE: (u8, u8) = VisualizerSettings::SMOOTHING_PERCENT_RANGE;
-    pub const FLOOR_PERCENT_RANGE: (u8, u8) = (0, 100);
     pub const RHYTHM_PERCENT_RANGE: (u8, u8) = (0, 100);
     pub const FLOW_SPEED_PERCENT_RANGE: (u8, u8) = (0, 100);
     // Provisional defaults (ADR 0066 D5): the owner fixes them after seeing the real lights. The performance is the
@@ -1807,7 +1808,6 @@ impl OpenRgbEffect {
             flow_speed_percent: within(self.flow_speed_percent, Self::FLOW_SPEED_PERCENT_RANGE),
             brightness_percent: within(self.brightness_percent, Self::BRIGHTNESS_PERCENT_RANGE),
             smoothing_percent: within(self.smoothing_percent, Self::SMOOTHING_PERCENT_RANGE),
-            floor_percent: within(self.floor_percent, Self::FLOOR_PERCENT_RANGE),
             ..self
         }
     }
@@ -1824,7 +1824,6 @@ impl Default for OpenRgbEffect {
             flow_speed_percent: Self::DEFAULT_FLOW_SPEED_PERCENT,
             brightness_percent: 100,
             smoothing_percent: visualizer.smoothing_percent,
-            floor_percent: 10,
             performance_drums: Self::DEFAULT_PERFORMANCE_PART,
             performance_voice: Self::DEFAULT_PERFORMANCE_PART,
             performance_shimmer: Self::DEFAULT_PERFORMANCE_PART,
@@ -1960,7 +1959,6 @@ pub fn lenient_openrgb(value: Option<&serde_json::Value>) -> OpenRgbSettings {
             flow_speed_percent: percent(effect, "flowSpeedPercent", d.flow_speed_percent),
             brightness_percent: percent(effect, "brightnessPercent", d.brightness_percent),
             smoothing_percent: percent(effect, "smoothingPercent", d.smoothing_percent),
-            floor_percent: percent(effect, "floorPercent", d.floor_percent),
             performance_drums: flag(effect, "performanceDrums", d.performance_drums),
             performance_voice: flag(effect, "performanceVoice", d.performance_voice),
             performance_shimmer: flag(effect, "performanceShimmer", d.performance_shimmer),
@@ -5415,9 +5413,10 @@ mod tests {
             range("smoothingPercent"),
             wide(OpenRgbEffect::SMOOTHING_PERCENT_RANGE)
         );
-        assert_eq!(
-            range("floorPercent"),
-            wide(OpenRgbEffect::FLOOR_PERCENT_RANGE)
+        assert!(
+            fixture["ranges"].get("floorPercent").is_none()
+                && fixture["defaults"]["effect"].get("floorPercent").is_none(),
+            "the lighting has no floor glow setting"
         );
         assert_eq!(
             range("rhythmPercent"),
@@ -5501,7 +5500,8 @@ mod tests {
         assert!(saved["effect"].get("sensitivityPercent").is_none());
         assert_eq!(saved["effect"]["brightnessPercent"], 1);
         assert_eq!(read.effect.smoothing_percent, 0);
-        assert_eq!(read.effect.floor_percent, 33);
+        // The removed floor glow setting is ignored too.
+        assert!(saved["effect"].get("floorPercent").is_none());
         let bad = lenient_openrgb(Some(&serde_json::json!({
             "host": "has space", "port": 0, "effect": { "colorMode": "plaid" }
         })));
@@ -5641,35 +5641,74 @@ mod tests {
             serde_json::to_value(&loaded).unwrap()["effect"]["colorMode"],
             "palette"
         );
-        // A file from before the sound sensitivity was removed, on an effect the settings page no longer offers: it
-        // loads, the effect stays (no migration) and the next save drops the key.
+        // A file from before the sound sensitivity and the floor glow setting were removed, on an effect the settings
+        // page no longer offers: it loads, the effect stays (no migration), every other value is kept and the next
+        // save drops both keys.
         let directory = test_directory("openrgb-old-sensitivity");
         let path = directory.join("settings.json");
         std::fs::write(
             &path,
             serde_json::to_vec(&serde_json::json!({
-                "openrgb": { "effect": { "kind": "pulse", "sensitivityPercent": 40, "floorPercent": 25 } }
+                "openrgb": {
+                    "enabled": true,
+                    "host": "192.168.1.5",
+                    "devices": [{ "name": "Strip", "location": "HID: 1", "enabled": false, "reversed": true }],
+                    "effect": { "kind": "pulse", "colorMode": "rainbow", "rhythmPercent": 35,
+                                "flowSpeedPercent": 80, "brightnessPercent": 60, "smoothingPercent": 20,
+                                "sensitivityPercent": 40, "floorPercent": 25, "performanceVoice": false }
+                }
             }))
             .unwrap(),
         )
         .unwrap();
         let store = SettingsStore::open(&path, AppSettings::default()).unwrap();
+        let loaded = store.snapshot().unwrap().openrgb;
         assert_eq!(
-            store.snapshot().unwrap().openrgb.effect,
+            loaded.effect,
             OpenRgbEffect {
                 kind: OpenRgbEffectKind::Pulse,
-                floor_percent: 25,
+                color_mode: OpenRgbColorMode::Rainbow,
+                rhythm_percent: 35,
+                flow_speed_percent: 80,
+                brightness_percent: 60,
+                smoothing_percent: 20,
+                performance_voice: false,
                 ..defaults
             }
         );
+        assert!(loaded.enabled);
+        assert_eq!(loaded.host, "192.168.1.5");
+        assert!(!loaded.device_enabled("Strip", "HID: 1"));
+        assert!(loaded.device_reversed("Strip", "HID: 1"));
+        // An old backup carries the same file: the import's check accepts it, and an `AppSettings` deserialized
+        // directly reads the same values.
+        check_settings_file(&path).expect("an old backup's settings file is still valid");
+        let mut direct = serde_json::to_value(AppSettings::default()).unwrap();
+        direct["openrgb"] =
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap()
+                ["openrgb"]
+                .clone();
+        let direct: AppSettings = serde_json::from_value(direct).unwrap();
+        assert_eq!(direct.openrgb, loaded);
         store.update(|_| Ok(())).unwrap();
         let persisted: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(persisted["openrgb"]["effect"]["kind"], "pulse");
-        assert_eq!(persisted["openrgb"]["effect"]["floorPercent"], 25);
-        assert!(persisted["openrgb"]["effect"]
-            .get("sensitivityPercent")
-            .is_none());
+        assert_eq!(persisted["openrgb"]["effect"]["brightnessPercent"], 60);
+        for removed in ["sensitivityPercent", "floorPercent"] {
+            assert!(
+                persisted["openrgb"]["effect"].get(removed).is_none(),
+                "{removed} is dropped by the next save"
+            );
+        }
+        assert_eq!(
+            SettingsStore::open(&path, AppSettings::default())
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .openrgb,
+            loaded
+        );
         // Stored values come back; percentages are clamped; an unknown effect or a malformed number is the default.
         let read = lenient_openrgb(Some(&serde_json::json!({
             "devices": [

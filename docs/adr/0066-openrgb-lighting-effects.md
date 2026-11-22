@@ -1,6 +1,6 @@
 ﻿# OpenRGB 燈效：具名燈效、虛擬畫布、節拍與鼓點事件、人聲估計與次要顏色
 
-狀態：已採納（2026-11-18 使用者決定；表演燈效與介面調整 2026-11-19 使用者決定）；五種燈效、人聲估計、鼓點事件、設定與即時調整入口已實作（名稱與實作偏差見 §3），實機燈光全部未驗證
+狀態：已採納（2026-11-18 使用者決定；表演燈效與介面調整 2026-11-19 使用者決定；最暗亮度改為共用的固定數值、移除「底光」設定 2026-11-22 使用者決定）；五種燈效、人聲估計、鼓點事件、設定與即時調整入口已實作（名稱與實作偏差見 §3），實機燈光全部未驗證
 
 日期：2026-11-18（Asia/Taipei）
 
@@ -20,7 +20,7 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 
 | 燈效 | 行為 |
 |---|---|
-| 表演 | 柔光跟著人聲的音高沿燈條移動、亮度跟著歌聲大小；大鼓與小鼓在隨機位置打亮一塊；高頻帶來細碎閃爍；底下是一道很暗、很慢的流光（D8） |
+| 表演 | 柔光跟著人聲的音高沿燈條移動、亮度跟著歌聲大小；大鼓與小鼓在隨機位置打亮一塊；高頻帶來細碎閃爍；底下是一道很慢的流光，波峰隨音量從最暗亮度往上加（D4、D8） |
 | 流光 | 顏色沿燈條流動，音樂越大聲流得越快；節拍時整條變亮 |
 | 脈衝 | 每個節拍事件從中央向兩端發出一道光波，光波逐漸淡出 |
 | 流星 | 低頻發射一顆帶尾巴的流星；高頻觸發小閃光 |
@@ -68,9 +68,11 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 | 色盤 | 主色＋次要顏色。取代原本的「漸層」（文字顏色 → 主色）；舊設定值遷移為色盤 |
 | 彩虹 | 色相隨時間緩慢漂移 |
 
-- **底光的顏色跟著顏色模式**（2026-11-19 使用者決定；底光＝`floorPercent`，每顆 LED 至少保留的亮度，用途不變）：原本每顆 LED 都加上「主色×底光」，彩虹與色盤下底光越高，所有燈越往（常偏淡的）主色、越白越一致。改為一條所有燈效共用的規則：每顆 LED 的底光＝該位置的底光顏色×底光，仍乘「1 − 基底亮度」，亮度上限與淡出不變。底光顏色：主色模式＝主色（與以前逐位元相同）；彩虹＝該位置的彩虹色相（與基底同一個色相、一起漂移）；色盤＝基底在該位置的漸層色（表演與流光／脈衝／流星都一樣，與基底同一個顏色，見下一條）；頻譜＝該 LED 在滿音量時的頻譜顏色。單點與沒有區域涵蓋的 LED 取畫布中央（頻譜取中段）的顏色。後果：底光高時整條燈帶仍是平滑的兩色漸層，沒有分界線。
+- **最暗亮度：每顆燈最暗的亮度，顏色是它自己位置的顏色**（顏色規則 2026-11-19、共用的固定數值 2026-11-22 使用者決定）：所有燈效、所有裝置共用一條規則、一個數值。每顆 LED 至少保留「該位置的顏色×最暗亮度」（程式裡稱 floor glow），仍乘「1 − 基底亮度」（基底的光取代它，不是疊加在它上面），亮度上限與淡出不變。最暗亮度是共用的具名數值 `EffectTuning::glow_min`（使用者指定 10%；數值以該欄位為準），**不是使用者設定**（原本的「底光」設定已移除，見 D5）：表演、流光、脈衝、流星的每個像素（`effects.rs` `Painter::pack`）與頻譜（`lighting.rs`，由引擎把同一個值傳進去）都經 `effects.rs` 的 `glow_min()` 讀它，調色盤 `Palette` 不帶這個數值，所以沒有第二份數字。顏色：主色模式＝主色；彩虹＝該位置的彩虹色相（與基底同一個色相、一起漂移）；色盤＝基底在該位置的漸層色（表演與流光／脈衝／流星都一樣，與基底同一個顏色，見「表演的色盤兩色輪流」一條）；頻譜＝該 LED 在滿音量時的頻譜顏色。單點與沒有區域涵蓋的 LED 取畫布中央（頻譜取中段）的顏色。曾經每顆 LED 都加上「主色×底光」，彩虹與色盤下所有燈都往（常偏淡的）主色偏、越白越一致，所以改為各位置自己的顏色：整條燈帶在最暗時仍是平滑的漸層，沒有分界線。
 
-- **表演的色盤兩色輪流、中間漸層**（使用者在實際燈光上看不出色盤有兩個顏色後定案兩色輪流；漸層為 2026-11-19 使用者決定）：表演在色盤模式下，底層流光（`p = (u − 0.5 + v×flow_diagonal)×performance_base_waves − base_phase` 的餘弦波）偶數波峰主色、奇數波峰次要顏色，中間連續過渡：混合比例＝`0.5 − 0.5×cos(π·p)`，波谷正好兩色各半（`place_color(u, v)`，與流光／脈衝／流星同一個函式 `palette_wave`；`base_phase` 以 2 取餘數，`cos(π·p)` 週期正好是 2，不會跳色）。曾改為不混色、在波谷直接換色，理由是低亮度的混色看起來是混濁的棕色；真正原因是當時送給燈具前沒有螢幕色轉 LED 色（D11），補上後改回漸層。**每格所有圖層都只用該格自己的顏色**（使用者在實際燈光上看到燈條多數 LED 變成兩色各半的混色後定案；原因是不同顏色的圖層相加）：底光、底層、人聲柔光、大鼓、小鼓、高頻閃爍與閃光都取該格的 `place_color(u, v)`，鼓點只讓該格變亮、不改色相，所以每格任何時刻都是該位置基底顏色的倍數再混入白色；大鼓與小鼓靠混白區分（`EffectTuning::performance_kick_white`／`performance_snare_white`，與彩虹共用；閃爍與閃光為 `performance_shimmer_white`）。這與彩虹「每層取所在位置色相」是同一條程式路徑（層顏色＝`place_color` 再依層混白），彩虹輸出不變。單點與沒有區域涵蓋的 LED 取畫布中央（`u` 0.5、`v` 0）的顏色，隨流光漸變；單點的鼓點在色盤下也取中央的顏色（與底光同色），彩虹下仍取鼓點自己位置的色相。主色模式（小鼓混白 `performance_accent_snare_white`、大鼓為純主色）不變。後果：預設波數（`EffectTuning::performance_base_waves`，使用者指定 2 道波；理由：一組主色＋次要色佔 2 道波，長軸剛好 2 道波時任何時刻兩道波峰的顏色都在燈帶上，1 道波時會有整條只剩一色附近的時刻）下一條燈帶上永遠同時看得到兩色、漸層隨流光移動；波數越多，燈帶上的色段越多。
+- **靜音時只剩最暗亮度；有音樂時流光的波峰隨音量往上加**（2026-11-22 使用者決定；理由：原本靜音與波谷都明顯亮著，背景太亮讓人聲柔光與鼓點不明顯）：基底流光的強度完全跟著音量（`EffectTuning::quiet_level` 為 0，表演、流光、脈衝、流星共用），所以靜音時整條燈帶均勻地停在最暗亮度，顏色照樣流動（彩虹的色相漂移、色盤的兩色流過；主色模式是均勻的主色）。表演的波谷停在最暗亮度（`performance_base` 為 0，欄位保留供即時調整），波峰隨音量升到起伏幅度 `performance_base_depth`：滿音量時波峰＝最暗亮度×(1 − 起伏幅度)＋起伏幅度，波谷仍是最暗亮度（`effects/tests.rs` 的 `performance_at_full_loudness_rises_from_the_floor_glow_to_its_crests` 與 `performance_in_silence_is_the_even_floor_glow_and_its_colours_flow` 鎖定）。流光、脈衝、流星（介面未列出）各自的波谷亮度（`flow_base`／`pulse_base`／`comet_base`）沒有改，所以有音樂時它們的波谷略高於最暗亮度，靜音時同樣只剩最暗亮度。頻譜沒有基底流光，照舊是每顆燈從「自己的顏色×最暗亮度」往該顏色升。單點在表演下不畫基底流光，沒有鼓點時就是最暗亮度。
+
+- **表演的色盤兩色輪流、中間漸層**（使用者在實際燈光上看不出色盤有兩個顏色後定案兩色輪流；漸層為 2026-11-19 使用者決定）：表演在色盤模式下，底層流光（`p = (u − 0.5 + v×flow_diagonal)×performance_base_waves − base_phase` 的餘弦波）偶數波峰主色、奇數波峰次要顏色，中間連續過渡：混合比例＝`0.5 − 0.5×cos(π·p)`，波谷正好兩色各半（`place_color(u, v)`，與流光／脈衝／流星同一個函式 `palette_wave`；`base_phase` 以 2 取餘數，`cos(π·p)` 週期正好是 2，不會跳色）。曾改為不混色、在波谷直接換色，理由是低亮度的混色看起來是混濁的棕色；真正原因是當時送給燈具前沒有螢幕色轉 LED 色（D11），補上後改回漸層。**每格所有圖層都只用該格自己的顏色**（使用者在實際燈光上看到燈條多數 LED 變成兩色各半的混色後定案；原因是不同顏色的圖層相加）：最暗亮度的光、底層流光、人聲柔光、大鼓、小鼓、高頻閃爍與閃光都取該格的 `place_color(u, v)`，鼓點只讓該格變亮、不改色相，所以每格任何時刻都是該位置基底顏色的倍數再混入白色；大鼓與小鼓靠混白區分（`EffectTuning::performance_kick_white`／`performance_snare_white`，與彩虹共用；閃爍與閃光為 `performance_shimmer_white`）。這與彩虹「每層取所在位置色相」是同一條程式路徑（層顏色＝`place_color` 再依層混白），彩虹輸出不變。單點與沒有區域涵蓋的 LED 取畫布中央（`u` 0.5、`v` 0）的顏色，隨流光漸變；單點的鼓點在色盤下也取中央的顏色（與最暗亮度的光同色），彩虹下仍取鼓點自己位置的色相。主色模式（小鼓混白 `performance_accent_snare_white`、大鼓為純主色）不變。後果：預設波數（`EffectTuning::performance_base_waves`，使用者指定 2 道波；理由：一組主色＋次要色佔 2 道波，長軸剛好 2 道波時任何時刻兩道波峰的顏色都在燈帶上，1 道波時會有整條只剩一色附近的時刻）下一條燈帶上永遠同時看得到兩色、漸層隨流光移動；波數越多，燈帶上的色段越多。
 
 目前只有燈效使用次要顏色；播放頁的即時視覺效果維持「文字顏色 → 主色」（使用者：之後再改）。
 
@@ -78,14 +80,16 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 
 - 新增：「燈效」選項（D1）、「律動強度」滑桿、「流動速度」滑桿。
 - **燈效的聲音靈敏度已移除**（2026-11-19 使用者決定，與播放頁的即時視覺效果相同）：固定 100 %＝不加增益；舊設定檔的 `sensitivityPercent` 讀取時忽略、下次儲存後消失。
-- **律動強度**：節拍反應是疊加在底光之上的，不會把燈壓到全黑。
+- **「底光」設定已移除**（2026-11-22 使用者決定；理由：背景太亮讓人聲與鼓點不明顯，而且少一個設定）：改為所有燈效共用的固定最暗亮度（D4），設定介面、設定檔欄位、前後端型別與預設值都拿掉。舊的 `settings.json` 與舊備份的 `floorPercent` 讀取時忽略、其他欄位不受影響，下次儲存後消失（`settings.rs` 的測試 `openrgb_lighting_effect_settings_migrate_and_clamp`）。
+- **「亮度」是最後一步**（原本就是，行為不變）：各層相加、每個通道限制在全亮之後，才乘上亮度（`effects.rs` `Painter::pack`、`lighting.rs` `Palette::led`），所以它同時壓低最暗亮度與最亮的光，沒有任何一顆燈超過它；`effects/tests.rs` 的 `the_brightness_cap_scales_the_finished_picture` 與 `lighting.rs` 的 `the_floor_glow_and_the_cap_apply_to_every_led` 鎖定。
+- **律動強度**：節拍反應只會加光（疊加在最暗亮度與基底之上），不會讓任何一顆燈比同一刻沒有節拍時更暗。
 - **燈帶與矩陣不限制每秒閃爍次數**（使用者決定）。曾提出「每秒最多 3 次」的上限，已被否決；單點例外見下一條。
 - **單點只接每分鐘固定數量的最強鼓點**（使用者在實際燈光上要求「降低單點裝置的鼓點靈敏度」：單點每個大鼓、小鼓都閃，太忙；使用者定案用頻率門檻，不用強度門檻加最短間隔）：表演在 1×1 畫布上（所有單點區域同一條規則，沒有裝置專屬程式）記住最近 `SINGLE_RATE_WINDOW_SECONDS` 秒內每個鼓點的時間與起音強度（大鼓與小鼓共用，高頻組不算），每來一個鼓點：預算＝`EffectTuning::performance_single_hits_per_minute`×視窗長度／60（視窗長度＝引擎時鐘已走的秒數，下限 `SINGLE_RATE_MIN_SECONDS`、上限整個視窗），視窗內（含這一下）鼓點數不超過預算就亮；否則只有比它強的鼓點少於預算（同強度不算比它強）才亮。所以單點保留最強的鼓點、每分鐘約為預算的數量，鼓點本來就少於預算的歌每個都亮；沒有最小間隔，同一幀的大鼓與小鼓可以都亮；預算 0＝單點不接鼓點。只依引擎時鐘與輸入決定（不用亂數與系統時間），`reset` 清空視窗；視窗容量固定（`SINGLE_RATE_CAPACITY`，滿了先丟最舊的），不在每幀配置記憶體。燈帶與矩陣照舊接每個鼓點，顏色規則不變。預設值為暫定，以程式常數為準；離線量測方式見 `effects/tests.rs` 的 `measure_single_light_rate_on_dumped_onsets`（`#[ignore]`）。
-- **表演的「聲部」開關**（使用者在臨時預覽確認外觀後定案）：「設定 › 播放 › RGB」在「顏色」下方、只在燈效為表演時顯示三個勾選卡「鼓」「人聲」「高音閃爍」，預設全開，勾選即存即生效；全部取消時只剩流動底光（底層流光與底光一律保留）。存在 `effect.performanceDrums`／`performanceVoice`／`performanceShimmer`，舊檔缺欄位讀成開；引擎為 `EffectConfig::parts`（`PerformanceParts`）。關掉的聲部在源頭不再接輸入：鼓不產生大鼓／小鼓事件、也不計入單點的每分鐘鼓點預算（單點因此只剩底光）；人聲改跟著靜音（`VoiceInput::SILENT`），柔光以原本的釋放時間淡出，再開時從靜音起音、直接出現在當下音高；高音閃爍不產生閃光事件、閃爍看到的高頻能量為 0。關掉之前已亮的光照原本的衰減淡出、不會被截斷，關閉期間不累積任何事件，所以即時切換等同「那一路輸入停了／又來了」，不閃爍、不跳色（`effects/tests.rs` 逐像素鎖定）。流光、脈衝、流星與頻譜不讀這組開關。
+- **表演的「聲部」開關**（使用者在臨時預覽確認外觀後定案）：「設定 › 播放 › RGB」在「顏色」下方、只在燈效為表演時顯示三個勾選卡「鼓」「人聲」「高音閃爍」，預設全開，勾選即存即生效；全部取消時只剩底層的流光（底層流光與最暗亮度一律保留）。存在 `effect.performanceDrums`／`performanceVoice`／`performanceShimmer`，舊檔缺欄位讀成開；引擎為 `EffectConfig::parts`（`PerformanceParts`）。關掉的聲部在源頭不再接輸入：鼓不產生大鼓／小鼓事件、也不計入單點的每分鐘鼓點預算（單點因此只剩最暗亮度）；人聲改跟著靜音（`VoiceInput::SILENT`），柔光以原本的釋放時間淡出，再開時從靜音起音、直接出現在當下音高；高音閃爍不產生閃光事件、閃爍看到的高頻能量為 0。關掉之前已亮的光照原本的衰減淡出、不會被截斷，關閉期間不累積任何事件，所以即時切換等同「那一路輸入停了／又來了」，不閃爍、不跳色（`effects/tests.rs` 逐像素鎖定）。流光、脈衝、流星與頻譜不讀這組開關。
 - 裝置清單每台裝置多一個「反轉方向」勾選框：流動方向預設由第一顆 LED 往最後一顆；脈衝一律從中央向外，不受此設定影響。
 - 其他細節（光波寬度、尾巴長度、起音門檻）是固定值，不做成設定。
 - 預設值為暫定，待使用者看過實際燈光後定案；數值以設定檔與程式常數為準，不寫在本文件。
-- **2026-11-19 使用者在實際燈光上調整並定案**：`EffectTuning` 的彩虹色相範圍（一條燈帶涵蓋整個色環）與漂移速度、表演底流光的亮度、大鼓／小鼓的混白比例（`performance_kick_white`／`performance_snare_white`，色盤與彩虹共用），改為使用者調好的值（所有燈效共用）；單點（1×1）在表演彩虹下的鼓點取該鼓點自己位置的顏色（與燈帶上鼓點中心同色），接連的鼓點色相散布整個色環；色盤下單點的鼓點取畫布中央的顏色（見 D4），單點底光仍取畫布中央。
+- **2026-11-19 使用者在實際燈光上調整並定案**：`EffectTuning` 的彩虹色相範圍（一條燈帶涵蓋整個色環）與漂移速度、表演底流光的亮度（其中波谷亮度於 2026-11-22 改為停在最暗亮度、起伏幅度不變，見 D4）、大鼓／小鼓的混白比例（`performance_kick_white`／`performance_snare_white`，色盤與彩虹共用），改為使用者調好的值（所有燈效共用）；單點（1×1）在表演彩虹下的鼓點取該鼓點自己位置的顏色（與燈帶上鼓點中心同色），接連的鼓點色相散布整個色環；色盤下單點的鼓點取畫布中央的顏色（見 D4），單點的最暗亮度仍取畫布中央的顏色。
 
 ### D6 即時調整入口
 
@@ -140,7 +144,7 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 
 - **為什麼**：燈效的顏色都是 sRGB 值（介面主色、圖片取色、彩虹色相），螢幕顯示時會套 sRGB 曲線，LED 卻依數值線性發光，所以同一個值在 LED 上明顯偏白。例：`#805D75` 在螢幕上實際發光約 (22%, 11%, 18%)，是紫色；原樣送出時 LED 發 (50%, 36%, 46%)，變成白粉色。已確認使用者的 WLED（E1.31 即時資料）不做 gamma，不會雙重轉換。使用者核准「跟螢幕一樣的效果」。
 - **公式**：三通道最大值 m 不變；每個通道 c 先取比例 c/m，以標準 sRGB 轉線性曲線（IEC 61966-2-1：x ≤ 0.04045 時 x/12.92，否則 ((x+0.055)/1.055)^2.4）轉換後乘回 m；m＝0 輸出黑。例：`#805D75` → (128, 62, 104)≈(50%, 24%, 41%)；純色、白色與灰色（各通道相等）不變。
-- **保留最亮通道**：只套曲線在比例上，亮度（最亮通道）不變，亮度上限、底光與漸變的效果照舊；色相比例與螢幕上看到的一致。固定的標準曲線，不是選項、沒有可調數值。
+- **保留最亮通道**：只套曲線在比例上，亮度（最亮通道）不變，亮度上限、最暗亮度與漸變的效果照舊；色相比例與螢幕上看到的一致。固定的標準曲線，不是選項、沒有可調數值。
 - **唯一出口**：所有燈效、所有燈具的每一幀，在 `src-tauri/src/openrgb.rs` 的 `draw` 中 `render_device` 之後、`UpdateLEDs` 之前一次轉換（`lighting::frame_to_led`）。引擎、色盤與測試都在螢幕色裡畫與比對；轉換在 8 位元的最終幀上做。
 - **不套用**：還原燈具原本的顏色（ADR 0061）是燈具自己的 LED 值，逐位元原樣寫回（`restore_plan` 直接帶出讀回的顏色）；介面「色盤」預覽方塊、`OpenRgbStatus.palette` 與 `openrgb_debug_status` 的主色／次要顏色是螢幕色；`examples/render_effects.rs` 輸出的 PNG 也是螢幕色（就是燈具現在要呈現的樣子）。
 
@@ -161,7 +165,8 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 | 交給燈效的一幀 | `src-tauri/src/openrgb.rs` 的 `LightFrame { bands, beat, drums, melody, at }`，經 `offer_frame` 單格信箱；覆蓋未讀的幀時，`BeatFrame` 與 `DrumFrame` 都以 `keep_onsets_of` 保留兩幀的起音，人聲取最新的。燈光依自己的幀時鐘送出（`LIGHT_FRAME_INTERVAL`、`LightClock`），新幀只更新輸入；兩次送出之間沒有新幀時沿用最後的頻譜與人聲、不帶節拍與鼓點 |
 | 次要顏色（D4） | `crates/player-accent`：`pick_palette_rgba_with`、`AccentService::secondary_for`、`AccentService::set_secondary_min_hue_distance`，預設距離 `SECONDARY_MIN_HUE_DISTANCE_DEG`，互補色 `complement_accent` |
 | 燈效執行緒 | `src-tauri/src/openrgb.rs`（`moe-openrgb`）：設定轉引擎參數 `effect_config`、每幀 `draw`（送出前 `frame_to_led`，D11） |
-| 設定（D5），`settings.json` 的 `openrgb` | `effect.kind`（`flow`／`pulse`／`comet`／`spectrum`）、`effect.colorMode`（`accent`／`palette`／`rainbow`；舊值 `gradient` 讀成 `palette`）、`effect.rhythmPercent`、`effect.flowSpeedPercent`，以及原有的 `brightnessPercent`／`smoothingPercent`／`floorPercent`（`sensitivityPercent` 已移除，見 D5）；`effect.kind` 另有 `performance`（預設）；表演的聲部 `effect.performanceDrums`／`performanceVoice`／`performanceShimmer`（引擎 `EffectConfig::parts`，經 `src-tauri/src/openrgb.rs` 的 `effect_config` 傳入）；每台裝置 `devices[].reversed`。預設值與範圍：`src-tauri/src/settings.rs` 的 `OpenRgbEffect`、`src/lib/openrgb-settings.js`，由 `tests/fixtures/openrgb-settings-defaults.json` 鎖定 |
+| 設定（D5），`settings.json` 的 `openrgb` | `effect.kind`（`flow`／`pulse`／`comet`／`spectrum`）、`effect.colorMode`（`accent`／`palette`／`rainbow`；舊值 `gradient` 讀成 `palette`）、`effect.rhythmPercent`、`effect.flowSpeedPercent`，以及原有的 `brightnessPercent`／`smoothingPercent`（`sensitivityPercent` 與 `floorPercent` 已移除，見 D5）；`effect.kind` 另有 `performance`（預設）；表演的聲部 `effect.performanceDrums`／`performanceVoice`／`performanceShimmer`（引擎 `EffectConfig::parts`，經 `src-tauri/src/openrgb.rs` 的 `effect_config` 傳入）；每台裝置 `devices[].reversed`。預設值與範圍：`src-tauri/src/settings.rs` 的 `OpenRgbEffect`、`src/lib/openrgb-settings.js`，由 `tests/fixtures/openrgb-settings-defaults.json` 鎖定 |
+| 最暗亮度（D4） | `crates/player-openrgb/src/effects.rs`：`EffectTuning::glow_min`，只經同檔的 `glow_min()` 讀取（`Painter::pack` 的 `floor`，以及傳給 `lighting::render_spectrum_into`／`draw_zone` 的 `floor` 參數）；靜音只剩它＝`EffectTuning::quiet_level`，表演的波谷＝`performance_base`、起伏幅度＝`performance_base_depth`；即時調整入口的名稱為 `effect.glow_min` 等 |
 | 即時調整入口（D6） | `src-tauri/src/openrgb_tuning.rs`：指令 `openrgb_tuning_get`、`openrgb_tuning_set`、`openrgb_tuning_reset` |
 | 不看燈光的檢查（D7） | `src-tauri/src/openrgb.rs`：指令 `openrgb_debug_status` |
 
@@ -188,7 +193,7 @@ ADR 0061 的燈效只有一種：每顆 LED 的亮度＝對應頻帶的音量。
 ### 實作與原決定的偏差
 
 - **表演的鼓點不是三組節拍**：表演的大鼓與小鼓讀 `DrumFrame`（D9），高頻組起音只用於細碎閃爍；與小鼓同一幀開始的高頻起音會加強小鼓。其餘燈效照 D3 讀三組。
-- **主色模式會在中、高頻的節拍光裡混入白色**（D4 寫「只用主色」）：三組節拍在主色模式下只有白色比例不同，否則低、中、高的光波分不出來。底光與低頻節拍仍是純主色。
+- **主色模式會在中、高頻的節拍光裡混入白色**（D4 寫「只用主色」）：三組節拍在主色模式下只有白色比例不同，否則低、中、高的光波分不出來。最暗亮度的光與低頻節拍仍是純主色。
 - **頻譜燈效的彩虹不隨時間漂移**（D4 寫「色相隨時間緩慢漂移」）：頻譜原樣保留 ADR 0061 的畫法，彩虹是依頻譜位置由紅到紫的固定色相。其餘三種燈效的彩虹會漂移。
 - **流動速度 0 是最慢，不是停止**：滑桿對應到一段固定的速度倍率範圍，最小值仍大於零；安靜時流動也不會停。
 - **淡出期間沿用最後的頻譜**：沒有新幀時引擎讀的是平滑器停住的最後一組音量（頻譜燈效的柱子因此和以前一樣停在原處淡出），不是靜音。

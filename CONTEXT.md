@@ -134,4 +134,7 @@ _Avoid_: vocal separation; nothing is separated at run time.
 **Colour palette（色盤）**: The lighting colour mode that uses the accent colour together with the secondary colour. The other colour mode is 彩虹 (the hue drifts over time); the accent-alone mode (主色) was removed and a stored one reads as 色盤.
 _Avoid_: gradient（漸層）, the earlier text-colour-to-accent mode that 色盤 replaces.
 
-**Beat response strength（律動強度）**: How strongly a lighting effect reacts to beat events. The reaction is added on top of the quiet floor glow and never darkens the lights to black.
+**Beat response strength（律動強度）**: How strongly a lighting effect reacts to beat events. The reaction only adds light: no light is ever darker than it is at the same moment without the beat.
+
+**Minimum glow（最暗亮度）**: The brightness every light keeps under every lighting effect, in the colour of its own place. It is all that is lit in silence; with music the flowing light rises from it. One fixed value shared by every effect and every device, not a user setting.
+_Avoid_: 底光 (floor glow) as a setting; the user percentage of that name was removed.

@@ -13,7 +13,8 @@
 //! `v = 0`. A 1×1 canvas sits at the origin of every event: the centre for 流光 and 脈衝, the launch point for 流星.
 //!
 //! **The effects** (each defined in two dimensions; strips and single lights are special cases):
-//! - [`EffectKind::Performance`] 表演: four layers, bottom to top. A very dim, slow flow so the canvas is never dead;
+//! - [`EffectKind::Performance`] 表演: four layers, bottom to top. A slow flow whose crests rise from the floor glow
+//!   with the loudness (its troughs stay at the floor glow, which alone is left in silence);
 //!   a soft glow whose place along the long axis follows the pitch of the voice ([`VoiceInput::position`]) and whose
 //!   brightness follows the singing level; fine shimmer from the high onsets and the high energy; and a highlight at
 //!   a pseudo-random place for every drum hit ([`DrumFrame`]), wide for a kick, narrower for a snare. A single light
@@ -29,7 +30,8 @@
 //!   light under it, and a drum hit is a white flash over whatever colour its cell shows), on a single light too
 //!   ([`EffectTuning::performance_single_voice`]).
 //! - [`EffectKind::Flow`] 流光: colour waves travel along the long axis (slanted on a matrix). The waves move faster
-//!   when the music is louder and never stop; every beat brightens the whole canvas for a moment.
+//!   and are brighter when the music is louder and never stop (in silence they are the floor glow's colours alone);
+//!   every beat brightens the whole canvas for a moment.
 //! - [`EffectKind::Pulse`] 脈衝: every onset launches a ring from the centre outward (to both ends of a strip, a
 //!   circle on a matrix) that fades; low, mid and high onsets have their own colours. Under it a dim ripple keeps
 //!   moving outward.
@@ -50,13 +52,19 @@
 //! `performance_snare_white`, the twinkles and sparkles by `performance_shimmer_white`. In the accent mode the layers
 //! differ in how much white is mixed in (the kick the pure accent).
 //!
-//! **Beats only add light.** A pixel is `floor × (1 − base) + base colour + beat colour`, then the brightness cap and
-//! the fade, exactly where [`crate::lighting`] applies them. The floor glow takes the colour the base layer has at
-//! that place (the accent; in the rainbow the hue there; in the palette the base's blend there), so raising it
-//! brightens without washing every LED toward the accent. A single light and the LEDs no zone covers take the colour
-//! at the canvas centre (`u` 0.5, `v` 0; in the palette it changes colour as the base flows past). `base` is the part that flows without beats; everything a beat causes is multiplied by the
-//! rhythm strength (律動強度) and *added*, so a beat never makes any channel darker than the same frame without it,
-//! and at strength 0 the effect still flows but ignores beats.
+//! **The dimmest any LED gets** is one number for every effect, [`EffectTuning::glow_min`] (not a user setting): the
+//! floor glow, in the colour the base layer has at that place (the accent; in the rainbow the hue there; in the
+//! palette the base's blend there; in 頻譜 the LED's own spectrum colour), so it never washes an LED toward the accent.
+//! A single light and the LEDs no zone covers take the colour at the canvas centre (`u` 0.5, `v` 0; in the palette it
+//! changes colour as the base flows past). In silence the base light is 0 ([`EffectTuning::quiet_level`]), so the
+//! floor glow is all there is: an even glow whose colours keep flowing. With music the crests of the base rise from
+//! it with the loudness.
+//!
+//! **Beats only add light.** A pixel is `floor × (1 − base) + base colour + beat colour`, then the brightness cap
+//! (亮度: the last factor, on the sum after it is limited to full) and the fade, exactly where [`crate::lighting`]
+//! applies them. `base` is the part that flows without beats; everything a beat causes is multiplied by the rhythm
+//! strength (律動強度) and *added*, so a beat never makes any channel darker than the same frame without it, and at
+//! strength 0 the effect still flows but ignores beats.
 //!
 //! **Properties.** Deterministic: the same inputs give the same frames (sparkle places and comet rows come from a
 //! hash of the event's serial number, not from a random generator). Frame-rate independent: everything is integrated
@@ -262,8 +270,13 @@ effect_tuning! {
     speed_scale_max = 2.0;
     /// Brightness of the weakest onset (strength 0) as a share of the strongest (strength 1).
     onset_min_amount = 0.55;
-    /// Brightness of the beat-less base light in silence, as a share of its brightness at full loudness.
-    quiet_level = 0.45;
+    /// The dimmest any LED gets, 0..1 (最暗亮度): the floor glow every LED keeps in the colour of its own place, under
+    /// every effect (頻譜 included, [`crate::lighting`]) and on every canvas. The one number for it; not a user
+    /// setting (ADR 0066 D5).
+    glow_min = 0.10;
+    /// Brightness of the beat-less base light in silence, as a share of its brightness at full loudness. 0: silence
+    /// shows only the floor glow (`glow_min`).
+    quiet_level = 0.0;
     /// Wavelengths of the flowing base light across the long axis (all three moving effects).
     flow_waves = 1.25;
     /// Wave cycles per second passing a fixed point in silence (at motion scale 1): the flow never stops.
@@ -356,8 +369,9 @@ effect_tuning! {
     sparkle_amount = 1.0;
 
     // ---- 表演: base ----
-    /// Brightness of the troughs of the dim flow under everything.
-    performance_base = 0.12;
+    /// Brightness of the troughs of the dim flow under everything. 0: the troughs stay at the floor glow
+    /// (`glow_min`), whatever the loudness.
+    performance_base = 0.0;
     /// Brightness the crests of that flow add.
     performance_base_depth = 0.25;
     /// Wavelengths of that flow across the long axis. 2 (the owner's choice): the palette gives one crest the accent and
@@ -1161,7 +1175,8 @@ impl EffectEngine {
     /// order; LEDs no zone covers get the floor glow). `out` is normally `device.led_count` long; a shorter slice is
     /// filled as far as it goes. `reversed` flips the long axis of 表演, 流光 and 流星 for this device (脈衝 always spreads
     /// from the centre, 頻譜 is not flipped). `palette.mode` is ignored: the colour mode is `config.color_mode`.
-    /// The floor glow, the brightness cap and `fade` (0..1) apply as in [`crate::lighting`].
+    /// The floor glow ([`EffectTuning::glow_min`], for 頻譜 too), the brightness cap and `fade` (0..1) apply as in
+    /// [`crate::lighting`].
     #[allow(clippy::too_many_arguments)]
     pub fn render_device(
         &self,
@@ -1183,7 +1198,14 @@ impl EffectEngine {
                 mean: self.mean,
                 bass: self.bass,
             };
-            lighting::render_spectrum_into(device, &spectrum, &palette, fade, out);
+            lighting::render_spectrum_into(
+                device,
+                &spectrum,
+                &palette,
+                glow_min(tuning),
+                fade,
+                out,
+            );
             return;
         }
         let painter = Painter::new(self, &palette, config, tuning, reversed, fade);
@@ -1213,13 +1235,18 @@ impl EffectEngine {
                 mean: self.mean,
                 bass: self.bass,
             };
-            lighting::draw_zone(zone, &spectrum, &palette, fade, out);
+            lighting::draw_zone(zone, &spectrum, &palette, glow_min(tuning), fade, out);
             return;
         }
         let painter = Painter::new(self, &palette, config, tuning, reversed, fade);
         out.fill(painter.pack(painter.centre_floor(), Rgb::BLACK, 0.0, Rgb::BLACK));
         painter.zone(zone, out);
     }
+}
+
+/// The floor glow 0..1 every effect draws with: [`EffectTuning::glow_min`], read only here.
+fn glow_min(tuning: &EffectTuning) -> f32 {
+    unit(tuning.glow_min)
 }
 
 /// Whether an event can still light anything.
@@ -1288,7 +1315,7 @@ struct Painter<'a> {
     mode: ColorMode,
     rhythm: f32,
     reversed: bool,
-    /// The floor glow 0..1 (its colour is the base layer's colour at each place).
+    /// The floor glow 0..1, [`EffectTuning::glow_min`] (its colour is the base layer's colour at each place).
     floor: f32,
     /// Brightness cap times fade.
     gain: f32,
@@ -1333,7 +1360,7 @@ impl<'a> Painter<'a> {
             mode: config.color_mode,
             rhythm,
             reversed: reversed && config.kind != EffectKind::Pulse,
-            floor: palette.floor,
+            floor: glow_min(tuning),
             gain: palette.brightness * unit(fade),
             level: lerp(unit(tuning.quiet_level), 1.0, engine.loudness),
             phase: engine.phase.rem_euclid(2.0) as f32,

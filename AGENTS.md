@@ -60,7 +60,7 @@ MoeMusicPlayer 是以本機音樂庫為核心的 Windows／Android 播放器。�
 - 跳轉與焦點 `seekPlayback`、播放鍵與 seek 期間、換曲先備妥再切換 `track_start.rs`（ADR 0036）。
 - 切歌封面 `active-track-artwork.ts`、封面縮放 `cover-zoom.js`／`cover-swipe-feedback.js`、手勢 `swipe-dismiss.js`（ADR 0036）。
 - 即時視覺效果：分析 `crates/player-visualizer`（48 頻帶）、管線與事件 `visualizer.rs`／`visualizer-bands`、設定 `visualizer`（ADR 0056）；第 4 種樣式「MilkDrop 預設」用 Butterchurn 畫社群預設（不隨程式發行，預設庫線上瀏覽／預覽／安裝；`MilkdropVisualizer.svelte`、`MilkdropLibrary.svelte`、`milkdrop-engine.js`；ADR 0058）；第 5 種「波形」（水平／垂直、可翻轉；形狀曲線／柱狀／階梯，設定介面分四組）是自己的 WebGL 2 畫布（`WaveformVisualizer.svelte`、`waveform-visualizer.js`、設定 `visualizer.waveform`；ADR 0059）。
-- OpenRGB 音樂燈效（用戶端與燈效引擎 `crates/player-openrgb`（`effects.rs` `EffectEngine`）、執行緒 `src-tauri/src/openrgb.rs`、設定 `openrgb`（含表演的聲部開關 `performanceDrums`／`performanceVoice`／`performanceShimmer`）、IPC `openrgb_*`；即時調整入口 `openrgb_tuning.rs`（`openrgb_tuning_*`、`openrgb_debug_status`，不在介面、只在記憶體）；ADR 0061 連線與還原、ADR 0066 燈效與顏色）。
+- OpenRGB 音樂燈效（用戶端與燈效引擎 `crates/player-openrgb`（`effects.rs` `EffectEngine`）、執行緒 `src-tauri/src/openrgb.rs`、設定 `openrgb`（含表演的聲部開關 `performanceDrums`／`performanceVoice`／`performanceShimmer`；每顆燈的最暗亮度是所有燈效共用的固定數值 `EffectTuning::glow_min`，不是使用者設定）、IPC `openrgb_*`；即時調整入口 `openrgb_tuning.rs`（`openrgb_tuning_*`、`openrgb_debug_status`，不在介面、只在記憶體）；ADR 0061 連線與還原、ADR 0066 燈效與顏色）。
 - 歌詞來源：線上自動套用 `auto_lyric_candidate` 與 AMLL QRC（ADR 0041 D6）、本機歌詞 `parse_any_lyrics`／`lyric_roles.rs`（ADR 0040、0041）、簡繁轉換 `crates/player-zh`（ADR 0030）。
 
 **介面** → `ui.md`
