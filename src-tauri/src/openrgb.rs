@@ -447,6 +447,7 @@ impl Debug {
                 raw_position: self.melody.position,
                 range_low_hz: self.melody.range_low_hz,
                 range_high_hz: self.melody.range_high_hz,
+                usual_stand_out: self.melody.usual_stand_out,
             },
             palette: OpenRgbPalette {
                 primary: hex(self.accent),
@@ -509,7 +510,7 @@ pub struct OpenRgbDebugVoice {
     pub level: f32,
     /// Smoothed place 0..1 of the voice glow.
     pub position: f32,
-    /// The estimate's confidence 0..1.
+    /// The estimate's confidence 0..1: how far the pitch stands out against `usual_stand_out`.
     pub confidence: f32,
     /// The estimate's pitch of its last frame, unsmoothed (0 before the first one).
     pub pitch_hz: f32,
@@ -522,6 +523,9 @@ pub struct OpenRgbDebugVoice {
     pub range_low_hz: f32,
     /// The pitch at `raw_position` 1 (see `range_low_hz`).
     pub range_high_hz: f32,
+    /// How far a picked pitch usually stands out in this song (the ratio the confidence is measured against;
+    /// starts at `melody.confidence_usual_start`). 0 before the first frame.
+    pub usual_stand_out: f32,
 }
 
 /// The lighting's colours, in [`OpenRgbStatus`] and [`OpenRgbDebugStatus`].
@@ -1739,6 +1743,7 @@ mod tests {
             "rawPosition",
             "rangeLowHz",
             "rangeHighHz",
+            "usualStandOut",
         ] {
             assert!(json["voice"].get(key).is_some(), "voice.{key}");
         }
