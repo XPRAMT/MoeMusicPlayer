@@ -30,6 +30,12 @@
 //!   one farthest round the colour wheel from the colours of the base ([`third_color`]); it covers the light under
 //!   it, and a drum hit is a white flash over whatever colour its cell shows), on a single light too
 //!   ([`EffectTuning::performance_single_voice`]).
+//!   Prototypes for the layers' places, off by default too: the drum hits may light the ends of the long axis instead
+//!   of pseudo-random places ([`EffectTuning::performance_hit_layout`], [`HitLayout`]: both ends, or the kick one end
+//!   and the snare the other; nothing of them reaches the middle, [`EffectTuning::performance_hit_zone`]), and the
+//!   layers may give way to one another instead of adding up ([`EffectTuning::performance_layers_yield`]: voice >
+//!   drums > shimmer > base; then a drum hit dims the shimmer under it, the one case in which a beat takes light
+//!   away).
 //! - [`EffectKind::Flow`] 流光: colour waves travel along the long axis (slanted on a matrix). The waves move faster
 //!   and are brighter when the music is louder and never stop (in silence they are the floor glow's colours alone);
 //!   every beat brightens the whole canvas for a moment.
@@ -472,6 +478,17 @@ effect_tuning! {
     performance_hit_min_distance = 0.25;
     /// A drum highlight's centre stays this far from both ends of the long axis.
     performance_hit_inset = 0.08;
+    /// Prototype: where the drum hits are put along the long axis, one of three (the nearest whole number, held to
+    /// 0..2; [`HitLayout`]). 0 = every hit at a pseudo-random place of its own (`performance_hit_min_distance`,
+    /// `performance_hit_inset`). 1 = every hit lights both ends of the long axis. 2 = a kick lights the first end
+    /// (`u` 0), a snare the last (`u` 1). Under 1 and 2 the light is brightest at the end itself, reaches the
+    /// farther inward the stronger the hit, and is nothing from `performance_hit_zone` inward ([`end_window`]); the
+    /// widths, the colours, the brightness and the fading are those of 0, and so is the place across a matrix.
+    performance_hit_layout = 0.0;
+    /// Prototype: how far from an end of the long axis the drum hits of `performance_hit_layout` 1 and 2 may reach
+    /// (held to [`HIT_ZONE_MIN`]..[`HIT_ZONE_MAX`]); the strongest hit reaches all of it. From there inward they
+    /// light nothing.
+    performance_hit_zone = 0.20;
     /// Accent mode: share of white mixed into a snare (the kick is the pure accent).
     performance_accent_snare_white = 0.8;
     /// Palette and rainbow: share of white mixed into a kick (over the colour of its place).
@@ -485,6 +502,15 @@ effect_tuning! {
     /// that span, or when fewer of them than the budget are stronger than this one. Strips and matrices take every
     /// hit; 0 = none.
     performance_single_hits_per_minute = 200.0;
+
+    // ---- 表演: the layers together ----
+    /// Prototype (on from 0.5; canvases with places only, a single light is untouched): the layers give way to one
+    /// another instead of adding up, in the fixed rank voice > drums > shimmer > base. A drum hit keeps only the
+    /// share of its light the voice leaves on that cell (1 − the voice's presence there: its brightness before
+    /// `performance_voice_amount`, at most 1, whatever `performance_voice_color`); a twinkle or a sparkle keeps that
+    /// share times what the drums leave (1 − the brightest live drum hit on that cell, at most 1). 0 = they add up.
+    /// The base under the voice is `performance_voice_color`'s matter and does not change.
+    performance_layers_yield = 0.0;
 }
 
 impl Default for EffectTuning {
@@ -551,6 +577,61 @@ const NO_EVENT: Event = Event {
 fn hit_centre(event: &Event, tuning: &EffectTuning) -> f32 {
     let inset = tuning.performance_hit_inset.clamp(0.0, 0.45);
     inset + event.u * (1.0 - 2.0 * inset)
+}
+
+/// 表演: the shortest and the longest end zone ([`EffectTuning::performance_hit_zone`] is held to them). The longest
+/// leaves the middle of the long axis free of drum hits whatever the tuning says.
+pub const HIT_ZONE_MIN: f32 = 0.02;
+pub const HIT_ZONE_MAX: f32 = 0.45;
+// The two end zones never meet.
+const _: () = assert!(HIT_ZONE_MIN > 0.0 && HIT_ZONE_MIN <= HIT_ZONE_MAX && HIT_ZONE_MAX < 0.5);
+
+/// 表演: where the drum hits are put along the long axis ([`EffectTuning::performance_hit_layout`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HitLayout {
+    /// 0: every hit at a pseudo-random place of its own ([`hit_centre`]).
+    Scattered,
+    /// 1: every hit at both ends of the long axis.
+    BothEnds,
+    /// 2: a kick at the first end (`u` 0), a snare at the last (`u` 1).
+    SplitEnds,
+}
+
+impl HitLayout {
+    /// The choice `performance_hit_layout` makes: the nearest whole number, held to 0..2 (anything else is 0).
+    pub fn of(tuning: &EffectTuning) -> Self {
+        let choice = tuning.performance_hit_layout.round();
+        if choice >= 2.0 {
+            Self::SplitEnds
+        } else if choice >= 1.0 {
+            Self::BothEnds
+        } else {
+            Self::Scattered
+        }
+    }
+}
+
+/// 表演: the length of an end zone, `performance_hit_zone` held to [`HIT_ZONE_MIN`]..[`HIT_ZONE_MAX`] (a value that
+/// is not a number counts as the shortest).
+fn hit_zone(tuning: &EffectTuning) -> f32 {
+    let zone = tuning.performance_hit_zone;
+    if zone.is_nan() {
+        HIT_ZONE_MIN
+    } else {
+        zone.clamp(HIT_ZONE_MIN, HIT_ZONE_MAX)
+    }
+}
+
+/// 表演: what is left, 0..1, of a drum hit's light `distance` from the end of the long axis it lights, when it
+/// reaches `reach` inward: all of it at the end itself, `(1 − (distance / reach)²)²` on the way, and exactly nothing
+/// from `reach` on. Value and slope are continuous everywhere, so nothing shows an edge.
+fn end_window(distance: f32, reach: f32) -> f32 {
+    if reach.is_nan() || reach <= 0.0 || distance >= reach {
+        return 0.0;
+    }
+    let x = distance.max(0.0) / reach;
+    let rest = 1.0 - x * x;
+    rest * rest
 }
 
 /// 表演: where the voice glow takes its colour from ([`EffectTuning::performance_voice_color`]).
@@ -1848,6 +1929,44 @@ impl<'a> Painter<'a> {
             .max(0.0)
     }
 
+    /// 表演: the share 0..1 of a drum hit's brightness the cell at `u` / `v` takes, on a canvas of `pitch` LEDs per
+    /// long-axis length whose short side is `across_scale` long. A round highlight of the hit's width
+    /// (`performance_kick_width` / `performance_snare_width`, at least `performance_hit_min_leds`) around its centre:
+    /// across the long axis always the hit's own place, along it the place `layout` gives. Scattered: the hit's own
+    /// place ([`hit_centre`]). At an end (both for [`HitLayout::BothEnds`], the nearer one counts; the kick's or the
+    /// snare's for [`HitLayout::SplitEnds`]): the end itself, and the highlight is cut by [`end_window`] with the
+    /// reach `performance_hit_zone` × the hit's strength (`Event::amount`), so a stronger hit reaches farther and
+    /// none lights anything from the zone's inner edge inward.
+    fn hit_shape(
+        &self,
+        event: &Event,
+        layout: HitLayout,
+        u: f32,
+        v: f32,
+        pitch: f32,
+        across_scale: f32,
+    ) -> f32 {
+        let t = self.tuning;
+        let width = match event.group {
+            LOW => t.performance_kick_width,
+            _ => t.performance_snare_width,
+        }
+        .max(t.performance_hit_min_leds / pitch)
+        .max(1e-4);
+        let du = match layout {
+            HitLayout::Scattered => u - hit_centre(event, t),
+            HitLayout::BothEnds => u.min(1.0 - u),
+            HitLayout::SplitEnds if event.group == LOW => u,
+            HitLayout::SplitEnds => 1.0 - u,
+        };
+        let dv = v - (event.v - 0.5) * across_scale;
+        let shape = (-(du * du + dv * dv) / (width * width)).exp();
+        if layout == HitLayout::Scattered {
+            return shape;
+        }
+        shape * end_window(du, hit_zone(t) * unit(event.amount))
+    }
+
     /// 表演 at the cell `along` / `across` (already reversed), which lies at `u` / `v`.
     fn performance(&self, canvas: Canvas, along: usize, across: usize, u: f32, v: f32) -> u32 {
         let t = self.tuning;
@@ -1905,6 +2024,9 @@ impl<'a> Painter<'a> {
             0.0
         };
         let mut voice = NO_VOICE;
+        // The voice's presence on the cell, 0..1: the brighter of the glow and the afterglow before
+        // `performance_voice_amount` (what `VoiceLight::cover` is where the voice covers, but whatever its colour).
+        let mut presence = 0.0f32;
         if engine.voice_level > DEAD_LEVEL || trail > DEAD_LEVEL {
             let across = if canvas.short > 1 {
                 let dv = v / (0.5 * across_scale * t.performance_voice_across).max(1e-4);
@@ -1929,7 +2051,37 @@ impl<'a> Painter<'a> {
             if voice.amount > DEAD_LEVEL {
                 light = add(light, voice.color, voice.amount);
             }
+            let bright = (engine.voice_level * shape).max(left);
+            if bright > DEAD_LEVEL {
+                presence = unit(bright);
+            }
         }
+
+        // `performance_layers_yield`: what the layers above the base keep of their light on this cell. The drums
+        // keep what the voice leaves, the shimmer what the voice and the drums leave (the brightest live drum hit
+        // here, as bright as it would be without the voice). Off: both keep everything (a factor of exactly 1).
+        let layout = HitLayout::of(t);
+        let (drums_keep, shimmer_keep) = if t.performance_layers_yield >= 0.5 {
+            let mut drums = 0.0f32;
+            for event in engine.events.iter().filter(|event| event.alive) {
+                if event.group == HIGH {
+                    continue;
+                }
+                let amount = self.hit_amount(event);
+                if amount <= DEAD_LEVEL {
+                    continue;
+                }
+                // Only what is drawn of a hit counts (as below).
+                let shape = self.hit_shape(event, layout, u, v, pitch, across_scale);
+                if shape > DEAD_LEVEL {
+                    drums = drums.max(amount * shape);
+                }
+            }
+            let under_voice = 1.0 - presence;
+            (under_voice, under_voice * (1.0 - unit(drums)))
+        } else {
+            (1.0, 1.0)
+        };
 
         // 3. The shimmer: twinkles from the high energy (every cell has its own slots), sparkles from high onsets,
         // both in the colour of the cell.
@@ -1943,7 +2095,7 @@ impl<'a> Painter<'a> {
                 < t.performance_shimmer_density * energy
             {
                 let rise = (std::f32::consts::PI * (clock - slot) as f32).sin();
-                let twinkle = energy * t.performance_shimmer_amount * rise * rise;
+                let twinkle = energy * t.performance_shimmer_amount * rise * rise * shimmer_keep;
                 if twinkle > DEAD_LEVEL {
                     light = add(light, shimmer_color, twinkle);
                 }
@@ -1976,7 +2128,7 @@ impl<'a> Painter<'a> {
                     shape = shape.max(1.0 - (du * du + dv * dv).sqrt() / size);
                 }
                 if shape > 0.0 {
-                    light = add(light, shimmer_color, glow * shape);
+                    light = add(light, shimmer_color, glow * shape * shimmer_keep);
                 }
                 continue;
             }
@@ -1984,17 +2136,13 @@ impl<'a> Painter<'a> {
             if amount <= DEAD_LEVEL {
                 continue;
             }
-            let width = match event.group {
-                LOW => t.performance_kick_width,
-                _ => t.performance_snare_width,
-            }
-            .max(t.performance_hit_min_leds / pitch)
-            .max(1e-4);
-            let du = u - hit_centre(event, t);
-            let dv = v - (event.v - 0.5) * across_scale;
-            let shape = (-(du * du + dv * dv) / (width * width)).exp();
+            let shape = self.hit_shape(event, layout, u, v, pitch, across_scale);
             if shape > DEAD_LEVEL {
-                light = add(light, self.hit_color(event, u, v, &voice), amount * shape);
+                light = add(
+                    light,
+                    self.hit_color(event, u, v, &voice),
+                    amount * shape * drums_keep,
+                );
             }
         }
         // What the voice covers of the cell, the floor glow and the base under it lose.

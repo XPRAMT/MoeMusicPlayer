@@ -5163,3 +5163,692 @@ fn the_afterglow_has_the_third_colour_as_the_glow_and_follows_the_palette() {
         assert!(near(light, want, 3), "{mode:?}: {:?}", channels(light));
     }
 }
+
+// ---- 表演: the prototypes for the layers' places (the drums at the ends, the layers giving way) ----
+
+/// The strips the prototypes are checked on.
+const PLACED_STRIPS: [u32; 2] = [12, 25];
+
+/// The drum hits at both ends of the long axis.
+fn ended() -> EffectTuning {
+    EffectTuning {
+        performance_hit_layout: 1.0,
+        ..EffectTuning::DEFAULT
+    }
+}
+
+/// The kick at the first end of the long axis, the snare at the last.
+fn split() -> EffectTuning {
+    EffectTuning {
+        performance_hit_layout: 2.0,
+        ..EffectTuning::DEFAULT
+    }
+}
+
+/// `tuning` with the layers giving way to one another.
+fn yielding(tuning: EffectTuning) -> EffectTuning {
+    EffectTuning {
+        performance_layers_yield: 1.0,
+        ..tuning
+    }
+}
+
+/// Half a second of loud music without beats in which `voice` sounds, then one frame in which no time passes with
+/// the beats of `frame`: its drum hits and sparkles are at their brightest.
+fn struck(
+    config: &EffectConfig,
+    tuning: &EffectTuning,
+    voice: VoiceInput,
+    frame: BeatFrame,
+) -> EffectEngine {
+    let bands = [0.3f32; 48];
+    let mut engine = EffectEngine::new();
+    for _ in 0..30 {
+        engine.advance_with_voice(
+            1.0 / 60.0,
+            &level(&bands),
+            &QUIET,
+            &drums_of(&QUIET),
+            &voice,
+            config,
+            tuning,
+        );
+    }
+    engine.advance_with_voice(
+        0.0,
+        &level(&bands),
+        &frame,
+        &drums_of(&frame),
+        &voice,
+        config,
+        tuning,
+    );
+    engine
+}
+
+/// A frame with a steady high energy and no onset: twinkles alone.
+fn twinkling() -> BeatFrame {
+    let mut frame = QUIET;
+    frame.high.energy = 1.0;
+    frame
+}
+
+/// A frame with a high onset and no high energy: a burst of sparkles alone.
+fn sparkling() -> BeatFrame {
+    let mut frame = QUIET;
+    frame.high = onset(1.0);
+    frame.high.energy = 0.0;
+    frame
+}
+
+/// Moves every live drum hit so that its centre under the default layout lies at `u` along the long axis.
+fn centre_hits(engine: &mut EffectEngine, u: f32, tuning: &EffectTuning) {
+    let inset = tuning.performance_hit_inset;
+    let drums = engine
+        .events
+        .iter_mut()
+        .filter(|event| event.alive && event.group != HIGH);
+    for event in drums {
+        event.u = (u - inset) / (1.0 - 2.0 * inset);
+        assert!((hit_centre(event, tuning) - u).abs() < 1e-6);
+    }
+}
+
+/// Gives every live burst of sparkles a serial number whose first sparkle lies on the LED `led` of a strip of `leds`.
+fn aim_sparkles(engine: &mut EffectEngine, leds: usize, led: usize) {
+    let seed = (0u32..)
+        .find(|&seed| hash(seed, 0) as usize % leds == led)
+        .unwrap();
+    let bursts = engine
+        .events
+        .iter_mut()
+        .filter(|event| event.alive && event.group == HIGH);
+    for event in bursts {
+        event.seed = seed;
+    }
+}
+
+/// Sets the clock to a moment at which the twinkle of the LED `led` of a strip is at its brightest (only the
+/// twinkles are drawn from the clock).
+fn peak_twinkle(engine: &mut EffectEngine, led: usize, tuning: &EffectTuning) {
+    let rate = f64::from(tuning.performance_shimmer_rate);
+    engine.time = (3.5 - f64::from(hash_unit(led as u32, 4000))) / rate;
+}
+
+/// Whether no channel of `a` is under that of `b`.
+fn at_least(a: u32, b: u32) -> bool {
+    channels(a).iter().zip(channels(b)).all(|(&a, b)| a >= b)
+}
+
+/// [`draw_tuned`] with the long axis reversed.
+fn draw_reversed(
+    engine: &EffectEngine,
+    zone: &Zone,
+    config: &EffectConfig,
+    tuning: &EffectTuning,
+) -> Vec<u32> {
+    let mut out = vec![0u32; zone.leds_count as usize];
+    engine.render_zone(zone, &palette(), config, tuning, true, 1.0, &mut out);
+    out
+}
+
+#[test]
+fn the_layer_prototypes_are_off_by_default_and_then_nothing_changes() {
+    let tuning = EffectTuning::DEFAULT;
+    assert_eq!(tuning.performance_hit_layout, 0.0);
+    assert_eq!(tuning.performance_hit_zone, 0.20);
+    assert_eq!(tuning.performance_layers_yield, 0.0);
+    // The layout is the nearest of its three choices; anything else is the default.
+    for (value, layout) in [
+        (0.0, HitLayout::Scattered),
+        (0.49, HitLayout::Scattered),
+        (-3.0, HitLayout::Scattered),
+        (f32::NAN, HitLayout::Scattered),
+        (0.5, HitLayout::BothEnds),
+        (1.0, HitLayout::BothEnds),
+        (1.49, HitLayout::BothEnds),
+        (1.5, HitLayout::SplitEnds),
+        (2.0, HitLayout::SplitEnds),
+        (9.0, HitLayout::SplitEnds),
+    ] {
+        let chosen = EffectTuning {
+            performance_hit_layout: value,
+            ..tuning
+        };
+        assert_eq!(HitLayout::of(&chosen), layout, "{value}");
+    }
+    // The end zone is held to its range, so the middle of the long axis is always free.
+    for (value, zone) in [
+        (0.2, 0.2),
+        (0.3, 0.3),
+        (0.0, HIT_ZONE_MIN),
+        (-1.0, HIT_ZONE_MIN),
+        (f32::NAN, HIT_ZONE_MIN),
+        (0.45, HIT_ZONE_MAX),
+        (3.0, HIT_ZONE_MAX),
+    ] {
+        let held = EffectTuning {
+            performance_hit_zone: value,
+            ..tuning
+        };
+        assert_eq!(hit_zone(&held), zone, "{value}");
+    }
+    // Both are reached by name and taken as they are.
+    let mut named = tuning;
+    for (name, value) in [
+        ("performance_hit_layout", 2.0),
+        ("performance_hit_zone", 0.3),
+        ("performance_layers_yield", 1.0),
+    ] {
+        assert!(named.set(name, value), "{name}");
+        assert_eq!(named.get(name), Some(value), "{name}");
+    }
+    assert_eq!(
+        named,
+        yielding(EffectTuning {
+            performance_hit_zone: 0.3,
+            ..split()
+        })
+    );
+
+    let zones = [strip(12), strip(25), single(), full_matrix(21, 6)];
+    for mode in MODES {
+        let config = config(EffectKind::Performance, mode);
+        // Per frame, per zone: the music advanced with `advanced`, drawn with `drawn`.
+        let shots = |advanced: &EffectTuning, drawn: &EffectTuning| {
+            let mut shots = Vec::new();
+            let mut engine = EffectEngine::new();
+            perform_tuned(&mut engine, &config, advanced, 60, 240, |engine, _| {
+                shots.push(
+                    zones
+                        .iter()
+                        .map(|zone| draw_tuned(engine, zone, &config, drawn))
+                        .collect::<Vec<_>>(),
+                );
+            });
+            shots
+        };
+        // Under the default voice, and with the voice owning the colour and showing on a single light.
+        for (name, base) in [("default", tuning), ("voice colour", recoloured())] {
+            let reference = shots(&base, &base);
+            // Under one half both are off, whatever the value; the end zone alone is nothing.
+            let off = [
+                EffectTuning {
+                    performance_hit_layout: 0.49,
+                    performance_layers_yield: 0.49,
+                    ..base
+                },
+                EffectTuning {
+                    performance_hit_layout: -1.0,
+                    performance_layers_yield: -1.0,
+                    ..base
+                },
+                EffectTuning {
+                    performance_hit_zone: 0.4,
+                    ..base
+                },
+            ];
+            for (index, off) in off.iter().enumerate() {
+                assert_eq!(shots(off, off), reference, "{name} {mode:?} off {index}");
+            }
+            let on = [
+                EffectTuning {
+                    performance_hit_layout: 1.0,
+                    ..base
+                },
+                EffectTuning {
+                    performance_hit_layout: 2.0,
+                    ..base
+                },
+                yielding(base),
+                yielding(EffectTuning {
+                    performance_hit_layout: 1.0,
+                    ..base
+                }),
+            ];
+            for (index, on) in on.iter().enumerate() {
+                let name = format!("{name} {mode:?} on {index}");
+                // Neither changes what the engine keeps: on while the music played and off again, the picture is
+                // the default one at once.
+                assert_eq!(shots(on, &base), reference, "{name}");
+                // Both change the canvases with places and leave a single light alone.
+                let placed = shots(&base, on);
+                let mut changed = [false; 4];
+                for (reference, placed) in reference.iter().zip(&placed) {
+                    for zone in 0..zones.len() {
+                        changed[zone] |= placed[zone] != reference[zone];
+                    }
+                }
+                assert_eq!(changed, [true, true, false, true], "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_drum_hit_at_an_end_fades_inward_and_stops_at_the_end_zone() {
+    let engine = EffectEngine::new();
+    let colors = palette();
+    let config = config(EffectKind::Performance, ColorMode::Palette);
+    // A strip of 25 LEDs.
+    let pitch = 24.0;
+    for zone in [0.2, 0.05, 0.45] {
+        let tuning = EffectTuning {
+            performance_hit_zone: zone,
+            ..EffectTuning::DEFAULT
+        };
+        let painter = Painter::new(&engine, &colors, &config, &tuning, false, 1.0);
+        for (group, width) in [
+            (LOW, tuning.performance_kick_width),
+            (MID, tuning.performance_snare_width),
+        ] {
+            let shape = |amount: f32, layout: HitLayout, u: f32| {
+                let hit = Event {
+                    alive: true,
+                    group,
+                    amount,
+                    u: 0.3,
+                    ..NO_EVENT
+                };
+                painter.hit_shape(&hit, layout, u, 0.0, pitch, 0.0)
+            };
+            // The formula: the hit's round highlight around the end, cut off at the hit's reach.
+            let want = |amount: f32, distance: f32| {
+                let reach = zone * amount;
+                if distance >= reach {
+                    return 0.0;
+                }
+                let window = (1.0 - (distance / reach).powi(2)).powi(2);
+                (-(distance / width).powi(2)).exp() * window
+            };
+            // The end itself takes the whole hit, whatever its strength.
+            for amount in [0.55, 1.0] {
+                assert_eq!(shape(amount, HitLayout::BothEnds, 0.0), 1.0);
+                assert_eq!(shape(amount, HitLayout::BothEnds, 1.0), 1.0);
+            }
+            let mut reached = [0.0f32; 2];
+            let mut before = [1.0f32; 2];
+            for step in 0..=1000 {
+                let u = step as f32 / 1000.0;
+                let distance = u.min(1.0 - u);
+                for (index, amount) in [0.55, 1.0].into_iter().enumerate() {
+                    let both = shape(amount, HitLayout::BothEnds, u);
+                    assert!(
+                        (both - want(amount, distance)).abs() < 1e-5,
+                        "zone {zone} group {group} amount {amount} u {u}: {both}"
+                    );
+                    // Nothing from the zone's inner edge inward, exactly.
+                    if distance >= zone {
+                        assert_eq!(both, 0.0, "zone {zone} group {group} u {u}");
+                    }
+                    if both > 0.0 {
+                        reached[index] = reached[index].max(distance);
+                    }
+                    // Toward the middle it only fades, and nowhere in a step (no edge).
+                    if u <= 0.5 {
+                        assert!(both <= before[index], "zone {zone} group {group} u {u}");
+                        assert!(
+                            before[index] - both < 0.1,
+                            "zone {zone} group {group} u {u}"
+                        );
+                        before[index] = both;
+                    }
+                    // Split: the kick lights only the first end, the snare only the last, as both ends there.
+                    let own_end = if group == LOW { u <= 0.5 } else { u >= 0.5 };
+                    let one = shape(amount, HitLayout::SplitEnds, u);
+                    if own_end {
+                        assert!((one - both).abs() < 1e-5, "zone {zone} group {group} u {u}");
+                    } else {
+                        assert_eq!(one, 0.0, "zone {zone} group {group} u {u}");
+                    }
+                }
+                // A stronger hit is nowhere dimmer than a weaker one.
+                assert!(
+                    shape(1.0, HitLayout::BothEnds, u) >= shape(0.55, HitLayout::BothEnds, u),
+                    "zone {zone} group {group} u {u}"
+                );
+                // The default layout is the round highlight around the hit's own place, as it always was.
+                let centre =
+                    tuning.performance_hit_inset + 0.3 * (1.0 - 2.0 * tuning.performance_hit_inset);
+                let du = u - centre;
+                assert_eq!(
+                    shape(1.0, HitLayout::Scattered, u),
+                    (-(du * du) / (width * width)).exp()
+                );
+            }
+            // And it reaches farther: the strongest hit nearly the whole zone, a weaker one its share of it.
+            assert!(
+                reached[1] > reached[0] + 0.3 * zone,
+                "zone {zone} group {group}: {reached:?}"
+            );
+            assert!(reached[1] < zone && reached[1] > 0.9 * zone, "{reached:?}");
+            // Across a matrix the highlight keeps the hit's own place and width.
+            let hit = Event {
+                alive: true,
+                group,
+                amount: 1.0,
+                v: 0.75,
+                ..NO_EVENT
+            };
+            let across_scale = 0.25;
+            for row in 0..=10 {
+                let v = (row as f32 / 10.0 - 0.5) * across_scale;
+                let dv = v - 0.25 * across_scale;
+                let want = (-(dv * dv) / (width * width)).exp();
+                let got = painter.hit_shape(&hit, HitLayout::BothEnds, 0.0, v, pitch, across_scale);
+                assert!((got - want).abs() < 1e-6, "group {group} row {row}");
+            }
+        }
+    }
+    // A short strip keeps the hit at least `performance_hit_min_leds` wide, as under the default layout.
+    let tuning = EffectTuning {
+        performance_hit_min_leds: 2.0,
+        performance_hit_zone: 0.45,
+        ..EffectTuning::DEFAULT
+    };
+    let painter = Painter::new(&engine, &colors, &config, &tuning, false, 1.0);
+    let hit = Event {
+        alive: true,
+        group: MID,
+        amount: 1.0,
+        ..NO_EVENT
+    };
+    let pitch = 7.0f32;
+    let width = 2.0 / pitch;
+    let u = 1.0 / pitch;
+    let want = (-(u / width).powi(2)).exp() * (1.0 - (u / 0.45).powi(2)).powi(2);
+    let got = painter.hit_shape(&hit, HitLayout::BothEnds, u, 0.0, pitch, 0.0);
+    assert!((got - want).abs() < 1e-6, "{got} {want}");
+}
+
+#[test]
+fn drum_hits_at_both_ends_leave_the_middle_alone() {
+    let tuning = ended();
+    let zone = tuning.performance_hit_zone;
+    let voice = sung(0.8, 0.5);
+    for mode in MODES {
+        let config = config(EffectKind::Performance, mode);
+        for leds in PLACED_STRIPS {
+            let strip = strip(leds);
+            let last = leds as usize - 1;
+            let plain = draw_tuned(
+                &struck(&config, &tuning, voice, QUIET),
+                &strip,
+                &config,
+                &tuning,
+            );
+            for kick in [true, false] {
+                let name = format!("{mode:?} {leds} kick {kick}");
+                // How many LEDs a weak and a strong hit light.
+                let mut lit = [0usize; 2];
+                for (index, strength) in [0.0, 1.0].into_iter().enumerate() {
+                    let engine = struck(&config, &tuning, voice, drum(kick, strength));
+                    assert_eq!(engine.live_events(), 1);
+                    let hit = draw_tuned(&engine, &strip, &config, &tuning);
+                    let mut middle = 0;
+                    for led in 0..=last {
+                        let u = led as f32 / last as f32;
+                        if u >= zone && u <= 1.0 - zone {
+                            // The middle is the picture without the hit, pixel for pixel.
+                            assert_eq!(hit[led], plain[led], "{name} LED {led}");
+                            middle += 1;
+                        } else {
+                            assert!(at_least(hit[led], plain[led]), "{name} LED {led}");
+                        }
+                        if hit[led] != plain[led] {
+                            lit[index] += 1;
+                        }
+                    }
+                    assert!(middle >= 6, "{name}: {middle}");
+                    // Both ends are lit, and alike in brightness (the hit is the same at both).
+                    for end in [0, last] {
+                        assert!(
+                            brightness(hit[end]) > brightness(plain[end]) + 30,
+                            "{name} strength {strength} LED {end}: {:?} {:?}",
+                            channels(hit[end]),
+                            channels(plain[end])
+                        );
+                    }
+                    // The same hit under the default layout lies at its own place, away from the ends.
+                    let scattered = draw_tuned(&engine, &strip, &config, &EffectTuning::DEFAULT);
+                    assert_ne!(scattered, hit, "{name}");
+                    // A single light takes the hit as it always did.
+                    assert_eq!(
+                        draw_tuned(&engine, &single(), &config, &tuning),
+                        draw_tuned(&engine, &single(), &config, &EffectTuning::DEFAULT),
+                        "{name}"
+                    );
+                }
+                // A stronger hit reaches at least as far inward, on the longer strip farther.
+                assert!(lit[1] >= lit[0] && lit[0] >= 2, "{name}: {lit:?}");
+                if leds == 25 {
+                    assert!(lit[1] > lit[0], "{name}: {lit:?}");
+                }
+            }
+        }
+        // A matrix: the zones run along the long axis only, whatever the row.
+        let matrix = full_matrix(21, 6);
+        let plain = draw_tuned(
+            &struck(&config, &tuning, voice, QUIET),
+            &matrix,
+            &config,
+            &tuning,
+        );
+        for kick in [true, false] {
+            let engine = struck(&config, &tuning, voice, drum(kick, 1.0));
+            let hit = draw_tuned(&engine, &matrix, &config, &tuning);
+            let mut ends = [0usize; 2];
+            for y in 0..6 {
+                for x in 0..21 {
+                    let led = y * 21 + x;
+                    let u = x as f32 / 20.0;
+                    if u >= zone && u <= 1.0 - zone {
+                        assert_eq!(hit[led], plain[led], "{mode:?} kick {kick} {x} {y}");
+                    } else if hit[led] != plain[led] {
+                        ends[usize::from(x > 10)] += 1;
+                    }
+                }
+            }
+            assert!(
+                ends[0] >= 2 && ends[1] >= 2,
+                "{mode:?} kick {kick}: {ends:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_kick_lights_one_end_and_a_snare_the_other() {
+    let tuning = split();
+    let zone = tuning.performance_hit_zone;
+    let voice = sung(0.8, 0.5);
+    for mode in MODES {
+        let config = config(EffectKind::Performance, mode);
+        for leds in PLACED_STRIPS {
+            let strip = strip(leds);
+            let last = leds as usize - 1;
+            let plain = draw_tuned(
+                &struck(&config, &tuning, voice, QUIET),
+                &strip,
+                &config,
+                &tuning,
+            );
+            // The kick alone, the snare alone, and both in one frame.
+            for (kick, snare) in [(true, false), (false, true), (true, true)] {
+                let name = format!("{mode:?} {leds} kick {kick} snare {snare}");
+                let engine = struck(&config, &tuning, voice, beat(kick, snare, false));
+                let hit = draw_tuned(&engine, &strip, &config, &tuning);
+                for led in 0..=last {
+                    let u = led as f32 / last as f32;
+                    // Outside the end zone of a drum that hit, the picture is the one without the hits.
+                    let first = kick && u < zone;
+                    let second = snare && u > 1.0 - zone;
+                    if !first && !second {
+                        assert_eq!(hit[led], plain[led], "{name} LED {led}");
+                    } else {
+                        assert!(at_least(hit[led], plain[led]), "{name} LED {led}");
+                    }
+                }
+                for (end, was_hit) in [(0, kick), (last, snare)] {
+                    assert_eq!(
+                        brightness(hit[end]) > brightness(plain[end]) + 30,
+                        was_hit,
+                        "{name} LED {end}"
+                    );
+                }
+                // A reversed device mirrors the whole picture, the drums' ends with it.
+                let mut mirrored = draw_reversed(&engine, &strip, &config, &tuning);
+                mirrored.reverse();
+                assert_eq!(mirrored, hit, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn layers_that_give_way_do_not_wash_out_the_voice() {
+    for mode in MODES {
+        let config = config(EffectKind::Performance, mode);
+        for leds in PLACED_STRIPS {
+            let zone = strip(leds);
+            let last = leds as usize - 1;
+            // Whatever colour the voice takes.
+            for choice in [0.0, 1.0, 2.0] {
+                // Every cell twinkles, so the LEDs looked at do.
+                let adds = EffectTuning {
+                    performance_voice_color: choice,
+                    performance_shimmer_density: 10.0,
+                    ..EffectTuning::DEFAULT
+                };
+                let gives = yielding(adds);
+                // The glow's centre on an LED in the middle, at full level; an LED near the first end that the
+                // glow does not reach.
+                let sung_on = last / 2;
+                let far = (adds.performance_hit_inset * last as f32).ceil() as usize;
+                let place = |led: usize| led as f32 / last as f32;
+                let inset = adds.performance_voice_inset;
+                let voice = sung(1.0, (place(sung_on) - inset) / (1.0 - 2.0 * inset));
+                for (what, frame) in [
+                    ("kick", drum(true, 1.0)),
+                    ("snare", drum(false, 1.0)),
+                    ("twinkle", twinkling()),
+                    ("sparkle", sparkling()),
+                ] {
+                    for (on_the_voice, led) in [(true, sung_on), (false, far)] {
+                        let name =
+                            format!("{mode:?} {leds} voice colour {choice} {what} LED {led}");
+                        let strike = |frame: BeatFrame| {
+                            let mut engine = struck(&config, &adds, voice, frame);
+                            centre_hits(&mut engine, place(led), &adds);
+                            aim_sparkles(&mut engine, leds as usize, led);
+                            peak_twinkle(&mut engine, led, &adds);
+                            engine
+                        };
+                        let plain = strike(QUIET);
+                        assert!(plain.voice().0 > 0.999);
+                        let base = draw_tuned(&plain, &zone, &config, &adds);
+                        // Without drums and shimmer nothing gives way.
+                        assert_eq!(draw_tuned(&plain, &zone, &config, &gives), base);
+                        let engine = strike(frame);
+                        let added = draw_tuned(&engine, &zone, &config, &adds);
+                        let gave = draw_tuned(&engine, &zone, &config, &gives);
+                        // Adding up, the layer brightens the LED it lies on.
+                        assert!(
+                            at_least(added[led], base[led])
+                                && brightness(added[led]) > brightness(base[led]) + 8,
+                            "{name}: {:?} {:?}",
+                            channels(added[led]),
+                            channels(base[led])
+                        );
+                        if on_the_voice {
+                            // Under the whole of the voice it is gone: the voice is not washed out.
+                            assert_eq!(gave[led], base[led], "{name}");
+                        } else {
+                            // Where there is no voice it shows as it always did.
+                            assert_eq!(gave[led], added[led], "{name}");
+                        }
+                        // Nowhere does giving way add light, or take any of the picture without the layer.
+                        for other in 0..=last {
+                            assert!(at_least(added[other], gave[other]), "{name} LED {other}");
+                            assert!(at_least(gave[other], base[other]), "{name} LED {other}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn layers_that_give_way_keep_the_shimmer_off_the_drums() {
+    for mode in MODES {
+        let config = config(EffectKind::Performance, mode);
+        for leds in PLACED_STRIPS {
+            let zone = strip(leds);
+            let last = leds as usize - 1;
+            let place = |led: usize| led as f32 / last as f32;
+            // The drum's whole light on one LED: its own place under the default layout, the ends otherwise.
+            for (layout, kick_led, snare_led) in [
+                (0.0, last / 2, last / 2),
+                (1.0, 0, last),
+                (1.0, last, 0),
+                (2.0, 0, last),
+            ] {
+                // Every cell twinkles, so the LEDs looked at do.
+                let adds = EffectTuning {
+                    performance_hit_layout: layout,
+                    performance_shimmer_density: 10.0,
+                    ..EffectTuning::DEFAULT
+                };
+                let gives = yielding(adds);
+                for (kick, led) in [(true, kick_led), (false, snare_led)] {
+                    for (what, highs) in [("twinkle", twinkling()), ("sparkle", sparkling())] {
+                        let name = format!("{mode:?} {leds} layout {layout} kick {kick} {what}");
+                        let strike = |frame: BeatFrame| {
+                            let mut engine = struck(&config, &adds, VoiceInput::SILENT, frame);
+                            centre_hits(&mut engine, place(last / 2), &adds);
+                            aim_sparkles(&mut engine, leds as usize, led);
+                            peak_twinkle(&mut engine, led, &adds);
+                            engine
+                        };
+                        let mut both = drum(kick, 1.0);
+                        both.high = highs.high;
+                        let both = strike(both);
+                        let drums = strike(drum(kick, 1.0));
+                        let shimmer = strike(highs);
+                        let quiet = strike(QUIET);
+                        let draw = |engine: &EffectEngine, tuning: &EffectTuning| {
+                            draw_tuned(engine, &zone, &config, tuning)
+                        };
+                        // Adding up, the shimmer brightens the LED the drum is on.
+                        let added = draw(&both, &adds);
+                        let hit = draw(&drums, &adds);
+                        assert!(
+                            brightness(added[led]) > brightness(hit[led]),
+                            "{name}: {:?} {:?}",
+                            channels(added[led]),
+                            channels(hit[led])
+                        );
+                        // Giving way, it adds nothing there; the drum itself is as bright as ever.
+                        let gave = draw(&both, &gives);
+                        assert_eq!(draw(&drums, &gives), hit, "{name}");
+                        assert_eq!(gave[led], hit[led], "{name}");
+                        // Elsewhere the shimmer is only dimmed where a drum is, never under the drum's own light
+                        // and never over what adding up shows.
+                        for other in 0..=last {
+                            assert!(at_least(gave[other], hit[other]), "{name} LED {other}");
+                            assert!(at_least(added[other], gave[other]), "{name} LED {other}");
+                        }
+                        // Without a drum (and a voice) the shimmer shows on every cell as it always did.
+                        let alone = draw(&shimmer, &adds);
+                        assert_eq!(draw(&shimmer, &gives), alone, "{name}");
+                        assert!(
+                            brightness(alone[led]) > brightness(draw(&quiet, &adds)[led]) + 8,
+                            "{name}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
