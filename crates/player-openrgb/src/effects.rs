@@ -26,8 +26,9 @@
 //!   ([`EffectTuning::performance_voice_trail_seconds`]; one strip of [`VOICE_TRAIL_CELLS`] cells along the long axis
 //!   in the shared state, so every canvas shows the same one) and widen with the voice level
 //!   ([`EffectTuning::performance_voice_loud_width`]). And the layers may share the channels anew: the colour belongs
-//!   to the voice ([`EffectTuning::performance_voice_pitch_color`]: the glow's colour is the pitch, it covers the
-//!   light under it, and a drum hit is a white flash over whatever colour its cell shows), on a single light too
+//!   to the voice ([`EffectTuning::performance_voice_color`]: the glow's colour is the pitch, or a third colour, the
+//!   one farthest round the colour wheel from the colours of the base ([`third_color`]); it covers the light under
+//!   it, and a drum hit is a white flash over whatever colour its cell shows), on a single light too
 //!   ([`EffectTuning::performance_single_voice`]).
 //! - [`EffectKind::Flow`] 流光: colour waves travel along the long axis (slanted on a matrix). The waves move faster
 //!   and are brighter when the music is louder and never stop (in silence they are the floor glow's colours alone);
@@ -415,11 +416,15 @@ effect_tuning! {
     performance_voice_trail_seconds = 0.0;
     /// Prototype: brightness of the afterglow as a share of the glow that left it.
     performance_voice_trail_level = 0.6;
-    /// Prototype (on from 0.5): the colour belongs to the voice. The glow takes the colour the colour mode's scale has
-    /// at the pitch (the afterglow the one of the pitch that left it) with `performance_voice_white` of white, covers
-    /// the light under it instead of adding to it (so `performance_voice_amount` caps its brightness), and a drum hit
-    /// on it whitens that colour instead of the cell's own. 0 = every layer takes the cell's own colour.
-    performance_voice_pitch_color = 0.0;
+    /// Prototype: where the voice glow takes its colour from, one of three (the nearest whole number, held to 0..2;
+    /// [`VoiceColor`]). 0 = every layer takes the cell's own colour. 1 = the colour belongs to the voice: the glow
+    /// takes the colour the colour mode's scale has at the pitch (the afterglow the one of the pitch that left it)
+    /// with `performance_voice_white` of white, covers the light under it instead of adding to it (so
+    /// `performance_voice_amount` caps its brightness), and a drum hit on it whitens that colour instead of the
+    /// cell's own. 2 = as 1, but the voice's colour is the third colour ([`third_color`]): the full colour farthest
+    /// round the colour wheel from the colours of the base, whatever the pitch, the same in the glow and the
+    /// afterglow.
+    performance_voice_color = 0.0;
     /// Prototype (on from 0.5): a single light (1×1 canvas) shows the voice too, as if the glow always reached it
     /// (brightness = the voice level, no afterglow), under the drum hits. 0 = a single light shows only the drum hits.
     performance_single_voice = 0.0;
@@ -546,6 +551,60 @@ const NO_EVENT: Event = Event {
 fn hit_centre(event: &Event, tuning: &EffectTuning) -> f32 {
     let inset = tuning.performance_hit_inset.clamp(0.0, 0.45);
     inset + event.u * (1.0 - 2.0 * inset)
+}
+
+/// 表演: where the voice glow takes its colour from ([`EffectTuning::performance_voice_color`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceColor {
+    /// 0: the colour of the cell it lies on, as every other layer (the voice adds its light).
+    Own,
+    /// 1: the colour the colour mode's scale has at the pitch (the voice covers the light under it).
+    Pitch,
+    /// 2: the third colour, [`third_color`] of the colours of the base (the voice covers the light under it).
+    Third,
+}
+
+impl VoiceColor {
+    /// The choice `performance_voice_color` makes: the nearest whole number, held to 0..2 (anything else is 0).
+    pub fn of(tuning: &EffectTuning) -> Self {
+        let choice = tuning.performance_voice_color.round();
+        if choice >= 2.0 {
+            Self::Third
+        } else if choice >= 1.0 {
+            Self::Pitch
+        } else {
+            Self::Own
+        }
+    }
+}
+
+/// The hue (degrees, 0..360) farthest round the colour wheel from the hues `first` and `second`: the middle of the
+/// larger of the two arcs they cut the wheel into, where the distance to the nearer of the two is the largest there
+/// is. Two equal arcs (opposite hues): the middle of the one that starts at `first` and runs toward larger hues, a
+/// quarter turn from `first`. Equal hues leave one arc, the whole wheel: the complement.
+pub fn farthest_hue(first: f32, second: f32) -> f32 {
+    let first = first.rem_euclid(360.0);
+    // The arc from `first` toward larger hues up to `second`; the other arc is the rest of the wheel.
+    let ahead = (second - first).rem_euclid(360.0);
+    let middle = if ahead >= 180.0 {
+        first + 0.5 * ahead
+    } else {
+        first + 0.5 * ahead + 180.0
+    };
+    middle.rem_euclid(360.0)
+}
+
+/// The third colour beside `first` and `second`: the full colour ([`Rgb::hue`]) of the hue farthest from both of
+/// theirs ([`farthest_hue`] of [`Rgb::hue_degrees`]). One colour given twice: its complement. A grey has no hue and
+/// takes no part, so the third colour is the complement of the other; two greys count as hue 0 (red), as a grey does
+/// by convention.
+pub fn third_color(first: Rgb, second: Rgb) -> Rgb {
+    let hue = match (first.hue_degrees(), second.hue_degrees()) {
+        (Some(first), Some(second)) => farthest_hue(first, second),
+        (Some(only), None) | (None, Some(only)) => farthest_hue(only, only),
+        (None, None) => farthest_hue(0.0, 0.0),
+    };
+    Rgb::hue(hue)
 }
 
 /// 表演: the centre of the voice glow along the long axis (its place kept `performance_voice_inset` from both ends)
@@ -1050,7 +1109,8 @@ impl EffectEngine {
     /// of that way nearest to it, faded for the time since, so a slow frame rate leaves no gaps where the glow passed
     /// between two frames. Not positive `performance_voice_trail_seconds`: no afterglow at all. Beside its light every
     /// cell keeps the glow's place (the pitch height) at the moment that light was left, for the colour of the
-    /// afterglow under `performance_voice_pitch_color`: the place of the way's point for light left in passing.
+    /// afterglow when the voice's colour is the pitch's (`performance_voice_color` 1): the place of the way's point
+    /// for light left in passing.
     fn leave_voice_trail(
         &mut self,
         dt: f32,
@@ -1335,6 +1395,9 @@ struct Painter<'a> {
     base_phase: f32,
     /// 表演: the clock in twinkle slots.
     twinkle: f64,
+    /// 表演: the third colour of the accent mode and of the palette ([`Painter::third_color`]; the rainbow has one
+    /// per cell).
+    third: Rgb,
 }
 
 impl<'a> Painter<'a> {
@@ -1369,6 +1432,10 @@ impl<'a> Painter<'a> {
             flash: (flash * tuning.flow_beat_boost * rhythm).max(0.0),
             base_phase: engine.base_phase.rem_euclid(2.0) as f32,
             twinkle: engine.time * f64::from(tuning.performance_shimmer_rate.max(0.0)),
+            third: match config.color_mode {
+                ColorMode::Palette => third_color(palette.accent, palette.secondary),
+                _ => third_color(palette.accent, palette.accent),
+            },
         }
     }
 
@@ -1470,7 +1537,7 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// 表演 (`performance_voice_pitch_color`): the colour the colour mode's scale has at the pitch height `place`
+    /// 表演 (`performance_voice_color` 1): the colour the colour mode's scale has at the pitch height `place`
     /// 0..1. The palette runs from the accent (lowest) to the secondary colour (highest); the rainbow takes the hue a
     /// cell at `place` along the long axis has (`place_color`); the accent mode has no scale, so it is the accent.
     fn pitch_color(&self, place: f32) -> Rgb {
@@ -1480,19 +1547,34 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// 表演 (`performance_voice_color` 2): the third colour on a cell whose own colour is `own`, the colour farthest
+    /// round the colour wheel from the colours the base uses ([`third_color`]). The palette's base uses the accent
+    /// and the secondary colour, the accent mode's the accent alone (so it is the accent's complement); both have
+    /// one third colour for the whole canvas. The rainbow's base uses every hue, so no hue is far from all of it:
+    /// there the same rule is applied to the cell's own colour (its complement), a colour per cell.
+    fn third_color(&self, own: Rgb) -> Rgb {
+        match self.mode {
+            ColorMode::Rainbow => third_color(own, own),
+            ColorMode::Accent | ColorMode::Palette => self.third,
+        }
+    }
+
     /// 表演: the voice on a cell whose own colour is `own`, where the glow has the share `shape` of its brightness
     /// and the afterglow is `left` (0 = none; `performance_voice_trail_level` and the shape across included) at the
     /// place `u` along the long axis.
     ///
     /// By default the brighter of the two is added in the cell's own colour (whitened by `performance_voice_white`
-    /// outside the rainbow). Under `performance_voice_pitch_color` its colour is the pitch (`pitch_color` of the
-    /// glow's place, or for the afterglow of the place that left it) whitened by `performance_voice_white` in every
-    /// mode, and it covers the cell by its brightness before `performance_voice_amount` (at most all of it).
+    /// outside the rainbow). Under the other two choices of `performance_voice_color` the colour is the voice's,
+    /// whitened by `performance_voice_white` in every mode, and it covers the cell by its brightness before
+    /// `performance_voice_amount` (at most all of it). The two differ only in that colour: the pitch's
+    /// (`pitch_color` of the glow's place, or for the afterglow of the place that left it), or the third colour
+    /// (`third_color`: whatever the pitch, the glow and the afterglow alike).
     fn voice_light(&self, own: Rgb, shape: f32, left: f32, u: f32) -> VoiceLight {
         let t = self.tuning;
         let engine = self.engine;
         let level = engine.voice_level;
-        if t.performance_voice_pitch_color < 0.5 {
+        let choice = VoiceColor::of(t);
+        if choice == VoiceColor::Own {
             let mut glow = 0.0f32;
             if level > DEAD_LEVEL {
                 glow = level * t.performance_voice_amount * shape;
@@ -1519,7 +1601,9 @@ impl<'a> Painter<'a> {
         if bright <= DEAD_LEVEL {
             return NO_VOICE;
         }
-        let color = if left > now {
+        let color = if choice == VoiceColor::Third {
+            self.third_color(own)
+        } else if left > now {
             // Between two afterglow cells: their colours in the shares of their light.
             let (first, second, share) = engine.voice_trail_places_at(u);
             self.pitch_color(first).mix(self.pitch_color(second), share)
@@ -1725,8 +1809,8 @@ impl<'a> Painter<'a> {
     /// `performance_snare_white` for a snare (the rainbow's snare `performance_rainbow_snare_hue_deg` round the
     /// wheel), so a hit only brightens the colour its cell already has. The accent mode keeps the kick the pure
     /// accent and whitens the snare by `performance_accent_snare_white`. `voice` is the voice on that cell
-    /// ([`NO_VOICE`] for none): where it covers the cell (`voice.cover`, `performance_voice_pitch_color`), that share
-    /// of the colour under the white is the voice's, so the hit whitens the colour the cell shows.
+    /// ([`NO_VOICE`] for none): where it covers the cell (`voice.cover`; `performance_voice_color` 1 and 2), that
+    /// share of the colour under the white is the voice's, so the hit whitens the colour the cell shows.
     fn hit_color(&self, event: &Event, u: f32, v: f32, voice: &VoiceLight) -> Rgb {
         let t = self.tuning;
         let snare = event.group != LOW;
