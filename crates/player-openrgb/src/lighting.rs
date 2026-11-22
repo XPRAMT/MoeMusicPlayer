@@ -82,6 +82,25 @@ impl Rgb {
         Self { r, g, b }
     }
 
+    /// The hue of this colour in degrees (0..360), the inverse of [`Rgb::hue`] (which makes the full colour of a
+    /// hue: `Rgb::hue(h).hue_degrees()` is `h`). `None` for a grey, which has no hue.
+    pub fn hue_degrees(self) -> Option<f32> {
+        let max = self.r.max(self.g).max(self.b);
+        let min = self.r.min(self.g).min(self.b);
+        let range = max - min;
+        if range.is_nan() || range <= f32::EPSILON {
+            return None;
+        }
+        let sector = if max == self.r {
+            (self.g - self.b) / range
+        } else if max == self.g {
+            2.0 + (self.b - self.r) / range
+        } else {
+            4.0 + (self.r - self.g) / range
+        };
+        Some((sector * 60.0).rem_euclid(360.0))
+    }
+
     /// The protocol's `R | G << 8 | B << 16`.
     pub fn packed(self) -> u32 {
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -497,6 +516,41 @@ mod tests {
         assert_eq!(Rgb::parse_hex("nope"), None);
         assert_eq!(Rgb::hue(0.0).packed(), 0x0000_00FF);
         assert_eq!(Rgb::hue(240.0).packed(), 0x00FF_0000);
+    }
+
+    #[test]
+    fn the_hue_of_a_colour_is_the_inverse_of_the_colour_of_a_hue() {
+        // Every hue comes back from its full colour (the whole wheel, the sector borders included).
+        for step in 0..720 {
+            let hue = step as f32 * 0.5;
+            let back = Rgb::hue(hue)
+                .hue_degrees()
+                .expect("a full colour has a hue");
+            assert!((back - hue).abs() < 1e-3, "{hue}: {back}");
+        }
+        // Dimmer and whiter colours keep their hue.
+        for hue in [0.0f32, 37.0, 124.5, 200.0, 311.0] {
+            let pale = Rgb::hue(hue).mix(
+                Rgb {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                },
+                0.6,
+            );
+            for color in [Rgb::hue(hue).scale(0.2), pale, pale.scale(0.5)] {
+                let back = color.hue_degrees().expect("still a colour");
+                assert!((back - hue).abs() < 1e-2, "{hue}: {back}");
+            }
+        }
+        assert_eq!(Rgb::from_bytes(255, 0, 0).hue_degrees(), Some(0.0));
+        assert_eq!(Rgb::from_bytes(0, 255, 0).hue_degrees(), Some(120.0));
+        assert_eq!(Rgb::from_bytes(0, 0, 255).hue_degrees(), Some(240.0));
+        assert_eq!(Rgb::from_bytes(255, 0, 255).hue_degrees(), Some(300.0));
+        // A grey has no hue.
+        assert_eq!(Rgb::BLACK.hue_degrees(), None);
+        assert_eq!(Rgb::from_bytes(128, 128, 128).hue_degrees(), None);
+        assert_eq!(Rgb::from_bytes(255, 255, 255).hue_degrees(), None);
     }
 
     #[test]
