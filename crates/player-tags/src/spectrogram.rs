@@ -428,6 +428,28 @@ mod dsd_input {
     }
 }
 
+/// Convert Symphonia's `n_frames` (measured in `time_base` ticks, not always PCM samples — Matroska
+/// uses the container timestamp scale, typically 1 ms) into expected PCM sample frames.
+fn known_pcm_frames(
+    n_frames: Option<u64>,
+    time_base: Option<symphonia::core::units::TimeBase>,
+    sample_rate: u32,
+) -> Option<u64> {
+    let n_frames = n_frames.filter(|&n| n > 0)?;
+    match time_base {
+        Some(tb) if tb.numer == 1 && tb.denom == sample_rate => Some(n_frames),
+        Some(tb) if tb.numer > 0 && tb.denom > 0 => {
+            let duration = tb.calc_time(n_frames);
+            let whole = duration.seconds.saturating_mul(u64::from(sample_rate));
+            let frac = (duration.frac * f64::from(sample_rate)).round().max(0.0) as u64;
+            let total = whole.saturating_add(frac);
+            (total > 0).then_some(total)
+        }
+        Some(_) => None,
+        None => Some(n_frames),
+    }
+}
+
 /// Render a spectrogram PNG for `path`.
 pub fn render_spectrogram(
     path: &Path,
@@ -483,7 +505,12 @@ pub fn render_spectrogram(
             .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
             .ok_or("找不到音訊軌")?
             .clone();
-        let layout = track.codec_params.channels;
+        let layout = track.codec_params.channels.or_else(|| {
+            track
+                .codec_params
+                .channel_layout
+                .map(symphonia::core::audio::Layout::into_channels)
+        });
         let (decoder, sample_rate, channel_count, known_frames, layout) =
             if track.codec_params.codec == CODEC_TYPE_OPUS {
                 let channels = layout.map(|c| c.count()).unwrap_or(2);
@@ -508,11 +535,16 @@ pub fn render_spectrogram(
                 let decoder = symphonia::default::get_codecs()
                     .make(&track.codec_params, &DecoderOptions::default())
                     .map_err(|e| format!("不支援的編碼：{e}"))?;
+                let known_frames = known_pcm_frames(
+                    track.codec_params.n_frames,
+                    track.codec_params.time_base,
+                    sample_rate,
+                );
                 (
                     TrackDecoder::Symphonia(decoder),
                     sample_rate,
                     channel_count,
-                    track.codec_params.n_frames,
+                    known_frames,
                     layout,
                 )
             };
@@ -988,5 +1020,32 @@ mod tests {
         assert_eq!(json, r#"{"mode":"channel","index":1}"#);
         let mix: ChannelSelect = serde_json::from_str(r#"{"mode":"mix"}"#).unwrap();
         assert_eq!(mix, ChannelSelect::Mix);
+    }
+
+    #[test]
+    fn known_pcm_frames_converts_non_sample_time_bases() {
+        use symphonia::core::units::TimeBase;
+        // Sample-rate time base passes through unchanged.
+        assert_eq!(
+            known_pcm_frames(Some(480_000), Some(TimeBase::new(1, 48_000)), 48_000),
+            Some(480_000)
+        );
+        // Matroska 1 ms time base: 254,016 ms at 48 kHz = 12,192,768 PCM frames (not 5.29 s).
+        assert_eq!(
+            known_pcm_frames(Some(254_016), Some(TimeBase::new(1, 1_000)), 48_000),
+            Some(12_192_768)
+        );
+        assert_eq!(
+            known_pcm_frames(Some(1_500), Some(TimeBase::new(1, 1_000)), 44_100),
+            Some(66_150)
+        );
+        assert_eq!(
+            known_pcm_frames(Some(0), Some(TimeBase::new(1, 1_000)), 48_000),
+            None
+        );
+        assert_eq!(
+            known_pcm_frames(None, Some(TimeBase::new(1, 1_000)), 48_000),
+            None
+        );
     }
 }

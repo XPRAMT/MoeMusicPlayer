@@ -101,3 +101,15 @@ fn opus_in_matroska_and_webm_decodes_with_libopus() {
     assert_tone(&render(&webm), 48_000, 1_000, "webm");
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn flac_in_matroska_uses_container_time_base() {
+    // Matroska reports duration in container ticks (1 ms), not PCM sample frames; a 1 s 48 kHz
+    // FLAC track in MKV must render the full 1,000 ms rather than 1,000 / 48,000 = 20 ms.
+    assert_tone(
+        &render(&fixture("tone-1khz-flac.mkv")),
+        48_000,
+        1_000,
+        "mkv-flac",
+    );
+}
