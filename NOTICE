@@ -30,10 +30,15 @@ Unicode, and MPL-2.0 for the Symphonia audio decoders and a few others). They ar
 licenses and links in Settings > About and in licenses/credits.json. The MPL-2.0 packages remain under MPL-2.0;
 their source is available from the links given there.
 
-Modified MPL-2.0 code: the FLAC decoder (symphonia-bundle-flac 0.5.5, part of Symphonia,
-https://github.com/pdeljanov/Symphonia) is a modified version that adds 32-bit FLAC decoding. It remains under
-MPL-2.0; the modified source code is in vendor/symphonia-bundle-flac/ (full license text in
-vendor/symphonia-bundle-flac/LICENSE, changes listed in vendor/symphonia-bundle-flac/UPSTREAM.md).
+Modified MPL-2.0 code:
+- The FLAC decoder (symphonia-bundle-flac 0.5.5, part of Symphonia, https://github.com/pdeljanov/Symphonia) is a
+  modified version that adds 32-bit FLAC decoding. It remains under MPL-2.0; the modified source code is in
+  vendor/symphonia-bundle-flac/ (full license text in vendor/symphonia-bundle-flac/LICENSE, changes listed in
+  vendor/symphonia-bundle-flac/UPSTREAM.md).
+- The ISO/MP4 demuxer (symphonia-format-isomp4 0.5.5, part of Symphonia, https://github.com/pdeljanov/Symphonia) is a
+  modified version that handles text/short `ilst -> gnre` atoms and prevents short metadata atom underflow. It remains
+  under MPL-2.0; the modified source code is in vendor/symphonia-format-isomp4/ (full license text in
+  vendor/symphonia-format-isomp4/LICENSE, changes listed in vendor/symphonia-format-isomp4/UPSTREAM.md).
 
 Bundled native code (BSD-3-Clause notices)
 ------------------------------------------

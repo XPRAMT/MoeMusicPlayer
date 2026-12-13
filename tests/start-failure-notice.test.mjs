@@ -30,7 +30,9 @@ test('a rejected command is an unreachable server, an unplayable song, a replace
 test('the markers match the stable texts of the Rust side', () => {
   const rust = readFileSync(new URL('../crates/player-core/src/track_start.rs', import.meta.url), 'utf8');
   const unplayable = rust.match(/pub const TRACK_UNPLAYABLE: &str = "([^"]+)";/)?.[1];
+  const queueChanged = rust.match(/pub const QUEUE_CHANGED_ERROR_MARKER: &str = "([^"]+)";/)?.[1];
   assert.equal(classifyStartError(unplayable), 'unplayable');
+  assert.equal(classifyStartError(`${queueChanged}，請重新整理。`), 'queue-changed');
   const remote = readFileSync(new URL('../crates/player-core/src/remote.rs', import.meta.url), 'utf8');
   const linkLost = remote.match(/pub const REMOTE_LINK_LOST: &str = "([^"]+)";/)?.[1];
   const unreachable = remote.match(/pub const REMOTE_UNREACHABLE: &str = "([^"]+)";/)?.[1];
@@ -48,8 +50,11 @@ test('a snapshot reports a stream failure only when the error text becomes an un
 });
 
 test('a failed start in a snapshot is new once, whichever way the start was asked for', () => {
-  // The first snapshot only sets the baseline: a reloaded page does not replay an old failure.
+  // The first snapshot only sets the baseline unless `unseen: true` marks a cold-launch failure.
   assert.deepEqual(readStartFailure(null, { kind: 'unplayable', sequence: 4 }), { sequence: 4, kind: null });
+  assert.deepEqual(readStartFailure(null, { kind: 'unplayable', sequence: 4, unseen: false }), { sequence: 4, kind: null });
+  assert.deepEqual(readStartFailure(null, { kind: 'unplayable', sequence: 1, unseen: true }), { sequence: 1, kind: 'unplayable' });
+  assert.deepEqual(readStartFailure(null, { kind: 'other', sequence: 1, unseen: true }), { sequence: 1, kind: null });
   assert.deepEqual(readStartFailure(null, null), { sequence: 0, kind: null });
   // A higher number is a new failure of that kind.
   assert.deepEqual(readStartFailure(4, { kind: 'unreachable', sequence: 5 }), { sequence: 5, kind: 'unreachable' });

@@ -62,6 +62,8 @@ struct SharedService {
     /// The files of opened folders that the library does not have (ADR 0062): read by the actor and by the commands
     /// (lyrics, song information, queue page...) at the same time; it serialises itself.
     temporary: Arc<crate::temporary_library::TemporaryLibrary>,
+    /// Highest failure sequence already handed to the front end through `playback_get_snapshot`.
+    seen_start_failure_sequence: AtomicU64,
 }
 
 /// Cloneable Tauri-facing handle. The actor itself is detached and retained by
@@ -425,6 +427,7 @@ impl AndroidPlaybackService {
             queue_revision: AtomicU64::new(0),
             queue_order_generation: AtomicU64::new(0),
             temporary: Arc::new(crate::temporary_library::TemporaryLibrary::new()),
+            seen_start_failure_sequence: AtomicU64::new(0),
         });
 
         PROCESS_SERVICE
@@ -463,6 +466,21 @@ impl AndroidPlaybackService {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .at(monotonic_now_nanos())
+    }
+
+    /// Snapshot returned to the front end's `playback_get_snapshot`: marks an unseen start failure
+    /// once so cold-launch failures that occurred before the first poll still surface on screen,
+    /// without replaying after a page reload.
+    pub(crate) fn snapshot_for_frontend(&self) -> PlaybackSnapshot {
+        let mut snapshot = self.snapshot();
+        if let Some(failure) = snapshot.start_failure.as_mut() {
+            let previous = self
+                .0
+                .seen_start_failure_sequence
+                .fetch_max(failure.sequence, Ordering::AcqRel);
+            failure.unseen = failure.sequence > previous;
+        }
+        snapshot
     }
 
     /// The temporary library of opened folders (ADR 0062), the one the actor uses.
@@ -1942,6 +1960,7 @@ impl AndroidActor {
                 .map(|failure| crate::StartFailureNotice {
                     kind: failure.name(),
                     sequence: self.start_failures.0,
+                    unseen: false,
                 }),
             queue_order_generation: queue.map_or(0, PlaybackQueue::order_generation),
         };

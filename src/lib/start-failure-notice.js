@@ -56,18 +56,19 @@ export function snapshotReportsNewUnreachable(previousError, nextError) {
 /**
  * The failure a snapshot reports that was not seen before. The backend numbers the failed starts (`startFailure.sequence`
  * grows with each one), whichever way the start was asked for: a tap, a media key, the end of the previous track.
- * `lastSequence` is `null` before the first snapshot, which only sets the baseline (a reloaded page does not replay an
- * old failure).
+ * `lastSequence` is `null` before the first snapshot, which only sets the baseline unless the backend explicitly marks
+ * this snapshot's failure as `unseen: true` (e.g., a cold-launch Explorer open that failed before the first poll; a
+ * reloaded page sees `unseen: false` and never replays an old failure).
  * @param {number | null} lastSequence
- * @param {{ kind?: string, sequence?: number } | null | undefined} notice
+ * @param {{ kind?: string, sequence?: number, unseen?: boolean } | null | undefined} notice
  * @returns {{ sequence: number, kind: 'unreachable' | 'unplayable' | null }} the sequence to remember, and the kind to
  *   tell the user about (`null`: nothing new)
  */
 export function readStartFailure(lastSequence, notice) {
   const sequence = typeof notice?.sequence === 'number' ? notice.sequence : (lastSequence ?? 0);
-  if (lastSequence === null) return { sequence, kind: null };
+  const kind = notice?.kind === 'unreachable' || notice?.kind === 'unplayable' ? notice.kind : null;
+  if (lastSequence === null) return { sequence, kind: notice?.unseen === true ? kind : null };
   if (!notice || sequence <= lastSequence) return { sequence: Math.max(sequence, lastSequence), kind: null };
-  const kind = notice.kind === 'unreachable' || notice.kind === 'unplayable' ? notice.kind : null;
   return { sequence, kind };
 }
 

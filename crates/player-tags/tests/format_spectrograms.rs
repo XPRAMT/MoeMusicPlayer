@@ -33,7 +33,17 @@ fn peak_hz(image: &Spectrogram) -> f64 {
 }
 
 fn assert_tone(image: &Spectrogram, rate: u32, duration_ms: u64, name: &str) {
-    assert_eq!((image.sample_rate, image.channels), (rate, 1), "{name}");
+    assert_tone_channels(image, rate, 1, duration_ms, name);
+}
+
+fn assert_tone_channels(
+    image: &Spectrogram,
+    rate: u32,
+    channels: u32,
+    duration_ms: u64,
+    name: &str,
+) {
+    assert_eq!((image.sample_rate, image.channels), (rate, channels), "{name}");
     assert!(
         image.duration_ms.abs_diff(duration_ms) <= 60,
         "{name}: {} ms",
@@ -111,5 +121,16 @@ fn flac_in_matroska_uses_container_time_base() {
         48_000,
         1_000,
         "mkv-flac",
+    );
+}
+
+#[test]
+fn m4a_with_utf8_one_byte_gnre_atom_renders_spectrogram() {
+    assert_tone_channels(
+        &render(&fixture("tone-1khz-aac-text-gnre.m4a")),
+        44_100,
+        2,
+        1_000,
+        "m4a-text-gnre",
     );
 }

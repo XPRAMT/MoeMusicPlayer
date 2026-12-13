@@ -1897,7 +1897,10 @@
     const take = createExternalOpenTaker(
       () => invokeCommand('android_external_open', {}),
       (error) => {
-        playbackError = getErrorText(error);
+        const text = getErrorText(error);
+        const kind = classifyStartError(text);
+        if (kind === 'unreachable' || kind === 'unplayable') showStartNotice(kind);
+        else if (kind !== 'superseded') showStartNotice('unplayable');
       },
     );
     const onExternalOpen = (): void => {

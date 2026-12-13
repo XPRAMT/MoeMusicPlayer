@@ -37,6 +37,10 @@ smb-rpc = { path = "vendor/smb-rs/smb-rpc" }
 # adds 32-bit frames and the 33-bit side subframe; one decoder for Windows, Android and the
 # spectrogram (MPL-2.0; see vendor/symphonia-bundle-flac/UPSTREAM.md and ADR 0043).
 symphonia-bundle-flac = { path = "vendor/symphonia-bundle-flac" }
+# Symphonia 0.5.5's MP4 demuxer aborts on non-standard / 1-byte UTF-8 `ilst -> gnre` atoms and
+# can underflow on short metadata atoms; one demuxer for Windows playback (rodio) and the
+# spectrogram (MPL-2.0; see vendor/symphonia-format-isomp4/UPSTREAM.md).
+symphonia-format-isomp4 = { path = "vendor/symphonia-format-isomp4" }
 
 # The Android APK is a dev-profile build: without this its native library carries ~380 MB of Rust debug info.
 [profile.dev]

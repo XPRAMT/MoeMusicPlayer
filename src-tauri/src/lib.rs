@@ -868,6 +868,8 @@ struct WindowsPlaybackService {
     restore_warning: Mutex<Option<String>>,
     /// How many starts of a track failed so far, and why the last one did (`StartFailureNotice`).
     start_failures: Mutex<(u64, Option<player_core::StartFailure>)>,
+    /// Highest failure sequence already handed to the front end through `playback_get_snapshot`.
+    seen_start_failure_sequence: AtomicU64,
 }
 
 #[cfg(target_os = "windows")]
@@ -1629,6 +1631,7 @@ impl WindowsPlaybackService {
             persisted_queue_layout: Mutex::new(None),
             restore_warning: Mutex::new(None),
             start_failures: Mutex::new((0, None)),
+            seen_start_failure_sequence: AtomicU64::new(0),
         }
     }
 
@@ -1654,6 +1657,18 @@ impl WindowsPlaybackService {
             self.note_start_failure(failure);
         }
         playback_audio_error_message(error)
+    }
+
+    /// Classify a track-start failure message, note it for the snapshot, and return the stable notice text
+    /// for the front end (while leaving superseded / stale queue-order rejections as-is).
+    fn start_error_message(&self, error: String) -> String {
+        match player_core::StartFailure::from_message(&error) {
+            None => error,
+            Some(failure) => {
+                self.note_start_failure(failure);
+                failure.message().to_owned()
+            }
+        }
     }
 
     /// The accounting id of a track that is loaded: its listening time goes to the database that holds the track (the
@@ -1824,10 +1839,25 @@ impl WindowsPlaybackService {
                 failures.1.map(|failure| StartFailureNotice {
                     kind: failure.name(),
                     sequence: failures.0,
+                    unseen: false,
                 })
             },
             queue_order_generation,
         }
+    }
+
+    /// Snapshot returned to the front end's `playback_get_snapshot`: marks an unseen start failure
+    /// once so cold-launch failures that occurred before the first poll still surface on screen,
+    /// without replaying after a page reload.
+    fn snapshot_for_frontend(&self) -> PlaybackSnapshot {
+        let mut snapshot = self.snapshot();
+        if let Some(failure) = snapshot.start_failure.as_mut() {
+            let previous = self
+                .seen_start_failure_sequence
+                .fetch_max(failure.sequence, Ordering::AcqRel);
+            failure.unseen = failure.sequence > previous;
+        }
+        snapshot
     }
 }
 
@@ -2312,7 +2342,8 @@ fn apply_system_media_event(
                 player_db::LibrarySourceScope::All,
                 &track_id.to_string(),
                 None,
-            )?;
+            )
+            .map_err(|error| playback.start_error_message(error))?;
             let PreparedTrackChange {
                 ticket,
                 track,
@@ -2346,7 +2377,9 @@ fn apply_system_media_event(
         }
         SystemMediaEvent::NextRequested => {
             if let Some(database) = database {
-                if let Some(change) = navigate_queue(database, playback, true)? {
+                if let Some(change) = navigate_queue(database, playback, true)
+                    .map_err(|error| playback.start_error_message(error))?
+                {
                     let PreparedTrackChange {
                         ticket,
                         track,
@@ -2366,7 +2399,9 @@ fn apply_system_media_event(
         }
         SystemMediaEvent::PreviousRequested => {
             if let Some(database) = database {
-                if let Some(change) = navigate_queue(database, playback, false)? {
+                if let Some(change) = navigate_queue(database, playback, false)
+                    .map_err(|error| playback.start_error_message(error))?
+                {
                     let PreparedTrackChange {
                         ticket,
                         track,
@@ -2522,6 +2557,8 @@ fn remote_server_key_of(uri: &str) -> Option<String> {
 struct StartFailureNotice {
     kind: &'static str,
     sequence: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unseen: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -10094,11 +10131,11 @@ async fn playback_get_snapshot(state: State<'_, AppState>) -> Result<PlaybackSna
         if let Some(system_media) = state.system_media.as_ref() {
             system_media.pump(playback, state.database.as_ref());
         }
-        Ok(playback.snapshot())
+        Ok(playback.snapshot_for_frontend())
     }
     #[cfg(target_os = "android")]
     {
-        Ok(android_playback_service(&state)?.snapshot())
+        Ok(android_playback_service(&state)?.snapshot_for_frontend())
     }
     #[cfg(not(any(target_os = "windows", target_os = "android")))]
     {
@@ -10497,7 +10534,8 @@ async fn playback_play(
             list_scope(&state)?,
             &track_id,
             queue_source,
-        )?;
+        )
+        .map_err(|error| service.start_error_message(error))?;
         let PreparedTrackChange {
             ticket,
             track,
@@ -10730,7 +10768,9 @@ async fn playback_next(state: State<'_, AppState>) -> Result<PlaybackSnapshot, S
                 .unwrap_or_else(|| "曲庫資料庫尚未開啟。".to_owned())
         })?;
         let service = windows_playback_service(&state)?;
-        if let Some(change) = navigate_queue(database, service, true)? {
+        if let Some(change) = navigate_queue(database, service, true)
+            .map_err(|error| service.start_error_message(error))?
+        {
             let PreparedTrackChange {
                 ticket,
                 track,
@@ -10767,7 +10807,9 @@ async fn playback_previous(state: State<'_, AppState>) -> Result<PlaybackSnapsho
                 .unwrap_or_else(|| "曲庫資料庫尚未開啟。".to_owned())
         })?;
         let service = windows_playback_service(&state)?;
-        if let Some(change) = navigate_queue(database, service, false)? {
+        if let Some(change) = navigate_queue(database, service, false)
+            .map_err(|error| service.start_error_message(error))?
+        {
             let PreparedTrackChange {
                 ticket,
                 track,
@@ -11919,9 +11961,20 @@ fn temporary_tag_reader(app: &AppHandle) -> Arc<temporary_library::TagReader> {
 
 /// Play a file opened from Explorer with the audio files of its folder as the queue (ADR 0009, ADR 0062): the queue and
 /// the temporary library are the shared ones (`temporary_library`); the file is opened before anything changes, and a
-/// failure leaves the queue and the track that play as they are.
+/// failure leaves the queue and the track that play as they are and records the failure for the front-end notice.
 #[cfg(target_os = "windows")]
 fn open_external_audio_path(
+    database: Option<&Database>,
+    service: &WindowsPlaybackService,
+    selected_path: &std::path::Path,
+    read_tags: Arc<temporary_library::TagReader>,
+) -> Result<(), String> {
+    open_external_audio_path_inner(database, service, selected_path, read_tags)
+        .map_err(|error| service.start_error_message(error))
+}
+
+#[cfg(target_os = "windows")]
+fn open_external_audio_path_inner(
     database: Option<&Database>,
     service: &WindowsPlaybackService,
     selected_path: &std::path::Path,
@@ -11994,8 +12047,10 @@ fn open_external_audio_path(
             service.accounting_id_for(selected_id),
         )
         .map_err(|error| playback_audio_error_message(&error))?;
+    // Keep `playback_audio_error_message` here (not `wait_track_load`) because the outer wrapper passes
+    // errors through `start_error_message` once, preventing double sequence increments.
     ticket
-        .wait(Duration::from_secs(10))
+        .wait(TRACK_LOAD_WAIT)
         .map_err(|error| playback_audio_error_message(&error))?;
 
     *service
@@ -17978,5 +18033,97 @@ mod windows_library_integration_tests {
         );
         change.ticket.wait(Duration::from_secs(2)).unwrap();
         assert!(fixture.service.snapshot().start_failure.is_none());
+    }
+
+    #[test]
+    fn explorer_open_failure_preserves_state_and_marks_unseen_once_for_frontend() {
+        let fixture = WalkFixture::playing_first_of_three();
+        let temporary = TestDirectory::new();
+        let opened_folder = temporary.0.join("opened-fail");
+        fs::create_dir_all(&opened_folder).unwrap();
+        let bad_file = opened_folder.join("broken.m4a");
+        fs::write(&bad_file, b"not-valid-audio").unwrap();
+        let bad_canonical = fs::canonicalize(&bad_file).unwrap();
+        fixture.failing.lock().unwrap().push(bad_canonical);
+
+        let error = open_external_audio_path(
+            Some(&fixture.database),
+            &fixture.service,
+            &bad_file,
+            fixture_tag_reader(),
+        )
+        .expect_err("broken file should fail to start");
+        assert_eq!(error, player_core::TRACK_UNPLAYABLE);
+
+        let internal = fixture.service.snapshot();
+        assert_eq!(
+            internal.current_track.map(|track| track.id),
+            Some(fixture.order[0])
+        );
+        assert_eq!(fixture.cursor(), 0);
+        let internal_notice = internal.start_failure.expect("failure recorded");
+        assert_eq!(
+            (
+                internal_notice.kind,
+                internal_notice.sequence,
+                internal_notice.unseen
+            ),
+            ("unplayable", 1, false)
+        );
+
+        let first_frontend = fixture.service.snapshot_for_frontend();
+        let first_notice = first_frontend
+            .start_failure
+            .expect("first frontend snapshot carries unseen notice");
+        assert_eq!(
+            (first_notice.kind, first_notice.sequence, first_notice.unseen),
+            ("unplayable", 1, true)
+        );
+        let second_frontend = fixture.service.snapshot_for_frontend();
+        let second_notice = second_frontend
+            .start_failure
+            .expect("second frontend snapshot keeps sequence");
+        assert_eq!(
+            (
+                second_notice.kind,
+                second_notice.sequence,
+                second_notice.unseen
+            ),
+            ("unplayable", 1, false)
+        );
+    }
+
+    #[test]
+    fn start_error_message_filters_superseded_and_queue_changed_without_noting_failure() {
+        let fixture = WalkFixture::playing_first_of_three();
+        assert_eq!(
+            fixture
+                .service
+                .start_error_message("播放佇列項目已變更，請重新整理。".to_owned()),
+            "播放佇列項目已變更，請重新整理。"
+        );
+        assert_eq!(
+            fixture
+                .service
+                .start_error_message(player_core::LOAD_SUPERSEDED.to_owned()),
+            player_core::LOAD_SUPERSEDED
+        );
+        assert!(fixture.service.snapshot().start_failure.is_none());
+
+        assert_eq!(
+            fixture
+                .service
+                .start_error_message("找不到音訊檔案".to_owned()),
+            player_core::TRACK_UNPLAYABLE
+        );
+        let notice = fixture
+            .service
+            .snapshot_for_frontend()
+            .start_failure
+            .expect("unplayable error should note start failure");
+        assert_eq!(
+            (notice.kind, notice.sequence, notice.unseen),
+            ("unplayable", 1, true)
+        );
     }
 }
