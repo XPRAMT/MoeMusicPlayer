@@ -63,7 +63,16 @@ fn supported_file_decoders_report_duration_and_seek_with_audio_timebase() {
 #[test]
 fn aac_lc_m4a_decoder_reports_duration_and_decodes_frames_without_output_device() {
     let fixture_path = fixture("aac-lc.m4a");
-    let mut inputs = vec![(fixture_path, Some(Duration::from_secs(1)))];
+    let text_gnre_fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("player-tags")
+        .join("tests")
+        .join("fixtures")
+        .join("tone-1khz-aac-text-gnre.m4a");
+    let mut inputs = vec![
+        (fixture_path, Some(Duration::from_secs(1))),
+        (text_gnre_fixture, Some(Duration::from_secs(1))),
+    ];
     if let Some(path) = std::env::var_os("MOEMUSICPLAYER_AAC_M4A_PATH") {
         inputs.push((PathBuf::from(path), None));
     }

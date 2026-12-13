@@ -90,5 +90,6 @@ pub use seek::{
 };
 
 pub use track_start::{
-    is_track_unplayable, natural_walk_cursors, NaturalWalk, StartFailure, TRACK_UNPLAYABLE,
+    is_track_unplayable, natural_walk_cursors, NaturalWalk, StartFailure,
+    QUEUE_CHANGED_ERROR_MARKER, TRACK_UNPLAYABLE,
 };

@@ -15,6 +15,10 @@ use crate::{is_remote_unreachable, QueueRepeatMode, LOAD_SUPERSEDED, REMOTE_LINK
 /// text, and for `REMOTE_LINK_LOST` when the server could not be reached.
 pub const TRACK_UNPLAYABLE: &str = "無法播放這首歌";
 
+/// Error marker when a chosen queue entry belongs to an older queue order; the front end reloads
+/// the queue list and shows its own queue-changed notice rather than [`TRACK_UNPLAYABLE`].
+pub const QUEUE_CHANGED_ERROR_MARKER: &str = "播放佇列項目已變更";
+
 /// Why a track could not be started.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartFailure {
@@ -26,9 +30,12 @@ pub enum StartFailure {
 
 impl StartFailure {
     /// Classify the message of a failed start. `None` for a start that was replaced by a newer choice (nothing is
-    /// reported for it).
+    /// reported for it) or a stale queue order selection (the queue reloads instead).
     pub fn from_message(message: &str) -> Option<Self> {
-        if message.contains(LOAD_SUPERSEDED) || message == "superseded" {
+        if message.contains(LOAD_SUPERSEDED)
+            || message == "superseded"
+            || message.contains(QUEUE_CHANGED_ERROR_MARKER)
+        {
             None
         } else if is_remote_unreachable(message) {
             Some(Self::Unreachable)
@@ -160,6 +167,10 @@ mod tests {
         );
         assert_eq!(StartFailure::from_message(LOAD_SUPERSEDED), None);
         assert_eq!(StartFailure::from_message("superseded"), None);
+        assert_eq!(
+            StartFailure::from_message("播放佇列項目已變更，請重新整理。"),
+            None
+        );
         assert!(is_track_unplayable(StartFailure::Unplayable.message()));
         assert!(!is_track_unplayable(StartFailure::Unreachable.message()));
         assert_eq!(

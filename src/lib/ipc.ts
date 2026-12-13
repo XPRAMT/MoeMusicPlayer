@@ -904,7 +904,7 @@ export interface PlaybackSnapshot {
   /** Windows only: the output's sample-rate path. */
   outputFormat?: PlaybackOutputFormat | null;
   /** The newest start of a track that could not happen; `sequence` grows with each one (ADR 0036). */
-  startFailure?: { kind: 'unreachable' | 'unplayable'; sequence: number } | null;
+  startFailure?: { kind: 'unreachable' | 'unplayable'; sequence: number; unseen?: boolean } | null;
   /** The queue's order generation (0 without a queue): a change means the list of the queue page is out of date. */
   queueOrderGeneration?: number;
 }
