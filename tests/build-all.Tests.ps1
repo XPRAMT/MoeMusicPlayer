@@ -115,7 +115,8 @@ $packageJson = [pscustomobject]@{ name = 'moe-build-all-fixture'; private = $tru
 [IO.File]::WriteAllText((Join-Path $fixture 'package.json'), $packageJson, [Text.UTF8Encoding]::new($false))
 $fakeBuild = @(
     'param([switch]$Fast, [switch]$SkipFrontendBuild)',
-    'if (-not $Fast) { throw "Expected -Fast" }',
+    'if ($env:FAKE_EXPECT_FAST -eq "1" -and -not $Fast) { throw "Expected -Fast" }',
+    'if ($env:FAKE_EXPECT_FAST -eq "0" -and $Fast) { throw "Expected no -Fast" }',
     'if (-not $SkipFrontendBuild) { throw "Expected -SkipFrontendBuild: build-all builds the frontend once" }',
     'if (-not (Test-Path (Join-Path $PSScriptRoot "../frontend-built.txt"))) { throw "The frontend was not built before the build started" }',
     '[IO.File]::WriteAllText((Join-Path $PSScriptRoot "../android-build-ran.txt"), "x")',
@@ -141,6 +142,7 @@ try {
     # Each device installs exactly once, on a transport whose model is that device's model.
     $expect = @{
         'success' = @{ Exit = 0; Models = '23046RP50C,G8142,NX809J'; Args = @() }
+        'full-success' = @{ Exit = 0; Models = '23046RP50C,G8142,NX809J'; Args = @() }
         'recompile' = @{ Exit = 0; Models = '23046RP50C,G8142,NX809J'; Args = @() }
         'usb-transport' = @{ Exit = 0; Models = '23046RP50C,G8142,NX809J'; Args = @('-InstallOnly') }
         'address-reused' = @{ Exit = 0; Models = '23046RP50C,NX809J'; Args = @('-InstallOnly') }
@@ -149,20 +151,23 @@ try {
         'build-failure' = @{ Exit = 1; Models = ''; Args = @() }
         'frontend-failure' = @{ Exit = 1; Models = ''; Args = @() }
     }
-    foreach ($scenario in @('success', 'recompile', 'usb-transport', 'address-reused', 'dry-run', 'install-failure', 'build-failure', 'frontend-failure')) {
+    foreach ($scenario in @('success', 'full-success', 'recompile', 'usb-transport', 'address-reused', 'dry-run', 'install-failure', 'build-failure', 'frontend-failure')) {
+        $fastRun = $scenario -ne 'full-success'
         $env:FAKE_ADB_FAIL = if ($scenario -eq 'install-failure') { '1' } else { '0' }
         $env:FAKE_BUILD_FAIL = if ($scenario -eq 'build-failure') { '1' } else { '0' }
         $env:FAKE_ADB_USB = if ($scenario -eq 'usb-transport') { '1' } else { '0' }
         $env:FAKE_ADB_REUSE = if ($scenario -eq 'address-reused') { '1' } else { '0' }
         $env:FAKE_FRONTEND_FAIL = if ($scenario -eq 'frontend-failure') { '1' } else { '0' }
         $env:FAKE_MAIN_COMPILES = if ($scenario -eq 'recompile') { '2' } else { '1' }
+        $env:FAKE_EXPECT_FAST = if ($fastRun) { '1' } else { '0' }
         if (Test-Path $env:FAKE_ADB_CALLS) { Remove-Item $env:FAKE_ADB_CALLS }
         foreach ($marker in @('frontend-built.txt', 'android-build-ran.txt')) { Remove-Item -LiteralPath (Join-Path $fixture $marker) -ErrorAction SilentlyContinue }
         $extra = $expect[$scenario].Args
         $timer = [Diagnostics.Stopwatch]::StartNew()
         # Output goes to a file (read below for the NOTE line), then to the host as before.
         $runLog = Join-Path $fixture "run-$scenario.log"
-        $runArguments = (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $fixture 'scripts/build-all.ps1') + '"'), '-SkipWindows') + @($extra)) -join ' '
+        $fastArgument = if ($fastRun) { @('-Fast') } else { @() }
+        $runArguments = (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $fixture 'scripts/build-all.ps1') + '"'), '-SkipWindows') + $fastArgument + @($extra)) -join ' '
         $run = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $runArguments -NoNewWindow -PassThru -RedirectStandardOutput $runLog -RedirectStandardError "$runLog.err"
         $null = $run.Handle
         $run.WaitForExit()
@@ -178,20 +183,21 @@ try {
         # The frontend is built once before any build; install-only runs build nothing; a failed frontend stops the run.
         $frontendBuilt = Test-Path -LiteralPath (Join-Path $fixture 'frontend-built.txt')
         $buildRan = Test-Path -LiteralPath (Join-Path $fixture 'android-build-ran.txt')
-        $expectBuild = $scenario -in @('success', 'recompile', 'build-failure')
+        $expectBuild = $scenario -in @('success', 'full-success', 'recompile', 'build-failure')
         if ($frontendBuilt -ne $expectBuild) { throw "$scenario frontend built: $frontendBuilt" }
         if ($buildRan -ne $expectBuild) { throw "$scenario Android build ran: $buildRan" }
         # CARGO_TERM_VERBOSE reaches the build children only, not the frontend build or the caller.
         if ($frontendBuilt -and [IO.File]::ReadAllText((Join-Path $fixture 'frontend-built.txt')) -ne 'unset') { throw "$scenario CARGO_TERM_VERBOSE leaked to the frontend build" }
         if ($null -ne $env:CARGO_TERM_VERBOSE) { throw "$scenario CARGO_TERM_VERBOSE leaked to the caller" }
-        if ($scenario -in @('success', 'recompile')) {
+        if ($scenario -in @('success', 'full-success', 'recompile')) {
             $history = @(Get-Content -LiteralPath (Join-Path $fixture 'release/build-all-timings.jsonl') -Encoding UTF8)[-1] | ConvertFrom-Json
             $steps = @($history.steps | ForEach-Object { $_.step })
             if ($steps[0] -ne 'Clean old build data' -or $steps[1] -ne 'Frontend build (once, shared)') { throw "Unexpected step order: $($steps -join ', ')" }
-            $androidStep = @($history.steps | Where-Object step -eq 'Android fast build')[0]
+            $androidName = if ($fastRun) { 'Android fast build' } else { 'Android build' }
+            $androidStep = @($history.steps | Where-Object step -eq $androidName)[0]
             $firstReason = 'the file `src-tauri\build-version.txt` has changed (1 -> 2)'
             $secondReason = 'the file `dist\index.html` has changed (3 -> 4)'
-            $expectedDetail = if ($scenario -eq 'success') { "built alone; main crate compiled 1x; dirty: (1) $firstReason" } else { "built alone; main crate compiled 2x (expected 1x); dirty: (1) $firstReason; (2) $secondReason" }
+            $expectedDetail = if ($scenario -ne 'recompile') { "built alone; main crate compiled 1x; dirty: (1) $firstReason" } else { "built alone; main crate compiled 2x (expected 1x); dirty: (1) $firstReason; (2) $secondReason" }
             if ($androidStep.detail -ne $expectedDetail) { throw "$scenario detail [$($androidStep.detail)], expected [$expectedDetail]" }
             $note = [regex]::Escape("second time because: $secondReason")
             if (($scenario -eq 'recompile') -ne ($runOutput -match $note)) { throw "$scenario NOTE with the second reason: expected $($scenario -eq 'recompile')" }
@@ -199,7 +205,7 @@ try {
         Write-Host ("PASS: {0} (exit {1}, {2:N1} s) {3}" -f $scenario, $exit, $timer.Elapsed.TotalSeconds, ($calls -join ', '))
         Start-Sleep -Seconds 1
     }} finally {
-    foreach ($name in @('FAKE_ADB_CALLS', 'FAKE_ADB_FAIL', 'FAKE_BUILD_FAIL', 'FAKE_ADB_USB', 'FAKE_ADB_REUSE', 'FAKE_FRONTEND_FAIL', 'FAKE_MAIN_COMPILES')) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+    foreach ($name in @('FAKE_ADB_CALLS', 'FAKE_ADB_FAIL', 'FAKE_BUILD_FAIL', 'FAKE_ADB_USB', 'FAKE_ADB_REUSE', 'FAKE_FRONTEND_FAIL', 'FAKE_MAIN_COMPILES', 'FAKE_EXPECT_FAST')) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
     if ($null -ne $oldCargoVerbose) { $env:CARGO_TERM_VERBOSE = $oldCargoVerbose }
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }

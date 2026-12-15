@@ -43,7 +43,11 @@ fn assert_tone_channels(
     duration_ms: u64,
     name: &str,
 ) {
-    assert_eq!((image.sample_rate, image.channels), (rate, channels), "{name}");
+    assert_eq!(
+        (image.sample_rate, image.channels),
+        (rate, channels),
+        "{name}"
+    );
     assert!(
         image.duration_ms.abs_diff(duration_ms) <= 60,
         "{name}: {} ms",

@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build:all": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/build-all.ps1",
+    "build:all:fast": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/build-all.ps1 -Fast",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "android:build:arm64": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android-release.ps1 -Debuggable",

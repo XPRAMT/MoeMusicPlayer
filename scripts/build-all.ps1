@@ -1,12 +1,16 @@
-<# One command: clean old build data, build the frontend once, fast Windows build/deploy/CDP restart, fast Android
-build/deploy. The frontend (npm run build -> dist/) is built once before the two builds start and both builds run with
+<# One command: clean old build data, build the frontend once, Windows build/deploy/CDP restart, Android build/deploy.
+-Fast runs the fast child builds instead of the full optimized ones. The frontend (npm run build ->
+dist/) is built once before the two builds start and both builds run with
 -SkipFrontendBuild (Tauri's beforeBuildCommand off): two builds rewriting dist/ at the same time made the Android
 build compile the main crate twice and could embed a half-written frontend.
--InstallOnly: skip cleaning and both builds; install the existing fast APK on the Android devices.
+-InstallOnly: skip cleaning and both builds; install the existing APK on the Android devices.
 -DryRun: like -InstallOnly, but only find each device and report which transport it would use (no install, no history). #>
-param([switch]$SkipWindows, [switch]$SkipAndroid, [switch]$DeepClean, [switch]$InstallOnly, [switch]$DryRun)
+param([switch]$SkipWindows, [switch]$SkipAndroid, [switch]$DeepClean, [switch]$InstallOnly, [switch]$DryRun, [switch]$Fast)
 if ($DryRun) { $InstallOnly = $true }
 if ($InstallOnly) { $SkipWindows = $true }
+# -Fast selects the fast child builds (opt-level 1, no LTO, no AAB); npm run build:all:fast passes it, build:all does not.
+$fast = $Fast.IsPresent
+$fastWord = if ($fast) { ' fast' } else { '' }
 $ErrorActionPreference = 'Stop'
 # Builds and tests run below normal priority so the rest of the PC (the user's work, other sessions) keeps the CPU it
 # needs; every process this script starts inherits the class. The player itself is started at normal priority.
@@ -133,7 +137,8 @@ function Start-Build([string]$Script, [string]$LogName) {
     $log = Join-Path $logDirectory $LogName
     $stderr = "$log.stderr.log"
     Write-Host "Build started: $Script; log $log"
-    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $PSScriptRoot $Script) + '" -Fast -SkipFrontendBuild'
+    $fastArgument = if ($fast) { ' -Fast' } else { '' }
+    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $PSScriptRoot $Script) + '"' + $fastArgument + ' -SkipFrontendBuild'
     # CARGO_TERM_VERBOSE makes cargo print why it recompiles a crate ("Dirty <crate>: <reason>"); Gradle passes the
     # environment on to android-studio-script's cargo. Set only around the start of this child, then restored, so
     # neither this script's other commands nor the user's environment see it.
@@ -482,7 +487,7 @@ $buildsFrontend = -not $InstallOnly -and -not ($SkipWindows -and $SkipAndroid)
 if (-not $InstallOnly) { $planned += 'Clean old build data' }
 if ($buildsFrontend) { $planned += 'Frontend build (once, shared)' }
 if (-not $InstallOnly) { $planned += 'Builds: Windows + Android in parallel' }
-if (-not $SkipWindows) { $planned += 'Windows fast build + verified deploy', $restartStep }
+if (-not $SkipWindows) { $planned += "Windows$fastWord build + verified deploy", $restartStep }
 # A device is identified by its model (ro.product.model), never by an address alone: an address can be reused by
 # another device. Addresses lists every place it is known to answer; add more as they appear.
 $devices = @(
@@ -493,7 +498,7 @@ $devices = @(
 $installStep = 'Android installs (3 devices, parallel)'
 if ($DryRun) { $installStep = 'Android device discovery (dry run, parallel)' }
 if (-not $SkipAndroid) {
-    if (-not $InstallOnly) { $planned += 'Android fast build' }
+    if (-not $InstallOnly) { $planned += "Android$fastWord build" }
     $planned += 'Android APK + adb preflight', $installStep
     foreach ($device in $devices) { $planned += "Android install $($device.Name) [model $($device.Model)]" }
 }
@@ -516,8 +521,8 @@ try {
                 $seconds = Wait-Build $script:windowsBuild
                 $detail = if ($SkipAndroid) { 'built alone' } else { 'built in parallel with Android' }
                 $detail = Add-MainCrateDetail $detail $script:windowsBuild 'Windows'
-                $results.Add([pscustomobject]@{ Step = 'Windows fast build + verified deploy'; Result = 'OK'; Seconds = $seconds; Detail = $detail })
-                Write-Host ("--- Windows fast build done in {0:N1} s ---" -f $seconds)
+                $results.Add([pscustomobject]@{ Step = "Windows$fastWord build + verified deploy"; Result = 'OK'; Seconds = $seconds; Detail = $detail })
+                Write-Host ("--- Windows$fastWord build done in {0:N1} s ---" -f $seconds)
                 $timer = [Diagnostics.Stopwatch]::StartNew()
                 try { Restart-Windows }
                 catch {
@@ -533,15 +538,15 @@ try {
                 $seconds = Wait-Build $script:androidBuild
                 $detail = if ($SkipWindows) { 'built alone' } else { 'built in parallel with Windows' }
                 $detail = Add-MainCrateDetail $detail $script:androidBuild 'Android'
-                $results.Add([pscustomobject]@{ Step = 'Android fast build'; Result = 'OK'; Seconds = $seconds; Detail = $detail })
-                Write-Host ("--- Android fast build done in {0:N1} s ---" -f $seconds)
+                $results.Add([pscustomobject]@{ Step = "Android$fastWord build"; Result = 'OK'; Seconds = $seconds; Detail = $detail })
+                Write-Host ("--- Android$fastWord build done in {0:N1} s ---" -f $seconds)
             }
         }
         finally {
             $script:ramInfo = Stop-RamSampler $sampler
         }
         $script:buildWallSeconds = [math]::Round(((Get-Date) - $phaseStarted).TotalSeconds, 1)
-        Write-Host ("  builds overlapped: wall {0:N1} s (Windows {1:N1} s + Android {2:N1} s counted from their own start)" -f $script:buildWallSeconds, [double](($results | Where-Object Step -like 'Windows fast build*' | Measure-Object Seconds -Sum).Sum), [double](($results | Where-Object Step -eq 'Android fast build' | Measure-Object Seconds -Sum).Sum))
+        Write-Host ("  builds overlapped: wall {0:N1} s (Windows {1:N1} s + Android {2:N1} s counted from their own start)" -f $script:buildWallSeconds, [double](($results | Where-Object Step -like "Windows$fastWord build*" | Measure-Object Seconds -Sum).Sum), [double](($results | Where-Object Step -eq "Android$fastWord build" | Measure-Object Seconds -Sum).Sum))
     } }
     if (-not $SkipAndroid) {
         $apk = Join-Path $repoRoot 'src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk'

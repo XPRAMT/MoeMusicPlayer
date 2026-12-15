@@ -18076,7 +18076,11 @@ mod windows_library_integration_tests {
             .start_failure
             .expect("first frontend snapshot carries unseen notice");
         assert_eq!(
-            (first_notice.kind, first_notice.sequence, first_notice.unseen),
+            (
+                first_notice.kind,
+                first_notice.sequence,
+                first_notice.unseen
+            ),
             ("unplayable", 1, true)
         );
         let second_frontend = fixture.service.snapshot_for_frontend();
