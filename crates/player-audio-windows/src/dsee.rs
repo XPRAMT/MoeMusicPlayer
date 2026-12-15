@@ -223,7 +223,7 @@ impl MediaSource for ProbeSource {
     }
 }
 
-/// Read the header of `path`, a local file or a remote pseudo path alike. Only the first blocks are read, and a failure
+/// Only the first blocks are read, and a failure
 /// (the server cannot be reached, an unknown format) leaves the facts unknown instead of failing the track.
 fn probe(path: &Path) -> Probed {
     // This read is not the playing track's: its failure must not look like the track's stream giving up.

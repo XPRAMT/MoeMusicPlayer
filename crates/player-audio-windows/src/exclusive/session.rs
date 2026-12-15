@@ -114,8 +114,7 @@ impl SampleRing {
         let _ = self.space.wait_timeout(state, timeout);
     }
 
-    /// Take up to `out.len()` samples (whole frames); returns how many were written to `out`. The request is timed
-    /// even when the ring has nothing (an underrun): the position was true then and stands still.
+    /// The request is timed even when the ring has nothing (an underrun): the position was true then and stands still.
     pub(crate) fn pop_into(&self, out: &mut [f32]) -> usize {
         let now = Instant::now();
         let mut state = self.lock();
@@ -388,7 +387,7 @@ impl Session {
         played
     }
 
-    /// Stop the threads. The endpoint is released when the render thread ends, and a new exclusive stream cannot open
+    /// The endpoint is released when the render thread ends, and a new exclusive stream cannot open
     /// before that, so this waits for it a little; a driver call that never returns is left to finish on its own
     /// thread instead of taking the caller with it.
     pub(crate) fn close(mut self) {

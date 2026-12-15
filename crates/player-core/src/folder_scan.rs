@@ -155,8 +155,6 @@ fn is_excluded(path: &Path, excluded: &[PathBuf]) -> bool {
     excluded.iter().any(|folder| path.starts_with(folder))
 }
 
-/// Walk the folder source `root`, whose folder is `root_path` (already resolved by the platform, for example to a
-/// Windows extended-length path). The caller checks that the source kind is its own.
 ///
 /// An unreadable root is `Unavailable`; an unreadable subfolder or entry is an error and makes the scan `Incomplete`;
 /// neither ever lets the sync delete mappings. Folders in `excluded` (canonical paths, 「排除資料夾」) and everything

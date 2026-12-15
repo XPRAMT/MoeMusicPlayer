@@ -1849,7 +1849,6 @@ impl ThemePreferences {
 }
 
 impl Database {
-    /// Open an existing database only after a structural check on a genuinely read-only handle.
     /// This method never rebuilds or replaces the database and checks before writable migrations.
     pub fn open_checked(path: impl AsRef<Path>) -> Result<Self, DatabaseError> {
         let collation_spec = MusicCollationSpec::system_default();
@@ -2365,7 +2364,7 @@ impl Database {
         (labels, groups)
     }
 
-    /// Build group boundaries for an already sorted sequence of labels. This is used for merged
+    /// This is used for merged
     /// Windows library results, where part of the sequence comes from the in-memory SQLite catalog.
     pub fn quick_index_for_ordered_values(
         &self,
@@ -2374,8 +2373,6 @@ impl Database {
         self.quick_index_for_ordered_keys(QuickIndexKind::Text, values)
     }
 
-    /// Group boundaries for an already sorted sequence of sort keys of any kind (a name, a release date or year, the
-    /// time added in milliseconds, a codec name).
     pub fn quick_index_for_ordered_keys(
         &self,
         kind: QuickIndexKind,
@@ -2641,8 +2638,7 @@ impl Database {
         })
     }
 
-    /// Read a single aggregate row from a prepared snapshot without transferring the complete
-    /// index to the renderer. Navigation lookups use their own snapshot kind so they cannot
+    /// Navigation lookups use their own snapshot kind so they cannot
     /// invalidate the visible index page.
     pub fn get_index_snapshot_entry<T: DeserializeOwned>(
         &self,
@@ -2666,8 +2662,7 @@ impl Database {
             .transpose()
     }
 
-    /// Compute quick-index group boundaries from the complete filtered and sorted library
-    /// result in one SQLite read. The renderer receives only group offsets, never every row's
+    /// The renderer receives only group offsets, never every row's
     /// grouping key or a series of pages to scan.
     pub fn quick_index_for_tracks(
         &self,
@@ -3025,8 +3020,6 @@ impl Database {
         })
     }
 
-    /// Merge artist spelling variants and choose the display spelling in SQLite, then sort the
-    /// resulting unique names with the same ICU collation as all other music text lists.
     pub fn album_detail_artists(
         &self,
         scope: LibrarySourceScope,
@@ -3241,8 +3234,7 @@ impl Database {
         )
     }
 
-    /// Build text quick-index group offsets for an album's current SQLite text ordering. Disc
-    /// index groups are supplied separately by the album detail query when sorting by `#`.
+    /// Disc index groups are supplied separately by the album detail query when sorting by `#`.
     pub fn quick_index_for_album_tracks(
         &self,
         scope: LibrarySourceScope,
@@ -3413,7 +3405,7 @@ impl Database {
         })
     }
 
-    /// Return only the IDs needed to find album artwork. Unlike the detail page query, this does
+    /// Unlike the detail page query, this does
     /// not count the album or materialize playback statistics and file names for every row.
     pub fn list_album_artwork_candidates(
         &self,
@@ -3816,7 +3808,7 @@ impl Database {
         Ok(resolved)
     }
 
-    /// Save a playlist and replace its ordered entries atomically. Entries without an explicit
+    /// Entries without an explicit
     /// TrackId are matched only when their exact stored locator maps to one internal TrackId.
     pub fn save_playlist(&self, playlist: &Playlist) -> Result<(), DatabaseError> {
         let mut connection = self.lock()?;

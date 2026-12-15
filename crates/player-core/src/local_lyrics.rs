@@ -45,10 +45,8 @@ pub trait LyricFiles {
     /// gives the file's extension (the format).
     fn tag_lyric_texts(&self, reader: Box<dyn RemoteStream>, name: &Path) -> Vec<String>;
 
-    /// Open a local audio file to read its tags: a regular file, not a link.
     fn open_audio(&self, path: &Path) -> io::Result<Box<dyn RemoteStream>>;
 
-    /// Open a legacy `content://` track to read its tags, with a name that carries its extension. Only Android has them.
     fn open_content_uri(&self, _uri: &str) -> io::Result<(Box<dyn RemoteStream>, PathBuf)> {
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -56,7 +54,7 @@ pub trait LyricFiles {
     /// The names of the entries in `folder`.
     fn folder_file_names(&self, folder: &Path) -> io::Result<Vec<OsString>>;
 
-    /// Open the sidecar `candidate` of `audio`: its length and a reader. Only a regular file that really is in the audio
+    /// Only a regular file that really is in the audio
     /// file's folder (no link, no redirection out of it) is opened.
     fn open_sidecar(&self, audio: &Path, candidate: &Path) -> io::Result<(u64, Box<dyn Read>)>;
 
@@ -82,8 +80,6 @@ pub struct LocalLyrics {
     pub oversized: bool,
 }
 
-/// Read a track's local lyrics now (see the module documentation for the rule). `sidecar` is what the library knows of
-/// the sidecar (`Database::track_lyric_sidecar`); `first_only` stops at the first hit (the playback lookup).
 pub fn find_local_lyrics(
     files: &dyn LyricFiles,
     locators: &[MediaLocator],
@@ -353,7 +349,6 @@ impl Lookup<'_> {
         }
     }
 
-    /// Read a sidecar of `len` bytes, never more than the limit: an empty one is none, a larger one is noted and skipped.
     fn capped_sidecar(
         &mut self,
         len: u64,
