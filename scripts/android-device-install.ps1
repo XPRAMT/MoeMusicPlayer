@@ -1,4 +1,4 @@
-﻿<# Finds one Android device by model and installs the APK on it (started by build-all.ps1, one process per device).
+<# Finds one Android device by model and installs the APK on it (started by build-all.ps1, one process per device).
 Every place the device could be is tried at the same time:
   - transports already listed by `adb devices -l` (USB serial or any IP:port), matched by their model: field;
   - every known address of the device;

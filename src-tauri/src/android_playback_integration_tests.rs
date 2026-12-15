@@ -2192,21 +2192,32 @@ fn snapshot_for_frontend_marks_unseen_once_on_android_service() {
     drop(seed_db);
     let mut harness = playing_first_entry(&temporary, &fixture, QueueRepeatMode::Off);
 
-    harness.actor_mut().note_start_failure(player_core::StartFailure::Unplayable);
+    harness
+        .actor_mut()
+        .note_start_failure(player_core::StartFailure::Unplayable);
     let service = AndroidPlaybackService(Arc::clone(&harness.shared));
 
     let internal = service.snapshot().start_failure.expect("internal failure");
-    assert_eq!((internal.kind, internal.sequence, internal.unseen), ("unplayable", 1, false));
+    assert_eq!(
+        (internal.kind, internal.sequence, internal.unseen),
+        ("unplayable", 1, false)
+    );
 
     let first = service
         .snapshot_for_frontend()
         .start_failure
         .expect("first frontend failure");
-    assert_eq!((first.kind, first.sequence, first.unseen), ("unplayable", 1, true));
+    assert_eq!(
+        (first.kind, first.sequence, first.unseen),
+        ("unplayable", 1, true)
+    );
 
     let second = service
         .snapshot_for_frontend()
         .start_failure
         .expect("second frontend failure");
-    assert_eq!((second.kind, second.sequence, second.unseen), ("unplayable", 1, false));
+    assert_eq!(
+        (second.kind, second.sequence, second.unseen),
+        ("unplayable", 1, false)
+    );
 }
