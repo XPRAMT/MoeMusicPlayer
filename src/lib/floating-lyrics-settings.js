@@ -237,14 +237,15 @@ export function floatingLyricsOverlayNoticeVisible(platform, status) {
 }
 
 /** The settings tabs of the lyrics section; the taskbar tab exists on Windows only. */
-export const LYRICS_SETTINGS_TABS = Object.freeze(['general', 'taskbar', 'floating']);
+export const LYRICS_SETTINGS_TABS = Object.freeze(['search', 'general', 'taskbar', 'floating']);
 
 /**
  * @param {unknown} value the remembered tab
  * @param {boolean} isWindows
- * @returns {'general' | 'taskbar' | 'floating'}
+ * @returns {'search' | 'general' | 'taskbar' | 'floating'}
  */
 export function normalizeLyricsSettingsTab(value, isWindows) {
+  if (value === 'search') return 'search';
   if (value === 'floating') return 'floating';
   if (value === 'taskbar' && isWindows) return 'taskbar';
   return 'general';

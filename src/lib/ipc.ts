@@ -491,9 +491,25 @@ export interface UiPreferences {
   coverEdit: { jpegQuality: number; autoResize: boolean; shortEdgePx: number } | null;
   /** 120 to 1200. */
   artistIndexTitleWidthPx: number | null;
-  lyricsSettingsTab: 'general' | 'taskbar' | 'floating' | null;
+  lyricsSettingsTab: 'search' | 'general' | 'taskbar' | 'floating' | null;
   /** The last sub-tab of Settings -> 播放. */
   nowPlayingSettingsTab: 'appearance' | 'shuffle' | 'effects' | null;
+}
+
+/** Which online lyrics sources a search queries (settings.json `lyricsSearch`). */
+export interface LyricsSearchSettings {
+  /** Master switch: off means no online source is queried; the per-source values are kept. */
+  enabled: boolean;
+  netease: boolean;
+  qqmusic: boolean;
+  hanserLyrics: boolean;
+  amllQrc: boolean;
+}
+
+/** Which local lyrics sources the automatic search reads (settings.json `lyricsLocalSearch`). */
+export interface LyricsLocalSearchSettings {
+  /** Whether the automatic search also reads the sidecar lyrics file next to the song; embedded lyrics are always read. */
+  sidecar: boolean;
 }
 
 /** Shuffle preference and randomness (settings.json `shuffleMode`, ADR 0005). */
@@ -1504,6 +1520,22 @@ interface IpcContract {
   settings_set_output_volume_sync: {
     args: { enabled: boolean };
     result: boolean;
+  };
+  settings_get_lyrics_search: {
+    args: Record<string, never>;
+    result: LyricsSearchSettings;
+  };
+  settings_set_lyrics_search: {
+    args: { settings: LyricsSearchSettings };
+    result: LyricsSearchSettings;
+  };
+  settings_get_lyrics_local_search: {
+    args: Record<string, never>;
+    result: LyricsLocalSearchSettings;
+  };
+  settings_set_lyrics_local_search: {
+    args: { settings: LyricsLocalSearchSettings };
+    result: LyricsLocalSearchSettings;
   };
   audio_get_device_volumes: {
     args: Record<string, never>;

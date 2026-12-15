@@ -10,8 +10,8 @@ use std::{
 };
 
 use player_core::{
-    parse_any_lyrics, LyricProvider, LyricSidecarLookup, LyricsContent, MediaLocator, ParsedLyrics,
-    MAX_LYRIC_PAYLOAD_BYTES,
+    parse_any_lyrics, LocalLyricsKinds, LyricProvider, LyricSidecarLookup, LyricsContent,
+    MediaLocator, ParsedLyrics, MAX_LYRIC_PAYLOAD_BYTES,
 };
 
 use crate::windows::to_extended_path;
@@ -37,14 +37,27 @@ pub enum LyricsLookup {
 /// none, and only `NotScanned` looks for `.lrc`, `.qrc`, `.ass`, `.srt` beside the file. An enabled content URI is ignored
 /// by this Windows-only filesystem adapter.
 pub fn find_lyrics(locators: &[MediaLocator], sidecar: &LyricSidecarLookup) -> LyricsLookup {
+    find_lyrics_of_kinds(locators, sidecar, LocalLyricsKinds::ALL)
+}
+
+/// [`find_lyrics`] reading only the kinds in `kinds`: a kind that is off is not read at all (no tag read, no sidecar file).
+pub fn find_lyrics_of_kinds(
+    locators: &[MediaLocator],
+    sidecar: &LyricSidecarLookup,
+    kinds: LocalLyricsKinds,
+) -> LyricsLookup {
     let mut reader = Reader::default();
-    if let Some(lyrics) = reader.embedded(locators) {
+    if let Some(lyrics) = kinds.embedded.then(|| reader.embedded(locators)).flatten() {
         return LyricsLookup::Found(FoundLyrics {
             provider: LyricProvider::Embedded,
             lyrics,
         });
     }
-    if let Some(lyrics) = reader.sidecar(locators, sidecar) {
+    if let Some(lyrics) = kinds
+        .sidecar
+        .then(|| reader.sidecar(locators, sidecar))
+        .flatten()
+    {
         return LyricsLookup::Found(FoundLyrics {
             provider: LyricProvider::Sidecar,
             lyrics,
@@ -63,15 +76,28 @@ pub fn find_all_lyrics(
     locators: &[MediaLocator],
     sidecar: &LyricSidecarLookup,
 ) -> Vec<FoundLyrics> {
+    find_all_lyrics_of_kinds(locators, sidecar, LocalLyricsKinds::ALL)
+}
+
+/// [`find_all_lyrics`] reading only the kinds in `kinds`.
+pub fn find_all_lyrics_of_kinds(
+    locators: &[MediaLocator],
+    sidecar: &LyricSidecarLookup,
+    kinds: LocalLyricsKinds,
+) -> Vec<FoundLyrics> {
     let mut reader = Reader::default();
     let mut found = Vec::new();
-    if let Some(lyrics) = reader.embedded(locators) {
+    if let Some(lyrics) = kinds.embedded.then(|| reader.embedded(locators)).flatten() {
         found.push(FoundLyrics {
             provider: LyricProvider::Embedded,
             lyrics,
         });
     }
-    if let Some(lyrics) = reader.sidecar(locators, sidecar) {
+    if let Some(lyrics) = kinds
+        .sidecar
+        .then(|| reader.sidecar(locators, sidecar))
+        .flatten()
+    {
         found.push(FoundLyrics {
             provider: LyricProvider::Sidecar,
             lyrics,
@@ -343,7 +369,7 @@ impl WindowsOpenOptionsExt for OpenOptions {
 #[cfg(test)]
 mod tests {
     use super::{FoundLyrics, LyricsLookup};
-    use player_core::{LyricProvider, LyricSidecarLookup, MediaLocator};
+    use player_core::{LocalLyricsKinds, LyricProvider, LyricSidecarLookup, MediaLocator};
 
     /// The lookups of a track whose source was never scanned for sidecars: they look beside the file.
     fn find_lyrics(locators: &[MediaLocator]) -> LyricsLookup {
@@ -643,6 +669,41 @@ edited
             LyricsLookup::Found(found) => assert_eq!(found.provider, LyricProvider::Embedded),
             other => panic!("playback lookup puts embedded lyrics first, got {other:?}"),
         }
+    }
+
+    /// A kind that is switched off is not read: the other one is still found, and with both off nothing is.
+    #[test]
+    fn kinds_that_are_off_are_not_read() {
+        let dir = TestDirectory::new();
+        let audio = dir.path().join("曲目.wv");
+        fs::copy(wavpack_fixture("s16_lyrics.wv"), &audio).expect("copy the WavPack fixture");
+        fs::write(dir.path().join("曲目.lrc"), "[00:01.00]同名歌詞").expect("write LRC sidecar");
+        let locators = only_path(audio);
+        let search = &LyricSidecarLookup::NotScanned;
+        let kinds = |embedded, sidecar| LocalLyricsKinds { embedded, sidecar };
+        let providers = |kinds| -> Vec<LyricProvider> {
+            super::find_all_lyrics_of_kinds(&locators, search, kinds)
+                .into_iter()
+                .map(|item| item.provider)
+                .collect()
+        };
+        assert_eq!(
+            providers(kinds(true, true)),
+            [LyricProvider::Embedded, LyricProvider::Sidecar]
+        );
+        assert_eq!(providers(kinds(false, true)), [LyricProvider::Sidecar]);
+        assert_eq!(providers(kinds(true, false)), [LyricProvider::Embedded]);
+        assert!(providers(LocalLyricsKinds::NONE).is_empty());
+        let first = |kinds| super::find_lyrics_of_kinds(&locators, search, kinds);
+        match first(kinds(false, true)) {
+            LyricsLookup::Found(found) => assert_eq!(found.provider, LyricProvider::Sidecar),
+            other => panic!("expected the sidecar, got {other:?}"),
+        }
+        match first(kinds(true, false)) {
+            LyricsLookup::Found(found) => assert_eq!(found.provider, LyricProvider::Embedded),
+            other => panic!("expected the embedded lyrics, got {other:?}"),
+        }
+        assert_eq!(first(LocalLyricsKinds::NONE), LyricsLookup::Missing);
     }
 
     /// What the song-details panel writes into a `.wv` is what the lyrics lookup reads back.

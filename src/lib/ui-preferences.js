@@ -69,7 +69,7 @@ export function readLegacyUiPreferences(storage) {
   const width = normalizeArtistTitleWidth(storage.getItem(ARTIST_TITLE_WIDTH_KEY));
   if (width !== null) patch.artistIndexTitleWidthPx = width;
   const tab = storage.getItem(LYRICS_TAB_KEY);
-  if (tab === 'general' || tab === 'taskbar' || tab === 'floating') patch.lyricsSettingsTab = tab;
+  if (tab === 'search' || tab === 'general' || tab === 'taskbar' || tab === 'floating') patch.lyricsSettingsTab = tab;
   return patch;
 }
 

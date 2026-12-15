@@ -38,6 +38,7 @@
     timedNavigationKind,
     type ScrollGlide,
   } from './lyrics-scroll-glide';
+  import { ensureLyricsSearchSettingsLoaded, lyricsSearchState } from './lyrics-search-state.svelte';
   import { frozenRowWidth } from './lyrics-layout-freeze.js';
   import { APP_FONT_STACK_CSS, fontFamilyCss } from './font-picker.js';
   import { isAndroidWebView } from './font-faces.js';
@@ -93,6 +94,7 @@
     selectionMode: boolean;
     failedStage: 'load' | 'search' | 'selection' | null;
     pickerClosed: boolean;
+    manualOpen: boolean;
     hasMore: boolean;
     isLoadingMore: boolean;
   };
@@ -163,6 +165,7 @@
     selectionMode: false,
     failedStage: null,
     pickerClosed: false,
+    manualOpen: false,
     hasMore: false,
     isLoadingMore: false,
   });
@@ -433,8 +436,13 @@
   let filteredCandidates = $derived(
     filterLyricsCandidates(viewState.candidates, effectiveCandidateFilter(candidateQuery, submittedQuery)),
   );
+  // The picker opens by itself (after the automatic search, or when a track has no lyrics) only while the online
+  // search master switch is on; with it off only the user's own action (「歌詞」 button, search buttons) opens it.
+  $effect(() => { void ensureLyricsSearchSettingsLoaded(); });
+  let pickerMayOpen = $derived(viewState.manualOpen || lyricsSearchState.settings.enabled);
   let showCandidatePicker = $derived(
-    !viewState.pickerClosed
+    pickerMayOpen
+      && !viewState.pickerClosed
       && !viewState.isSearching
       && (
         viewState.candidates.length > 0

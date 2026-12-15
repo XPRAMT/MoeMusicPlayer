@@ -1180,5 +1180,18 @@
   "靠視窗邊緣最濃，往波形線漸淡": "Strongest at the window edge, fading toward the waveform line",
   "頻帶滿刻度時，波形離基準線的高度，占視窗高度的百分比": "How far the waveform rises from its baseline at a full-scale band, as a percentage of the window height",
   "邊緣到中心": "Edge to centre",
-  "關閉時只畫細線": "When off, only thin lines are drawn"
+  "關閉時只畫細線": "When off, only thin lines are drawn",
+  "逐字與逐行歌詞，含譯文與羅馬拼音": "Word-by-word and line-by-line lyrics, with translations and romanization",
+  "網易雲音樂": "NetEase Cloud Music",
+  "線上歌詞來源": "Online lyrics sources",
+  "AMLL TTML DB": "AMLL TTML DB",
+  "GitHub：QQ 音樂歌曲的逐字歌詞，由 QQ 音樂的搜尋結果帶出，需要同時啟用 QQ 音樂": "GitHub: word-by-word lyrics for QQ Music songs, found through QQ Music search results; QQ Music must be enabled too",
+  "GitHub：XPRAMT/hanser-lyrics，人工校正的逐字歌詞": "GitHub: XPRAMT/hanser-lyrics, hand-corrected word-by-word lyrics",
+  "hanser歌詞庫": "hanser lyrics library",
+  "本地歌詞來源": "Local lyrics sources",
+  "同資料夾、同檔名的歌詞檔（.lrc、.qrc、.ass、.srt）": "Lyrics files in the same folder with the same name (.lrc, .qrc, .ass, .srt)",
+  "旁檔": "Sidecar file",
+  "內嵌歌詞一律會讀取；旁檔可以選擇要不要讀。這些開關只管自動搜尋，手動搜尋不受影響。": "Embedded lyrics are always read; sidecar files can be switched on or off. These switches only govern automatic search; manual search is not affected.",
+  "自動搜尋歌詞時會查詢勾選的來源；這些開關只管自動搜尋，手動搜尋不受影響。": "Automatic lyrics search queries the checked sources. These switches only govern automatic search; manual search is not affected.",
+  "關閉後不會自動連線搜尋任何線上來源；手動搜尋、已套用的歌詞與本機歌詞不受影響": "When off, no online source is searched automatically; manual search, applied lyrics and local lyrics are not affected"
 }

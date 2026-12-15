@@ -32,4 +32,7 @@ pub use windows::{
 pub use artwork::{find_artwork, ArtworkLookup};
 
 #[cfg(windows)]
-pub use lyrics::{find_all_lyrics, find_lyrics, FoundLyrics, LyricsLookup};
+pub use lyrics::{
+    find_all_lyrics, find_all_lyrics_of_kinds, find_lyrics, find_lyrics_of_kinds, FoundLyrics,
+    LyricsLookup,
+};

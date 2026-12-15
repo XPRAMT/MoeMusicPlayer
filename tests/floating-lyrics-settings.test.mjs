@@ -12,6 +12,7 @@ import {
   buildFloatingLyricsNativeData,
   normalizeFloatingLyricsSettings,
   normalizeLyricsSettingsTab,
+  LYRICS_SETTINGS_TABS,
 } from '../src/lib/floating-lyrics-settings.js';
 
 test('floating lyrics settings repair field by field with their own defaults', () => {
@@ -105,6 +106,13 @@ test('the lyrics settings tab falls back to general where it does not exist', ()
   assert.equal(normalizeLyricsSettingsTab('taskbar', false), 'general');
   assert.equal(normalizeLyricsSettingsTab('floating', false), 'floating');
   assert.equal(normalizeLyricsSettingsTab('nope', true), 'general');
+  assert.equal(normalizeLyricsSettingsTab(undefined, true), 'general');
+  assert.equal(normalizeLyricsSettingsTab(null, false), 'general');
+});
+test('the search tab is accepted on every platform and the tab list starts with it', () => {
+  assert.equal(normalizeLyricsSettingsTab('search', true), 'search');
+  assert.equal(normalizeLyricsSettingsTab('search', false), 'search');
+  assert.deepEqual([...LYRICS_SETTINGS_TABS], ['search', 'general', 'taskbar', 'floating']);
 });
 test('floating lyrics lock follows the main line height and the width slider stops at the screen width', () => {
   assert.equal(floatingLyricsLockPx(16), 22);

@@ -21,7 +21,7 @@ function errorMessage(error) {
  * @param {string | null} trackId
  * @param {LyricsTrackResult} result
  * @param {'load'|'search'|null} failedStage
- * @param {{ selectionMode?: boolean }} [options]
+ * @param {{ selectionMode?: boolean, manualOpen?: boolean }} [options]
  * @returns {LyricsControllerState}
  */
 function stateFromResult(trackId, result, failedStage, options = {}) {
@@ -58,6 +58,7 @@ function stateFromResult(trackId, result, failedStage, options = {}) {
     selectionMode: selectionMode || phase === 'candidates' || (selectionMode && phase === 'empty'),
     failedStage: phase === 'error' ? failedStage : null,
     pickerClosed,
+    manualOpen: Boolean(options.manualOpen),
     hasMore: Boolean(result.hasMore),
     isLoadingMore: false,
   };
@@ -135,6 +136,7 @@ export function createLyricsController({ api, onChange, createRequestId: makeReq
       error: null,
       isSearching: true,
       selectionMode: manual || state.selectionMode,
+      manualOpen: manual || state.manualOpen,
       failedStage: null,
     });
 
@@ -147,7 +149,7 @@ export function createLyricsController({ api, onChange, createRequestId: makeReq
       const result = await api.search(args);
       if (!isCurrent(trackId, requestGeneration) || activeRequestId !== requestId) return;
       activeRequestId = null;
-      const next = stateFromResult(trackId, result, 'search', { selectionMode: manual || state.selectionMode });
+      const next = stateFromResult(trackId, result, 'search', { selectionMode: manual || state.selectionMode, manualOpen: manual || state.manualOpen });
       if (!next.lyrics && state.lyrics && (manual || state.selectionMode)) {
         next.lyrics = state.lyrics;
       }
@@ -162,6 +164,7 @@ export function createLyricsController({ api, onChange, createRequestId: makeReq
         error: errorMessage(error),
         isSearching: false,
         selectionMode: manual || state.selectionMode,
+        manualOpen: manual || state.manualOpen,
         failedStage: 'search',
       });
     }
@@ -204,6 +207,7 @@ export function createLyricsController({ api, onChange, createRequestId: makeReq
       selectionMode: false,
       failedStage: null,
       pickerClosed: false,
+      manualOpen: false,
       hasMore: false,
       isLoadingMore: false,
     };
@@ -293,6 +297,7 @@ export function createLyricsController({ api, onChange, createRequestId: makeReq
         error: null,
       isSearching: true,
       selectionMode: true,
+      manualOpen: true,
       failedStage: null,
       pickerClosed: false,
     });
@@ -314,6 +319,7 @@ export function createLyricsController({ api, onChange, createRequestId: makeReq
           error: null,
           isSearching: false,
           selectionMode: false,
+          manualOpen: false,
           failedStage: null,
         });
         return;
@@ -324,6 +330,7 @@ export function createLyricsController({ api, onChange, createRequestId: makeReq
         error: null,
         isSearching: false,
         selectionMode: state.candidates.length > 0,
+        manualOpen: false,
         failedStage: null,
       });
     },
@@ -430,6 +437,7 @@ export function createLyricsController({ api, onChange, createRequestId: makeReq
           selectionMode: false,
           failedStage: null,
           pickerClosed: true,
+          manualOpen: false,
           hasMore: false,
           isLoadingMore: false,
         });
@@ -467,6 +475,7 @@ export function createLyricsController({ api, onChange, createRequestId: makeReq
  * selectionMode: boolean,
  * failedStage: 'load'|'search'|'selection'|null,
  * pickerClosed: boolean,
+ * manualOpen: boolean,
  * hasMore: boolean,
  * isLoadingMore: boolean
  * }} LyricsControllerState

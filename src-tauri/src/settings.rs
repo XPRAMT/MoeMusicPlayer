@@ -962,6 +962,110 @@ pub enum ResamplingMode {
     HighQuality,
 }
 
+/// Which online lyric sources the search queries (Settings → lyrics → search). Every source is on by default; the
+/// AMLL word-timed upgrade only runs when both `qqmusic` and `amllQrc` are on (it needs QQ hits).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsSearchSettings {
+    /// Master switch ("online search"): off means no request at all; the four flags below keep their saved values.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub netease: bool,
+    #[serde(default = "default_true")]
+    pub qqmusic: bool,
+    #[serde(default = "default_true")]
+    pub hanser_lyrics: bool,
+    #[serde(default = "default_true")]
+    pub amll_qrc: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for LyricsSearchSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            netease: true,
+            qqmusic: true,
+            hanser_lyrics: true,
+            amll_qrc: true,
+        }
+    }
+}
+
+impl LyricsSearchSettings {
+    /// No source would be asked at all (master switch off, or every source off).
+    pub fn none_enabled(&self) -> bool {
+        !self.enabled || !(self.netease || self.qqmusic || self.hanser_lyrics)
+    }
+
+    /// The AMLL upgrade is asked only for QQ hits, so it needs QQ on as well.
+    pub fn amll_enabled(&self) -> bool {
+        self.enabled && self.qqmusic && self.amll_qrc
+    }
+}
+
+/// Missing, malformed or non-boolean values fall back to "on", flag by flag.
+fn lenient_lyrics_search(value: Option<serde_json::Value>) -> LyricsSearchSettings {
+    let object = value.as_ref().and_then(serde_json::Value::as_object);
+    let flag = |name: &str| {
+        object
+            .and_then(|object| object.get(name))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true)
+    };
+    LyricsSearchSettings {
+        enabled: flag("enabled"),
+        netease: flag("netease"),
+        qqmusic: flag("qqmusic"),
+        hanser_lyrics: flag("hanserLyrics"),
+        amll_qrc: flag("amllQrc"),
+    }
+}
+
+/// The one switch of the local lyrics (Settings → lyrics → search → local). Like the online switches it governs only the
+/// AUTOMATIC lookup (a track starts, `lyrics_get_track`); a manual action (the candidate list, a search or retry in the
+/// picker, picking a local row) always reads every kind. Embedded lyrics are always read (cheap), so the only switch is
+/// the sidecar file beside the audio file (`.lrc`, `.qrc`, `.ass`, `.srt`). On by default.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsLocalSearchSettings {
+    #[serde(default = "default_true")]
+    pub sidecar: bool,
+}
+
+impl Default for LyricsLocalSearchSettings {
+    fn default() -> Self {
+        Self { sidecar: true }
+    }
+}
+
+impl LyricsLocalSearchSettings {
+    /// What an automatic lookup may read now: the embedded lyrics always, the sidecar when its switch is on.
+    pub fn kinds(&self) -> player_core::LocalLyricsKinds {
+        player_core::LocalLyricsKinds {
+            embedded: true,
+            sidecar: self.sidecar,
+        }
+    }
+}
+
+/// A missing, malformed or non-boolean `sidecar` falls back to "on". Fields of earlier shapes (`enabled`, `embedded`) are
+/// ignored and are gone from the file at the next save.
+fn lenient_lyrics_local_search(value: Option<serde_json::Value>) -> LyricsLocalSearchSettings {
+    LyricsLocalSearchSettings {
+        sidecar: value
+            .as_ref()
+            .and_then(serde_json::Value::as_object)
+            .and_then(|object| object.get("sidecar"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
+    }
+}
+
 /// An unknown or malformed stored value falls back to the default instead of
 /// rejecting the whole settings file.
 /// Now Playing cover size remembered across restarts. Only a **shrunk** cover is remembered (0.5 to 1, 1 = original
@@ -1611,7 +1715,7 @@ pub const SPECTROGRAM_WINDOWS: [&str; 5] = [
 pub const SPECTROGRAM_COLORMAPS: [&str; 6] =
     ["spek", "fire", "magma", "inferno", "viridis", "grayscale"];
 pub const SPECTROGRAM_COMPARE_MODES: [&str; 5] = ["single", "sideH", "sideV", "overlay", "wipe"];
-pub const LYRICS_SETTINGS_TABS: [&str; 3] = ["general", "taskbar", "floating"];
+pub const LYRICS_SETTINGS_TABS: [&str; 4] = ["search", "general", "taskbar", "floating"];
 pub const NOW_PLAYING_SETTINGS_TABS: [&str; 3] = ["appearance", "shuffle", "effects"];
 pub const ARTIST_INDEX_TITLE_WIDTH_RANGE: (u16, u16) = (120, 1200);
 
@@ -3338,6 +3442,12 @@ pub struct AppSettings {
     /// The page the app was on when it closed (restored at the next start; see `LastPageSettings`).
     #[serde(default)]
     pub last_page: LastPageSettings,
+    /// Which online lyric sources the search asks (Settings → lyrics → search); all on by default.
+    #[serde(default)]
+    pub lyrics_search: LyricsSearchSettings,
+    /// Which kinds of local lyrics a lookup reads (Settings → lyrics → search → local); all on by default.
+    #[serde(default)]
+    pub lyrics_local_search: LyricsLocalSearchSettings,
     /// Lyrics on the Windows taskbar (Settings → lyrics).
     #[serde(default)]
     pub taskbar_lyrics: TaskbarLyricsSettings,
@@ -3530,6 +3640,8 @@ impl Default for AppSettings {
             cover_zoom: CoverZoomSettings::default(),
             visualizer: VisualizerSettings::default(),
             last_page: LastPageSettings::default(),
+            lyrics_search: LyricsSearchSettings::default(),
+            lyrics_local_search: LyricsLocalSearchSettings::default(),
             taskbar_lyrics: TaskbarLyricsSettings::default(),
             floating_lyrics: FloatingLyricsSettings::default(),
             language: UiLanguage::default(),
@@ -4049,6 +4161,8 @@ struct RawSettings {
     cover_zoom: Option<serde_json::Value>,
     visualizer: Option<serde_json::Value>,
     last_page: Option<serde_json::Value>,
+    lyrics_search: Option<serde_json::Value>,
+    lyrics_local_search: Option<serde_json::Value>,
     taskbar_lyrics: Option<serde_json::Value>,
     floating_lyrics: Option<serde_json::Value>,
     language: Option<serde_json::Value>,
@@ -4142,6 +4256,8 @@ fn read_settings(path: &Path) -> Result<(AppSettings, bool), SettingsError> {
         cover_zoom: lenient_cover_zoom(raw.cover_zoom),
         visualizer: lenient_visualizer(raw.visualizer.as_ref()),
         last_page: lenient_last_page(raw.last_page),
+        lyrics_search: lenient_lyrics_search(raw.lyrics_search),
+        lyrics_local_search: lenient_lyrics_local_search(raw.lyrics_local_search),
         taskbar_lyrics: lenient_taskbar_lyrics(raw.taskbar_lyrics),
         floating_lyrics: lenient_floating_lyrics(raw.floating_lyrics),
         language: lenient_language(raw.language),
@@ -5621,6 +5737,232 @@ mod tests {
         let reopened = SettingsStore::open(&path, AppSettings::default()).expect("reopen settings");
         assert_eq!(reopened.snapshot().unwrap().ui_preferences, patched);
         assert_eq!(reopened.snapshot().unwrap().android_root_opt_in, Some(true));
+    }
+
+    #[test]
+    fn lyrics_settings_tabs_are_search_general_taskbar_floating() {
+        assert_eq!(
+            LYRICS_SETTINGS_TABS,
+            ["search", "general", "taskbar", "floating"]
+        );
+        for tab in LYRICS_SETTINGS_TABS {
+            assert_eq!(
+                normalize_lyrics_settings_tab(&serde_json::json!(tab)).as_deref(),
+                Some(tab)
+            );
+        }
+        assert_eq!(
+            normalize_lyrics_settings_tab(&serde_json::json!("other")),
+            None
+        );
+        assert_eq!(normalize_lyrics_settings_tab(&serde_json::json!(3)), None);
+    }
+
+    #[test]
+    fn lyrics_search_defaults_to_all_sources_on() {
+        let all = LyricsSearchSettings::default();
+        assert!(all.netease && all.qqmusic && all.hanser_lyrics && all.amll_qrc);
+        assert!(!all.none_enabled() && all.amll_enabled());
+        // Missing key, non-object, empty object and non-bool values: everything stays on.
+        assert_eq!(lenient_lyrics_search(None), all);
+        assert_eq!(lenient_lyrics_search(Some(serde_json::json!(7))), all);
+        assert_eq!(lenient_lyrics_search(Some(serde_json::json!({}))), all);
+        assert_eq!(
+            lenient_lyrics_search(Some(serde_json::json!({
+                "enabled": "no", "netease": "no", "qqmusic": 0, "hanserLyrics": null, "amllQrc": [], "unknown": false
+            }))),
+            all
+        );
+        // Real booleans are kept flag by flag.
+        let chosen = lenient_lyrics_search(Some(serde_json::json!({
+            "netease": false, "hanserLyrics": false
+        })));
+        assert_eq!(
+            chosen,
+            LyricsSearchSettings {
+                enabled: true,
+                netease: false,
+                qqmusic: true,
+                hanser_lyrics: false,
+                amll_qrc: true
+            }
+        );
+        // The master switch is its own flag: off keeps the four source flags as saved.
+        let master_off = lenient_lyrics_search(Some(serde_json::json!({
+            "enabled": false, "netease": false
+        })));
+        assert!(!master_off.enabled && !master_off.netease && master_off.qqmusic);
+        assert!(master_off.none_enabled() && !master_off.amll_enabled());
+        assert!(LyricsSearchSettings {
+            enabled: false,
+            ..all
+        }
+        .none_enabled());
+        assert!(!LyricsSearchSettings {
+            enabled: false,
+            ..all
+        }
+        .amll_enabled());
+        // The AMLL upgrade needs QQ; no source at all is detected.
+        assert!(!LyricsSearchSettings {
+            qqmusic: false,
+            ..all
+        }
+        .amll_enabled());
+        assert!(!LyricsSearchSettings {
+            amll_qrc: false,
+            ..all
+        }
+        .amll_enabled());
+        assert!(LyricsSearchSettings {
+            enabled: true,
+            netease: false,
+            qqmusic: false,
+            hanser_lyrics: false,
+            amll_qrc: true
+        }
+        .none_enabled());
+    }
+
+    #[test]
+    fn lyrics_local_search_defaults_to_sidecar_on_and_embedded_is_always_read() {
+        let all = LyricsLocalSearchSettings::default();
+        assert!(all.sidecar);
+        assert_eq!(all.kinds(), player_core::LocalLyricsKinds::ALL);
+        assert_eq!(lenient_lyrics_local_search(None), all);
+        assert_eq!(
+            lenient_lyrics_local_search(Some(serde_json::json!("x"))),
+            all
+        );
+        assert_eq!(
+            lenient_lyrics_local_search(Some(serde_json::json!({}))),
+            all
+        );
+        assert_eq!(
+            lenient_lyrics_local_search(Some(serde_json::json!({
+                "sidecar": "no", "unknown": false
+            }))),
+            all
+        );
+        let off = lenient_lyrics_local_search(Some(serde_json::json!({"sidecar": false})));
+        assert!(!off.sidecar);
+        // Embedded lyrics are read whatever the switch says.
+        assert_eq!(
+            off.kinds(),
+            player_core::LocalLyricsKinds {
+                embedded: true,
+                sidecar: false
+            }
+        );
+        // The earlier shape (master and embedded switches) is ignored; only `sidecar` counts.
+        let old = lenient_lyrics_local_search(Some(
+            serde_json::json!({"enabled": false, "embedded": false, "sidecar": true}),
+        ));
+        assert_eq!(old, all);
+        let old_off = lenient_lyrics_local_search(Some(
+            serde_json::json!({"enabled": true, "embedded": true, "sidecar": false}),
+        ));
+        assert!(!old_off.sidecar);
+    }
+
+    #[test]
+    fn lyrics_local_search_survives_restart_and_old_files_get_defaults() {
+        let directory = test_directory("lyrics-local-search");
+        let path = directory.join("settings.json");
+        let store = SettingsStore::open(&path, AppSettings::default()).expect("create settings");
+        assert_eq!(
+            store.snapshot().unwrap().lyrics_local_search,
+            LyricsLocalSearchSettings::default()
+        );
+        let chosen = LyricsLocalSearchSettings { sidecar: false };
+        store
+            .update(|settings| {
+                settings.lyrics_local_search = chosen;
+                Ok(())
+            })
+            .expect("persist local lyrics search");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"lyricsLocalSearch\""));
+        let reopened = SettingsStore::open(&path, AppSettings::default()).expect("reopen");
+        assert_eq!(reopened.snapshot().unwrap().lyrics_local_search, chosen);
+
+        // A file written before the key existed (and one with junk in it) loads as on.
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value.as_object_mut().unwrap().remove("lyricsLocalSearch");
+        std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+        let old = SettingsStore::open(&path, AppSettings::default()).expect("open old file");
+        assert_eq!(
+            old.snapshot().unwrap().lyrics_local_search,
+            LyricsLocalSearchSettings::default()
+        );
+        value["lyricsLocalSearch"] = serde_json::json!({"sidecar": 3});
+        std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+        let junk = SettingsStore::open(&path, AppSettings::default()).expect("open junk file");
+        assert!(junk.snapshot().unwrap().lyrics_local_search.sidecar);
+
+        // The shape of b36d19b7 (master, embedded, sidecar): `sidecar` is kept, the rest is dropped at the next save.
+        value["lyricsLocalSearch"] =
+            serde_json::json!({"enabled": false, "embedded": false, "sidecar": false});
+        std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+        let shaped = SettingsStore::open(&path, AppSettings::default()).expect("open old shape");
+        assert!(!shaped.snapshot().unwrap().lyrics_local_search.sidecar);
+        shaped.update(|_| Ok(())).expect("save again");
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["lyricsLocalSearch"],
+            serde_json::json!({"sidecar": false})
+        );
+    }
+
+    #[test]
+    fn lyrics_search_survives_restart_and_old_files_get_defaults() {
+        let directory = test_directory("lyrics-search");
+        let path = directory.join("settings.json");
+        let store = SettingsStore::open(&path, AppSettings::default()).expect("create settings");
+        assert_eq!(
+            store.snapshot().unwrap().lyrics_search,
+            LyricsSearchSettings::default()
+        );
+        let chosen = LyricsSearchSettings {
+            enabled: false,
+            netease: false,
+            qqmusic: true,
+            hanser_lyrics: false,
+            amll_qrc: false,
+        };
+        store
+            .update(|settings| {
+                settings.lyrics_search = chosen;
+                Ok(())
+            })
+            .expect("persist lyrics search");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"lyricsSearch\""));
+        assert!(
+            text.contains("\"enabled\": false")
+                && text.contains("\"hanserLyrics\": false")
+                && text.contains("\"amllQrc\": false")
+        );
+        let reopened = SettingsStore::open(&path, AppSettings::default()).expect("reopen");
+        assert_eq!(reopened.snapshot().unwrap().lyrics_search, chosen);
+
+        // A file written before the key existed (and one with junk in it) loads as all on.
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value.as_object_mut().unwrap().remove("lyricsSearch");
+        std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+        let old = SettingsStore::open(&path, AppSettings::default()).expect("open old file");
+        assert_eq!(
+            old.snapshot().unwrap().lyrics_search,
+            LyricsSearchSettings::default()
+        );
+        value["lyricsSearch"] = serde_json::json!({"netease": "x", "qqmusic": false});
+        std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+        let junk = SettingsStore::open(&path, AppSettings::default()).expect("open junk file");
+        let junk = junk.snapshot().unwrap().lyrics_search;
+        assert!(
+            junk.enabled && junk.netease && !junk.qqmusic && junk.hanser_lyrics && junk.amll_qrc
+        );
     }
     #[test]
     fn the_last_page_is_remembered_and_read_leniently() {
