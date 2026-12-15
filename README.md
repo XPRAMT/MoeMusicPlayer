@@ -93,6 +93,8 @@ npm install
 npm run tauri -- dev
 ```
 
+For daily development, run `npm run build:all` once: fast Windows build and SHA-256-verified deployment, automatic restart with WebView2 CDP on `127.0.0.1:9222` (no playback request), then fast Android build and `adb install -r` on G8142, NX809J and liuqin. Build errors stop the sequence; an install failure still allows the other devices to be attempted, then returns a non-zero exit code. The final summary includes step durations, per-device results and the APK time (UTC+8). Logs are in `.agent-scratch/build-all-*/`. Use `npm run build:all -- -SkipWindows` or `-- -SkipAndroid` for one platform. Existing individual build scripts remain available.
+
 Build the portable Windows executable with:
 
 ```sh
