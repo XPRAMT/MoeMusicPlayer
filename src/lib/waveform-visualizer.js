@@ -1,10 +1,11 @@
 ﻿/** @typedef {import('./ipc').VisualizerWaveformSettings} VisualizerWaveformSettings */
 
-// The "horizontal waveform" effect style (ADR 0059): pure functions and the WebGL 2 shaders. WaveformVisualizer.svelte
+// The "waveform" effect style (ADR 0059): pure functions and the WebGL 2 shaders. WaveformVisualizer.svelte
 // owns the canvas, the program, the event subscription and the rAF loop. The data are the same 96 band values every
 // other style draws (the `visualizer-bands` event, smoothed by the shared `stepVisualizerBands`); they are uploaded as
 // a 48 x 3 `R8` texture: row 0 the left/right mix, row 1 the left channel, row 2 the right channel. The shader reads a
-// Catmull-Rom curve through the 48 values of a row, spanning the whole window width (low bands left).
+// Catmull-Rom curve through the 48 values of a row, spanning the whole window along the frequency axis: the width
+// (horizontal, low bands left) or the height (vertical, low bands at the top); `flip` puts the low bands at the other end.
 import { VISUALIZER_BAND_COUNT } from './now-playing-visualizer.js';
 
 export const WAVEFORM_ROW_MIXED = 0;
@@ -18,6 +19,19 @@ export const WAVEFORM_MAX_DPR = 2;
 /** A peak that points up (towards the top of the window) moves the curve to a smaller y from the top; a peak that points down to a larger one. */
 export const WAVEFORM_PEAK_UP = -1;
 export const WAVEFORM_PEAK_DOWN = 1;
+/** `uShape`: the Catmull-Rom curve, 48 separate bars, or 48 steps without gaps. */
+export const WAVEFORM_SHAPE_CURVE = 0;
+export const WAVEFORM_SHAPE_BARS = 1;
+export const WAVEFORM_SHAPE_STEPS = 2;
+/** `uColorMode`: the flowing text-to-accent gradient, the accent only (`uB`), or the text colour only (`uA`). */
+export const WAVEFORM_COLOR_GRADIENT = 0;
+export const WAVEFORM_COLOR_ACCENT = 1;
+export const WAVEFORM_COLOR_TEXT = 2;
+/** A percentage setting as a factor; a missing or unusable value is 1 (the original look), 0 stays 0. @param {unknown} percent */
+function percentFactor(percent) {
+  const value = Number(percent);
+  return percent == null || !Number.isFinite(value) ? 1 : Math.max(0, value) / 100;
+}
 /** The uniform arrays and numbers derived from the settings (allocated once, refilled when the settings change). */
 export function createWaveformUniforms() {
   return {
@@ -33,9 +47,20 @@ export function createWaveformUniforms() {
     grad: 0,
     /** One filled line only: 1 = fill up to the top edge, 0 = down to the bottom edge. */
     dirUp: 0,
+    /** 1 = the frequency axis runs from top to bottom and an up peak points right (the horizontal picture turned 90° clockwise). */
+    vertical: 0,
+    /** 1 = the low bands at the far end of the frequency axis (right; vertical: bottom). */
+    flip: 0,
     /** Per line slot: the height of a full-scale band as a share of the window height (the line's available space times the height setting). */
     amp: new Float32Array(2),
     opacity: 0,
+    /** 0 = the curve, 1 = bars, 2 = steps. */
+    shape: 0,
+    /** The thin line's thickness and glow as factors (1 = the original look). */
+    thick: 1,
+    glow: 1,
+    /** 0 = the flowing gradient, 1 = the accent only, 2 = the text colour only. */
+    colorMode: 0,
   };
 }
 
@@ -56,6 +81,15 @@ export function createWaveformUniforms() {
  * Height: each line's amplitude is the height setting times its available space, the distance from its rest line to
  * the window edge its peaks point to (peak up: its position from the top; peak down: 1 - position; a line at or past
  * that edge has none and stays flat), so one line always uses its distance to the top edge. The stored setting and the slider are not changed.
+ *
+ * Orientation: every rule above is written for the horizontal picture ("top" = where an up peak points). Vertical is
+ * that picture turned 90° clockwise, done in the shader's drawing frame (`vertical`): the top edge becomes the right
+ * edge, the bottom edge the left one, so the position is measured from the right edge and an up peak points right.
+ * `flip` reverses the frequency axis only.
+ *
+ * Look: `shape` picks what `level` returns (the curve, bars or steps); `thick` and `glow` are `lineWidthPercent` and
+ * `glowPercent` as factors and only change the thin line (no fill); `colorMode` picks the gradient or one of its two
+ * colours. The defaults (curve, 1, 1, gradient) give exactly the picture from before these settings.
  * @param {VisualizerWaveformSettings} values
  * @param {ReturnType<typeof createWaveformUniforms>} out
  */
@@ -87,7 +121,13 @@ export function waveformUniforms(values, out) {
   out.fill = fill ? 1 : 0;
   out.grad = edge ? 1 : 0;
   out.dirUp = !two && fill && values?.fillDirection === 'up' ? 1 : 0;
+  out.vertical = values?.orientation === 'vertical' ? 1 : 0;
+  out.flip = values?.flip === true ? 1 : 0;
   out.opacity = (Number(values?.opacityPercent) || 0) / 100;
+  out.shape = values?.shape === 'bars' ? WAVEFORM_SHAPE_BARS : values?.shape === 'steps' ? WAVEFORM_SHAPE_STEPS : WAVEFORM_SHAPE_CURVE;
+  out.thick = percentFactor(values?.lineWidthPercent);
+  out.glow = percentFactor(values?.glowPercent);
+  out.colorMode = values?.colorMode === 'accent' ? WAVEFORM_COLOR_ACCENT : values?.colorMode === 'text' ? WAVEFORM_COLOR_TEXT : WAVEFORM_COLOR_GRADIENT;
   return out;
 }
 
@@ -115,33 +155,51 @@ export const WAVEFORM_VERTEX_SHADER = [
   'void main(){ vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }',
 ].join('\n');
 
-// One program for one and two lines. A line k is a curve y_k(x) (pixels from the top): its rest line plus `sign` times
+// One program for one and two lines and both orientations. main first maps the pixel into the drawing frame: x along
+// the frequency axis (horizontal: from the left; vertical: from the top; `uFlip` reverses it), y across it (horizontal:
+// from the top; vertical: from the right, so the horizontal picture is turned 90° clockwise); `res` is the frame's size.
+// The canvas keeps the window's size in both orientations. Everything below is written in that frame.
+// A line k is a curve y_k(x) (pixels from the frame's top): its rest line plus `sign` times
 // the Catmull-Rom level of its texture row times its own amplitude `uAmp[k]`. Thin lines: a core and a glow from the distance to the curve: a
 // polyline of 48 segments of 2·dpr device pixels (±48·dpr around x, wide enough for the glow) whose vertices sit on a
 // fixed grid, so every pixel column measures against the same vertices and a sharp peak is not cut differently per
 // column. One filled line: the side of the curve chosen by `uDirUp`, out to the window edge. Two filled lines:
 // `edge` fills from each window edge to its line, `center` fills the band between the lines. Every filled edge of a curve
-// is feathered over 26 device pixels. One colour flows along x between the text and the accent colour.
+// is feathered over 26 device pixels. One colour flows along x between the text and the accent colour (`uColorMode`
+// 1 / 2: only the accent / the text colour). `uShape` 1 / 2 replaces the cubic by 48 bars / 48 steps; `uThick` and
+// `uGlow` scale the thin line's core and glow. With `uShape` 0, `uThick` 1, `uGlow` 1 and `uColorMode` 0 the picture is the
+// one from before these uniforms.
 export const WAVEFORM_FRAGMENT_SHADER = [
   '#version 300 es',
   'precision highp float;',
   'uniform sampler2D uBands;',
   'uniform vec2 uRes;',
   'uniform float uRow[2], uPos[2], uSign[2], uAmp[2];',
-  'uniform float uTwo, uFill, uGrad, uDirUp, uFlow, uOpacity, uBeat, uDpr;',
+  'uniform float uTwo, uFill, uGrad, uDirUp, uVertical, uFlip, uFlow, uOpacity, uBeat, uDpr;',
   'uniform vec3 uA, uB;',
+  'uniform float uShape, uThick, uGlow, uColorMode;',
   'out vec4 outColor;',
+  '// The drawing frame in device pixels: x along the frequency axis (low bands at 0), y across it (0 = the side an up peak points to); res is its size, set first in main.',
+  'vec2 res;',
   'float band(int i, int row){ return texelFetch(uBands, ivec2(clamp(i, 0, 47), row), 0).r; }',
   'float level(float x, int row){',
-  '  float p = clamp(x / uRes.x, 0.0, 1.0) * 47.0;',
+  '  if (uShape > 0.5) {',
+  '    // Bars and steps: 48 equal cells along the axis, each at its own band value; bars keep only the middle 14 %..86 % of a cell.',
+  '    float c = clamp(x / res.x, 0.0, 0.99999) * 48.0;',
+  '    float v = band(int(floor(c)), row);',
+  '    if (uShape > 1.5) return v;',
+  '    float f = fract(c);',
+  '    return (f > 0.14 && f < 0.86) ? v : 0.0;',
+  '  }',
+  '  float p = clamp(x / res.x, 0.0, 1.0) * 47.0;',
   '  int i = int(floor(p)); float t = p - float(i);',
   '  float p0 = band(i - 1, row), p1 = band(i, row), p2 = band(i + 1, row), p3 = band(i + 2, row);',
   '  float h = 0.5 * ((2.0 * p1) + (-p0 + p2) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t * t + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t * t * t);',
   '  return max(h, 0.0);',
   '}',
-  'float curveY(int k, float x){ return uPos[k] * uRes.y + uSign[k] * level(x, int(uRow[k] + 0.5)) * uAmp[k] * uRes.y; }',
+  'float curveY(int k, float x){ return uPos[k] * res.y + uSign[k] * level(x, int(uRow[k] + 0.5)) * uAmp[k] * res.y; }',
   'float segDist(vec2 p, vec2 a, vec2 b){ vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0); return length(pa - ba * h); }',
-  'float edgeWeight(float d){ return 0.04 + 0.62 * exp(-d / (uRes.y * 0.2)); }',
+  'float edgeWeight(float d){ return 0.04 + 0.62 * exp(-d / (res.y * 0.2)); }',
   'float lineStrength(int k, float x, float y){',
   '  float s = 2.0 * uDpr;',
   '  float px = floor(x / s) * s - 24.0 * s;',
@@ -153,11 +211,18 @@ export const WAVEFORM_FRAGMENT_SHADER = [
   '    best = min(best, segDist(vec2(x, y), vec2(px, py), vec2(nx, ny)));',
   '    px = nx; py = ny;',
   '  }',
-  '  return 1.0 - smoothstep(0.4 * uDpr, 2.2 * uDpr, best) + exp(-best / (14.0 * uDpr)) * 0.35;',
+  '  // The core keeps its 1.8 dpr soft edge and moves out by 1.3 dpr per uThick (the edges are 1.3 uThick -/+ 0.9); written from the',
+  '  // original edges 0.4 and 2.2 so that uThick 1 gives exactly them, and uGlow 1 the original glow factor 0.35.',
+  '  float core0 = max(0.4 + 1.3 * (uThick - 1.0), 0.0) * uDpr;',
+  '  float core1 = (2.2 + 1.3 * (uThick - 1.0)) * uDpr;',
+  '  return 1.0 - smoothstep(core0, core1, best) + exp(-best / (14.0 * uDpr)) * 0.35 * uGlow;',
   '}',
   'void main(){',
-  '  float x = gl_FragCoord.x;',
-  '  float y = uRes.y - gl_FragCoord.y;',
+  '  vec2 top = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);',
+  '  res = uVertical > 0.5 ? uRes.yx : uRes;',
+  '  float x = uVertical > 0.5 ? top.y : top.x;',
+  '  float y = uVertical > 0.5 ? uRes.x - top.x : top.y;',
+  '  if (uFlip > 0.5) x = res.x - x;',
   '  float feather = 26.0 * uDpr;',
   '  float strength = 0.0;',
   '  if (uFill < 0.5) {',
@@ -166,7 +231,7 @@ export const WAVEFORM_FRAGMENT_SHADER = [
   '  } else if (uTwo > 0.5) {',
   '    float y0 = curveY(0, x), y1 = curveY(1, x);',
   '    if (uGrad > 0.5) {',
-  '      strength = smoothstep(0.0, feather, y0 - y) * edgeWeight(y) + smoothstep(0.0, feather, y - y1) * edgeWeight(uRes.y - y);',
+  '      strength = smoothstep(0.0, feather, y0 - y) * edgeWeight(y) + smoothstep(0.0, feather, y - y1) * edgeWeight(res.y - y);',
   '    } else {',
   '      float inside = smoothstep(0.0, feather, min(y - y0, y1 - y));',
   '      float halfBand = max(0.5 * (y1 - y0), 1.0);',
@@ -176,10 +241,10 @@ export const WAVEFORM_FRAGMENT_SHADER = [
   '    float yc = curveY(0, x);',
   '    float depth = uDirUp > 0.5 ? yc - y : y - yc;',
   '    float f = smoothstep(0.0, feather, depth);',
-  '    strength = uGrad > 0.5 ? f * edgeWeight(uDirUp > 0.5 ? y : uRes.y - y) : f * (0.22 + 0.5 * exp(-depth / (uRes.y * 0.22)));',
+  '    strength = uGrad > 0.5 ? f * edgeWeight(uDirUp > 0.5 ? y : res.y - y) : f * (0.22 + 0.5 * exp(-depth / (res.y * 0.22)));',
   '  }',
-  '  float t = 0.5 + 0.5 * sin(x / uRes.x * 9.4248 + uFlow);',
-  '  vec3 col = mix(uA, uB, t) * (1.0 + uBeat * 0.6);',
+  '  float t = 0.5 + 0.5 * sin(x / res.x * 9.4248 + uFlow);',
+  '  vec3 col = (uColorMode < 0.5 ? mix(uA, uB, t) : (uColorMode < 1.5 ? uB : uA)) * (1.0 + uBeat * 0.6);',
   '  float a = clamp(strength, 0.0, 1.0) * uOpacity;',
   '  outColor = vec4(col * a, a);',
   '}',
@@ -187,8 +252,8 @@ export const WAVEFORM_FRAGMENT_SHADER = [
 
 /** The uniform names the component looks up. */
 export const WAVEFORM_UNIFORMS = Object.freeze([
-  'uBands', 'uRes', 'uRow', 'uPos', 'uSign', 'uTwo', 'uFill', 'uGrad', 'uDirUp',
-  'uAmp', 'uFlow', 'uOpacity', 'uBeat', 'uDpr', 'uA', 'uB',
+  'uBands', 'uRes', 'uRow', 'uPos', 'uSign', 'uTwo', 'uFill', 'uGrad', 'uDirUp', 'uVertical', 'uFlip',
+  'uAmp', 'uFlow', 'uOpacity', 'uBeat', 'uDpr', 'uA', 'uB', 'uShape', 'uThick', 'uGlow', 'uColorMode',
 ]);
 
 /**
@@ -216,26 +281,59 @@ function scaleLabelText(hz) {
 }
 
 /**
- * The frequency labels and their x as a percentage of the window width, on the drawing's band scale: band k covers
+ * The frequency labels and their place as a percentage of the frequency axis, on the drawing's band scale: band k covers
  * `[LOW * r^(k / 48), LOW * r^((k + 1) / 48))` with `r = highHz / LOW`, and the shader draws band i at `i / 47` of the
  * width (`WAVEFORM_FRAGMENT_SHADER` `level`). A label sits at the geometric centre of its band: band index
  * `k = 48 * ln(f / LOW) / ln(highHz / LOW) - 0.5`, x = `k / 47`. A label whose x falls outside the width is left out.
  * `highHz` is the `visualizer-bands` event's `highHz` (min(20 kHz, Nyquist)); an unusable value is `HIGH_HZ`, and it is
  * never below twice `LOW` (like Rust `band_high_hz`).
+ *
+ * The place follows the drawing's axis: horizontal labels get `leftPercent` (share of the window width, `topPercent`
+ * null), vertical labels `topPercent` (share of the window height, `leftPercent` null); `flip` mirrors it (100 - x),
+ * like the shader's `uFlip`. Vertical labels then go through `frequencyScaleLabelsInside` (the title bar).
  * @param {number} highHz
- * @returns {{ label: string, leftPercent: number }[]}
+ * @param {'horizontal' | 'vertical'} [orientation]
+ * @param {boolean} [flip]
+ * @returns {{ label: string, leftPercent: number | null, topPercent: number | null }[]}
  */
-export function frequencyScaleLabels(highHz) {
+export function frequencyScaleLabels(highHz, orientation = 'horizontal', flip = false) {
   const value = Number(highHz);
   const high = Number.isFinite(value) && value > 0 ? Math.max(WAVEFORM_SCALE_LOW_HZ * 2, value) : WAVEFORM_SCALE_HIGH_HZ;
   const span = Math.log(high / WAVEFORM_SCALE_LOW_HZ);
   const last = VISUALIZER_BAND_COUNT - 1;
-  /** @type {{ label: string, leftPercent: number }[]} */
+  const vertical = orientation === 'vertical';
+  /** @type {{ label: string, leftPercent: number | null, topPercent: number | null }[]} */
   const labels = [];
   for (const hz of WAVEFORM_SCALE_FREQUENCIES) {
     const band = (VISUALIZER_BAND_COUNT * Math.log(hz / WAVEFORM_SCALE_LOW_HZ)) / span - 0.5;
     if (band < 0 || band > last) continue;
-    labels.push({ label: scaleLabelText(hz), leftPercent: (band / last) * 100 });
+    const along = (band / last) * 100;
+    const percent = flip === true ? 100 - along : along;
+    labels.push({ label: scaleLabelText(hz), leftPercent: vertical ? null : percent, topPercent: vertical ? percent : null });
   }
   return labels;
+}
+
+/**
+ * The vertical labels that fit in the visible band of the scale: a label (centred on its band's y) is shown only when
+ * it lies wholly between `top` and `height - bottom` (CSS pixels; the scale element's padding, which keeps it below
+ * the title bar and the status bar and above the bottom system bar). A label that would reach into them is left out,
+ * never moved, so every shown label stays on its band and two labels never pile up at an edge. Horizontal labels
+ * (`topPercent` null) and an unmeasured box (`height` not above 0) are passed through.
+ * @template {{ topPercent: number | null }} T
+ * @param {T[]} labels
+ * @param {{ height: number, top: number, bottom: number, label: number }} box
+ * @returns {T[]}
+ */
+export function frequencyScaleLabelsInside(labels, box) {
+  const height = Number(box?.height);
+  if (!(height > 0)) return labels;
+  const half = Math.max(0, Number(box.label) || 0) / 2;
+  const low = Math.max(0, Number(box.top) || 0);
+  const high = height - Math.max(0, Number(box.bottom) || 0);
+  return labels.filter((entry) => {
+    if (entry.topPercent === null) return true;
+    const y = (entry.topPercent / 100) * height;
+    return y - half >= low && y + half <= high;
+  });
 }

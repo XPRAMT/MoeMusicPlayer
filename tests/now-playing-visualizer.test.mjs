@@ -54,7 +54,8 @@ const fixtureUrl = new URL('./fixtures/visualizer-settings-defaults.json', impor
 const WAVEFORM_DEFAULTS = {
   heightPercent: 18, speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60,
   laneCount: 1, fill: true, fillStyle: 'center', fillDirection: 'down',
-  positionPercent: 50, gapPercent: 50, frequencyScale: false,
+  positionPercent: 50, gapPercent: 50, frequencyScale: false, orientation: 'horizontal', flip: false,
+  shape: 'curve', lineWidthPercent: 100, glowPercent: 100, colorMode: 'gradient',
 };
 
 test('front-end defaults equal the shared fixture and the Rust Default', () => {
@@ -99,7 +100,7 @@ test('front-end defaults equal the shared fixture and the Rust Default', () => {
   // The ribbons are hidden: Rust reads a stored `ribbons` as `ring` in `normalized`, like the page.
   assert.match(settingsRs, /Self::Ribbons => Self::Ring,/);
   assert.match(settingsRs, /style: self\.style\.shown\(\),/);
-  assert.ok(!/width_mode|width_percent|VisualizerWidthMode/.test(settingsRs), 'the side-zone width settings are gone');
+  assert.ok(!/\bwidth_mode\b|\bwidth_percent\b|VisualizerWidthMode/.test(settingsRs), 'the side-zone width settings are gone');
 });
 
 test('settings normalize: per style, defaults for missing or malformed values, clamped and rounded ranges, old fields dropped', () => {
@@ -488,25 +489,31 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab sh
   for (const label of ['啟用特效', '樣式', '擴散方式', '飄動角度']) assert.match(tab, new RegExp(`<strong>${label}</strong>`), label);
   // The sliders come from one table filtered by the shown style's keys; each writes into that style's object only.
   const sliders = app.slice(app.indexOf('const VISUALIZER_SLIDERS'), app.indexOf('const NOW_PLAYING_SETTINGS_TAB_LABELS'));
-  const table = [
+  // The four shared sliders have no hint line (for every style); the MilkDrop sliders and 波形高度 keep theirs.
+  for (const [key, label] of [['speedPercent', '動畫速度'], ['sensitivityPercent', '聲音靈敏度'], ['opacityPercent', '不透明度'], ['smoothingPercent', '回落柔和度']]) {
+    assert.match(sliders, new RegExp(`\\{ key: '${key}', label: '${label}', min: `), key);
+  }
+  for (const [key, label, hint] of [
     ['heightPercent', '波形高度', '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比'],
-    ['speedPercent', '動畫速度', '粒子飄動、光環旋轉、波形顏色流動的快慢'],
-    ['sensitivityPercent', '聲音靈敏度', '越高，小聲也有明顯的變化'],
-    ['opacityPercent', '不透明度', '越高越清楚，越低越淡'],
-    ['smoothingPercent', '回落柔和度', '0% 立刻跟著聲音，越高回落越慢、越柔和'],
-  ];
-  for (const [key, label, hint] of table) {
+    ['cycleSeconds', '切換間隔', '每個預設顯示幾秒後換下一個'],
+    ['blendSeconds', '轉場時間', '兩個預設之間漸變的秒數，0 秒為直接切換'],
+  ]) {
     assert.match(sliders, new RegExp(`key: '${key}', label: '${label}', hint: '${hint}'`), key);
   }
+  for (const gone of ['粒子飄動、光環旋轉、波形顏色流動的快慢', '越高，小聲也有明顯的變化', '越高越清楚，越低越淡', '0% 立刻跟著聲音，越高回落越慢、越柔和']) {
+    assert.ok(!app.includes(gone), gone);
+  }
+  // Every style but the waveform shows the table's sliders here, in the table's order (the waveform places them in its groups).
+  assert.match(tab, /\{#if visualizerSettings\.style !== 'waveform'\}\s*\{#each VISUALIZER_SLIDERS\.filter\(/);
   assert.match(tab, /\{#each VISUALIZER_SLIDERS\.filter\(\(slider\) => visualizerShownSliderKeys\(visualizerSettings, VISUALIZER_SLIDERS\.map\(\(entry\) => entry\.key\)\)\.includes\(slider\.key\)\) as slider \(slider\.key\)\}/);
   assert.match(tab, /<output>\{shownValues\[slider\.key\]\}\{'unit' in slider \? slider\.unit : '%'\}<\/output>/);
-  assert.match(tab, /<p class="source-muted-note">\{slider\.hint\}<\/p>/);
+  assert.match(tab, /\{#if 'hint' in slider\}<p class="source-muted-note">\{slider\.hint\}<\/p>\{\/if\}/);
   assert.match(tab, /updateVisualizerStyleValues\(\{ \[slider\.key\]: Number\(event\.currentTarget\.value\) \}\)/);
   assert.match(app, /function updateVisualizerStyleValues\([^)]*\): void \{\s*updateVisualizerSettings\(withVisualizerStyleValues\(visualizerSettings, visualizerSettings\.style, patch\), immediate\);/);
   // The spread mode row only for particles; the angle slider only for 單一方向.
   assert.match(tab, /\{#each VISUALIZER_STYLE_CHOICES as \[style, label, hint\] \(style\)\}[\s\S]*?updateVisualizerSettings\(\{ style \}, true\)/);
   const particles = tab.slice(tab.indexOf("{#if visualizerSettings.style === 'particles'}"));
-  assert.match(particles, /^\{#if visualizerSettings\.style === 'particles'\}\s*<div class="cover-corner-setting" role="group" aria-label="擴散方式">[\s\S]*?\{#each VISUALIZER_SPREAD_CHOICES as \[spreadMode, label, hint\] \(spreadMode\)\}[\s\S]*?\{#if visualizerSettings\.particles\.spreadMode === 'linear'\}\s*<div class="lyrics-preference-range">[\s\S]*?min=\{VISUALIZER_ANGLE_MIN\}\s+max=\{VISUALIZER_ANGLE_MAX\}[\s\S]*?\{\/if\}\s*\{\/if\}\s*\{#each VISUALIZER_SLIDERS/);
+  assert.match(particles, /^\{#if visualizerSettings\.style === 'particles'\}\s*<div class="cover-corner-setting" role="group" aria-label="擴散方式">[\s\S]*?\{#each VISUALIZER_SPREAD_CHOICES as \[spreadMode, label, hint\] \(spreadMode\)\}[\s\S]*?\{#if visualizerSettings\.particles\.spreadMode === 'linear'\}\s*<div class="lyrics-preference-range">[\s\S]*?min=\{VISUALIZER_ANGLE_MIN\}\s+max=\{VISUALIZER_ANGLE_MAX\}[\s\S]*?\{\/if\}\s*\{\/if\}\s*<!--[\s\S]*?-->\s*\{#if visualizerSettings\.style !== 'waveform'\}\s*\{#each VISUALIZER_SLIDERS/);
   assert.equal((tab.match(/angleDeg: Number/g) ?? []).length, 1);
   // Nothing of the old names is left.
   for (const old of ['intensityPercent', 'particleDirection', 'particleAngleDeg', 'VISUALIZER_DIRECTION_CHOICES', '特效強度', '特效透明度', '特效平滑', '粒子方向', '粒子角度']) {
@@ -524,7 +531,8 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab sh
   for (const match of tab.matchAll(/class="([^"]+)"/g)) {
     for (const name of match[1].split(/\s+/)) {
       assert.ok(['settings-panel-header', 'settings-check', 'settings-check-copy', 'cover-corner-setting', 'cover-corner-setting-label',
-        'layout-choice-row', 'lyrics-preference-range', 'source-muted-note', 'source-error-message', 'text-field'].includes(name), name);
+        'layout-choice-row', 'lyrics-preference-range', 'source-muted-note', 'source-error-message', 'text-field',
+        'settings-subsection', 'choice-button-row', 'soft-button'].includes(name), name);
     }
   }
   // Saved through the shared debounced writer.
