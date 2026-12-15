@@ -977,6 +977,7 @@
   "信任這個伺服器的憑證？": "Trust this server's certificate?",
   "伺服器無法連線": "Server unreachable",
   "無法播放這首歌": "This song cannot be played",
+  "播放佇列已更新，請再選一次。": "The playback queue was updated. Please choose again.",
   "主介面文字使用的字型；選擇後立即套用。": "The font of the main interface; a choice applies at once.",
   "主介面字型": "Interface font",
   "字型": "Font",

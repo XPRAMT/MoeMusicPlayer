@@ -45,9 +45,9 @@ pub use lyrics::{
 };
 pub use playback_queue::{
     PlaybackQueue, PlaybackQueueContext, PlaybackQueueEntry, PlaybackQueueSnapshot,
-    QueueRepeatMode, QueueTrackListeningStats, QueueTrackOrderInfo, ShuffleMode, ShufflePreference,
-    SHUFFLE_RANDOMNESS_DEFAULT_PERCENT, SHUFFLE_RANDOMNESS_MAX_PERCENT,
-    SHUFFLE_RANDOMNESS_MIN_PERCENT,
+    QueueOrderNotifier, QueueRepeatMode, QueueTrackListeningStats, QueueTrackOrderInfo,
+    ShuffleMode, ShufflePreference, SHUFFLE_RANDOMNESS_DEFAULT_PERCENT,
+    SHUFFLE_RANDOMNESS_MAX_PERCENT, SHUFFLE_RANDOMNESS_MIN_PERCENT,
 };
 pub use playback_statistics::{PlaybackCheckpoint, PlaybackStatistics};
 pub use playlist::{

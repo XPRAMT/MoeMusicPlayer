@@ -23,7 +23,7 @@
 
 ## 列表與導覽
 
-- 曲庫、播放清單、佇列、演出者／專輯明細共用曲目欄與列表行為。欄位偏好由共用設定管理；播放佇列重排操作 traversal，不改播放清單原始 position。
+- 曲庫、播放清單、佇列、演出者／專輯明細共用曲目欄與列表行為。欄位偏好由共用設定管理；播放佇列重排操作 traversal，不改播放清單原始 position。後端自己換走訪順序（隨機循環換輪、外部開檔等）時列表不得留著舊頁：後端推播 `playback-queue-changed`（Android 為同內容的 window 事件 `moe:playback-queue-changed`，兩個監聽無條件註冊、不寫平台判斷）並在每個快照帶 `queueOrderGeneration`（保底，事件漏收時補上）、每頁帶 `orderGeneration`，三者都經 `queue-order-generation.js` 的 `decideQueueOrderReset`，與列表所依據的世代不同才重置列表（佇列頁沒掛載時只記世代，缺欄位視為不重置）；開始播放被後端以「播放佇列項目已變更」拒絕（`classifyStartError` 的 `queue-changed`）時重置列表並顯示短暫提示，不得靜默吞掉。
 - 所有排序、搜尋、過濾、快速首字索引與分組邊界從後端 SQLite 取得。前端頁面每次固定取 1,000 筆，虛擬化只控制 DOM 數量；禁止依視窗高度改頁大小或逐頁掃描推導索引。
 - **播放佇列頁每次開啟都直接捲到目前播放的項目**（使用者定案，Windows 與 Android 相同；`PlaybackQueueList` 每次開頁重新掛載，總數一得知就用佇列自己的游標位置定位一次，沒有播放中項目就停在原處），佇列頁沒有定位按鈕。
 - 浮動「定位到目前播放曲目」按鈕（`.locate-fab`，樣式在 `app.css`）有兩處：播放清單頁（`PlaylistEntryList`：後端 `playlist_get_track_position` 以與分頁相同的排序和項目解析用 `ROW_NUMBER()` 算出正在播放曲目的位置，曲目重複出現時取第一筆；只有清單包含該曲目時按鈕才出現，曲目、清單、排序或內容變動時重新檢查）與曲庫頁（`TrackList` 的 `locateTrackId` 屬性，只有曲庫傳；後端 `library_get_track_position` 以與分頁相同的篩選與排序用 `ROW_NUMBER()` 算出該曲目在目前列表的位置，Windows 開啟了外部曲目時改在合併後的列表中找；該曲目不在列表（被搜尋／篩選隱藏、不在曲庫）時顯示提示而不捲動）。載入該位置前後各 250 筆頁面後以 `scrollToIndexRequest` 捲動。

@@ -21,3 +21,5 @@ Android 輸出端效果（使用者定案，ADR 0016、0056）：Android 所有�
 系統列安全區：貼邊內容四邊都用 `--android-safe-*`（`AndroidInsetsPolicy`→`moe:android-insets`→`.app-shell` 內距；fixed 元件與 CSS 錨點浮板／提示都用這些變數），規則見 `src/lib/AGENTS.md`。
 
 權限說明面板（ADR 0039）：所有檔案存取權、系統桌布需要的 `READ_MEDIA_IMAGES`、Android 17 的 `ACCESS_LOCAL_NETWORK`（targetSdk 37）都先顯示說明面板，按「前往授權」才請求；區域網路被拒時不呼叫遠端 IPC。API 37 系統提示的實機驗收待具備該版本的裝置。多個 SMB App 同時連不上時，NAS 445 埠、防火牆、Wi-Fi／VLAN 隔離也要列入調查。root／Shizuku 與 USB 獨佔權限的修復經過與驗證方式見 `docs/lessons/android-privileged-permissions.md`。
+
+播放佇列順序通知（ADR 0060）：`android_playback.rs` 的 `publish_queue` 在順序世代改變時送命令 `queue_order_changed`（`orderGeneration`、`queueTotal`，`try_send` 不等回覆，去重用與 Windows 共用的 `player_core::QueueOrderNotifier`）→ `PlaybackService` → `QueueOrderBridge` → `MainActivity` 在 WebView 上 dispatch `moe:playback-queue-changed`，前端與 Windows 的 Tauri 事件走同一個 `observeQueueOrderGeneration`；沒有 Activity 時略過，頁面回來後由快照世代補上。待實機驗收（隨機＋循環全部換輪後點列）。

@@ -71,7 +71,7 @@ test('the same attempt reported twice within two seconds shows one notice', () =
 test('App shows the notice for the newest command error and for a new failed start in a snapshot, never for replaced ones', () => {
   const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
   assert.match(app, /if \(isLatest\(\)\) \{\s*const text = getErrorText\(error\);\s*const kind = classifyStartError\(text\);/);
-  assert.match(app, /if \(kind === 'unreachable' \|\| kind === 'unplayable'\) showStartNotice\(kind\);\s*else if \(kind !== 'superseded'\) playbackError = text;/);
+  assert.match(app, /if \(kind === 'unreachable' \|\| kind === 'unplayable'\) showStartNotice\(kind\);\s*else if \(kind === 'queue-changed'\) \{[^}]*\} else if \(kind !== 'superseded'\) playbackError = text;/);
   assert.match(app, /readStartFailure\(lastStartFailureSequence, resolved\.startFailure\)/);
   assert.match(app, /snapshotReportsNewUnreachable\(previous\?\.lastError, resolved\.lastError\)\) showStartNotice\('unreachable'\)/);
 });
