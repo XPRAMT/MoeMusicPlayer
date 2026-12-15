@@ -2,13 +2,14 @@
   // The "waveform" effect style (ADR 0059): one or two curves through the 48 band levels, drawn by one
   // full-window WebGL 2 fragment shader on its own canvas, fixed over the whole window behind every now-playing
   // control (the same stacking as NowPlayingVisualizer). This component is mounted only while `settings.style` is
-  // `waveform`. The data path is the one of the other styles: the `visualizer-bands` event (96 values, scaled by the
-  // sensitivity), the shared smoothing (`stepVisualizerBands`) and the shared energy / bass / flow steps for the colour.
+  // `waveform`. The data path is the one of the other styles: the `visualizer-bands` event (96 values, at the fixed
+  // `VISUALIZER_SENSITIVITY_PERCENT`), the shared smoothing (`stepVisualizerBands`) and the shared energy / bass /
+  // flow steps for the colour.
   // Each frame: one smoothing step, a 48 x 3 texture upload and one draw. Settings-derived uniforms are uploaded only
   // when the settings change, the size only when the window changes. The orientation and the flip are shader uniforms
   // (the canvas always has the window's size; nothing is rotated with CSS).
   // The optional frequency scale (`frequencyScale`) is a row of Hz labels along the bottom of the window (vertical: a
-  // column along the left edge), in the same layer; the label places follow the band scale of the drawing
+  // column along the left edge and the same column along the right edge), in the same layer; the label places follow the band scale of the drawing
   // (`frequencyScaleLabels`, with the orientation and the flip) at the event's `highHz`.
   // Runs (and asks Rust for bands) only while the effect is enabled, the overlay is open and the window is visible;
   // otherwise the rAF loop is stopped. Paused playback keeps it running on silence.
@@ -17,6 +18,7 @@
   import { isTauri } from '@tauri-apps/api/core';
   import { VISUALIZER_BANDS_EVENT, setVisualizerActive, type VisualizerBandsEvent, type VisualizerSettings } from './ipc';
   import {
+    VISUALIZER_SENSITIVITY_PERCENT,
     VISUALIZER_STALE_MS,
     VISUALIZER_STEREO_BAND_COUNT,
     isVisualizerActive,
@@ -215,7 +217,7 @@
 
   function onBands(payload: VisualizerBandsEvent): void {
     if (!active) return;
-    visualizerTargetsFromBands(payload?.bands, values.sensitivityPercent, rawTarget);
+    visualizerTargetsFromBands(payload?.bands, VISUALIZER_SENSITIVITY_PERCENT, rawTarget);
     lastBandsAt = performance.now();
     // Changes only with the analysed sample rate; an equal value does not touch the labels.
     const next = Number(payload?.highHz);
@@ -245,7 +247,7 @@
       context.uniform1f(uniforms.uTwo, settingUniforms.two);
       context.uniform1f(uniforms.uFill, settingUniforms.fill);
       context.uniform1f(uniforms.uGrad, settingUniforms.grad);
-      context.uniform1f(uniforms.uDirUp, settingUniforms.dirUp);
+      context.uniform1fv(uniforms.uBound, settingUniforms.bound);
       context.uniform1f(uniforms.uVertical, settingUniforms.vertical);
       context.uniform1f(uniforms.uFlip, settingUniforms.flip);
       context.uniform1fv(uniforms.uAmp, settingUniforms.amp);
@@ -356,15 +358,24 @@
 </script>
 
 <canvas bind:this={canvas} class="now-playing-visualizer" aria-hidden="true" hidden={!active}></canvas>
+{#snippet scaleLabelSpans()}
+  {#each shownScaleLabels as entry (entry.label)}
+    <span
+      style:left={entry.leftPercent === null ? null : `${entry.leftPercent}%`}
+      style:top={entry.topPercent === null ? null : `${entry.topPercent}%`}
+    >{entry.label}</span>
+  {/each}
+{/snippet}
 {#if active && values.frequencyScale}
   <div bind:this={scaleElement} class="waveform-frequency-scale" class:is-vertical={values.orientation === 'vertical'} aria-hidden="true">
-    {#each shownScaleLabels as entry (entry.label)}
-      <span
-        style:left={entry.leftPercent === null ? null : `${entry.leftPercent}%`}
-        style:top={entry.topPercent === null ? null : `${entry.topPercent}%`}
-      >{entry.label}</span>
-    {/each}
+    {@render scaleLabelSpans()}
   </div>
+  {#if values.orientation === 'vertical'}
+    <!-- The same column mirrored to the right edge: same labels, same geometry (only the first column is measured). -->
+    <div class="waveform-frequency-scale is-vertical is-right" aria-hidden="true">
+      {@render scaleLabelSpans()}
+    </div>
+  {/if}
 {/if}
 
 <style>
@@ -422,5 +433,16 @@
     bottom: auto;
     left: 0;
     transform: translateY(-50%);
+  }
+
+  /* Vertical, right edge: the same column (same rules, labels and visible band) at the right edge, right-aligned. */
+  .waveform-frequency-scale.is-vertical.is-right {
+    right: calc(var(--android-safe-right) + var(--space-4));
+    left: auto;
+  }
+
+  .waveform-frequency-scale.is-vertical.is-right span {
+    right: 0;
+    left: auto;
   }
 </style>

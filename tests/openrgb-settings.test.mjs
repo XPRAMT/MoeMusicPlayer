@@ -32,8 +32,8 @@ test('the page defaults of the OpenRGB lighting match the shared fixture', () =>
   assert.deepEqual([...OPENRGB_FLOOR_PERCENT_RANGE], fixture.ranges.floorPercent);
 });
 
-test('the lighting starts at the visual effect sensitivity and smoothing', () => {
-  assert.equal(DEFAULT_OPENRGB_SETTINGS.effect.sensitivityPercent, DEFAULT_VISUALIZER_SETTINGS.particles.sensitivityPercent);
+test('the lighting starts at 100 % sensitivity (what the page effect always uses) and the visual effect smoothing', () => {
+  assert.equal(DEFAULT_OPENRGB_SETTINGS.effect.sensitivityPercent, 100);
   assert.equal(DEFAULT_OPENRGB_SETTINGS.effect.smoothingPercent, DEFAULT_VISUALIZER_SETTINGS.particles.smoothingPercent);
 });
 

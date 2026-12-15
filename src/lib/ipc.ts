@@ -1079,10 +1079,12 @@ export interface VisualizerWaveformSettings extends VisualizerRibbonsSettings {
   laneCount: 1 | 2;
   /** true = filled areas, false = thin lines (all lanes). */
   fill: boolean;
-  /** Filled: dense at the window edge fading toward the line (`edge`), or dense at the line / between the two lines (`center`). */
+  /** Filled: dense at the far boundary of the fill fading toward the line (`edge`), or dense at the line (`center`). The fill always lies on the side opposite the peaks. */
   fillStyle: 'center' | 'edge';
-  /** One filled lane only: `down` fills from the line to the bottom edge, `up` to the top edge. */
-  fillDirection: 'up' | 'down';
+  /** One lane: where its peaks point (`up`; vertical: right) or `down` (vertical: left); the fill lies on the other side. */
+  singleDirection: 'up' | 'down';
+  /** Two lanes: peaks away from the centre (`outward`, fill between the lines) or toward it (`inward`, fill from each window edge to its line). */
+  pairDirection: 'outward' | 'inward';
   /** 0..100, the centre: one lane rests on it, two lanes at centre ∓ gap / 2 (share of the window height; 0 = top edge, 100 = bottom edge). */
   positionPercent: number;
   /** 0..100, the distance between the two lanes' rest lines (share of the window height); used only with two lanes. */
@@ -1121,8 +1123,6 @@ export interface MilkdropInstalledPreset {
 export interface VisualizerRibbonsSettings {
   /** 10..200 (100 = the approved previews). */
   speedPercent: number;
-  /** 1..100, how strongly the bands react to quiet sound. */
-  sensitivityPercent: number;
   /** 1..100, 100 = fully opaque. */
   opacityPercent: number;
   /** 0..100, how slowly the levels fall back (0 = follow the sound at once). */
@@ -1134,8 +1134,8 @@ export interface VisualizerParticlesSettings extends VisualizerRibbonsSettings {
   /** 0..360, counter-clockwise from the right (90 = up); used by `linear`. */
   angleDeg: number;
 }
-/** The ring has no sensitivity: it measures each band against its own running mean, which cancels a gain. */
-export type VisualizerRingSettings = Omit<VisualizerRibbonsSettings, 'sensitivityPercent'>;
+/** No style has a sound sensitivity (removed, the owner's decision): every effect reacts at 100 %, so the ring stores the same values as the ribbons. */
+export type VisualizerRingSettings = VisualizerRibbonsSettings;
 
 /** `visualizer-bands` event: 48 band levels 0..255, about 60 per second while active; nothing during silence. */
 export const VISUALIZER_BANDS_EVENT = 'visualizer-bands';
