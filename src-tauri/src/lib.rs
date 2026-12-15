@@ -7904,6 +7904,62 @@ fn settings_set_output_volume_sync(
     Ok(saved.output_volume_sync)
 }
 
+/// Which online lyric sources the search asks (Settings → lyrics → search).
+#[tauri::command]
+fn settings_get_lyrics_search(
+    state: State<'_, AppState>,
+) -> Result<settings::LyricsSearchSettings, String> {
+    state
+        .settings
+        .snapshot()
+        .map(|settings| settings.lyrics_search)
+        .map_err(|error| error.to_string())
+}
+
+/// Replace the whole set of online lyric source switches; the next search reads it.
+#[tauri::command]
+fn settings_set_lyrics_search(
+    state: State<'_, AppState>,
+    settings: settings::LyricsSearchSettings,
+) -> Result<settings::LyricsSearchSettings, String> {
+    state
+        .settings
+        .update(|current| {
+            current.lyrics_search = settings;
+            Ok(())
+        })
+        .map(|saved| saved.lyrics_search)
+        .map_err(|error| error.to_string())
+}
+
+/// The sidecar switch of the local lyrics (Settings → lyrics → search → local); it governs only the automatic lookup.
+#[tauri::command]
+fn settings_get_lyrics_local_search(
+    state: State<'_, AppState>,
+) -> Result<settings::LyricsLocalSearchSettings, String> {
+    state
+        .settings
+        .snapshot()
+        .map(|settings| settings.lyrics_local_search)
+        .map_err(|error| error.to_string())
+}
+
+/// Replace the local lyric switches (`{ sidecar }`); the next automatic lookup reads it (the caller reloads the current lyrics).
+#[tauri::command]
+fn settings_set_lyrics_local_search(
+    state: State<'_, AppState>,
+    settings: settings::LyricsLocalSearchSettings,
+) -> Result<settings::LyricsLocalSearchSettings, String> {
+    state
+        .settings
+        .update(|current| {
+            current.lyrics_local_search = settings;
+            Ok(())
+        })
+        .map(|saved| saved.lyrics_local_search)
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 fn settings_get_output_exclusive(state: State<'_, AppState>) -> Result<bool, String> {
     state
@@ -14102,6 +14158,10 @@ pub fn run() {
             settings_set_shuffle_mode,
             settings_get_output_volume_sync,
             settings_set_output_volume_sync,
+            settings_get_lyrics_search,
+            settings_set_lyrics_search,
+            settings_get_lyrics_local_search,
+            settings_set_lyrics_local_search,
             settings_get_android_output_device,
             settings_set_android_output_device,
             android_audio_output_status,

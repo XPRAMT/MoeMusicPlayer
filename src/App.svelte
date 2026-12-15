@@ -276,6 +276,7 @@
     normalizeShuffleRandomnessPercent,
   } from './lib/shuffle-mode.js';
   import type { ShuffleModeSettings } from './lib/ipc';
+  import LyricsSearchSettings from './lib/LyricsSearchSettings.svelte';
   import OutputDevicesSettings from './lib/OutputDevicesSettings.svelte';
   import AndroidOutputDevicesSettings from './lib/AndroidOutputDevicesSettings.svelte';
   import OpacityCalculation from './lib/OpacityCalculation.svelte';
@@ -726,7 +727,7 @@
   /** Bumped when the per-track lyrics delay changes, so the Android overlay gets the new offset. */
   let lyricsDelayRevision = $state(0);
   // The last lyrics settings tab is kept in settings.json (`uiPreferences.lyricsSettingsTab`).
-  let lyricsSettingsTab = $state<'general' | 'taskbar' | 'floating'>('general');
+  let lyricsSettingsTab = $state<'search' | 'general' | 'taskbar' | 'floating'>('general');
   let lyricsSettingsTabChosen = false;
   // The last sub-tab of Settings -> 播放 is kept in settings.json too (`uiPreferences.nowPlayingSettingsTab`).
   let nowPlayingSettingsTab = $state<'appearance' | 'shuffle' | 'effects'>('appearance');
@@ -899,7 +900,7 @@
       shuffleModeError = tr("無法保存隨機模式：{0}", [getErrorText(error)]);
     }
   }
-  function chooseLyricsSettingsTab(tab: 'general' | 'taskbar' | 'floating'): void {
+  function chooseLyricsSettingsTab(tab: 'search' | 'general' | 'taskbar' | 'floating'): void {
     lyricsSettingsTabChosen = true;
     lyricsSettingsTab = tab;
     if (isTauri()) saveUiPreferences({ lyricsSettingsTab: tab });
@@ -5657,24 +5658,22 @@
               </div>
             {:else if settingsSection === 'lyrics'}
               <div id="{scope}lyrics-panel" class="settings-panel" role="tabpanel" aria-labelledby="{scope}lyrics-tab" tabindex="0">
-                <div class="settings-panel-header">
-                  <div>
-                    <h3>{tr("歌詞顯示")}</h3>
-                  </div>
-                </div>
                 <div class="settings-tabs content-tabs" role="tablist" aria-label={tr("歌詞設定分頁")}>
-                  {#each [['general', tr('播放頁')], ['taskbar', tr('工作列歌詞')], ['floating', tr('浮動歌詞')]] as [tab, label] (tab)}
+                  {#each [['search', tr('搜尋')], ['general', tr('播放頁')], ['taskbar', tr('工作列歌詞')], ['floating', tr('浮動歌詞')]] as [tab, label] (tab)}
                     {#if tab !== 'taskbar' || capabilities?.platform === 'windows'}
                       <button
                         class="soft-button settings-tab"
                         type="button"
                         role="tab"
                         aria-selected={visibleLyricsSettingsTab === tab}
-                        onclick={() => chooseLyricsSettingsTab(tab as 'general' | 'taskbar' | 'floating')}
+                        onclick={() => chooseLyricsSettingsTab(tab as 'search' | 'general' | 'taskbar' | 'floating')}
                       >{label}</button>
                     {/if}
                   {/each}
                 </div>
+                {#if visibleLyricsSettingsTab === 'search'}
+                  <LyricsSearchSettings onLocalChanged={() => void lyricsController.reload()} />
+                {/if}
                 {#if visibleLyricsSettingsTab === 'general'}
                   <NowPlayingQuickSettingsControls
                     groups="lyrics"

@@ -871,3 +871,25 @@ test('reload reads the current track again and keeps showing the old lyrics unti
   await controller.reload();
   assert.equal(controller.getState().lyrics, null);
 });
+
+test('manualOpen is false after the automatic search and true once the user opens the picker', async () => {
+  const calls = [];
+  const controller = createLyricsController({
+    api: {
+      getTrack: async () => emptyResult(),
+      search: async (args) => { calls.push(args); return emptyResult(); },
+      selectCandidate: async () => { throw new Error('unexpected candidate selection'); },
+      cancelSearch: async () => {},
+    },
+    onChange() {},
+  });
+  await controller.setTrack('track-auto');
+  assert.equal(controller.getState().manualOpen, false);
+  assert.equal(calls[0].manual, undefined);
+  await controller.searchAgain();
+  assert.equal(controller.getState().manualOpen, true);
+  assert.equal(calls[1].manual, true);
+  controller.cancelSearch();
+  assert.equal(controller.getState().manualOpen, false);
+  controller.dispose();
+});

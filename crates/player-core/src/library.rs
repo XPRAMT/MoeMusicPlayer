@@ -436,6 +436,30 @@ impl LyricSidecarLookup {
     }
 }
 
+/// Which kinds of local lyrics a lookup may read. An automatic lookup reads the embedded lyrics always and the sidecar only
+/// while its switch (Settings → lyrics → search → local) is on; a manual action reads `ALL`. A kind that is off is not
+/// read at all: no tag read, no sidecar file.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct LocalLyricsKinds {
+    pub embedded: bool,
+    pub sidecar: bool,
+}
+
+impl LocalLyricsKinds {
+    pub const ALL: Self = Self {
+        embedded: true,
+        sidecar: true,
+    };
+    pub const NONE: Self = Self {
+        embedded: false,
+        sidecar: false,
+    };
+
+    pub fn any(self) -> bool {
+        self.embedded || self.sidecar
+    }
+}
+
 pub trait MediaIndex {
     fn scan(&mut self, root: &LibraryRoot) -> SourceScan;
 

@@ -7,8 +7,8 @@ use std::path::Path;
 use player_core::{
     is_remote_network_error, read_remote_file_capped_checked, read_remote_sidecar_checked,
     remember_remote_tag_lyrics, remembered_remote_tag_lyrics, remote_content, remote_sibling,
-    remote_with_extension, LyricSidecarLookup, MediaLocator, RemoteStream, SourceId,
-    MAX_ARTWORK_BYTES, MAX_LYRIC_PAYLOAD_BYTES,
+    remote_with_extension, LocalLyricsKinds, LyricSidecarLookup, MediaLocator, RemoteStream,
+    SourceId, MAX_ARTWORK_BYTES, MAX_LYRIC_PAYLOAD_BYTES,
 };
 
 const SIDECAR_COVERS: [&str; 2] = ["cover.jpg", "folder.jpg"];
@@ -157,11 +157,17 @@ pub(crate) fn remote_lyric_texts(
     source_id: SourceId,
     path: &str,
     sidecar: &LyricSidecarLookup,
+    kinds: LocalLyricsKinds,
 ) -> (Vec<String>, Vec<String>, bool) {
     let mut oversized = false;
     let mut unreachable = false;
     let mut embedded = Vec::new();
-    match remote_content().map(|content| content.open(source_id, path)) {
+    // A kind that is off is not read at all: no tag read of the file, no sidecar file.
+    match kinds
+        .embedded
+        .then(|| remote_content().map(|content| content.open(source_id, path)))
+        .flatten()
+    {
         Some(Ok(handle)) => {
             let len = handle.len;
             let texts = remembered_remote_tag_lyrics(source_id, path, len).unwrap_or_else(|| {
@@ -184,6 +190,7 @@ pub(crate) fn remote_lyric_texts(
         None => {}
     }
     let candidates: Vec<String> = match sidecar {
+        _ if !kinds.sidecar => Vec::new(),
         LyricSidecarLookup::Absent => Vec::new(),
         LyricSidecarLookup::Present { .. } => match sidecar.sidecar_locator() {
             Some(MediaLocator::Remote { path, .. }) => vec![path],
@@ -253,7 +260,8 @@ mod tests {
         player_core::set_remote_content(Arc::new(Folder(root.clone(), source)));
 
         let search = LyricSidecarLookup::NotScanned;
-        let (sidecar, embedded, oversized) = remote_lyric_texts(source, "a/song.wv", &search);
+        let (sidecar, embedded, oversized) =
+            remote_lyric_texts(source, "a/song.wv", &search, LocalLyricsKinds::ALL);
         assert_eq!(
             sidecar.first().map(String::as_str),
             Some("[00:01.00]line\n"),
@@ -270,7 +278,8 @@ mod tests {
             remote_cover_bytes(source, "a/missing.wv"),
             Some(b"not really a jpeg".to_vec())
         );
-        let (none, empty, _) = remote_lyric_texts(source, "a/missing.wv", &search);
+        let (none, empty, _) =
+            remote_lyric_texts(source, "a/missing.wv", &search, LocalLyricsKinds::ALL);
         assert!(none.is_empty());
         assert!(empty.is_empty());
         // The sidecar the sync found is read by its name, with its current content; a known absence reads none.
@@ -286,12 +295,41 @@ mod tests {
             },
             name: "other.srt".to_owned(),
         };
-        let (sidecar, _, _) = remote_lyric_texts(source, "a/song.wv", &known);
+        let (sidecar, _, _) =
+            remote_lyric_texts(source, "a/song.wv", &known, LocalLyricsKinds::ALL);
         assert_eq!(sidecar, ["1\n00:00:01,000 --> 00:00:02,000\nsrt\n"]);
-        let (sidecar, embedded, _) =
-            remote_lyric_texts(source, "a/song.wv", &LyricSidecarLookup::Absent);
+        let (sidecar, embedded, _) = remote_lyric_texts(
+            source,
+            "a/song.wv",
+            &LyricSidecarLookup::Absent,
+            LocalLyricsKinds::ALL,
+        );
         assert!(sidecar.is_empty());
         assert!(!embedded.is_empty());
+        // A kind that is switched off is not read; the other one still is.
+        let (sidecar, embedded, _) = remote_lyric_texts(
+            source,
+            "a/song.wv",
+            &search,
+            LocalLyricsKinds {
+                embedded: false,
+                sidecar: true,
+            },
+        );
+        assert!(!sidecar.is_empty() && embedded.is_empty());
+        let (sidecar, embedded, _) = remote_lyric_texts(
+            source,
+            "a/song.wv",
+            &search,
+            LocalLyricsKinds {
+                embedded: true,
+                sidecar: false,
+            },
+        );
+        assert!(sidecar.is_empty() && !embedded.is_empty());
+        let (sidecar, embedded, _) =
+            remote_lyric_texts(source, "a/song.wv", &search, LocalLyricsKinds::NONE);
+        assert!(sidecar.is_empty() && embedded.is_empty());
         let _ = std::fs::remove_dir_all(root);
 
         // A server that cannot be reached: the lookups stop after the first network error instead of trying every file.
@@ -300,8 +338,12 @@ mod tests {
         assert_eq!(remote_cover_bytes(source, "a/song.wv"), None);
         assert_eq!(down.0.load(std::sync::atomic::Ordering::SeqCst), 1);
         down.0.store(0, std::sync::atomic::Ordering::SeqCst);
-        let (sidecars, embedded, _) =
-            remote_lyric_texts(source, "a/song.wv", &LyricSidecarLookup::NotScanned);
+        let (sidecars, embedded, _) = remote_lyric_texts(
+            source,
+            "a/song.wv",
+            &LyricSidecarLookup::NotScanned,
+            LocalLyricsKinds::ALL,
+        );
         assert!(sidecars.is_empty() && embedded.is_empty());
         assert_eq!(down.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     }

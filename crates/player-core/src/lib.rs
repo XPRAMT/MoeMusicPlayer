@@ -23,12 +23,12 @@ pub mod remote;
 pub use library::{
     display_track_title, locator_display_file_stem, parse_recording_date, parse_remote_locator_uri,
     recording_date_year, remote_locator_uri, volume_root, FileFingerprint, LibraryRoot,
-    ListTracksQuery, LyricSidecar, LyricSidecarLookup, LyricSidecarWrite, MediaIndex, MediaLocator,
-    MediaScanProgress, MediaScanProgressUnit, MediaSourceError, MediaSourceErrorKind,
-    MediaSourceKind, MediaTrackRecord, MetadataReader, Page, SourceId, SourceScan, SourceScanState,
-    SyncCancellation, TrackField, TrackFieldFilter, TrackId, TrackIdentity, TrackListSort,
-    TrackMetadata, TrackMetadataError, TrackSortDirection, TrackSortField, TrackSummary,
-    UserMetadataField, TRACK_METADATA_VERSION,
+    ListTracksQuery, LocalLyricsKinds, LyricSidecar, LyricSidecarLookup, LyricSidecarWrite,
+    MediaIndex, MediaLocator, MediaScanProgress, MediaScanProgressUnit, MediaSourceError,
+    MediaSourceErrorKind, MediaSourceKind, MediaTrackRecord, MetadataReader, Page, SourceId,
+    SourceScan, SourceScanState, SyncCancellation, TrackField, TrackFieldFilter, TrackId,
+    TrackIdentity, TrackListSort, TrackMetadata, TrackMetadataError, TrackSortDirection,
+    TrackSortField, TrackSummary, UserMetadataField, TRACK_METADATA_VERSION,
 };
 pub use lyric_formats::{
     detect_lyric_format, lyric_sidecar_rank, parse_any_lyrics, parse_ass, parse_qrc, parse_srt,
