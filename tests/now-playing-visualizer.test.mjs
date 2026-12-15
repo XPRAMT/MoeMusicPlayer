@@ -54,14 +54,14 @@ const fixtureUrl = new URL('./fixtures/visualizer-settings-defaults.json', impor
 const WAVEFORM_DEFAULTS = {
   heightPercent: 18, speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60,
   laneCount: 1, fill: true, fillStyle: 'center', fillDirection: 'down',
-  lanes: [{ positionPercent: 75 }, { positionPercent: 25 }],
+  positionPercent: 50, gapPercent: 50, frequencyScale: false,
 };
 
 test('front-end defaults equal the shared fixture and the Rust Default', () => {
   const snapshot = JSON.parse(JSON.stringify(DEFAULT_VISUALIZER_SETTINGS));
   assert.deepEqual(snapshot, {
     enabled: true,
-    style: 'ribbons',
+    style: 'ring',
     ribbons: { speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60 },
     particles: { speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60, spreadMode: 'outward', angleDeg: 90 },
     ring: { speedPercent: 100, opacityPercent: 85, smoothingPercent: 60 },
@@ -72,7 +72,7 @@ test('front-end defaults equal the shared fixture and the Rust Default', () => {
   assert.deepEqual(snapshot, fixture.defaults);
   for (const [key, range] of Object.entries({
     angleDeg: [0, 360], speedPercent: [10, 200], sensitivityPercent: [1, 100], opacityPercent: [1, 100], smoothingPercent: [0, 100],
-    heightPercent: [1, 30], positionPercent: [0, 100], laneCount: [1, 2],
+    heightPercent: [1, 100], positionPercent: [0, 100], gapPercent: [0, 100], laneCount: [1, 2],
   })) assert.deepEqual(fixture.ranges[key], range, key);
   assert.deepEqual(fixture.styles, ['ribbons', 'particles', 'ring', 'milkdrop', 'waveform']);
   assert.deepEqual(fixture.spreadModes, ['outward', 'inward', 'linear']);
@@ -95,7 +95,10 @@ test('front-end defaults equal the shared fixture and the Rust Default', () => {
   const block = settingsRs.match(/impl Default for VisualizerSettings \{[\s\S]*?\n\}/)?.[0];
   assert.ok(block, 'Rust has impl Default for VisualizerSettings');
   assert.match(block, /enabled: true,/);
-  assert.match(block, /style: VisualizerStyle::Ribbons,/);
+  assert.match(block, /style: VisualizerStyle::Ring,/);
+  // The ribbons are hidden: Rust reads a stored `ribbons` as `ring` in `normalized`, like the page.
+  assert.match(settingsRs, /Self::Ribbons => Self::Ring,/);
+  assert.match(settingsRs, /style: self\.style\.shown\(\),/);
   assert.ok(!/width_mode|width_percent|VisualizerWidthMode/.test(settingsRs), 'the side-zone width settings are gone');
 });
 
@@ -123,7 +126,13 @@ test('settings normalize: per style, defaults for missing or malformed values, c
     particles: { spreadMode: 'up', angleDeg: -3, speedPercent: 999 },
   }));
   assert.equal(partial.enabled, true);
-  assert.equal(partial.style, 'ribbons');
+  assert.equal(partial.style, 'ring', 'an unknown style is the ring');
+  // 流動光帶 has no entry while it is redesigned: a stored `ribbons` reads as the ring (like the Rust
+  // `VisualizerStyle::shown`), and the ribbons' own values are kept.
+  const hidden = normalizeVisualizerSettings(/** @type {any} */ ({ style: 'ribbons', ribbons: { opacityPercent: 30 } }));
+  assert.equal(hidden.style, 'ring');
+  assert.equal(hidden.ribbons.opacityPercent, 30);
+  assert.equal(normalizeVisualizerSettings(/** @type {any} */ ({})).style, 'ring', 'a missing style is the ring');
   assert.deepEqual(partial.ribbons, { speedPercent: 100, sensitivityPercent: 100, opacityPercent: 43, smoothingPercent: 60 });
   assert.equal(partial.particles.spreadMode, 'outward');
   assert.equal(partial.particles.angleDeg, 0);
@@ -177,8 +186,11 @@ test('every style keeps its own values: a change touches only the shown style, s
   assert.equal(onParticles.opacityPercent, 40);
   assert.equal(onParticles.spreadMode, 'linear');
   assert.equal(onParticles.angleDeg, 200);
-  assert.equal(visualizerStyleSettings(changed).opacityPercent, 10);
-  assert.equal(visualizerStyleSettings(changed).speedPercent, 120);
+  // A stored `ribbons` reads as the ring, but the ribbons' own values stay and their drawing still finds them.
+  assert.equal(changed.style, 'ring');
+  const onRibbons = { ...changed, style: /** @type {const} */ ('ribbons') };
+  assert.equal(visualizerStyleSettings(onRibbons).opacityPercent, 10);
+  assert.equal(visualizerStyleSettings(onRibbons).speedPercent, 120);
   // The ring has no sensitivity: the neutral 100 % is used whatever the other styles hold.
   assert.equal(visualizerStyleSettings({ ...withVisualizerStyleValues(start, 'ribbons', { sensitivityPercent: 5 }), style: 'ring' }).sensitivityPercent, 100);
   // A patch is clamped like a loaded value, and a key the style does not use is not stored for it.
@@ -250,8 +262,10 @@ test('one full-window quad and theme colors', () => {
 });
 
 test('ribbons: the approved background preview on the shared prelude (uniforms and the 5-tap band blur)', () => {
-  assert.equal(VISUALIZER_DEFAULT_EFFECT, 'ribbons');
-  assert.equal(visualizerEffect('unknown'), VISUALIZER_EFFECTS.ribbons);
+  // The ribbons drawing stays reachable by its id while its entry is hidden; an unknown id draws the default ring.
+  assert.equal(VISUALIZER_DEFAULT_EFFECT, 'ring');
+  assert.equal(visualizerEffect('unknown'), VISUALIZER_EFFECTS.ring);
+  assert.equal(visualizerEffect('ribbons'), VISUALIZER_EFFECTS.ribbons);
   assert.equal(visualizerEffect('particles'), VISUALIZER_EFFECTS.particles);
   assert.match(VISUALIZER_SHADER_PRELUDE,
     /float band\(float x\)\{ return \(tap\(x - 0\.04\) \+ tap\(x - 0\.02\) \* 2\. \+ tap\(x\) \* 3\. \+ tap\(x \+ 0\.02\) \* 2\. \+ tap\(x \+ 0\.04\)\) \/ 9\.; \}/);
@@ -475,8 +489,8 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab sh
   // The sliders come from one table filtered by the shown style's keys; each writes into that style's object only.
   const sliders = app.slice(app.indexOf('const VISUALIZER_SLIDERS'), app.indexOf('const NOW_PLAYING_SETTINGS_TAB_LABELS'));
   const table = [
-    ['heightPercent', '波形高度', '頻帶滿刻度時，波形離基準線的高度，占視窗高度的百分比'],
-    ['speedPercent', '動畫速度', '光帶流動、粒子飄動、光環旋轉、波形顏色流動的快慢'],
+    ['heightPercent', '波形高度', '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比'],
+    ['speedPercent', '動畫速度', '粒子飄動、光環旋轉、波形顏色流動的快慢'],
     ['sensitivityPercent', '聲音靈敏度', '越高，小聲也有明顯的變化'],
     ['opacityPercent', '不透明度', '越高越清楚，越低越淡'],
     ['smoothingPercent', '回落柔和度', '0% 立刻跟著聲音，越高回落越慢、越柔和'],
@@ -499,9 +513,13 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab sh
     assert.ok(!app.includes(old), old);
   }
   const choices = app.slice(app.indexOf('const VISUALIZER_STYLE_CHOICES'), app.indexOf('const VISUALIZER_SLIDERS'));
-  for (const [id, label] of [['ribbons', '流動光帶'], ['particles', '粒子'], ['ring', '環形頻譜'], ['outward', '由內向外'], ['inward', '由外向內'], ['linear', '單一方向']]) {
+  for (const [id, label] of [['particles', '粒子'], ['ring', '環形頻譜'], ['outward', '由內向外'], ['inward', '由外向內'], ['linear', '單一方向']]) {
     assert.match(choices, new RegExp(`\\['${id}', '${label}',`), id);
   }
+  // The shown styles and their order: 水平波形, 粒子, 環形頻譜, MilkDrop 預設; 流動光帶 has no entry while it is redesigned.
+  const styleList = choices.slice(0, choices.indexOf('] as const;'));
+  assert.deepEqual([...styleList.matchAll(/\['(\w+)', '/g)].map((match) => match[1]), ['waveform', 'particles', 'ring', 'milkdrop']);
+  assert.ok(!choices.includes("'ribbons'") && !choices.includes('流動光帶'));
   // Only shared classes.
   for (const match of tab.matchAll(/class="([^"]+)"/g)) {
     for (const name of match[1].split(/\s+/)) {

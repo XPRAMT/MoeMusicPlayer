@@ -54,7 +54,7 @@
   /** False after WebGL failed to start or while the context is lost. */
   let drawable = $state(true);
 
-  const styleId = $derived(settings.style === 'particles' || settings.style === 'ring' ? settings.style : 'ribbons');
+  const styleId = $derived(settings.style === 'ribbons' || settings.style === 'particles' ? settings.style : 'ring');
   /** The shown style's own values (speed, sensitivity, opacity, smoothing, spread mode); switching the style switches them. */
   const values = $derived(visualizerStyleSettings(settings));
   /** Measuring needs the overlay to be open; it is skipped while nothing could be shown. */

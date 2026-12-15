@@ -6,6 +6,8 @@
   // sensitivity), the shared smoothing (`stepVisualizerBands`) and the shared energy / bass / flow steps for the colour.
   // Each frame: one smoothing step, a 48 x 3 texture upload and one draw. Settings-derived uniforms are uploaded only
   // when the settings change, the size only when the window changes.
+  // The optional frequency scale (`frequencyScale`) is a row of Hz labels along the bottom of the window, in the same
+  // layer; its x positions follow the band scale of the drawing (`frequencyScaleLabels`) at the event's `highHz`.
   // Runs (and asks Rust for bands) only while the effect is enabled, the overlay is open and the window is visible;
   // otherwise the rAF loop is stopped. Paused playback keeps it running on silence.
   import { onDestroy, onMount, untrack } from 'svelte';
@@ -32,7 +34,9 @@
     WAVEFORM_TEXTURE_BYTES,
     WAVEFORM_UNIFORMS,
     WAVEFORM_VERTEX_SHADER,
+    WAVEFORM_SCALE_HIGH_HZ,
     createWaveformUniforms,
+    frequencyScaleLabels,
     waveformCanvasSize,
     waveformTextureBytes,
     waveformUniforms,
@@ -49,6 +53,9 @@
   let drawable = $state(true);
 
   const values = $derived(settings.waveform);
+  /** Upper edge of the highest band of the last frame (`visualizer-bands` `highHz`; min(20 kHz, Nyquist)). */
+  let highHz = $state(WAVEFORM_SCALE_HIGH_HZ);
+  const scaleLabels = $derived(frequencyScaleLabels(highHz));
   const active = $derived(isVisualizerActive({
     enabled: settings.enabled,
     overlayOpen: open,
@@ -184,6 +191,9 @@
     if (!active) return;
     visualizerTargetsFromBands(payload?.bands, values.sensitivityPercent, rawTarget);
     lastBandsAt = performance.now();
+    // Changes only with the analysed sample rate; an equal value does not touch the labels.
+    const next = Number(payload?.highHz);
+    if (Number.isFinite(next) && next > 0 && next !== highHz) highHz = next;
   }
 
   function frame(now: number): void {
@@ -210,7 +220,7 @@
       context.uniform1f(uniforms.uFill, settingUniforms.fill);
       context.uniform1f(uniforms.uGrad, settingUniforms.grad);
       context.uniform1f(uniforms.uDirUp, settingUniforms.dirUp);
-      context.uniform1f(uniforms.uAmp, settingUniforms.amp);
+      context.uniform1fv(uniforms.uAmp, settingUniforms.amp);
       context.uniform1f(uniforms.uOpacity, settingUniforms.opacity);
       uniformsDirty = false;
     }
@@ -316,6 +326,13 @@
 </script>
 
 <canvas bind:this={canvas} class="now-playing-visualizer" aria-hidden="true" hidden={!active}></canvas>
+{#if active && values.frequencyScale}
+  <div class="waveform-frequency-scale" aria-hidden="true">
+    {#each scaleLabels as entry (entry.label)}
+      <span style:left="{entry.leftPercent}%">{entry.label}</span>
+    {/each}
+  </div>
+{/if}
 
 <style>
   /* Stacking: identical to NowPlayingVisualizer's canvas (the first child of `.now-playing-overlay`): fixed over the
@@ -328,5 +345,28 @@
     width: 100%;
     height: 100%;
     pointer-events: none;
+  }
+
+  /* The frequency scale: the canvas's layer and stacking (after it in the DOM, so above it), across the whole window
+     width like the canvas, at the bottom edge above the system bar. Each label is centred on its band's x. */
+  .waveform-frequency-scale {
+    position: fixed;
+    z-index: -1;
+    left: 0;
+    right: 0;
+    bottom: calc(var(--android-safe-bottom) + var(--space-4));
+    height: calc(var(--font-caption) * var(--line-height-caption));
+    font-size: var(--font-caption);
+    line-height: var(--line-height-caption);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .waveform-frequency-scale span {
+    position: absolute;
+    bottom: 0;
+    transform: translateX(-50%);
   }
 </style>

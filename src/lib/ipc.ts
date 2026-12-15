@@ -1065,16 +1065,11 @@ export interface VisualizerSettings {
   milkdrop: VisualizerMilkdropSettings;
   waveform: VisualizerWaveformSettings;
 }
-/** One lane of the waveform style (ADR 0059): only its rest line. */
-export interface VisualizerWaveLaneSettings {
-  /** 0..100, the rest line of the lane as a share of the window height (0 = top edge, 100 = bottom edge). */
-  positionPercent: number;
-}
 /** Horizontal waveform (ADR 0059): one lane draws the left/right mix, two lanes draw the left and the right channel. */
 export interface VisualizerWaveformSettings extends VisualizerRibbonsSettings {
-  /** 1..30, the height of the curve at a full-scale band as a share of the window height. */
+  /** 1..100, the height of the curve at a full-scale band as a share of the window height. */
   heightPercent: number;
-  /** 1 = one lane (the mix, at `lanes[0]`); 2 = lane 1 the left channel, lane 2 the right channel. */
+  /** 1 = one lane (the mix, at `positionPercent`); 2 = the left channel above, the right channel below (`gapPercent` apart). */
   laneCount: 1 | 2;
   /** true = filled areas, false = thin lines (all lanes). */
   fill: boolean;
@@ -1082,8 +1077,12 @@ export interface VisualizerWaveformSettings extends VisualizerRibbonsSettings {
   fillStyle: 'center' | 'edge';
   /** One filled lane only: `down` fills from the line to the bottom edge, `up` to the top edge. */
   fillDirection: 'up' | 'down';
-  /** Always two entries; the second is used only with `laneCount` 2. */
-  lanes: [VisualizerWaveLaneSettings, VisualizerWaveLaneSettings];
+  /** 0..100, the centre: one lane rests on it, two lanes at centre ∓ gap / 2 (share of the window height; 0 = top edge, 100 = bottom edge). */
+  positionPercent: number;
+  /** 0..100, the distance between the two lanes' rest lines (share of the window height); used only with two lanes. */
+  gapPercent: number;
+  /** Show the frequency labels (Hz, on the band scale of the drawing) along the bottom of the window. */
+  frequencyScale: boolean;
 }
 /** Community MilkDrop presets drawn by Butterchurn (ADR 0058); it uses only these settings. */
 export interface VisualizerMilkdropSettings {
@@ -1128,6 +1127,8 @@ export type VisualizerRingSettings = Omit<VisualizerRibbonsSettings, 'sensitivit
 export const VISUALIZER_BANDS_EVENT = 'visualizer-bands';
 export interface VisualizerBandsEvent {
   bands: number[];
+  /** Upper edge of the highest band in Hz: min(20 kHz, half the analysed sample rate) (Rust `BandAnalyzer::high_hz`). */
+  highHz: number;
 }
 
 interface IpcContract {
