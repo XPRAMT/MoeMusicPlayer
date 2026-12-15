@@ -29,7 +29,7 @@ The smooth scroll's length was chosen by the browser, so it could not be made to
 ## Consequences
 
 - The highlighted line on the Now Playing page changes up to 200 ms before the line's timestamp, by design.
-- Playback-clock corrections can still move a change by up to the clock's convergence error (< 250 ms, ADR 0028).
+- Playback-clock corrections can still move a change by up to the clock's convergence error (at most 1 s, absorbed by a change of speed, ADR 0028).
 
 ## Browse and seek
 

@@ -22,6 +22,10 @@ import androidx.media3.exoplayer.audio.AudioSink
  * then the position belongs to the old segment and is not used: a seek within a second is not reported from the
  * position before it.
  *
+ * The interval between two positions written in a row within one segment is kept too (the sink's measured update
+ * interval, carried over to later segments until it is measured again): a reader caps how far it advances a position
+ * by it (`PlaybackClockRules.readingIntervalMs`), as Windows does with its pull interval.
+ *
  * One writer (the playback thread), no allocation: every write goes under a sequence counter (odd while a write is in
  * progress), so a reader never pairs a position with the time, offset or segment of another one.
  */
@@ -32,9 +36,14 @@ class SinkPositionRecord {
     @Volatile private var offsetUs = UNKNOWN
     @Volatile private var segment = 0L
     @Volatile private var sounding = 1L
+    @Volatile private var intervalNanos = UNKNOWN
 
     /** Playback thread only: the position last written and for [replaceLast]. */
     private var lastWrittenUs = UNKNOWN
+
+    /** Playback thread only: when [recordPosition] last wrote, and in which segment (for the update interval). */
+    private var lastRecordNanos = UNKNOWN
+    private var lastRecordSegment = UNKNOWN
 
     /** Main thread only writes it: the segment a position must belong to now. */
     @Volatile var requestedSegment = 0L
@@ -42,6 +51,13 @@ class SinkPositionRecord {
 
     fun recordPosition(positionUs: Long, nowNanos: Long, sounding: Boolean = true) {
         if (positionUs == AudioSink.CURRENT_POSITION_NOT_SET) return
+        // The update interval: only between two positions in a row of one course (a pause or a seek between them is
+        // not the sink's cadence).
+        if (lastRecordNanos != UNKNOWN && lastRecordSegment == segment && nowNanos > lastRecordNanos) {
+            intervalNanos = nowNanos - lastRecordNanos
+        }
+        lastRecordNanos = nowNanos
+        lastRecordSegment = segment
         write(positionUs, nowNanos, offsetUs, segment, if (sounding) 1L else 0L)
     }
 
@@ -62,10 +78,16 @@ class SinkPositionRecord {
     fun recordOffset(offsetUs: Long) = write(UNKNOWN, UNKNOWN, if (offsetUs >= 0L) offsetUs else UNKNOWN, segment, 1L)
 
     /** A flush (seek, new start): the last position no longer holds. The offset stays: Media3 does not set it again. */
-    fun invalidatePosition() = write(UNKNOWN, UNKNOWN, offsetUs, segment, 1L)
+    fun invalidatePosition() {
+        lastRecordNanos = UNKNOWN
+        write(UNKNOWN, UNKNOWN, offsetUs, segment, 1L)
+    }
 
     /** A reset (the sink is released, the renderer sets the offset again for the next stream). */
-    fun invalidateAll() = write(UNKNOWN, UNKNOWN, UNKNOWN, segment, 1L)
+    fun invalidateAll() {
+        lastRecordNanos = UNKNOWN
+        write(UNKNOWN, UNKNOWN, UNKNOWN, segment, 1L)
+    }
 
     /** Main thread: a new segment begins; returns its number, for the [startSegment] message sent right after. */
     fun requestNewSegment(): Long {
@@ -74,7 +96,10 @@ class SinkPositionRecord {
     }
 
     /** Playback thread (a player message): positions from now on belong to [number]; the last one does not. */
-    fun startSegment(number: Long) = write(UNKNOWN, UNKNOWN, offsetUs, number, 1L)
+    fun startSegment(number: Long) {
+        lastRecordNanos = UNKNOWN
+        write(UNKNOWN, UNKNOWN, offsetUs, number, 1L)
+    }
 
     private fun write(positionUs: Long, atNanos: Long, offsetUs: Long, segment: Long, sounding: Long) {
         sequence += 1
@@ -89,7 +114,7 @@ class SinkPositionRecord {
 
     /**
      * Fills [into] (at least [FIELDS] long) with `[sink position µs, its nanoTime, offset µs, segment, sounding (1 or
-     * 0)]`, [UNKNOWN] where nothing is known.
+     * 0), update interval ns]`, [UNKNOWN] where nothing is known.
      */
     fun read(into: LongArray) {
         while (true) {
@@ -101,19 +126,21 @@ class SinkPositionRecord {
             val offset = offsetUs
             val number = segment
             val heard = sounding
+            val interval = intervalNanos
             if (sequence != before) continue
             into[0] = position
             into[1] = at
             into[2] = offset
             into[3] = number
             into[4] = heard
+            into[5] = interval
             return
         }
     }
 
     companion object {
         const val UNKNOWN = -1L
-        const val FIELDS = 5
+        const val FIELDS = 6
     }
 }
 
@@ -132,7 +159,13 @@ object PlaybackPositionRules {
      * [atNanos] null: the position is not carried forward from any time (the output was started but is not sounding
      * yet, [SinkPositionRecord]); Rust then reports it as it is until the next snapshot.
      */
-    data class Reported(val positionMs: Long, val atNanos: Long?, val fromSink: Boolean)
+    data class Reported(
+        val positionMs: Long,
+        val atNanos: Long?,
+        val fromSink: Boolean,
+        /** How often the source measures it (the sink's update interval; 0 for a reading of `currentPosition` now). */
+        val measureIntervalMs: Long = 0L,
+    )
 
     /** Track position = (sink position − output stream offset), in ms; [SinkPositionRecord.UNKNOWN] when either is unknown. */
     fun trackPositionMs(sinkUs: Long, offsetUs: Long): Long =
@@ -167,7 +200,10 @@ object PlaybackPositionRules {
         durationMs: Long?,
         nowNanos: Long,
         recordSounding: Boolean = true,
+        recordIntervalNanos: Long = SinkPositionRecord.UNKNOWN,
     ): Reported {
+        // Rounded up: a cap from it must not be shorter than the real cadence.
+        val measureMs = if (recordIntervalNanos > 0L) (recordIntervalNanos + 999_999L) / 1_000_000L else 0L
         val fallback = Reported(currentPositionMs.coerceAtLeast(0L), nowNanos, false)
         if (recordSegment != currentSegment || sinkAtNanos < 0L) return fallback
         val trackMs = trackPositionMs(sinkUs, offsetUs)
@@ -176,7 +212,7 @@ object PlaybackPositionRules {
         if (playing && !recordSounding) {
             val ahead = currentPositionMs - trackMs
             if (ahead < -MAX_DIFFERENCE_MS || ahead > MAX_DIFFERENCE_MS + OutputTimestampTracker.HOLD_LIMIT_MS) return fallback
-            return Reported(trackMs, null, true)
+            return Reported(trackMs, null, true, measureMs)
         }
         val carriedMs = if (playing && speed > 0f && nowNanos > sinkAtNanos) {
             trackMs + Math.round((nowNanos - sinkAtNanos) / 1_000_000.0 * speed)
@@ -184,6 +220,6 @@ object PlaybackPositionRules {
             trackMs
         }
         if (Math.abs(carriedMs - currentPositionMs) > MAX_DIFFERENCE_MS) return fallback
-        return Reported(trackMs, if (playing) sinkAtNanos else nowNanos, true)
+        return Reported(trackMs, if (playing) sinkAtNanos else nowNanos, true, measureMs)
     }
 }

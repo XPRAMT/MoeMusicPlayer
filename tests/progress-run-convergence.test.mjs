@@ -9,6 +9,7 @@ import {
 } from '../src/lib/playback-clock.ts';
 import {
   PROGRESS_BAND_SPAN,
+  anchorAnimation,
   progressRun,
   progressRunKeyframes,
   progressRunSegments,
@@ -46,7 +47,7 @@ function corrected(startMs, at, deviation, durationMs = 200_000) {
   return correctPlaybackClock(clock, sample(startMs + at + deviation, true, 'a', durationMs), at);
 }
 
-test('a smooth correction bumps convergeId; an ignored sample, a jump and a stall do not', () => {
+test('a smooth correction bumps convergeId; an ignored sample, a jump and a pause do not', () => {
   const clock = correctPlaybackClock(null, sample(1000), 0);
   assert.equal(clock.convergeId, 0);
   // Ignored (< 30 ms): the same clock, nothing reruns.
@@ -60,22 +61,19 @@ test('a smooth correction bumps convergeId; an ignored sample, a jump and a stal
   assert.equal(behind.convergeId, clock.convergeId + 1);
   // Each further correction bumps it again.
   assert.equal(correctPlaybackClock(ahead, sample(2250), 1000).convergeId, ahead.convergeId + 1); // estimate 2100
-  // A jump keeps the count (it bumps jumpId), and so does a freeze (it bumps runKey).
+  // A jump keeps the count (it bumps jumpId), and so do a pause and a resume on the held position.
   const jumped = correctPlaybackClock(ahead, sample(9000), 1000);
   assert.equal(jumped.convergeId, ahead.convergeId);
   assert.equal(jumped.jumpId, ahead.jumpId + 1);
-  // (A fresh clock: the ignored samples above recorded themselves as its last sample.)
-  const still = correctPlaybackClock(null, sample(1000), 0);
-  const frozen = correctPlaybackClock(still, sample(1000), 500);
-  assert.equal(frozen.frozen, true);
-  assert.equal(frozen.convergeId, still.convergeId);
-  // Resuming from a stall with a deviation to absorb converges too; resuming caught up does not.
-  assert.equal(correctPlaybackClock(frozen, sample(1000), 1000), frozen, 'still stuck');
-  const resumed = correctPlaybackClock(frozen, sample(1300), 1500);
-  assert.equal(resumed.frozen, false);
-  assert.equal(resumed.convergeId, frozen.convergeId + 1);
-  const caughtUp = correctPlaybackClock(frozen, sample(1510), 1100);
-  assert.equal(caughtUp.convergeId, frozen.convergeId);
+  const paused = correctPlaybackClock(clock, sample(1500, false), 500);
+  assert.equal(paused.convergeId, clock.convergeId);
+  assert.equal(correctPlaybackClock(paused, sample(1510), 900).convergeId, paused.convergeId, 'resumed on the held position');
+  // Resuming away from the held position corrects at once.
+  assert.equal(correctPlaybackClock(paused, sample(1700), 900).convergeId, paused.convergeId + 1);
+  // A stalled backend (playing, not moving) is a clock ahead of it: a correction, not a jump.
+  const stalled = correctPlaybackClock(clock, sample(1000), 500);
+  assert.equal(stalled.convergeId, clock.convergeId + 1);
+  assert.equal(stalled.jumpId, clock.jumpId);
 });
 
 test('during a correction the run has two parts: the converging rate until convergeUntil, then rate 1', () => {
@@ -99,7 +97,7 @@ test('during a correction the run has two parts: the converging rate until conve
 });
 
 test('the thumb and the band follow the converging clock at every moment, stepping forward only', () => {
-  for (const deviation of [150, 180, 120, -30, -60, -90, 249, -249]) {
+  for (const deviation of [150, 180, 120, -30, -60, -90, 249, -249, 600, -600, 1000, -1000]) {
     for (const [startMs, durationMs] of [[0, 200_000], [60_000, 240_000], [4_000, 5_400]]) {
       const clock = corrected(startMs, 500, deviation, durationMs);
       assert.ok(clock.rate !== 1);
@@ -179,10 +177,14 @@ test('a correction that outlasts the track is cut at the end: one part at the co
   assert.ok(Math.abs(estimatePlaybackPosition(slow, 500 + slowRun.remainingMs) - 10_000) < 1e-6);
 });
 
-test('stalls, jumps and pauses are unchanged: parked while frozen or paused, one part at rate 1 after a jump', () => {
+test('stalls run slowly, pauses park at the held position, one part at rate 1 after a jump', () => {
   const clock = correctPlaybackClock(null, sample(1000, true, 'a', 10_000), 0);
-  const frozen = correctPlaybackClock(clock, sample(1000, true, 'a', 10_000), 500);
-  assert.deepEqual(playbackProgressRun(frozen, 600), { ratio: 0.15, remainingMs: null, via: null });
+  // Playing but not moving (500 ms ahead): the bar keeps moving at 1/3 until the correction ends, then at rate 1.
+  const stalled = correctPlaybackClock(clock, sample(1000, true, 'a', 10_000), 500);
+  const stalledRun = playbackProgressRun(stalled, 500);
+  assert.equal(stalledRun.ratio, 0.15);
+  assert.ok(Math.abs(stalledRun.via.ms - CONVERGE_MS) < 1e-9);
+  assert.ok(Math.abs(stalledRun.via.ratio - 0.175) < 1e-9, '1500 + 750 / 3 = 1750');
   const paused = correctPlaybackClock(clock, sample(1500, false, 'a', 10_000), 500);
   assert.deepEqual(playbackProgressRun(paused, 900), { ratio: 0.15, remainingMs: null, via: null });
   // A jump during a correction ends it: the new run is plain.
@@ -266,9 +268,80 @@ test('the action restarts on a new bend and re-steps both parts on resize', () =
 
 test('the component restarts the run on convergeId and passes the bend to the action', () => {
   const progress = read('src/lib/PlaybackProgress.svelte');
-  assert.match(progress, /current\?\.jumpId;\s*current\?\.playing;[\s\S]*current\?\.convergeId;[\s\S]*current\?\.runKey;\s*if \(hasDraft\) return;/);
-  assert.match(progress, /const next = playbackProgressRun\(current, performance\.now\(\)\);/);
+  assert.match(progress, /current\?\.jumpId;\s*current\?\.playing;[\s\S]*current\?\.convergeId;\s*if \(hasDraft\) return;/);
+  assert.doesNotMatch(progress, /runKey|frozen/);
+  assert.match(progress, /const next = playbackProgressRun\(current, at\);/);
   assert.match(progress, /const via = run\.via \? \{ ratio: run\.via\.ratio, ms: Math\.round\(run\.via\.ms\) \} : null;/);
-  assert.match(progress, /key: run\.name, via \}/);
+  assert.match(progress, /key: run\.name, via, at: run\.at \}/);
   assert.doesNotMatch(progress, /smooth corrections leave it running/);
+});
+
+test('a run is anchored at the instant its ratio was computed, not at its first frame; a resize keeps the anchor', () => {
+  const made = [];
+  const element = (offsetWidth) => ({
+    style: {},
+    offsetWidth,
+    animate(keyframes, timing) {
+      // Like a real new animation: play pending, no start time until the next frame is committed.
+      const animation = { keyframes, timing, startTime: null, currentTime: 0, cancelled: false, cancel() { this.cancelled = true; } };
+      animation.effect = { setKeyframes: (next) => { animation.keyframes = next; } };
+      made.push(animation);
+      return animation;
+    },
+  });
+  const observers = [];
+  const saved = { ResizeObserver: globalThis.ResizeObserver, devicePixelRatio: globalThis.devicePixelRatio };
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.devicePixelRatio = 1;
+  try {
+    const thumb = element(400);
+    const band = element(1230);
+    const node = { animate() {}, querySelector: (selector) => (selector === '.progress-thumb-mover' ? thumb : band) };
+    const action = progressRun(node, { ratio: 0.25, remainingMs: 30_000, key: 'a', via: null, at: 12_345.5 });
+    assert.equal(made.length, 2);
+    for (const animation of made) {
+      assert.equal(animation.startTime, 12_345.5, 'start time = the moment the position was computed');
+      assert.equal(animation.currentTime, 0, 'not set through currentTime (a pending play would still start late)');
+    }
+    // A resize re-steps in place and never moves the start.
+    thumb.offsetWidth = 800;
+    observers[0].callback();
+    assert.equal(made[0].startTime, 12_345.5);
+    // The same numbers computed at another instant are another run, anchored there.
+    action.update({ ratio: 0.25, remainingMs: 30_000, key: 'a', via: null, at: 13_000 });
+    assert.equal(made.length, 4);
+    assert.equal(made[2].startTime, 13_000);
+    assert.equal(made[3].startTime, 13_000);
+    // Without `at` (callers that have no clock) the browser's own start is kept.
+    action.update({ ratio: 0.3, remainingMs: 30_000, key: 'b', via: null });
+    assert.equal(made[4].startTime, null);
+    action.destroy();
+  } finally {
+    globalThis.ResizeObserver = saved.ResizeObserver;
+    if (saved.devicePixelRatio === undefined) delete globalThis.devicePixelRatio;
+    else globalThis.devicePixelRatio = saved.devicePixelRatio;
+  }
+});
+
+test('anchorAnimation sets startTime only for a finite time', () => {
+  const animation = { startTime: null };
+  anchorAnimation(animation, undefined);
+  assert.equal(animation.startTime, null);
+  anchorAnimation(animation, Number.NaN);
+  assert.equal(animation.startTime, null);
+  anchorAnimation(animation, 500.25);
+  assert.equal(animation.startTime, 500.25);
+});
+
+test('the component computes the run and its anchor from one performance.now()', () => {
+  const progress = read('src/lib/PlaybackProgress.svelte');
+  assert.match(progress, /const at = performance\.now\(\);\s*const next = playbackProgressRun\(current, at\);/);
+  assert.match(progress, /run = \{ \.\.\.next, name, at \};/);
+  assert.match(progress, /key: run\.name, via, at: run\.at \}/);
+  const view = read('src/lib/LyricsView.svelte');
+  assert.match(view, /position: estimatePlaybackPosition\(playbackClock, now\), timeline: playbackClockTimeline\(playbackClock, now\), at: now/);
 });

@@ -111,25 +111,25 @@
   );
   // Compositor run of the bar (progress-run.js): from the current ratio to 1 in the remaining time, transform
   // only, so it costs no style, layout or paint work per frame. It restarts from the current estimate when the clock
-  // jumps (seek, new track, play/pause, deviation > 250 ms), starts a smooth correction (`convergeId`: the Android
-  // backend corrects the position once by up to about 200 ms, about half a second after playback starts or a seek), a stall freezes
-  // or resumes the clock (`runKey`, parked while frozen) or a drag ends. While a correction runs the run has two parts
-  // (`via`): at the clock's converging rate until `convergeUntil`, then at rate 1, so the thumb stays on the clock and
-  // never jumps when the run is restarted later. `run.name` alternates so that a restart at identical numbers is still
-  // a change. It moves in quarter device pixel steps (ADR 0028).
-  let run = $state<PlaybackProgressRun & { name: string }>({ ratio: 0, remainingMs: null, via: null, name: 'playback-progress-run-a' });
+  // jumps (a seek or track change sent here, a new track, a deviation over JUMP_DEVIATION_MS), holds or resumes (the
+  // play state), starts a smooth correction (`convergeId`) or a drag ends; the clock itself never moves back or skips
+  // otherwise (ADR 0028). While a correction runs the run has two parts (`via`): at the clock's converging rate until
+  // `convergeUntil`, then at rate 1, so the thumb stays on the clock and never jumps when the run is restarted later.
+  // `run.name` alternates so that a restart at identical numbers is still a change. It moves in quarter device pixel
+  // steps (ADR 0028).
+  let run = $state<PlaybackProgressRun & { name: string; at: number }>({ ratio: 0, remainingMs: null, via: null, name: 'playback-progress-run-a', at: 0 });
   $effect(() => {
     const current = clock;
     current?.jumpId;
     current?.playing;
     // A smooth correction restarts the run with the converging rate (ADR 0028); an ignored sample changes nothing.
     current?.convergeId;
-    // A stall freezes the clock (ADR 0028): `runKey` parks the run at the frozen ratio and restarts it on resume.
-    current?.runKey;
     if (hasDraft) return;
-    const next = playbackProgressRun(current, performance.now());
+    // The run starts at the instant its ratio was computed (`at`), not when the animation gets its first frame.
+    const at = performance.now();
+    const next = playbackProgressRun(current, at);
     const name = untrack(() => run.name) === 'playback-progress-run-a' ? 'playback-progress-run-b' : 'playback-progress-run-a';
-    run = { ...next, name };
+    run = { ...next, name, at };
   });
   const progressMotion = $derived.by((): ProgressMotion => {
     if (hasDraft || !clock || durationMs == null || durationMs <= 0 || durationMs !== clock.durationMs) {
@@ -137,7 +137,7 @@
     }
     if (run.remainingMs === null) return { ratio: run.ratio, remainingMs: null, key: 'parked' };
     const via = run.via ? { ratio: run.via.ratio, ms: Math.round(run.via.ms) } : null;
-    return { ratio: run.ratio, remainingMs: Math.round(run.remainingMs), key: run.name, via };
+    return { ratio: run.ratio, remainingMs: Math.round(run.remainingMs), key: run.name, via, at: run.at };
   });
   const seekEnabled = $derived(canControl && trackId !== null && isPlaybackSeekableDuration(durationMs));
   // Keep the range input enabled while non-seek commands are busy so :disabled opacity does not flash the timeline.

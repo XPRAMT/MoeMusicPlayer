@@ -125,7 +125,7 @@ Windows 的工作列歌詞（每條工作列一個）與浮動歌詞改為原生
 - **規則**：`crates/player-lyrics-rules`（選句、`display_offset_ms`、連續條排版／位移／視窗化、末句每個字元叢集 500 ms（全形）／250 ms（其他，ADR 0041 D10）、「無」模式長句捲動 90%；200 ms 交叉淡化與第一行前導、非目前透明度是當時的規則，現已不用於連續模式，見文末 Amendment）。Rust 是參考實作：`tests/fixtures/lyrics-rules-vectors.json` 由 `cargo run -p player-lyrics-rules --example generate_vectors`（`crates/player-lyrics-rules/examples/generate_vectors.rs`）產生，輸出格式與原本的 `JSON.stringify(…, null, 1)` 相同（改由 Rust 產生時除了檔頭說明外逐位元相同）；Rust（`tests/shared_vectors.rs`，另檢查提交的檔案等於產生器輸出）、Kotlin（`LyricsRulesVectorsTest`、`LyricsFramePlannerTest`）都對照同一份，node（`tests/lyrics-rules-vectors.test.mjs`）只比對主視窗仍在執行的 JS（選句、偏移、長句捲動、播放頁卡拉 OK 曲線）。原本的 JS 規則（`lyrics-strip.js`、`lyrics-word-strip.js`、`east-asian-width.js`、`lyrics-glide.js` 的捲動條節點）與 `scripts/generate-lyrics-rules-vectors.mjs` 已刪除；Android 與 Windows 已知不同的前導情況以 `android: false` 標記。
 - **繪製**：`crates/player-lyrics-native`。一條 UI 執行緒（`moe-lyrics-native`，Per-Monitor V2）持有 D3D11（失敗退 WARP）、D2D、DWrite（Segoe UI＋Microsoft JhengHei＋系統備援、字重當時固定 500〔現為可設定，預設 500，見文末 “font weight”〕、行框依 CSS 規則置中）、DComp 裝置；每個視窗一個 target。每行（連續模式每格含譯文）點陣化一次並快取（鍵含文字、字級、顏色、效果）；陰影＝D2D Shadow σ 0.3 em、反色 α 0.75，描邊＝字形輪廓 0.08 em、反色 α 0.5、先描邊後填色。**連續模式選陰影時照樣畫陰影**（使用者 2026-10-23 決定：陰影已在快取點陣裡，沒有每幀成本；`native_text_effect`），不再改描邊；Android 仍改描邊。
 - **動畫**：`plan.rs` 由規則產生分段線性關鍵格：連續條位移（涵蓋接下來 3 個換行點）、每格不透明度（在各行開始與淡化起點取樣，保證與規則一致，單元測試逐 10 ms 比對）、「無」模式長句捲動。以 `IDCompositionAnimation`（`AddCubic`＋`End`）交給 DWM；位移視覺用最近鄰取樣（整數裝置像素）。只在換行點、跳轉、暫停／繼續、播放校正、新歌詞、設定、大小或 DPI 改變時重排（`MOE_LYRICS_NATIVE_LOG=<檔案>` 會記錄每次重排與原因）。
-- **播放校正不跳動（2026-10-23）**：舊版取樣與推算差 ≥ 30 ms 就把時鐘直接設成取樣值並重排，連續條會往前或往後跳（差×速度，30 ms 約 3–5 px）。現在 `plan::Motion`：差 < 4 ms 不動；4–250 ms 從目前推算位置繼續，以 `1 + 差/750 ms` 的速率跑 750 ms 吸收（位置連續、速率恆 > 0，不倒退）；≥ 250 ms、換歌、狀態或曲長改變才直接跳。速率結束點是計畫裡的一個節點（`StripInput.rate`／`slew_until_ms`，三次式係數依速率換算），不需要額外重排。每次重排以 `IDCompositionDevice::GetFrameStatistics` 的下一個合成影格時間（最多 50 ms）為計畫起點（`commit_lead`），因為 DWM 從接手 commit 的那一影格才開始新動畫，否則每次重排落後最多一影格。測試 `a_jittery_drifting_sample_feed_never_steps_or_reverses_the_strip` 以 0–25 ms 延遲抖動、快 0.3 % 的播放器與一次 120 ms 偏移逐 ms 重播，斷言不倒退、單步 < 1 px。Android `smoothPositionMs` 同樣改為從上一影格的顯示位置以速率吸收（原本落後時停住、超前時直接跳）。
+- **播放校正不跳動**：渲染器的時鐘就是頁面進度條與歌詞用的同一條共用規則（`player_output_rules::clock`，ADR 0028；`win.rs` 的 `Clock`）：只有手動跳轉（頁面轉來的 `manualJumpId` 改變）、換曲或偏差超過 `JUMP_DEVIATION_MS` 才跳；其餘偏差（`IGNORE_DEVIATION_MS` 以下忽略）只以 `convergence_plan` 變速吸收（速率夾在 `MIN_CONVERGE_RATE`～`MAX_CONVERGE_RATE`，被夾住時延長，位置連續、不停不退）；不在播放時停在當下顯示的位置，恢復時從那裡出發並立刻套用該筆取樣的偏差。速率結束點（`bend`）是計畫裡的一個節點（`StripInput.rate`／`slew_until_ms`，三次式係數依速率換算），不需要額外重排；被忽略的取樣與暫停中的取樣不重排。每次重排以 `IDCompositionDevice::GetFrameStatistics` 的下一個合成影格時間（最多 50 ms）為計畫起點（`commit_lead`），因為 DWM 從接手 commit 的那一影格才開始新動畫，否則每次重排落後最多一影格。測試 `a_jittery_drifting_sample_feed_never_steps_or_reverses_the_strip`（0–25 ms 延遲抖動、快 0.3 % 的播放器、超前、落後與卡住）與 `per_frame_samples_never_step_or_go_back` 逐 ms／逐影格重播，斷言不倒退、不跳一步。Android 浮動歌詞用同一條規則的 Kotlin 鏡像（`PlaybackClockRules.kt`，共用向量 `tests/fixtures/playback-clock-vectors.json`）。
 - **裝置與 DPI**：每 2 秒（閒置時）檢查 `GetDeviceRemovedReason`，Commit／繪製回報裝置遺失也會重建全部裝置、target 與快取；`WM_DPICHANGED`（浮動視窗套用建議矩形）與 `WM_SIZE` 觸發重排。
 - **視窗**：`WS_EX_NOREDIRECTIONBITMAP | LAYERED | TOPMOST | TOOLWINDOW | NOACTIVATE`，工作列視窗另加 `TRANSPARENT`、`WM_NCHITTEST` 回 `HTTRANSPARENT`，擁有者為該條工作列；`taskbar_lyrics.rs` 的擺位、遮蓋、自動隱藏、熱插拔、Explorer 重啟重建（`IsWindow` 失效即重建）不變。浮動視窗：移動模式整窗 `HTCAPTION` 拖曳（游標 SizeAll；現已改為自行捕捉滑鼠並以 `SetWindowPos` 移動，見 ADR 0032），游標在窗上時歌詞區顯示 rgba(0,0,0,.28)、10 px 圓角底色與鎖頭；固定模式 `WS_EX_TRANSPARENT`，沿用 100 ms 游標監看，只在游標位於鎖頭上時取消穿透；鎖頭有原生 tooltip（`TOOLTIPS_CLASS`，文字由主視窗以 `tr()` 翻譯後經 `floating-lyrics-tips` 送來）。`WM_MOVE` → `remember_position`（700 ms 後存）；有無譯文 → `fit_lines`；`WM_CLOSE` → 主視窗正常關閉流程。
 - **資料流**：主視窗仍是唯一來源，沿用廣播事件 `taskbar-lyrics-data`、`taskbar-lyrics-playback`、`lyrics-inactive-opacity`（已移除，透明度隨各視窗自己的設定送達），新增 `floating-lyrics-tips`；每首延遲不是事件（曾有的 `lyrics-native-delay` 已移除）：Rust 在歌詞送達時自己從曲庫資料庫讀延遲，儲存時直接推給渲染器，與 Android 浮動歌詞同一條路（`lyrics_timing_offset.rs` 的 `native_lyrics_shown`／`native_delay_stored`）；`src-tauri/src/native_lyrics.rs` 以 `listen_any` 接收，渲染器啟動時送 `taskbar-lyrics-request`／`taskbar-lyrics-playback-request` 要一次。
@@ -277,22 +277,13 @@ D3D11／D2D／DWrite 與點陣化、規則、計畫（`plan.rs`）都不變：
 - 測試：`per_frame_samples_never_step_or_go_back` 改為檢查每幀位移等於曲線本身的移動（誤差在兩個步進內）、重排前後差
   不超過一個步進。
 
-## 音訊時鐘（2026-10-24）
+## 音訊時鐘
 
-使用者在 Release（c86b8d4）仍看到輕微抖動。原因：渲染器的時鐘來自主視窗每 500 ms 的 `taskbar-lyrics-playback`
-取樣（延遲不定），每個取樣都以 rate 1 ± 漂移／750 ms 修正 750 ms，滑動速度因此每隔約半秒改變 1–4%。
+渲染器的位置取自音訊引擎自己的讀數（`ClockSource`，`src-tauri/src/native_lyrics.rs` 的 `audio_clock`）：`PlaybackSnapshot::position_now(now)`，即音訊執行緒取走音訊時量到的位置（`position_measured`）以共用規則 `player_output_rules::position` 推算到讀取當下（上限兩個讀數間隔＝拉取間隔＋工作執行緒複製間隔，見 ADR 0028）。位置來源：共享模式是 rodio 已取用的樣本減延遲線的靜音，獨佔 WASAPI／DoP 是從環形緩衝取出的幀數減端點延遲，DSD 先轉 PCM 再走這兩條。
 
-做法：`player-audio-windows` 的 `PlaybackSnapshot` 新增 `position_at`（音訊工作執行緒約每 40 ms 從後端讀位置時蓋上的
-時刻；只有位置改變的更新才蓋），`src-tauri/src/native_lyrics.rs` 把它做成 `ClockSource` 交給渲染器。位置來源：共享模式
-是 rodio 已取用的樣本減延遲線的靜音，獨佔 WASAPI／DoP 是從環形緩衝取出的幀數減端點延遲，DSD 先轉 PCM 再走這兩條。
-渲染器每次讀到新的讀數就比對自己的時鐘（`audio_sync`），以 1 秒視窗的平均誤差（抵消後端以緩衝為單位的階梯，實測
-共享模式位置以 10 ms 為步）決定：< 3 ms 不動；到 250 ms 以 4 秒慢慢修正（每 10 ms 誤差改變速度 0.25%）；更大就跳
-（跳轉、卡頓）。播放中頁面的取樣不再修正時鐘，只帶曲目、狀態與長度；狀態或曲目改變時的位置也取音訊時鐘。
+取樣節奏與頁面相同：每 `SAMPLE_INTERVAL_MS`（頁面的 `PLAYBACK_POLL_MS`）取一次，另外在頁面轉來的曲目、狀態或曲長改變、手動跳轉，以及引擎狀態改變（`ActivityChanged`，播放／暫停立刻反映）時立即取一次；沒有引擎時鐘時改用頁面的取樣位置。頁面的取樣只帶曲目、狀態、曲長與手動跳轉次數（`manualJumpId`）。
 
-實測（使用者的 Release 播放器，8cafbd6，`MOE_LYRICS_FRAME_LOG`，共享模式，約 20 秒連續播放）：渲染器時鐘每 500 ms 的
-速度標準差 0.039%（最大偏離 0.11%），先前設計為每次取樣 1–4%；音訊讀數與渲染器時鐘的誤差平均 −0.3 ms、標準差 3.0 ms。
-浮動歌詞每幀位移相對平滑值的殘差標準差 0.08 px（c86b8d4 時 0.27 px，但兩次是不同歌曲、速度不同）。
-未驗證：獨佔模式與 DSD 的實際播放紀錄。
+取代的做法：舊版 `audio_sync` 每幀讀引擎，以 1 秒視窗的平均誤差決定 < 3 ms 不動、到 250 ms 以 4 秒慢慢修正、更大就跳，另有頁面取樣的 4 ms／250 ms／750 ms 規則（`plan::Motion`、`AudioSync`、`CLOCK_*`、`AUDIO_*`）。使用者定案共同功能同一套規則，所以兩者都換成共用時鐘；它也違反「非手動不跳不退」（250 ms 就跳）。代價：30 ms 以下的偏差不再修正（與頁面相同），因此歌詞與音訊之間最多可差到這個量；舊做法的平均誤差約 −0.3 ms、標準差 3 ms（Release 8cafbd6 實測），新做法尚未實測。
 
 ## 換行時的頓挫（2026-10-24）
 
@@ -414,11 +405,13 @@ The Android floating lyrics follow the same model as the Windows renderer, on Op
 (details and thread layout in ADR 0032 “Android overlay rendering notes”): one dedicated render thread
 (`moe-lyrics-render`, its own `Choreographer`, so the display's current refresh rate), each line rasterised once off
 that thread and kept as a premultiplied texture, the mask applied by the shader (the compositor brush's counterpart),
-and a per-frame sample of the audio clock (`ClockSnapshot` published by `PlaybackService`) that produces the strip
+and the shared playback clock (`PlaybackClockRules`, the Kotlin mirror of `player_output_rules::clock`, sampled from the
+`ClockSnapshot` published by `PlaybackService` every `SAMPLE_INTERVAL_MS` and after each change) that produces the strip
 offset, the karaoke edge and the line choice in a pure planner (`LyricsFramePlanner`, the counterpart of `plan.rs`).
 Positions are 1/8 px while moving and whole pixels at rest; an unchanged frame is not drawn and an idle overlay requests
-no frames. Differences from Windows: the clock is anchored on `System.nanoTime()` and carried on by the render thread
-(Windows asks the audio engine for `position_at`), the shadow and outline are baked into the textures like the cached
+no frames. Differences from Windows: the reading is the position the service reports to Rust (the output sink's own
+record with its `System.nanoTime()`, `PlaybackPositionRules`) advanced to the frame time by the render thread (Windows asks
+the audio engine for `position_now`); the clock rule is the same. The shadow and outline are baked into the textures like the cached
 Windows surfaces, and the Views renderer was deleted after the GL path was validated on the phone (no fallback: if GL cannot work the overlay shows nothing
 until it is switched off and on again). The Windows window follows the same panel rule (ADR 0032, 2026-10-25 amendment): the room above
 the lyric area comes from the main row alone, the saved position is the lyric area's top-left, and the renderer places the first row

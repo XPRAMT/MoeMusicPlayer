@@ -116,8 +116,25 @@ function easingsOf(keyframes) {
   return keyframes.map((keyframe) => keyframe.easing ?? '').join(' ');
 }
 
-/** @typedef {{ ratio: number, remainingMs: number | null, key: string, via?: ProgressVia | null }} ProgressMotion */
+/**
+ * `at`: the performance.now() at which `ratio` was computed from the clock. A run is anchored there
+ * (`anchorAnimation`), so its first frame already shows where the clock is at that frame.
+ * @typedef {{ ratio: number, remainingMs: number | null, key: string, via?: ProgressVia | null, at?: number }} ProgressMotion
+ */
 /** @typedef {{ animation: Animation, element: HTMLElement, part: 'thumb' | 'band', easings: string }} ProgressRunPart */
+
+/**
+ * Pin a just created animation's start to `at` (a performance.now() time; the main document's timeline shares that
+ * time base). Left alone, a new animation is "play pending" and only gets its start time when the next frame is
+ * committed, which can be tens of milliseconds later on a busy main thread: the element then stands still that long
+ * and runs behind the clock by as much for the rest of the run. Setting `startTime` resolves the pending play at once
+ * with a fixed origin (setting `currentTime` would not: the pending play would still take its start from the late
+ * ready time). No-op without a finite `at`.
+ * @param {Animation} animation @param {number | undefined} at
+ */
+export function anchorAnimation(animation, at) {
+  if (typeof at === 'number' && Number.isFinite(at)) animation.startTime = at;
+}
 
 /** @param {ProgressVia | null | undefined} a @param {ProgressVia | null | undefined} b */
 function sameVia(a, b) {
@@ -128,7 +145,7 @@ function sameVia(a, b) {
 /**
  * use:progressRun={{ ratio, remainingMs, key, via }} on `.progress-hit`. `remainingMs === null` parks the bar at
  * `ratio`; otherwise it runs from `ratio` to 1 in `remainingMs` (through `via` first when the clock is converging, see
- * progressRunSegments), in quarter device pixel steps. The run restarts only when the params change by value (the
+ * progressRunSegments), in quarter device pixel steps, anchored at `at` (`anchorAnimation`). The run restarts only when the params change by value (the
  * owner changes `key` for a restart at the same numbers). The step counts are measured when a run starts and again
  * only when the bar's size in device pixels changes (window resize, rotation, another screen): a ResizeObserver then
  * updates the running animations' keyframe easings in place; nothing is measured per frame.
@@ -158,6 +175,7 @@ export function progressRun(node, params) {
   function start(element, part, duration) {
     const keyframes = keyframesFor(element, part);
     const animation = element.animate(keyframes, { duration, fill: 'forwards' });
+    anchorAnimation(animation, applied?.at);
     parts.push({ animation, element, part, easings: easingsOf(keyframes) });
   }
 
@@ -176,7 +194,7 @@ export function progressRun(node, params) {
   /** @param {ProgressMotion} next */
   function apply(next) {
     if (applied && applied.ratio === next.ratio && applied.remainingMs === next.remainingMs && applied.key === next.key
-      && sameVia(applied.via, next.via)) return;
+      && sameVia(applied.via, next.via) && applied.at === next.at) return;
     applied = { ...next };
     stop();
     const parked = progressTransforms(next.ratio);

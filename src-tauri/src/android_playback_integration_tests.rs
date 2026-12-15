@@ -447,6 +447,7 @@ fn playing_snapshot(
         error: None,
         position_at_nanos: None,
         speed: None,
+        position_interval_ms: None,
     }
 }
 
@@ -2053,6 +2054,7 @@ fn published_reading_time_follows_the_service_and_is_dropped_when_the_actor_sets
     let mut native = harness.actor().native.clone();
     native.position_at_nanos = Some(5_000 * ms);
     native.speed = Some(1.5);
+    native.position_interval_ms = Some(260);
     harness
         .actor_mut()
         .observe_snapshot(native.clone(), Instant::now());
@@ -2062,6 +2064,7 @@ fn published_reading_time_follows_the_service_and_is_dropped_when_the_actor_sets
             reported_ms: 1_000,
             at_nanos: 5_000 * ms,
             speed: 1.5,
+            interval_ms: 260,
         })
     );
     let published = harness
@@ -2086,6 +2089,7 @@ fn published_reading_time_follows_the_service_and_is_dropped_when_the_actor_sets
         track_id: native.track_id.clone(),
         position_ms: position.map(|(position, _)| position),
         position_at_nanos: position.map(|(_, at)| at),
+        position_interval_ms: position.map(|_| 250),
         snapshot: None,
         retained: None,
     };

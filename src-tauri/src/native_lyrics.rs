@@ -109,6 +109,9 @@ struct PlaybackPayload {
     duration_ms: Option<f64>,
     state: String,
     playing: bool,
+    /// The page clock's count of manual jumps (a seek or track change the app sent).
+    #[serde(default)]
+    manual_jump_id: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -120,17 +123,19 @@ struct TipsPayload {
 
 static TIPS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
 
-/// The audio engine's clock for the lyrics glide: the backend's played position and when it was read (shared
+/// The audio engine's clock for the lyrics glide: the backend's played position at the moment it is read (shared
 /// mode: rodio's consumed samples minus the delay-line silence; exclusive WASAPI and DoP: frames taken from the ring
-/// minus the endpoint latency; DSD converts to PCM before either). Read from the player's snapshot, which the audio
-/// worker refreshes about every 40 ms; the renderer averages the readings, so their steps do not move the glide.
+/// minus the endpoint latency; DSD converts to PCM before either), dated where the audio thread took the audio and
+/// advanced to now with the shared rule (`PlaybackSnapshot::position_now`, ADR 0028). The renderer samples it with the
+/// shared playback-clock rule (`player_output_rules::clock`), the same one as the page.
 fn audio_clock(app: AppHandle) -> player_lyrics_native::ClockSource {
     Arc::new(move || {
         let state = app.try_state::<crate::AppState>()?;
         let snapshot = state.playback.as_ref()?.player.snapshot();
+        let at = std::time::Instant::now();
         Some(player_lyrics_native::AudioClock {
-            position_ms: snapshot.position.as_secs_f64() * 1000.0,
-            at: snapshot.position_at?,
+            position_ms: snapshot.position_now(at).as_secs_f64() * 1000.0,
+            at,
             playing: snapshot.state == player_audio_windows::PlaybackState::Playing,
         })
     })
@@ -248,6 +253,7 @@ fn listen(app: &AppHandle, renderer: NativeLyrics) {
                 state,
                 position_ms: p.position_ms,
                 duration_ms: p.duration_ms,
+                manual_jump_id: p.manual_jump_id,
             });
         }
     });

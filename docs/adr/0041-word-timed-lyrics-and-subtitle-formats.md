@@ -131,7 +131,7 @@ App 實際送出的請求仍可用：`fcg_query_lyric_new.fcg?songmid=…&songid
   - 柔邊：窗套靜態 `mask-image` 線性漸層，寬 2e（e＝`--lyric-line-edge`＝0.15 em，與 D10 的 `KARAOKE_EDGE_EM` 同值，`tests/lyrics-karaoke-edge.test.mjs`；`karaokeLine` 讀計算值後寫成 `--lyric-karaoke-band`）。文字色窗由左端透明漸變到不透明、主色窗到右端漸變為透明，兩者互補；主色層以 `plus-lighter` 與文字色層相加，柔邊內每個像素是「主色×m＋文字色×(1−m)」，字緣不會疊兩次，描邊（兩層副本都繼承同一個 `-webkit-text-stroke`）也以同樣方式相加。
   - 幾何（`karaokeRowFrames`、`karaokeLineCentres`、`karaokeWindowBoxes`、`karaokeWindowShift`、`karaokeWindowKeyframes`）：邊界座標 F 是「該處之前的字寬占整行字寬的比例」（各列依閱讀順序接成一條）。柔邊中心 x＝`karaokeEdgeCentre`(F×total, L, W, e)（D10 的共用規則；L、W 是曲線自己的範圍：第一點 F×total 到最後一點 F×total），從 L − e 走到 L ＋ W ＋ e。列內中心 q＝clamp(x − rowStart, −e, rowW + e)，total 是各列寬總和、rowStart 是該列之前各列寬的累計；文字色窗位移＝q、主色窗位移＝q − rowW。曲線各點（`karaokeLineAnimation` 的 `points`：建行時量一次各字寬，算出 D10 的 `karaoke_glide`，二次段每段取 4 點、直線段取端點；減少動態時在每個字起點跳一階）逐點換成關鍵影格，並在 x 跨過該列夾限邊界 rowStart − e 與 rowStart + rowW + e 處補一個關鍵影格，否則夾限的折點會被線性內插抹掉（拉寬是仿射對應，點與點之間的線性內插不受影響）。第一列在第一個字開始時 q＝−e（整列沒有主色）、最後一列在結束時 q＝rowW＋e（整列主色），中間各列照夾限接續。窗寬＝列寬＋2e＋外擴量（`KARAOKE_WINDOW_PAD_EM`＝0.5 em，容納超出列框的筆畫），相鄰列以兩列中線為界；整組以 `overflow: clip` 加同值的 `overflow-clip-margin` 裁切，窗移出行外時不會產生可捲動範圍。
   - 外觀與原本相同的兩個必要條件（臨時預覽量測的結論）：副本必須保留逐字 `span` 結構（副本是該行 span 的複製），改成一段純文字字距會差零點幾個像素；副本必須用原本的畫法（`color: transparent` 加上裁成字形的純色背景，`background-clip: text`、`box-decoration-break: slice`，`.lyric-karaoke-copy`），改用一般文字填色字緣的抗鋸齒不同。陰影底層副本 `.lyric-primary-shadow` 也照這兩點（原本是純文字加一般填色，字緣有細微差異）。
-  - 時間：delay＝第一個字起點−目前位置（可為負），duration＝到最後一個字結束。第一個字開始前顯示該行原本的文字（整行文字色、沒有主色）；從第一個字起點起，以兩個同時間的不透明度動畫（fill `forwards`，數值固定，只在起點跳一階）把原本的文字隱藏、圖層顯示（此時柔邊中心在行左緣 − e，畫面與切換前相同）；結束後柔邊中心停在行右緣 ＋ e，整行主色直到換行。暫停時所有動畫 `pause()`。跳轉、暫停、偏移改變時整行重建並從曲線上的位置接著走；行的方框或換行位置改變時（`ResizeObserver`，列矩形沒變就不重建）以原動畫的 `currentTime` 重建。其餘時間每幀不寫樣式、不量測版面，沒有計時器或逐幀回呼。
+  - 時間：delay＝第一個字起點−目前位置（可為負），duration＝到最後一個字結束；播放時鐘平滑校正期間改以時鐘的時間軸換算（`playbackClockTimeline`，在時鐘變速處加關鍵影格），新的校正只就地重排動畫，掃光任何時刻都等於時鐘推算值；播放中的動畫起點固定在取位置的那一刻（`anchorAnimation` 設 `startTime`，不等第一個畫面提交，ADR 0028）。第一個字開始前顯示該行原本的文字（整行文字色、沒有主色）；從第一個字起點起，以兩個同時間的不透明度動畫（fill `forwards`，數值固定，只在起點跳一階）把原本的文字隱藏、圖層顯示（此時柔邊中心在行左緣 − e，畫面與切換前相同）；結束後柔邊中心停在行右緣 ＋ e，整行主色直到換行。暫停時所有動畫 `pause()`。跳轉、暫停、偏移改變時整行重建並從曲線上的位置接著走；行的方框或換行位置改變時（`ResizeObserver`，列矩形沒變就不重建）以原動畫的 `currentTime` 重建。其餘時間每幀不寫樣式、不量測版面，沒有計時器或逐幀回呼。
   - 文字陰影：窗會切掉 `text-shadow`，所以行本身帶 `text-shadow` 時（陰影模式的羅馬音）在窗下面多放一份只畫陰影的靜態副本（`.lyric-karaoke-under`，透明文字），窗內副本 `text-shadow: none`。原文在陰影模式的陰影見下一項。
   - 結果（臨時預覽，NX809J）：繪製程序 CPU 約 32%、GPU 執行緒 CPU 約 1–2%；暫停在同一幀與原本逐像素比較最大差 9/255。
   - 移除：`@property --lyric-line-fill`、`@keyframes lyric-line-wipe`、漸層背景、`LYRIC_LINE_ANIMATION`、`animation-play-state` 規則。
@@ -190,7 +190,7 @@ LRC 同時間戳的行、SRT 多行 cue 與成對 cue、ASS 同時間不同 Styl
 
 ### 5.2 Windows 原生與 Android 逐字
 
-ADR 0034 的繪製器是 Windows.UI.Composition，以音訊時鐘每幀提交，不使用合成器關鍵影格動畫。以下方案都依這個規則：每幀由音訊時鐘算值，變化至少 1/8 裝置像素才提交。
+ADR 0034 的繪製器是 Windows.UI.Composition，以播放時鐘每幀提交，不使用合成器關鍵影格動畫。以下方案都依這個規則：每幀由播放時鐘算值，變化至少 1/8 裝置像素才提交。
 
 **方案 A：每行一張亮色表面加移動裁切。**
 - 每行已有的暗色表面外，再點陣化一張主色版本，疊在暗色表面上方。
@@ -281,6 +281,8 @@ ADR 0034 的繪製器是 Windows.UI.Composition，以音訊時鐘每幀提交，
 - 輸出為分段多項式 `GlidePiece { t, v, s, c }`（值 `v + s·u + c·u²`），`glide_at` 給值、速度與半加速度；Windows 計畫把每段轉成 `AddCubic` 鍵（c3＝0），重排在 `next_glide_break`（已被取代：Windows 不再使用合成器動畫，而是每幀依音訊時鐘在曲線上取樣並只提交有變的值，ADR 0034）；Android 每幀讀 `glideValue`。
 - 例外（測試明列）：緩起緩停的兩端窗口內速度從 0 升到帶內；相鄰兩段平均速度差超過 3 倍時，交界窗口（約 1.5 個窗口長）內較快那段低於 0.5 倍。
 - 測試：Rust `glide::tests`（120 Hz 取樣：單調、C0／C1、硬節點、速度帶；密集字、長間奏、同時節點）、`tests/lyrics-rules-vectors.test.mjs`、`LyricsRulesVectorsTest`。
+
+- 時鐘（兩平台與播放頁同一條規則）：連續條位移、逐字邊界與「無」模式的選句與捲動，都由同一個播放時鐘算出（`player_output_rules::clock`，Kotlin 鏡像 `PlaybackClockRules`，ADR 0028）：只有手動跳轉、換曲或偏差超過一秒才跳，其餘只變速、不停不退；暫停停在顯示位置。Windows 每次重排把變速的結束點當成計畫節點，Android 每幀直接取時鐘的估計值。
 
 ### 待使用者決定
 

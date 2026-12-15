@@ -7,6 +7,7 @@ description = "Native Windows.UI.Composition + Direct2D/DirectWrite renderer of 
 
 [dependencies]
 player-lyrics-rules = { path = "../player-lyrics-rules" }
+player-output-rules = { path = "../player-output-rules" }
 unicode-segmentation = "1.13"
 
 [target.'cfg(windows)'.dependencies]

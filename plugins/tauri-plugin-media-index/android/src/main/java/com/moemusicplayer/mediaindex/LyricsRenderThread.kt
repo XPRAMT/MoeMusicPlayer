@@ -242,10 +242,18 @@ internal class LyricsRenderThread(private val onFatal: (String) -> Unit) {
         }
         if (current.animating || renderer.store.hasPendingWork()) {
             scheduleFrame()
-        } else if (current.wakeAtLyricsMs != FloatingLyricsRules.NO_TIME && snapshot != null) {
-            val speed = maxOf(0.05f, snapshot.speed)
-            val delay = ((current.wakeAtLyricsMs - current.lyricsMs) / speed).toLong() - WAKE_EARLY_MS
-            handler.postDelayed(delayedWake, delay.coerceIn(1L, MAX_IDLE_WAKE_MS))
+        } else if (snapshot != null) {
+            // Idle: wake for the next line start (when the clock reaches it, through a running correction) or for the
+            // next playback sample, whichever comes first.
+            val untilLine = if (current.wakeAtLyricsMs != FloatingLyricsRules.NO_TIME && !position.isNaN()) {
+                clockModel.msUntil(frameTimeNanos, position + (current.wakeAtLyricsMs - current.lyricsMs))
+            } else {
+                null
+            }
+            // A sample only matters while a line start is ahead (its time depends on the clock).
+            val untilSample = if (untilLine != null) clockModel.msUntilSample(frameTimeNanos) else null
+            val until = listOfNotNull(untilLine?.minus(WAKE_EARLY_MS), untilSample).minOrNull()
+            if (until != null) handler.postDelayed(delayedWake, until.toLong().coerceIn(1L, MAX_IDLE_WAKE_MS))
         }
     }
 

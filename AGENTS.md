@@ -56,7 +56,7 @@ MoeMusicPlayer 是以本機音樂庫為核心的 Windows／Android 播放器。�
 **播放頁與歌詞** → `now-playing-and-lyrics.md`
 - 歌詞設定三分頁 `LyricsLookSettings.svelte`、字體粗細與透明度欄位；歌詞只有一份（`App.svelte` 歌詞控制器、`lyricsDisplayOffsetMs`）。
 - 播放頁同步歌詞與瀏覽跳轉（`lyrics-window.js`、`LYRIC_CUE_LEAD_MS`、`lyrics-browse.js`；ADR 0029）。
-- 播放進度時鐘 `playback-clock.ts`、進度條 `progress-run.js`、緩衝提示（ADR 0028）。
+- 播放進度時鐘 `playback-clock.ts`（共用規則 `player_output_rules::clock`，Windows 原生歌詞與 Android 浮動歌詞同用，共用向量 `playback-clock-vectors.json`）、進度條 `progress-run.js`、緩衝提示（ADR 0028）。
 - 跳轉與焦點 `seekPlayback`、播放鍵與 seek 期間、換曲先備妥再切換 `track_start.rs`（ADR 0036）。
 - 切歌封面 `active-track-artwork.ts`、封面縮放 `cover-zoom.js`／`cover-swipe-feedback.js`、手勢 `swipe-dismiss.js`（ADR 0036）。
 - 即時視覺效果：分析 `crates/player-visualizer`（48 頻帶）、管線與事件 `visualizer.rs`／`visualizer-bands`、設定 `visualizer`（ADR 0056）；第 4 種樣式「MilkDrop 預設」用 Butterchurn 畫社群預設（不隨程式發行，預設庫線上瀏覽／預覽／安裝；`MilkdropVisualizer.svelte`、`MilkdropLibrary.svelte`、`milkdrop-engine.js`；ADR 0058）；第 5 種「波形」（水平／垂直、可翻轉；形狀曲線／柱狀／階梯，設定介面分四組）是自己的 WebGL 2 畫布（`WaveformVisualizer.svelte`、`waveform-visualizer.js`、設定 `visualizer.waveform`；ADR 0059）。

@@ -19,8 +19,16 @@
   import { createLyricsController } from './lyrics-controller.js';
   import { lyricsProviderLabel } from './lyrics-source-label.js';
   import { lyricsForDisplay } from './lyrics-traditional.js';
+  import { anchorAnimation } from './progress-run.js';
   import { KARAOKE_WINDOW_PAD_EM, karaokeEdgePx, karaokeLineAnimation, karaokeRowFrames, karaokeWindowBoxes, karaokeWindowKeyframes, karaokeWordsOf, wordTexts } from './lyrics-word-highlight.js';
-  import { estimatePlaybackPosition, msUntilPlaybackPosition, playbackClockRunning, type PlaybackClock } from './playback-clock';
+  import {
+    estimatePlaybackPosition,
+    msUntilPlaybackPosition,
+    playbackClockRunning,
+    playbackClockTimeline,
+    type PlaybackClock,
+    type PlaybackClockTimeline,
+  } from './playback-clock';
   import {
     LYRIC_CUE_LEAD_MS,
     LYRIC_OFFSET_GLIDE_MS,
@@ -374,8 +382,10 @@
   let plainLayout = $derived(buildLyricsLayout(lines, layoutPreferences, preferences.lineGapPx, layoutWidth));
   // Word highlight (ADR 0041 D8): only the current line with word timing (or its own end time) is split into words, and
   // compositor animations move a single accent edge over it (`karaokeLine`). Recomputed only on a line change, seek,
-  // play/pause or offset change; the clock's regular samples do not touch it, so no style is written while a line plays.
-  // A clock frozen by a stall (ADR 0028) stops the sweep too, and it restarts from the frozen position on resume.
+  // play/pause or offset change; a smooth correction of the clock (`convergeId`) only restarts its animations at the
+  // clock's rate (`timeline`, ADR 0028); the clock's other samples do not touch it, so no style is written while a line
+  // plays.
+  // A clock that is not playing (ADR 0028: held where it is shown) stops the sweep too; it restarts from there on resume.
   let wordsPlaying = $derived(effectivePlaybackState === 'playing' && (playbackClock ? playbackClockRunning(playbackClock) : isPlaying));
   let currentLineWords = $derived.by(() => {
     const index = visibleActiveTimedIndex;
@@ -389,15 +399,24 @@
     const romanizationWords = sweepWordsBeforeNextLine(line?.romanizationWords ?? [], prevStartMs, nextStartMs);
     if (words.length === 0 && romanizationWords.length === 0) return null;
     const jump = playbackClock?.jumpId ?? 0;
+    const converge = playbackClock?.convergeId ?? 0;
     const playing = wordsPlaying;
     const offset = timedOffsetMs;
-    const position = untrack(() =>
-      playbackClock ? estimatePlaybackPosition(playbackClock, performance.now()) : positionMs,
-    );
+    // Position and timeline from the same instant, so the sweep equals the clock's estimate from then on.
+    // `at` is that instant: the running animations are anchored there, not at their first frame.
+    const { position, timeline, at } = untrack(() => {
+      const now = performance.now();
+      return playbackClock
+        ? { position: estimatePlaybackPosition(playbackClock, now), timeline: playbackClockTimeline(playbackClock, now), at: now }
+        : { position: positionMs, timeline: null, at: now };
+    });
     return {
       index,
       key: `${index}:${jump}:${playing}:${offset}:${timedLayout.generation}`,
+      run: String(converge),
       position,
+      timeline,
+      at,
       offset,
       playing,
       words: words.length > 0 ? words : null,
@@ -550,12 +569,74 @@
   // text shows (no accent); from then on it is hidden and the layers show, both by a step in two opacity animations
   // with the same timing. Nothing runs per frame in script and no style is written while the line plays: the layers
   // are built again only when the line's box or its wrapping changes (ResizeObserver), from the time they had reached.
-  function karaokeLine(node: HTMLElement, params: { words: { s: number; e: number }[]; position: number; offset: number; playing: boolean }) {
+  interface KaraokeLineParams {
+    words: { s: number; e: number }[];
+    position: number;
+    offset: number;
+    playing: boolean;
+    /** The clock's timeline when `position` was taken (null without a clock: rate 1). */
+    timeline: PlaybackClockTimeline | null;
+    /** performance.now() when `position` and `timeline` were taken: the running animations start there. */
+    at: number;
+    /** Changes when the clock starts a smooth correction: the sweep restarts from the clock's position then. */
+    run: string;
+  }
+
+  /** One row window of a karaoke layer and the still copy inside it, moved by opposite animations. */
+  interface KaraokeTarget { window: HTMLElement; copy: HTMLElement; layer: 'base' | 'accent'; rowStart: number; rowWidth: number }
+
+  // The sweep follows the clock's smooth corrections (ADR 0028) like the progress bar: `timeline` lays the curve out
+  // in wall time with a keyframe at the clock's bend, and a new correction (`run`, the clock's `convergeId`) only
+  // restarts the animations from the clock's position then, on the layers already built (no new elements).
+  function karaokeLine(node: HTMLElement, initial: KaraokeLineParams) {
     const line = node.parentElement;
     if (!line) return;
+    let params = initial;
     let layers: HTMLElement | null = null;
     let animations: Animation[] = [];
     let signature = '';
+    // What `animate` needs from the last build (measured once per build, never per frame).
+    let measured: {
+      root: HTMLElement;
+      widths: number[];
+      spaces: [number, number][];
+      reduced: boolean;
+      total: number;
+      edge: number;
+      targets: KaraokeTarget[];
+    } | null = null;
+
+    const animate = (reached: number) => {
+      for (const animation of animations) animation.cancel();
+      animations = [];
+      if (!measured) return;
+      const animation = karaokeLineAnimation(params.words, measured.widths, params.position, params.offset, measured.reduced, measured.spaces, params.timeline);
+      if (!animation) return;
+      const timing: KeyframeAnimationOptions = { delay: animation.delayMs, duration: animation.durationMs, easing: 'linear' };
+      const moving: Animation[] = [];
+      for (const target of measured.targets) {
+        const frames = karaokeRowFrames(animation.points, measured.total, target.rowStart, target.rowWidth, measured.edge);
+        const keyframes = karaokeWindowKeyframes(target.layer, frames, target.rowWidth);
+        moving.push(target.window.animate(keyframes.window, { ...timing, fill: 'both' }), target.copy.animate(keyframes.copy, { ...timing, fill: 'both' }));
+      }
+      // The step from the plain text to the layers at the first word's start, then the windows.
+      animations = [
+        measured.root.animate([{ opacity: 1 }, { opacity: 1 }], { ...timing, fill: 'forwards' }),
+        node.animate([{ opacity: 0 }, { opacity: 0 }], { ...timing, fill: 'forwards' }),
+        ...moving,
+      ];
+      // One time for all of them, so a window and its copy are always exact opposites. Playing: anchored at the instant
+      // the position and timeline were taken (`anchorAnimation`; the same origin after a rebuild, so it carries on);
+      // paused: held where it had reached.
+      for (const created of animations) {
+        if (params.playing) {
+          anchorAnimation(created, params.at);
+        } else {
+          created.currentTime = reached;
+          created.pause();
+        }
+      }
+    };
 
     const element = (className: string) => {
       const created = document.createElement('span');
@@ -582,11 +663,12 @@
       if (layers && next === signature) return;
       signature = next;
       // Where the running animations are, so a rebuild continues from there.
-      const reached = animations[0]?.currentTime ?? 0;
+      const reached = Number(animations[0]?.currentTime ?? 0);
       for (const animation of animations) animation.cancel();
       animations = [];
       layers?.remove();
       layers = null;
+      measured = null;
 
       const widths = Array.from(node.children, (child) =>
         Array.from(child.getClientRects()).reduce((sum, rect) => sum + rect.width, 0),
@@ -610,8 +692,7 @@
         return [measure(0, lead), measure(value.length - trail, value.length)];
       });
       const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-      const animation = karaokeLineAnimation(params.words, widths, params.position, params.offset, reduced, spaces);
-      if (!animation || rowRects.length === 0) return;
+      if (!karaokeLineAnimation(params.words, widths, params.position, params.offset, reduced, spaces) || rowRects.length === 0) return;
 
       const textStyle = getComputedStyle(node);
       const fontPx = parseFloat(textStyle.fontSize) || 0;
@@ -639,8 +720,7 @@
       }
       const group = element('lyric-karaoke-group');
       root.append(group);
-      const timing: KeyframeAnimationOptions = { delay: animation.delayMs, duration: animation.durationMs, easing: 'linear' };
-      const moving: [HTMLElement, Keyframe[]][] = [];
+      const targets: KaraokeTarget[] = [];
       for (const layer of ['base', 'accent'] as const) {
         const layerElement = element(`lyric-karaoke-layer lyric-karaoke-${layer}`);
         group.append(layerElement);
@@ -654,36 +734,35 @@
           const copyBox = textCopy('lyric-karaoke-box lyric-karaoke-still', contentLeft - left, contentTop - box.top, contentWidth);
           windowElement.append(copyBox);
           layerElement.append(windowElement);
-          const frames = karaokeRowFrames(animation.points, total, box.rowStart, box.rowWidth, edge);
-          const keyframes = karaokeWindowKeyframes(layer, frames, box.rowWidth);
-          moving.push([windowElement, keyframes.window], [copyBox, keyframes.copy]);
+          targets.push({ window: windowElement, copy: copyBox, layer, rowStart: box.rowStart, rowWidth: box.rowWidth });
         }
       }
       line.append(root);
       layers = root;
-      // The step from the plain text to the layers at the first word's start, then the windows.
-      animations = [
-        root.animate([{ opacity: 1 }, { opacity: 1 }], { ...timing, fill: 'forwards' }),
-        node.animate([{ opacity: 0 }, { opacity: 0 }], { ...timing, fill: 'forwards' }),
-        ...moving.map(([target, keyframes]) => target.animate(keyframes, { ...timing, fill: 'both' })),
-      ];
-      // One time for all of them, so a window and its copy are always exact opposites.
-      for (const created of animations) {
-        created.currentTime = reached;
-        if (!params.playing) created.pause();
-      }
+      measured = { root, widths, spaces, reduced, total, edge, targets };
+      animate(reached);
     };
 
     build();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(build);
     observer?.observe(line);
     return {
+      update(next: KaraokeLineParams) {
+        const restart = next.run !== params.run;
+        params = next;
+        // A new smooth correction: run again from the clock's position now, at its rate (no rebuild, no new layers).
+        if (restart) {
+          if (measured) animate(0);
+          else build();
+        }
+      },
       destroy() {
         observer?.disconnect();
         for (const animation of animations) animation.cancel();
         animations = [];
         layers?.remove();
         layers = null;
+        measured = null;
       },
     };
   }
@@ -1224,7 +1303,7 @@
                 {#key currentLineWords.key}
                   <div class="lyric-primary-stack">
                     {#if preferences.textEffect === 'shadow'}<p class="lyric-primary lyric-primary-shadow" aria-hidden="true" style:filter={`url(#${shadowFilterId})`}><span class="lyric-karaoke-copy">{@render karaokeWordSpans(currentLineWords.words)}</span></p>{/if}
-                    <p class="lyric-primary has-words" data-word-count={currentLineWords.words.length}><span class="lyric-karaoke" use:karaokeLine={{ words: currentLineWords.words, position: currentLineWords.position, offset: currentLineWords.offset, playing: currentLineWords.playing }}>{@render karaokeWordSpans(currentLineWords.words)}</span></p>
+                    <p class="lyric-primary has-words" data-word-count={currentLineWords.words.length}><span class="lyric-karaoke" use:karaokeLine={{ words: currentLineWords.words, position: currentLineWords.position, offset: currentLineWords.offset, playing: currentLineWords.playing, timeline: currentLineWords.timeline, at: currentLineWords.at, run: currentLineWords.run }}>{@render karaokeWordSpans(currentLineWords.words)}</span></p>
                   </div>
                 {/key}
               {:else}<p class="lyric-primary">{row.line.text}</p>{/if}
@@ -1232,7 +1311,7 @@
             {#if preferences.showRomanization && row.line.romanization?.trim()}
               {#if currentLineWords?.romanizationWords && currentLineWords.index === timelineIndex}
                 {#key currentLineWords.key}
-                  <p class="lyric-romanization has-words"><span class="lyric-karaoke" use:karaokeLine={{ words: currentLineWords.romanizationWords, position: currentLineWords.position, offset: currentLineWords.offset, playing: currentLineWords.playing }}>{@render karaokeWordSpans(currentLineWords.romanizationWords)}</span></p>
+                  <p class="lyric-romanization has-words"><span class="lyric-karaoke" use:karaokeLine={{ words: currentLineWords.romanizationWords, position: currentLineWords.position, offset: currentLineWords.offset, playing: currentLineWords.playing, timeline: currentLineWords.timeline, at: currentLineWords.at, run: currentLineWords.run }}>{@render karaokeWordSpans(currentLineWords.romanizationWords)}</span></p>
                 {/key}
               {:else}<p class="lyric-romanization">{row.line.romanization}</p>{/if}
             {/if}

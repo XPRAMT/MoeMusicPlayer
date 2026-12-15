@@ -14,7 +14,10 @@ class PlaybackPositionTest {
     private val offset = 1_000_000_000_000L
     private val ms = 1_000_000L
 
-    private fun SinkPositionRecord.snapshot(): LongArray = LongArray(SinkPositionRecord.FIELDS).also { read(it) }
+    /** The position fields (without the update interval, checked on its own below). */
+    private fun SinkPositionRecord.snapshot(): LongArray = LongArray(SinkPositionRecord.FIELDS).also { read(it) }.copyOf(5)
+
+    private fun SinkPositionRecord.interval(): Long = LongArray(SinkPositionRecord.FIELDS).also { read(it) }[5]
 
     private fun choose(
         trackMs: Long? = 10_000L,
@@ -307,5 +310,47 @@ class PlaybackPositionTest {
         sink.flush()
         reading.onMoved!!.invoke(0L, 2_100 * ms, 50_000L)
         assertArrayEquals(longArrayOf(unknown, unknown, offset, 0L, 1L), record.snapshot())
+    }
+
+    @Test
+    fun theRecordKeepsTheSinksUpdateIntervalWithinACourse() {
+        val record = SinkPositionRecord()
+        record.recordOffset(offset)
+        assertEquals(unknown, record.interval())
+        record.recordPosition(offset + 1_000_000L, 100 * ms)
+        assertEquals(unknown, record.interval())
+        record.recordPosition(offset + 1_010_000L, 110 * ms)
+        assertEquals(10 * ms, record.interval())
+        // A new course (a seek, a start after a pause): the gap before it is not the cadence; the last interval stays.
+        record.startSegment(1L)
+        record.recordPosition(offset + 5_000_000L, 2_000 * ms)
+        assertEquals(10 * ms, record.interval())
+        record.recordPosition(offset + 5_012_000L, 2_012 * ms)
+        assertEquals(12 * ms, record.interval())
+        record.invalidatePosition()
+        record.recordPosition(offset + 6_000_000L, 9_000 * ms)
+        assertEquals(12 * ms, record.interval())
+    }
+
+    @Test
+    fun theReportedPositionCarriesTheSinksIntervalRoundedUp() {
+        fun pick(intervalNanos: Long, trackMs: Long? = 10_000L) = PlaybackPositionRules.choose(
+            sinkUs = trackMs?.let { offset + it * 1000L } ?: unknown,
+            sinkAtNanos = if (trackMs == null) unknown else 1_000 * ms,
+            offsetUs = offset,
+            recordSegment = 3L,
+            currentSegment = 3L,
+            currentPositionMs = 9_800L,
+            playing = true,
+            speed = 1f,
+            durationMs = 200_000L,
+            nowNanos = 1_005 * ms,
+            recordIntervalNanos = intervalNanos,
+        )
+        assertEquals(10L, pick(10 * ms).measureIntervalMs)
+        assertEquals(11L, pick(10 * ms + 1).measureIntervalMs)
+        assertEquals(0L, pick(unknown).measureIntervalMs)
+        // A reading of `currentPosition` is taken now: nothing to add for the measurement.
+        assertEquals(0L, pick(10 * ms, trackMs = null).measureIntervalMs)
     }
 }
