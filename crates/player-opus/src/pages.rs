@@ -81,7 +81,7 @@ pub(crate) struct PageEntry {
     pub(crate) continued: bool,
 }
 
-/// Index every page of the first logical stream (header and body bytes are skipped, not read). Stops after the
+/// Stops after the
 /// stream's last page, so a chained second stream is ignored.
 pub(crate) fn scan_pages<R: Read + Seek>(reader: R) -> Result<Vec<PageEntry>, OpusError> {
     let mut reader = BufReader::with_capacity(64 * 1024, reader);

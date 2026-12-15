@@ -110,12 +110,10 @@ impl<S: DsdStream> DsdPcmReader<S> {
         self.total_frames
     }
 
-    /// Index of the next frame `read_frames` produces.
     pub fn position_frames(&self) -> u64 {
         self.frames_emitted
     }
 
-    /// Convert until at least one frame is ready (or the track ends) and append the interleaved frames to `out`.
     /// Returns the number of frames appended; 0 is the end of the track.
     pub fn read_frames(&mut self, out: &mut Vec<f32>) -> Result<usize, DsdError> {
         let mut appended = 0_u64;

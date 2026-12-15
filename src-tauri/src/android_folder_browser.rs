@@ -150,7 +150,6 @@ fn pending() -> &'static Mutex<HashMap<u64, Sender<Option<String>>>> {
 
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 
-/// Register a request; the receiver gets the chosen path (`None` when cancelled). The returned id goes to the dialog.
 fn open_request() -> (u64, std::sync::mpsc::Receiver<Option<String>>) {
     let id = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
     let (sender, receiver) = channel();

@@ -236,7 +236,6 @@ fn gain() -> &'static Arc<AtomicU32> {
     GAIN.get_or_init(|| Arc::new(AtomicU32::new(3.0_f32.to_bits())))
 }
 
-/// Set the DSD gain (dB) the output-stage processor follows.
 pub(crate) fn set_gain_db(gain_db: f32) {
     gain().store(gain_db.to_bits(), Ordering::Relaxed);
 }
@@ -563,7 +562,6 @@ impl std::io::Seek for RemoteStreamAdapter {
     }
 }
 
-/// Open a DSF or WavPack-DSD file, local (a path) or remote (`moeremoteraw://…`), as raw DSD slots (native
 /// passthrough, ADR 0049); the handle is used like `open`'s.
 pub(crate) fn open_raw(target: &str) -> Result<i64, String> {
     let content = player_core::remote_content();

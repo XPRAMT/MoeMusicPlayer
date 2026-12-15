@@ -1924,7 +1924,6 @@ fn a_library_row_after_an_open_with_queue_builds_the_library_queue() {
         .is_some());
 }
 
-/// Run `operation` on the actor's thread and answer every command it issues, like the service would.
 fn run_acking(
     harness: &mut ActorFixture,
     operation: impl FnOnce(&mut AndroidActor) -> Result<PlaybackSnapshot, String> + Send + 'static,

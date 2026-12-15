@@ -219,7 +219,6 @@ impl DsdPcmConverter {
         }
     }
 
-    /// Convert one chunk. `input[c]` are the DSD bytes of channel `c` (MSB-first); `output[c]` is cleared and filled
     /// with the PCM frames the chunk completes (not yet delay-compensated).
     pub fn process(&mut self, input: &[Vec<u8>], output: &mut [Vec<f32>]) {
         debug_assert_eq!(input.len(), self.channels.len());

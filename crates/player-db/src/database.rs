@@ -2744,7 +2744,6 @@ impl Database {
         compare_music_names(&self.collators, left, right)
     }
 
-    /// Normalize one display label with the same SQLite UDF used by index aggregation.
     /// This is for resolving a single navigation target; bulk identities stay in SQL.
     pub fn music_identity_key(&self, value: &str) -> Result<String, DatabaseError> {
         self.lock()?
@@ -2797,7 +2796,6 @@ impl Database {
         Ok(())
     }
 
-    /// Remove the pre-JSON theme value after it has been imported into settings.json.
     /// The table remains as a schema migration compatibility shell; it is no longer
     /// an authoritative settings store.
     pub fn clear_legacy_theme_preferences(&self) -> Result<(), DatabaseError> {
@@ -3205,7 +3203,6 @@ impl Database {
         Ok(info)
     }
 
-    /// Read a paged album track list ordered by disc, track number, then natural title.
     pub fn list_album_tracks_page(
         &self,
         scope: LibrarySourceScope,
@@ -3436,7 +3433,6 @@ impl Database {
         .collect()
     }
 
-    /// Return artwork candidates and their enabled native locators in album display order.
     /// This is a backend-only scan input: callers must not page it through the UI.
     pub fn album_artwork_candidate_locators(
         &self,
@@ -3867,7 +3863,6 @@ impl Database {
         Ok(())
     }
 
-    /// Load a playlist for backend export or editing. Native locators remain inside Rust.
     pub fn get_playlist(&self, playlist_id: PlaylistId) -> Result<Option<Playlist>, DatabaseError> {
         let connection = self.lock()?;
         let name = connection

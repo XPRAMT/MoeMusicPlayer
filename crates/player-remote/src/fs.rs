@@ -121,7 +121,7 @@ pub trait RemoteFs: Send + Sync {
     fn stat(&self, path: &str) -> Result<RemoteEntry, RemoteError>;
     fn open(&self, path: &str) -> Result<Box<dyn RemoteFile>, RemoteError>;
 
-    /// Replace the file at `path` with the `len` bytes `source` yields. The bytes are written to a temporary file beside it
+    /// The bytes are written to a temporary file beside it
     /// first and take the place of the original only when all of them arrived (their count is checked); the original is
     /// untouched by a failure. With `expected`, nothing is written when the file on the server is not as it was read
     /// ([`RemoteError::Changed`]). Returns what the file looks like afterwards.
@@ -230,7 +230,7 @@ pub struct FileRelease {
 }
 
 impl FileRelease {
-    /// Close the file's handle. A read that is in flight finishes first.
+    /// A read that is in flight finishes first.
     pub fn release(&self) {
         if let Some(slot) = self.slot.upgrade() {
             let taken = slot
@@ -253,7 +253,6 @@ impl FileRelease {
     }
 }
 
-/// Make `file` releasable.
 pub fn releasable(file: Box<dyn RemoteFile>) -> (ReleasableFile, FileRelease) {
     let len = file.len();
     let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(file)));
@@ -469,7 +468,6 @@ impl RangeReader {
         (self.len.saturating_sub(start)).min(self.block_size as u64) as usize
     }
 
-    /// Make sure `block` is cached, fetching it (and read-ahead blocks after it) when it is not.
     fn ensure(&mut self, block: u64) -> io::Result<()> {
         if self.blocks.contains_key(&block) {
             return Ok(());

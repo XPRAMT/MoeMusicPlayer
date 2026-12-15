@@ -82,7 +82,6 @@ mod jni_exports {
         }
     }
 
-    /// Convert from `input[in_offset, in_offset + in_length)` into `output[out_offset, out_offset + out_length)`:
     /// `(consumed << 32) | produced` in bytes; 0 for a bad handle or buffer.
     #[allow(clippy::too_many_arguments)]
     #[no_mangle]

@@ -89,7 +89,6 @@ pub fn raw_unsupported_reason(info: &DsdInfo) -> Option<String> {
     })
 }
 
-/// Append the slots of `left` and `right` (equal length, MSB-first DSD bytes) to `out`: for every four bytes the left
 /// slot, then the right slot, each in `order`. A tail shorter than four bytes is padded with the idle pattern.
 pub fn pack_raw_words(left: &[u8], right: &[u8], order: SlotByteOrder, out: &mut Vec<u8>) {
     debug_assert_eq!(left.len(), right.len());

@@ -111,7 +111,6 @@ pub(crate) fn select_representative_artwork(
         .collect()
 }
 
-/// Find the first readable artwork without calculating album-wide representative frequencies.
 pub(crate) fn first_artwork(
     candidates: impl IntoIterator<Item = (TrackId, Vec<u8>)>,
 ) -> Option<String> {

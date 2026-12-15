@@ -274,7 +274,6 @@ impl WavPackReader {
         )
     }
 
-    /// Open a `.wv` stream, with its `.wvc` correction stream if there is one.
     pub fn open(
         main: impl ReadSeek + 'static,
         correction: Option<Box<dyn ReadSeek>>,

@@ -168,7 +168,6 @@ impl<R: Runtime, T: Manager<R>> MediaIndexExt<R> for T {
 }
 
 impl<R: Runtime> MediaIndex<R> {
-    /// Open a Rust-validated official HTTPS link in Android's browser.
     #[cfg(target_os = "android")]
     pub fn open_official_url(&self, url: &str) -> Result<()> {
         self.platform.open_official_url(url)
@@ -185,7 +184,6 @@ impl<R: Runtime> MediaIndex<R> {
             .scan
     }
 
-    /// Read metadata from a content URI when source-indexed metadata is insufficient.
     pub fn read_metadata(
         &self,
         record: &MediaTrackRecord,
@@ -273,7 +271,6 @@ impl<R: Runtime> MediaIndex<R> {
         self.platform.system_fonts()
     }
 
-    /// Open the system All files access page for this app.
     #[cfg(target_os = "android")]
     pub fn request_all_files_access(&self) -> Result<()> {
         self.platform.request_all_files_access()
@@ -291,7 +288,6 @@ impl<R: Runtime> MediaIndex<R> {
         self.platform.clipboard_has_image()
     }
 
-    /// Copy the clipboard image into the app cache; returns `Ok(path)`, or `Err(reason)` without
     /// an image (`noClip`: nothing readable, e.g. not focused; `noImage`).
     #[cfg(target_os = "android")]
     pub fn read_clipboard_image(&self) -> Result<std::result::Result<String, String>> {
@@ -375,17 +371,14 @@ impl<R: Runtime> MediaIndex<R> {
         self.platform.set_wallpaper_backdrop(enabled, blur_px)
     }
 
-    /// Probe an Android content URI and return available size/mtime without copying its contents.
     pub fn probe_content_uri(&self, uri: &str) -> Result<Option<ContentUriMetadata>> {
         self.platform.probe_content_uri(uri)
     }
 
-    /// Start the single Android MediaSessionService without coupling its lifecycle to the activity.
     pub fn ensure_playback_service_started(&self) -> Result<()> {
         self.platform.ensure_playback_service_started()
     }
 
-    /// Copy a content URI to a bounded private cache lease for a Rust parser.
     pub fn cache_content_uri(&self, uri: &str, max_bytes: u64) -> Result<ContentCacheLease> {
         self.platform.cache_content_uri(uri, max_bytes)
     }
@@ -400,7 +393,6 @@ impl<R: Runtime> MediaIndex<R> {
         self.platform.cache_artwork_bytes(uri, tree_uri, max_bytes)
     }
 
-    /// Create an empty cache lease for Rust to populate before a SAF export.
     pub fn create_cache_lease(&self) -> Result<ContentCacheLease> {
         self.platform.create_cache_lease()
     }
@@ -410,7 +402,6 @@ impl<R: Runtime> MediaIndex<R> {
         self.platform.copy_file_to_uri(source, destination_uri)
     }
 
-    /// Copy a user-selected document into a file of the app cache folder (backup import).
     pub fn copy_uri_to_file(
         &self,
         source_uri: &str,
@@ -431,7 +422,6 @@ impl<R: Runtime> MediaIndex<R> {
             .write_content_cache_lease(lease, destination_uri)
     }
 
-    /// Cache a library audio document with its display name (track details / spectrogram).
     #[cfg(target_os = "android")]
     pub fn cache_audio_for_edit(&self, uri: &str) -> Result<(ContentCacheLease, Option<String>)> {
         self.platform.cache_audio_for_edit(uri)

@@ -7,7 +7,6 @@ pub(crate) enum ArtworkError {
     Invalid,
 }
 
-/// Read bounds from the compressed image header without decoding or re-encoding pixels.
 pub(crate) fn image_from_bytes(
     bytes: &[u8],
     reported_mime: Option<&str>,

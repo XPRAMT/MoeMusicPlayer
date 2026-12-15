@@ -89,7 +89,6 @@ impl PcmConverter {
         self.frame_bytes
     }
 
-    /// Copy pending output into `output` from `*produced` on; returns whether everything pending fit.
     fn emit(&mut self, output: &mut [u8], produced: &mut usize) -> bool {
         let room = (output.len() - *produced) / OUTPUT_SAMPLE_BYTES;
         let pending = self.converter.pending();
@@ -105,7 +104,6 @@ impl PcmConverter {
         self.converter.pending().is_empty()
     }
 
-    /// Convert as much of `input` (whole frames) as `output` has room for. Returns (input bytes consumed, output bytes
     /// produced). Output still pending when `output` is full is kept for the next call, which hands it out first.
     pub fn process(&mut self, input: &[u8], output: &mut [u8]) -> (usize, usize) {
         let channels = self.converter.channels();

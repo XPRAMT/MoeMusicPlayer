@@ -34,7 +34,6 @@ impl<R: Runtime> PlatformMediaIndex<R> {
         Ok(Self(Arc::new(handle)))
     }
 
-    /// Walk a folder source (the shared folder walk, `fs_scan::scan_directory`) when All files access is granted.
     pub(crate) fn scan(
         &self,
         root: &LibraryRoot,

@@ -108,7 +108,6 @@ pub struct Configuration {
     pub alts: Vec<AltSetting>,
 }
 
-/// Walk the raw descriptors by bLength.
 pub fn parse_configuration(raw: &[u8]) -> Configuration {
     let mut config = Configuration::default();
     let mut seen_config = false;

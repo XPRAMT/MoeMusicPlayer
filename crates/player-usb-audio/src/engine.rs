@@ -76,7 +76,6 @@ pub enum Event {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
-    /// Detach the kernel driver from every audio interface and claim them.
     Claim,
     /// Streaming interface to alt 0 (if not there), the alt of `format`, SET CUR the rate, settle, read it back.
     Configure(StreamFormat),
@@ -233,7 +232,6 @@ mod tests {
         bits: 24,
     };
 
-    /// Run `events` from Unclaimed, each at its time; the states and actions in order.
     fn run(events: &[(u64, Event)]) -> (State, Vec<Action>) {
         let mut state = State::Unclaimed;
         let mut all = Vec::new();

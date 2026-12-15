@@ -29,7 +29,6 @@ impl FileDiff {
     }
 }
 
-/// Compare the cached stamps with the files present now.
 pub fn diff_files(cached: &[FileStamp], current: &[FileStamp]) -> FileDiff {
     let known: HashMap<&str, &FileStamp> = cached.iter().map(|s| (s.path.as_str(), s)).collect();
     let mut diff = FileDiff::default();

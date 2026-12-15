@@ -50,7 +50,6 @@ fn regular_distance(face: &FamilyFace) -> (bool, u16, u16) {
     (face.italic, face.weight.abs_diff(400), face.weight)
 }
 
-/// Merge `faces` (font file path, face) into families and order them for `region`: groups in the region's order,
 /// then `compare` on the shown names (the app's locale-aware natural collation), then the stored name.
 pub fn build_catalog(
     faces: impl IntoIterator<Item = (String, FaceInfo)>,

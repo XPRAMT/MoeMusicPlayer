@@ -164,7 +164,6 @@ pub struct SourceFormat {
     pub bitrate_bps: Option<u32>,
 }
 
-/// Read the source format of `path`; an unreadable file gives the empty format instead of an error.
 pub fn read_source_format(path: &Path) -> SourceFormat {
     shared_metadata(path)
         .map(|metadata| SourceFormat {
@@ -272,7 +271,6 @@ fn front_cover(tag: &Tag) -> Option<&Picture> {
         .or_else(|| tag.pictures().first())
 }
 
-/// Read the front cover bytes and mime type (for export).
 pub fn read_cover(path: &Path) -> Result<Option<(Vec<u8>, String)>, String> {
     let dsd_tag;
     let file;
@@ -542,7 +540,6 @@ fn original_creation_time(path: &Path) -> Option<SystemTime> {
     }
 }
 
-/// Replace the original with the written temp file. On Windows the temp file first gets the original's creation time
 /// (`created`), so saving tags does not change it; after the rename it is read back and checked. Keeping it is best
 /// effort: a file system that cannot store or set it only logs a warning, the save itself still succeeds.
 fn replace_original(temp: &Path, path: &Path, created: Option<SystemTime>) -> Result<(), String> {
@@ -727,7 +724,6 @@ fn write_ape_edit(
         .map_err(|e| format!("寫入標籤失敗：{e}"))
 }
 
-/// Apply the staged field and cover changes to a tag (shared by every format).
 fn apply_edit_to_tag(
     tag: &mut Tag,
     tag_type: TagType,

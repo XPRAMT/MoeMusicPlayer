@@ -163,7 +163,6 @@ mod tests {
 
     use crate::ring::{Cursor, Ring};
 
-    /// Run `packets` packets of `frames` frames through a gate and a ring the way the stream does.
     fn run(
         gate: &mut Gate,
         ring: &Ring,

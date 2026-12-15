@@ -124,7 +124,6 @@ fn decode_all(pieces: Vec<&str>, percent: bool) -> Option<Vec<String>> {
         .collect()
 }
 
-/// Take one entry line apart. `percent` says the (non-URI) entries are percent-encoded.
 pub fn classify(raw: &str, percent: bool) -> Shape {
     if is_file_uri(raw) {
         let rest = &raw[7..];

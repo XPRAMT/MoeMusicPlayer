@@ -51,7 +51,6 @@ impl DopPacker {
         self.phase
     }
 
-    /// Pack planar bytes (one buffer per channel, all the same even length) and append the interleaved words to
     /// `out`, one frame per two bytes.
     pub fn pack(&mut self, planar: &[Vec<u8>], out: &mut Vec<u32>) {
         let Some(first) = planar.first() else {
@@ -68,7 +67,6 @@ impl DopPacker {
         }
     }
 
-    /// Append `frames` idle frames for `channels` channels.
     pub fn idle(&mut self, channels: usize, frames: usize, out: &mut Vec<u32>) {
         for _ in 0..frames {
             for _ in 0..channels {
@@ -137,12 +135,11 @@ impl<S: DsdStream> DopStream<S> {
         self.info.bytes_per_channel().div_ceil(2)
     }
 
-    /// Index of the next frame `read_frames` produces.
     pub fn position_frames(&self) -> u64 {
         self.frames_emitted
     }
 
-    /// Move to this frame (clamped to the end). DSD has no filter state, so this is exact.
+    /// DSD has no filter state, so this is exact.
     pub fn seek_to_frame(&mut self, frame: u64) -> Result<(), DsdError> {
         let frame = frame.min(self.total_frames());
         self.stream.seek_to_byte(frame * 2)?;

@@ -322,7 +322,6 @@ fn fetch_loop(
 }
 
 impl State {
-    /// Drop chunks that lie wholly before the history window.
     fn trim(&mut self) {
         let keep_from = self.reader_position.saturating_sub(HISTORY);
         while let Some(front) = self.chunks.front() {
@@ -336,7 +335,6 @@ impl State {
         }
     }
 
-    /// Copy from the buffer at `position`.
     fn copy_out(&self, position: u64, out: &mut [u8]) -> usize {
         let mut chunk_start = self.start;
         let mut written = 0;

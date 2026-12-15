@@ -204,7 +204,6 @@ impl VoiceGrid {
             .unwrap_or(0);
     }
 
-    /// Keep the left channel's spectrum.
     fn keep_left(&mut self, transform: &Transform) {
         self.left[..self.top].copy_from_slice(&transform.spectrum[..self.top]);
     }
@@ -404,7 +403,7 @@ impl BandAnalyzer {
         self.playhead as u64
     }
 
-    /// Push interleaved PCM (`channels` samples per frame). A different sample rate or channel count than the last
+    /// A different sample rate or channel count than the last
     /// push resets the analyzer first. A zero rate or channel count is ignored.
     pub fn push_interleaved(&mut self, samples: &[f32], sample_rate: u32, channels: u16) {
         if sample_rate == 0 || channels == 0 {
@@ -443,7 +442,6 @@ impl BandAnalyzer {
         }
     }
 
-    /// Move the playhead by `elapsed` wall time at the current sample rate, then keep it within
     /// `[received - max lead, received]`: it stops at the newest sample and jumps forward when it fell too far behind.
     pub fn advance(&mut self, elapsed: Duration) {
         let before = self.playhead as u64;
@@ -528,7 +526,6 @@ impl BandAnalyzer {
         Some(end)
     }
 
-    /// Fill `out` (BANDS levels) from the samples of `channel` ending at `end`. `both` runs the short and the long FFT
     /// even when no band reads one of them (the voice grid reads both).
     fn levels_into(&mut self, channel: Channel, end: u64, both: bool, out: &mut [u8]) -> bool {
         let ring: &[f32] = match channel {
@@ -740,7 +737,6 @@ mod tests {
         catch_up(&mut analyzer).expect("enough samples")
     }
 
-    /// Advance the playhead far enough to reach the newest sample, then compute the frame.
     fn catch_up(analyzer: &mut BandAnalyzer) -> Option<[u8; BANDS]> {
         analyzer.advance(Duration::from_secs(10));
         analyzer.bands()
