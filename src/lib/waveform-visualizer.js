@@ -18,7 +18,6 @@ export const WAVEFORM_MAX_DPR = 2;
 /** A peak that points up (towards the top of the window) moves the curve to a smaller y from the top; a peak that points down to a larger one. */
 export const WAVEFORM_PEAK_UP = -1;
 export const WAVEFORM_PEAK_DOWN = 1;
-
 /** The uniform arrays and numbers derived from the settings (allocated once, refilled when the settings change). */
 export function createWaveformUniforms() {
   return {
@@ -34,8 +33,8 @@ export function createWaveformUniforms() {
     grad: 0,
     /** One filled line only: 1 = fill up to the top edge, 0 = down to the bottom edge. */
     dirUp: 0,
-    /** The height of a full-scale band as a share of the window height. */
-    amp: 0,
+    /** Per line slot: the height of a full-scale band as a share of the window height (the line's available space times the height setting). */
+    amp: new Float32Array(2),
     opacity: 0,
   };
 }
@@ -43,14 +42,20 @@ export function createWaveformUniforms() {
 /**
  * Fills the uniforms from the settings.
  *
- * Channels: one lane draws the mix (row 0) at `lanes[0]`; two lanes draw the left channel (row 1) at `lanes[0]` and the
- * right channel (row 2) at `lanes[1]`. With two lines, slot 0 is always the upper one (the smaller position; on a tie
- * lane 1), so the shader can treat "above the upper line" and "below the lower line" without knowing which channel is which.
+ * Channels: one lane draws the mix (row 0); two lanes draw the left channel (row 1) in slot 0 and the right channel
+ * (row 2) in slot 1. One lane rests on `positionPercent`; two lanes rest at `positionPercent - gapPercent / 2` (slot 0,
+ * the upper line, left channel) and `positionPercent + gapPercent / 2` (slot 1, the lower line, right channel), so the
+ * picture is symmetric about the centre. With `gapPercent` 0 both rest on the centre and the slot rule still holds
+ * (slot 0 peaks up, slot 1 peaks down). A line past a window edge is drawn there (partly or wholly off screen).
  *
- * Peak directions (a filled band is shaped by where its peaks point): thin lines peak up; one filled line peaks up when it
- * fills down and hangs down when it fills up; two filled lines peak towards each other in the `edge` shading (the
- * filled regions are the window edges, the gap between is empty) and away from each other in the `center` shading
- * (the loudness widens the filled band between them).
+ * Peak directions: two lines always point away from the centre, in every style (the upper line peaks up, the lower
+ * line peaks down; `edge` still fills from each window edge to its line, `center` the band between the lines). One
+ * line always peaks up, thin or filled; `fillDirection` only chooses which side of the line is filled (`dirUp`: up =
+ * from the line to the top edge, down = to the bottom edge).
+ *
+ * Height: each line's amplitude is the height setting times its available space, the distance from its rest line to
+ * the window edge its peaks point to (peak up: its position from the top; peak down: 1 - position; a line at or past
+ * that edge has none and stays flat), so one line always uses its distance to the top edge. The stored setting and the slider are not changed.
  * @param {VisualizerWaveformSettings} values
  * @param {ReturnType<typeof createWaveformUniforms>} out
  */
@@ -58,30 +63,30 @@ export function waveformUniforms(values, out) {
   const two = values?.laneCount === 2;
   const fill = values?.fill !== false;
   const edge = values?.fillStyle === 'edge';
-  /** @param {number} index */
-  const position = (index) => (Number(values?.lanes?.[index]?.positionPercent) || 0) / 100;
+  const center = (Number(values?.positionPercent) || 0) / 100;
+  const half = two ? (Number(values?.gapPercent) || 0) / 200 : 0;
+  out.pos[0] = center - half;
+  out.pos[1] = center + half;
   if (two) {
-    const upper = position(0) <= position(1) ? 0 : 1;
-    const lower = 1 - upper;
-    out.row[0] = upper === 0 ? WAVEFORM_ROW_LEFT : WAVEFORM_ROW_RIGHT;
-    out.row[1] = lower === 0 ? WAVEFORM_ROW_LEFT : WAVEFORM_ROW_RIGHT;
-    out.pos[0] = position(upper);
-    out.pos[1] = position(lower);
-    out.sign[0] = fill && edge ? WAVEFORM_PEAK_DOWN : WAVEFORM_PEAK_UP;
-    out.sign[1] = fill && !edge ? WAVEFORM_PEAK_DOWN : WAVEFORM_PEAK_UP;
+    out.row[0] = WAVEFORM_ROW_LEFT;
+    out.row[1] = WAVEFORM_ROW_RIGHT;
+    out.sign[0] = WAVEFORM_PEAK_UP;
+    out.sign[1] = WAVEFORM_PEAK_DOWN;
   } else {
     out.row[0] = WAVEFORM_ROW_MIXED;
     out.row[1] = WAVEFORM_ROW_MIXED;
-    out.pos[0] = position(0);
-    out.pos[1] = position(0);
-    out.sign[0] = fill && values?.fillDirection === 'up' ? WAVEFORM_PEAK_DOWN : WAVEFORM_PEAK_UP;
-    out.sign[1] = out.sign[0];
+    out.sign[0] = WAVEFORM_PEAK_UP;
+    out.sign[1] = WAVEFORM_PEAK_UP;
+  }
+  const height = (Number(values?.heightPercent) || 0) / 100;
+  for (let slot = 0; slot < 2; slot += 1) {
+    const available = out.sign[slot] === WAVEFORM_PEAK_UP ? out.pos[slot] : 1 - out.pos[slot];
+    out.amp[slot] = height * Math.max(0, Math.min(1, available));
   }
   out.two = two ? 1 : 0;
   out.fill = fill ? 1 : 0;
   out.grad = edge ? 1 : 0;
   out.dirUp = !two && fill && values?.fillDirection === 'up' ? 1 : 0;
-  out.amp = (Number(values?.heightPercent) || 0) / 100;
   out.opacity = (Number(values?.opacityPercent) || 0) / 100;
   return out;
 }
@@ -111,8 +116,10 @@ export const WAVEFORM_VERTEX_SHADER = [
 ].join('\n');
 
 // One program for one and two lines. A line k is a curve y_k(x) (pixels from the top): its rest line plus `sign` times
-// the Catmull-Rom level of its texture row. Thin lines: a core and a glow from the distance to the curve (12 segments of
-// 8 device pixels). One filled line: the side of the curve chosen by `uDirUp`, out to the window edge. Two filled lines:
+// the Catmull-Rom level of its texture row times its own amplitude `uAmp[k]`. Thin lines: a core and a glow from the distance to the curve: a
+// polyline of 48 segments of 2·dpr device pixels (±48·dpr around x, wide enough for the glow) whose vertices sit on a
+// fixed grid, so every pixel column measures against the same vertices and a sharp peak is not cut differently per
+// column. One filled line: the side of the curve chosen by `uDirUp`, out to the window edge. Two filled lines:
 // `edge` fills from each window edge to its line, `center` fills the band between the lines. Every filled edge of a curve
 // is feathered over 26 device pixels. One colour flows along x between the text and the accent colour.
 export const WAVEFORM_FRAGMENT_SHADER = [
@@ -120,8 +127,8 @@ export const WAVEFORM_FRAGMENT_SHADER = [
   'precision highp float;',
   'uniform sampler2D uBands;',
   'uniform vec2 uRes;',
-  'uniform float uRow[2], uPos[2], uSign[2];',
-  'uniform float uTwo, uFill, uGrad, uDirUp, uAmp, uFlow, uOpacity, uBeat, uDpr;',
+  'uniform float uRow[2], uPos[2], uSign[2], uAmp[2];',
+  'uniform float uTwo, uFill, uGrad, uDirUp, uFlow, uOpacity, uBeat, uDpr;',
   'uniform vec3 uA, uB;',
   'out vec4 outColor;',
   'float band(int i, int row){ return texelFetch(uBands, ivec2(clamp(i, 0, 47), row), 0).r; }',
@@ -132,21 +139,21 @@ export const WAVEFORM_FRAGMENT_SHADER = [
   '  float h = 0.5 * ((2.0 * p1) + (-p0 + p2) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t * t + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t * t * t);',
   '  return max(h, 0.0);',
   '}',
-  'float curveY(int k, float x){ return uPos[k] * uRes.y + uSign[k] * level(x, int(uRow[k] + 0.5)) * uAmp * uRes.y; }',
+  'float curveY(int k, float x){ return uPos[k] * uRes.y + uSign[k] * level(x, int(uRow[k] + 0.5)) * uAmp[k] * uRes.y; }',
   'float segDist(vec2 p, vec2 a, vec2 b){ vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0); return length(pa - ba * h); }',
   'float edgeWeight(float d){ return 0.04 + 0.62 * exp(-d / (uRes.y * 0.2)); }',
   'float lineStrength(int k, float x, float y){',
-  '  float s = 8.0 * uDpr;',
-  '  float px = x - 6.0 * s;',
+  '  float s = 2.0 * uDpr;',
+  '  float px = floor(x / s) * s - 24.0 * s;',
   '  float py = curveY(k, px);',
   '  float best = 1e9;',
-  '  for (int i = 0; i < 12; i++) {',
+  '  for (int i = 0; i < 48; i++) {',
   '    float nx = px + s;',
   '    float ny = curveY(k, nx);',
   '    best = min(best, segDist(vec2(x, y), vec2(px, py), vec2(nx, ny)));',
   '    px = nx; py = ny;',
   '  }',
-  '  return smoothstep(2.2 * uDpr, 0.4 * uDpr, best) + exp(-best / (14.0 * uDpr)) * 0.35;',
+  '  return 1.0 - smoothstep(0.4 * uDpr, 2.2 * uDpr, best) + exp(-best / (14.0 * uDpr)) * 0.35;',
   '}',
   'void main(){',
   '  float x = gl_FragCoord.x;',
@@ -191,4 +198,44 @@ export const WAVEFORM_UNIFORMS = Object.freeze([
 export function waveformCanvasSize(width, height, dpr) {
   const ratio = Math.min(WAVEFORM_MAX_DPR, Math.max(1, Number(dpr) || 1));
   return { width: Math.max(1, Math.round(width * ratio)), height: Math.max(1, Math.round(height * ratio)), dpr: ratio };
+}
+
+// ---- Frequency scale (the `frequencyScale` setting) ----
+// Mirrors of the Rust band constants (`crates/player-visualizer/src/lib.rs` `LOW_HZ`, `HIGH_HZ`, `BANDS`,
+// `band_high_hz`); `tests/fixtures/visualizer-vectors.json` pins both sides to the same label positions.
+/** Lower edge of the lowest band (Rust `LOW_HZ`). */
+export const WAVEFORM_SCALE_LOW_HZ = 60;
+/** Upper edge of the highest band before the Nyquist limit (Rust `HIGH_HZ`). */
+export const WAVEFORM_SCALE_HIGH_HZ = 20000;
+/** The labelled frequencies in Hz. */
+export const WAVEFORM_SCALE_FREQUENCIES = Object.freeze([100, 250, 500, 1000, 2000, 4000, 8000, 16000]);
+
+/** `100`, `250`, `1k`, `16k`. @param {number} hz */
+function scaleLabelText(hz) {
+  return hz >= 1000 ? `${hz / 1000}k` : String(hz);
+}
+
+/**
+ * The frequency labels and their x as a percentage of the window width, on the drawing's band scale: band k covers
+ * `[LOW * r^(k / 48), LOW * r^((k + 1) / 48))` with `r = highHz / LOW`, and the shader draws band i at `i / 47` of the
+ * width (`WAVEFORM_FRAGMENT_SHADER` `level`). A label sits at the geometric centre of its band: band index
+ * `k = 48 * ln(f / LOW) / ln(highHz / LOW) - 0.5`, x = `k / 47`. A label whose x falls outside the width is left out.
+ * `highHz` is the `visualizer-bands` event's `highHz` (min(20 kHz, Nyquist)); an unusable value is `HIGH_HZ`, and it is
+ * never below twice `LOW` (like Rust `band_high_hz`).
+ * @param {number} highHz
+ * @returns {{ label: string, leftPercent: number }[]}
+ */
+export function frequencyScaleLabels(highHz) {
+  const value = Number(highHz);
+  const high = Number.isFinite(value) && value > 0 ? Math.max(WAVEFORM_SCALE_LOW_HZ * 2, value) : WAVEFORM_SCALE_HIGH_HZ;
+  const span = Math.log(high / WAVEFORM_SCALE_LOW_HZ);
+  const last = VISUALIZER_BAND_COUNT - 1;
+  /** @type {{ label: string, leftPercent: number }[]} */
+  const labels = [];
+  for (const hz of WAVEFORM_SCALE_FREQUENCIES) {
+    const band = (VISUALIZER_BAND_COUNT * Math.log(hz / WAVEFORM_SCALE_LOW_HZ)) / span - 0.5;
+    if (band < 0 || band > last) continue;
+    labels.push({ label: scaleLabelText(hz), leftPercent: (band / last) * 100 });
+  }
+  return labels;
 }

@@ -1,15 +1,25 @@
 {
-  "description": "Shared test vectors of the real-time visualizer bands (crates/player-visualizer, ADR 0056): a full-scale sine of frequencyHz at sampleRate peaks in band peakBand (0-based, 48 log-spaced bands from 30 Hz to min(16 kHz, Nyquist)).",
+  "description": "Shared test vectors of the real-time visualizer bands (crates/player-visualizer, ADR 0056): a full-scale sine of frequencyHz at sampleRate, longWindow samples long, peaks in band peakBand (0-based, 48 log-spaced bands from 60 Hz to min(20 kHz, Nyquist); bands narrower than two bins of the window-point FFT read the longWindow-point FFT).",
   "bands": 48,
   "window": 2048,
-  "lowHz": 30,
-  "highHz": 16000,
+  "longWindow": 8192,
+  "lowHz": 60,
+  "highHz": 20000,
   "floorDb": -70,
   "tones": [
-    { "sampleRate": 48000, "frequencyHz": 440, "peakBand": 20 },
-    { "sampleRate": 48000, "frequencyHz": 1000, "peakBand": 26 },
-    { "sampleRate": 44100, "frequencyHz": 1000, "peakBand": 26 },
-    { "sampleRate": 48000, "frequencyHz": 3000, "peakBand": 35 },
-    { "sampleRate": 96000, "frequencyHz": 8000, "peakBand": 42 }
+    { "sampleRate": 48000, "frequencyHz": 70, "peakBand": 1 },
+    { "sampleRate": 48000, "frequencyHz": 440, "peakBand": 16 },
+    { "sampleRate": 48000, "frequencyHz": 1000, "peakBand": 23 },
+    { "sampleRate": 44100, "frequencyHz": 1000, "peakBand": 23 },
+    { "sampleRate": 48000, "frequencyHz": 3000, "peakBand": 32 },
+    { "sampleRate": 96000, "frequencyHz": 8000, "peakBand": 40 }
+  ],
+  "frequencyScaleDescription": "The waveform style's frequency scale (ADR 0059): a label of frequency f sits at the geometric centre of its band, band index k = bands * ln(f / lowHz) / ln(high / lowHz) - 0.5, x = k / (bands - 1) of the width (the shader spans band i at i / 47); high = min(highHz, sampleRate / 2). leftPercent null = outside the width, not shown.",
+  "frequencyScaleLabels": [100, 250, 500, 1000, 2000, 4000, 8000, 16000],
+  "frequencyScale": [
+    { "sampleRate": 44100, "high": 20000, "leftPercent": [7.9167, 24.0256, 36.2115, 48.3973, 60.5832, 72.7691, 84.955, 97.1409] },
+    { "sampleRate": 48000, "high": 20000, "leftPercent": [7.9167, 24.0256, 36.2115, 48.3973, 60.5832, 72.7691, 84.955, 97.1409] },
+    { "sampleRate": 32000, "high": 16000, "leftPercent": [8.2755, 25.0278, 37.7005, 50.3732, 63.0458, 75.7185, 88.3912, null] },
+    { "sampleRate": 22050, "high": 11025, "leftPercent": [8.9426, 26.8917, 40.4696, 54.0475, 67.6254, 81.2033, 94.7812, null] }
   ]
 }

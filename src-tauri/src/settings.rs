@@ -1109,18 +1109,29 @@ fn lenient_cover_zoom(value: Option<serde_json::Value>) -> CoverZoomSettings {
     CoverZoomSettings { scale }.normalized()
 }
 
-/// The drawing style of the Now Playing visual effect.
+/// The drawing style of the Now Playing visual effect. `ribbons` is not offered while it is redesigned: its drawing
+/// code stays, but a stored `ribbons` reads as `ring` ([`VisualizerStyle::shown`]).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VisualizerStyle {
-    #[default]
     Ribbons,
     Particles,
+    #[default]
     Ring,
     /// Community MilkDrop presets drawn by Butterchurn (ADR 0058).
     Milkdrop,
     /// One or two horizontal waveforms along the window (ADR 0059).
     Waveform,
+}
+
+impl VisualizerStyle {
+    /// The style as it is used: the hidden `ribbons` is read as `ring`, so nobody is left on a style that has no entry.
+    pub fn shown(self) -> Self {
+        match self {
+            Self::Ribbons => Self::Ring,
+            style => style,
+        }
+    }
 }
 
 /// How a filled waveform is shaded: `center` is dense at the waveform line (two lanes: between the lines), `edge` is
@@ -1210,17 +1221,12 @@ pub struct VisualizerMilkdrop {
     pub blend_seconds: u8,
 }
 
-/// One lane of the waveform style (ADR 0059). `position_percent` is the lane's rest line as a share of the window
-/// height (0 = top edge, 100 = bottom edge).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct VisualizerWaveLane {
-    pub position_percent: u8,
-}
-
 /// Settings of the waveform style (ADR 0059). `height_percent` is the height of the curve at a full-scale band as a
-/// share of the window height. `lane_count` 1 draws the left/right mix on lane 1; 2 draws the left channel on lane 1
-/// and the right channel on lane 2. `fill` false draws thin lines; `fill_direction` matters only for one filled lane.
+/// share of the window height. `position_percent` is the centre (share of the window height, 0 = top edge,
+/// 100 = bottom edge): `lane_count` 1 draws the left/right mix on it; 2 draws the left channel at centre - gap / 2 and
+/// the right channel at centre + gap / 2 (`gap_percent`, share of the window height). `fill` false draws thin lines;
+/// `fill_direction` matters only for one filled lane. `frequency_scale` shows the frequency labels (Hz, on the band
+/// scale of the drawing) along the bottom of the window.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VisualizerWaveform {
@@ -1233,7 +1239,9 @@ pub struct VisualizerWaveform {
     pub fill: bool,
     pub fill_style: VisualizerFillStyle,
     pub fill_direction: VisualizerFillDirection,
-    pub lanes: [VisualizerWaveLane; 2],
+    pub position_percent: u8,
+    pub gap_percent: u8,
+    pub frequency_scale: bool,
 }
 
 /// The real-time visual effect of the Now Playing page (ADR 0056), drawn over the whole window behind every control.
@@ -1256,9 +1264,11 @@ pub struct VisualizerSettings {
 
 impl VisualizerSettings {
     /// Height of the waveform style's curve at a full-scale band, as a share of the window height.
-    pub const HEIGHT_PERCENT_RANGE: (u8, u8) = (1, 30);
-    /// The rest line of a waveform lane, as a share of the window height.
+    pub const HEIGHT_PERCENT_RANGE: (u8, u8) = (1, 100);
+    /// The waveform centre (the rest line of one lane), as a share of the window height.
     pub const POSITION_PERCENT_RANGE: (u8, u8) = (0, 100);
+    /// The distance between the rest lines of two waveform lanes, as a share of the window height.
+    pub const GAP_PERCENT_RANGE: (u8, u8) = (0, 100);
     /// How many waveform lanes are drawn.
     pub const LANE_COUNT_RANGE: (u8, u8) = (1, 2);
     /// Speed of the motion (100 = the approved preview).
@@ -1327,11 +1337,14 @@ impl VisualizerSettings {
                 opacity_percent: opacity(self.waveform.opacity_percent),
                 smoothing_percent: smoothing(self.waveform.smoothing_percent),
                 lane_count: within(self.waveform.lane_count, Self::LANE_COUNT_RANGE),
-                lanes: self.waveform.lanes.map(|lane| VisualizerWaveLane {
-                    position_percent: within(lane.position_percent, Self::POSITION_PERCENT_RANGE),
-                }),
+                position_percent: within(
+                    self.waveform.position_percent,
+                    Self::POSITION_PERCENT_RANGE,
+                ),
+                gap_percent: within(self.waveform.gap_percent, Self::GAP_PERCENT_RANGE),
                 ..self.waveform
             },
+            style: self.style.shown(),
             ..self
         }
     }
@@ -1383,20 +1396,8 @@ impl Default for VisualizerMilkdrop {
     }
 }
 
-impl VisualizerWaveLane {
-    /// The defaults of lane `index`: the first near the bottom, the second near the top.
-    fn default_for(index: usize) -> Self {
-        Self {
-            position_percent: if index == 0 { 75 } else { 25 },
-        }
-    }
-}
-
-impl Default for VisualizerWaveLane {
-    fn default() -> Self {
-        Self::default_for(0)
-    }
-}
+/// The rest lines of the two lanes in a file written before the centre and the gap (the old defaults).
+const LEGACY_WAVE_LANE_POSITIONS: [u8; 2] = [75, 25];
 
 impl Default for VisualizerWaveform {
     fn default() -> Self {
@@ -1410,10 +1411,9 @@ impl Default for VisualizerWaveform {
             fill: true,
             fill_style: VisualizerFillStyle::Center,
             fill_direction: VisualizerFillDirection::Down,
-            lanes: [
-                VisualizerWaveLane::default_for(0),
-                VisualizerWaveLane::default_for(1),
-            ],
+            position_percent: 50,
+            gap_percent: 50,
+            frequency_scale: false,
         }
     }
 }
@@ -1422,7 +1422,7 @@ impl Default for VisualizerSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            style: VisualizerStyle::Ribbons,
+            style: VisualizerStyle::Ring,
             ribbons: VisualizerRibbons::default(),
             particles: VisualizerParticles::default(),
             ring: VisualizerRing::default(),
@@ -1481,8 +1481,7 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
             .map(|value| value.round().clamp(low, high))
     };
     let d_milkdrop = defaults.milkdrop.clone();
-    // The waveform style is newer than the per-style split: its values only come from its own object, and a lane that
-    // is missing or malformed takes that lane's defaults field by field.
+    // The waveform style is newer than the per-style split: its values only come from its own object.
     let waveform = style_object("waveform");
     let waveform_number = |name: &str, default: u8| {
         waveform
@@ -1492,24 +1491,70 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
             .map_or(default, |value| value.round().clamp(0.0, 255.0) as u8)
     };
     let d_waveform = defaults.waveform;
-    let lane_values = waveform
+    // Only a whole number counts (clamped to 1 or 2); anything else takes the default.
+    let lane_count = waveform
+        .and_then(|object| object.get("laneCount"))
+        .and_then(serde_json::Value::as_f64)
+        .filter(|value| value.is_finite() && value.fract() == 0.0)
+        .map_or(d_waveform.lane_count, |value| {
+            value.clamp(
+                f64::from(VisualizerSettings::LANE_COUNT_RANGE.0),
+                f64::from(VisualizerSettings::LANE_COUNT_RANGE.1),
+            ) as u8
+        });
+    // The centre and the gap. A file written before them stored a rest line per lane (`lanes[i].positionPercent`) and
+    // is read once like the page does (`normalizeWaveCenterAndGap`): the gap is the distance between the two lines;
+    // the centre is lane 1's line with one lane (the shown line does not move) and the midpoint of the two lines
+    // (rounded) with two lanes. A missing or malformed old lane takes that lane's old default. A present
+    // `positionPercent` / `gapPercent` wins over the old lanes (malformed: the default); the next save drops `lanes`.
+    let percent_in = |value: Option<&serde_json::Value>, (low, high): (u8, u8), default: u8| {
+        value
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite())
+            .map_or(default, |value| {
+                value.round().clamp(f64::from(low), f64::from(high)) as u8
+            })
+    };
+    let old_lanes = waveform
         .and_then(|object| object.get("lanes"))
         .and_then(serde_json::Value::as_array);
-    let lane = |index: usize| {
-        let default = VisualizerWaveLane::default_for(index);
-        let object = lane_values
-            .and_then(|lanes| lanes.get(index))
-            .and_then(serde_json::Value::as_object);
-        let field = |name: &str| object.and_then(|object| object.get(name));
-        VisualizerWaveLane {
-            position_percent: field("positionPercent")
-                .and_then(serde_json::Value::as_f64)
-                .filter(|value| value.is_finite())
-                .map_or(default.position_percent, |value| {
-                    value.round().clamp(0.0, 255.0) as u8
-                }),
-        }
+    let old_lane = |lanes: &[serde_json::Value], index: usize| {
+        percent_in(
+            lanes
+                .get(index)
+                .and_then(serde_json::Value::as_object)
+                .and_then(|object| object.get("positionPercent")),
+            VisualizerSettings::POSITION_PERCENT_RANGE,
+            LEGACY_WAVE_LANE_POSITIONS[index],
+        )
     };
+    let (old_center, old_gap) = old_lanes.map_or(
+        (d_waveform.position_percent, d_waveform.gap_percent),
+        |lanes| {
+            let (first, second) = (old_lane(lanes, 0), old_lane(lanes, 1));
+            let center = if lane_count == 2 {
+                ((f64::from(first) + f64::from(second)) / 2.0).round() as u8
+            } else {
+                first
+            };
+            (center, first.abs_diff(second))
+        },
+    );
+    let waveform_field = |name: &str| waveform.and_then(|object| object.get(name));
+    let position_percent = waveform_field("positionPercent").map_or(old_center, |value| {
+        percent_in(
+            Some(value),
+            VisualizerSettings::POSITION_PERCENT_RANGE,
+            d_waveform.position_percent,
+        )
+    });
+    let gap_percent = waveform_field("gapPercent").map_or(old_gap, |value| {
+        percent_in(
+            Some(value),
+            VisualizerSettings::GAP_PERCENT_RANGE,
+            d_waveform.gap_percent,
+        )
+    });
     let (d_ribbons, d_particles, d_ring) = (defaults.ribbons, defaults.particles, defaults.ring);
     VisualizerSettings {
         enabled: global("enabled")
@@ -1613,17 +1658,7 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
             ),
             opacity_percent: waveform_number("opacityPercent", d_waveform.opacity_percent),
             smoothing_percent: waveform_number("smoothingPercent", d_waveform.smoothing_percent),
-            // Only a whole number counts (clamped to 1 or 2); anything else takes the default.
-            lane_count: waveform
-                .and_then(|object| object.get("laneCount"))
-                .and_then(serde_json::Value::as_f64)
-                .filter(|value| value.is_finite() && value.fract() == 0.0)
-                .map_or(d_waveform.lane_count, |value| {
-                    value.clamp(
-                        f64::from(VisualizerSettings::LANE_COUNT_RANGE.0),
-                        f64::from(VisualizerSettings::LANE_COUNT_RANGE.1),
-                    ) as u8
-                }),
+            lane_count,
             fill: waveform
                 .and_then(|object| object.get("fill"))
                 .and_then(serde_json::Value::as_bool)
@@ -1632,7 +1667,12 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
                 .unwrap_or(d_waveform.fill_style),
             fill_direction: choice(waveform.and_then(|object| object.get("fillDirection")))
                 .unwrap_or(d_waveform.fill_direction),
-            lanes: [lane(0), lane(1)],
+            position_percent,
+            gap_percent,
+            frequency_scale: waveform
+                .and_then(|object| object.get("frequencyScale"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(d_waveform.frequency_scale),
         },
     }
     .normalized()
@@ -5062,21 +5102,7 @@ mod tests {
             range("positionPercent")
         );
         assert_eq!(VisualizerSettings::LANE_COUNT_RANGE, range("laneCount"));
-        let mut expected_lane_keys: Vec<String> = fixture["laneKeys"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|key| key.as_str().unwrap().to_owned())
-            .collect();
-        expected_lane_keys.sort();
-        let mut lane_keys: Vec<String> = fixture["defaults"]["waveform"]["lanes"][0]
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect();
-        lane_keys.sort();
-        assert_eq!(lane_keys, expected_lane_keys);
+        assert_eq!(VisualizerSettings::GAP_PERCENT_RANGE, range("gapPercent"));
         for value in fixture["fillStyles"].as_array().unwrap() {
             let parsed: VisualizerFillStyle = serde_json::from_value(value.clone()).unwrap();
             assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
@@ -5201,11 +5227,27 @@ mod tests {
             "ribbons": { "opacityPercent": "half", "sensitivityPercent": 20.4 },
             "particles": { "spreadMode": 3, "angleDeg": -20, "speedPercent": 999 },
         })));
-        assert_eq!(partial.style, VisualizerStyle::Ribbons);
+        assert_eq!(partial.style, VisualizerStyle::Ring);
         assert_eq!(
             lenient_visualizer(Some(&serde_json::json!({ "style": "ring" }))).style,
             VisualizerStyle::Ring
         );
+        // The ribbons entry is hidden while it is redesigned: a stored `ribbons` reads as `ring`, and its own values
+        // are kept for when it comes back.
+        let ribbons = lenient_visualizer(Some(&serde_json::json!({
+            "style": "ribbons",
+            "ribbons": { "opacityPercent": 30 },
+        })));
+        assert_eq!(ribbons.style, VisualizerStyle::Ring);
+        assert_eq!(ribbons.ribbons.opacity_percent, 30);
+        assert_eq!(VisualizerStyle::Ribbons.shown(), VisualizerStyle::Ring);
+        assert_eq!(VisualizerStyle::Waveform.shown(), VisualizerStyle::Waveform);
+        let normalized = VisualizerSettings {
+            style: VisualizerStyle::Ribbons,
+            ..VisualizerSettings::default()
+        }
+        .normalized();
+        assert_eq!(normalized.style, VisualizerStyle::Ring);
         assert_eq!(partial.particles.spread_mode, VisualizerSpreadMode::Outward);
         assert_eq!(partial.particles.angle_deg, 0);
         assert_eq!(partial.particles.speed_percent, 200);
@@ -5225,7 +5267,7 @@ mod tests {
         })));
         assert!(!old.enabled);
         assert_eq!(old.ribbons.opacity_percent, 40);
-        assert_eq!(old.style, VisualizerStyle::Ribbons);
+        assert_eq!(old.style, VisualizerStyle::Ring);
         assert_eq!(old.ribbons.speed_percent, 100);
         // The command argument (`set_visualizer_settings`) deserializes the struct directly: missing fields default.
         let direct: VisualizerSettings =
@@ -5275,7 +5317,9 @@ mod tests {
         assert!(defaults.fill);
         assert_eq!(defaults.fill_style, VisualizerFillStyle::Center);
         assert_eq!(defaults.fill_direction, VisualizerFillDirection::Down);
-        assert_eq!(defaults.lanes.map(|lane| lane.position_percent), [75, 25]);
+        // Centre 50 and gap 50: two lanes rest at 25 and 75 like the old default lanes.
+        assert_eq!((defaults.position_percent, defaults.gap_percent), (50, 50));
+        assert!(!defaults.frequency_scale);
         // A file from before the style existed has no waveform object; legacy top-level keys never seed it.
         let old = lenient_visualizer(Some(&serde_json::json!({
             "style": "ring",
@@ -5296,11 +5340,9 @@ mod tests {
                 "fill": false,
                 "fillStyle": "edge",
                 "fillDirection": "up",
-                "lanes": [
-                    { "positionPercent": 10 },
-                    { "positionPercent": 90 },
-                    { "positionPercent": 1 }
-                ]
+                "positionPercent": 40,
+                "gapPercent": 30,
+                "frequencyScale": true
             }
         })));
         assert_eq!(read.style, VisualizerStyle::Waveform);
@@ -5316,16 +5358,16 @@ mod tests {
                 fill: false,
                 fill_style: VisualizerFillStyle::Edge,
                 fill_direction: VisualizerFillDirection::Up,
-                lanes: [
-                    VisualizerWaveLane {
-                        position_percent: 10
-                    },
-                    VisualizerWaveLane {
-                        position_percent: 90
-                    },
-                ],
+                position_percent: 40,
+                gap_percent: 30,
+                frequency_scale: true,
             }
         );
+        // A malformed value is the default.
+        let malformed = lenient_visualizer(Some(&serde_json::json!({
+            "waveform": { "frequencyScale": "yes" }
+        })));
+        assert!(!malformed.waveform.frequency_scale);
         // The per-lane keys of the first version (enabled / fill / fillStyle / fillDirection) are ignored.
         let legacy = lenient_visualizer(Some(&serde_json::json!({
             "waveform": {
@@ -5338,8 +5380,81 @@ mod tests {
         assert_eq!(legacy.waveform.fill, defaults.fill);
         assert_eq!(legacy.waveform.fill_style, defaults.fill_style);
         assert_eq!(legacy.waveform.fill_direction, defaults.fill_direction);
-        assert_eq!(legacy.waveform.lanes[0].position_percent, 10);
-        assert_eq!(legacy.waveform.lanes[1], defaults.lanes[1]);
+        assert_eq!(
+            legacy.waveform.position_percent, 10,
+            "one lane: lane 1's line"
+        );
+        assert_eq!(
+            legacy.waveform.gap_percent, 15,
+            "|10 - 25|, the second lane's old default"
+        );
+        // A file with a rest line per lane: the gap is their distance; the centre is lane 1's line with one lane and the
+        // midpoint (rounded) with two lanes; a missing or malformed old lane is that lane's old default (75 / 25).
+        let old_lanes = |lane_count: u8, lanes: serde_json::Value| {
+            let read = lenient_visualizer(Some(&serde_json::json!({
+                "waveform": { "laneCount": lane_count, "lanes": lanes }
+            })))
+            .waveform;
+            (read.position_percent, read.gap_percent)
+        };
+        let both = serde_json::json!([{ "positionPercent": 20 }, { "positionPercent": 85 }]);
+        assert_eq!(old_lanes(1, both.clone()), (20, 65));
+        assert_eq!(
+            old_lanes(2, both),
+            (53, 65),
+            "(20 + 85) / 2 = 52.5 rounds up"
+        );
+        assert_eq!(
+            old_lanes(
+                2,
+                serde_json::json!([{ "positionPercent": 75 }, { "positionPercent": 25 }])
+            ),
+            (50, 50),
+            "the old default picture"
+        );
+        assert_eq!(old_lanes(2, serde_json::json!([{}, {}])), (50, 50));
+        assert_eq!(
+            old_lanes(2, serde_json::json!([7, { "positionPercent": 33 }])),
+            (54, 42)
+        );
+        assert_eq!(
+            old_lanes(
+                2,
+                serde_json::json!([{ "positionPercent": 400 }, { "positionPercent": -7 }])
+            ),
+            (50, 100),
+            "each old lane clamped first"
+        );
+        // Present new keys win over the old lanes; a malformed one is the default.
+        let both_keys = lenient_visualizer(Some(&serde_json::json!({
+            "waveform": {
+                "laneCount": 2,
+                "positionPercent": 30,
+                "gapPercent": 0,
+                "lanes": [{ "positionPercent": 0 }, { "positionPercent": 100 }]
+            }
+        })));
+        assert_eq!(
+            (
+                both_keys.waveform.position_percent,
+                both_keys.waveform.gap_percent
+            ),
+            (30, 0)
+        );
+        let malformed = lenient_visualizer(Some(&serde_json::json!({
+            "waveform": {
+                "positionPercent": "top",
+                "gapPercent": null,
+                "lanes": [{ "positionPercent": 0 }]
+            }
+        })));
+        assert_eq!(
+            (
+                malformed.waveform.position_percent,
+                malformed.waveform.gap_percent
+            ),
+            (50, 50)
+        );
         // Numbers are clamped to their ranges.
         let high = lenient_visualizer(Some(&serde_json::json!({
             "waveform": {
@@ -5349,17 +5464,18 @@ mod tests {
                 "opacityPercent": 900,
                 "smoothingPercent": -4,
                 "laneCount": 9,
-                "lanes": [{ "positionPercent": 400 }, { "positionPercent": -7 }]
+                "positionPercent": 400,
+                "gapPercent": 101
             }
         })));
-        assert_eq!(high.waveform.height_percent, 30);
+        assert_eq!(high.waveform.height_percent, 100);
         assert_eq!(high.waveform.speed_percent, 10);
         assert_eq!(high.waveform.sensitivity_percent, 1);
         assert_eq!(high.waveform.opacity_percent, 100);
         assert_eq!(high.waveform.smoothing_percent, 0);
         assert_eq!(high.waveform.lane_count, 2);
-        assert_eq!(high.waveform.lanes[0].position_percent, 100);
-        assert_eq!(high.waveform.lanes[1].position_percent, 0);
+        assert_eq!(high.waveform.position_percent, 100);
+        assert_eq!(high.waveform.gap_percent, 100);
         let low = lenient_visualizer(Some(&serde_json::json!({
             "waveform": { "heightPercent": 0, "laneCount": 0 }
         })));
@@ -5378,7 +5494,8 @@ mod tests {
             ));
             assert_eq!(bad.waveform.lane_count, 1, "{lane_count}");
         }
-        // A wrong-typed value takes the default, per field and per lane.
+        // A wrong-typed value takes the default, per field; old lanes without a usable line give the old defaults 75 and
+        // 25, which read as the default centre 50 and gap 50 only with two lanes, so these use two lanes.
         for lanes in [
             serde_json::json!("x"),
             serde_json::json!({}),
@@ -5389,20 +5506,22 @@ mod tests {
             let bad = lenient_visualizer(Some(&serde_json::json!({
                 "waveform": {
                     "heightPercent": "tall",
+                    "laneCount": 2,
                     "fill": 1,
                     "fillStyle": "x",
                     "fillDirection": 3,
                     "lanes": lanes
                 }
             })));
-            assert_eq!(bad.waveform, defaults, "{lanes}");
+            assert_eq!(
+                bad.waveform,
+                VisualizerWaveform {
+                    lane_count: 2,
+                    ..defaults
+                },
+                "{lanes}"
+            );
         }
-        // One bad lane leaves the other lane alone.
-        let mixed = lenient_visualizer(Some(&serde_json::json!({
-            "waveform": { "lanes": [7, { "positionPercent": 33 }] }
-        })));
-        assert_eq!(mixed.waveform.lanes[0], defaults.lanes[0]);
-        assert_eq!(mixed.waveform.lanes[1].position_percent, 33);
         // Round trip, and independence from the other styles.
         let saved = serde_json::to_value(&read).unwrap();
         assert_eq!(saved["style"], "waveform");
@@ -5410,9 +5529,12 @@ mod tests {
         assert_eq!(saved["waveform"]["fill"], false);
         assert_eq!(saved["waveform"]["fillStyle"], "edge");
         assert_eq!(saved["waveform"]["fillDirection"], "up");
-        assert_eq!(saved["waveform"]["lanes"].as_array().unwrap().len(), 2);
-        assert_eq!(saved["waveform"]["lanes"][0]["positionPercent"], 10);
-        assert_eq!(saved["waveform"]["lanes"][0].as_object().unwrap().len(), 1);
+        assert_eq!(saved["waveform"]["positionPercent"], 40);
+        assert_eq!(saved["waveform"]["gapPercent"], 30);
+        assert!(
+            saved["waveform"].get("lanes").is_none(),
+            "the old lanes are not written"
+        );
         assert_eq!(lenient_visualizer(Some(&saved)), read);
         let mut changed = read.clone();
         changed.waveform.lane_count = 1;
@@ -5421,11 +5543,13 @@ mod tests {
         let mut direct = VisualizerSettings::default();
         direct.waveform.height_percent = 0;
         direct.waveform.lane_count = 7;
-        direct.waveform.lanes[0].position_percent = 200;
+        direct.waveform.position_percent = 200;
+        direct.waveform.gap_percent = 255;
         let direct = direct.normalized();
         assert_eq!(direct.waveform.height_percent, 1);
         assert_eq!(direct.waveform.lane_count, 2);
-        assert_eq!(direct.waveform.lanes[0].position_percent, 100);
+        assert_eq!(direct.waveform.position_percent, 100);
+        assert_eq!(direct.waveform.gap_percent, 100);
     }
 
     #[test]

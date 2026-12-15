@@ -209,7 +209,7 @@ test('the tab shows exactly the MilkDrop controls: opacity, mode, fixed picker (
   const fixed = normalizeVisualizerSettings({ style: 'milkdrop', milkdrop: { presetMode: 'fixed' } });
   assert.deepEqual(visualizerShownSliderKeys(fixed, sliderKeys), ['opacityPercent', 'blendSeconds']);
   // The other styles keep theirs and never show the MilkDrop ones.
-  assert.deepEqual(visualizerShownSliderKeys(normalizeVisualizerSettings({ style: 'ribbons' }), sliderKeys), ['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent']);
+  assert.deepEqual(visualizerShownSliderKeys({ ...normalizeVisualizerSettings(), style: 'ribbons' }, sliderKeys), ['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent']);
   assert.deepEqual(visualizerShownSliderKeys(normalizeVisualizerSettings({ style: 'ring' }), sliderKeys), ['speedPercent', 'opacityPercent', 'smoothingPercent']);
   assert.deepEqual(visualizerShownSliderKeys(normalizeVisualizerSettings({ style: 'particles' }), sliderKeys), ['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent']);
   const start = app.indexOf("{#if visibleNowPlayingSettingsTab === 'effects'}");

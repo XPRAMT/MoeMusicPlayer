@@ -30,13 +30,16 @@ export const MILKDROP_BLEND_SECONDS_MAX = 10;
 export const MILKDROP_FIXED_PRESET_MAX_CHARS = 200;
 export const MILKDROP_PRESET_MODES = Object.freeze(/** @type {const} */ (['cycle', 'fixed']));
 export const VISUALIZER_HEIGHT_PERCENT_MIN = 1;
-export const VISUALIZER_HEIGHT_PERCENT_MAX = 30;
+export const VISUALIZER_HEIGHT_PERCENT_MAX = 100;
 export const VISUALIZER_POSITION_PERCENT_MIN = 0;
 export const VISUALIZER_POSITION_PERCENT_MAX = 100;
+/** The distance between the two waveform lanes' rest lines, as a share of the window height. */
+export const VISUALIZER_GAP_PERCENT_MIN = 0;
+export const VISUALIZER_GAP_PERCENT_MAX = 100;
 export const VISUALIZER_STYLES = Object.freeze(/** @type {const} */ (['ribbons', 'particles', 'ring', 'milkdrop', 'waveform']));
 export const VISUALIZER_FILL_STYLES = Object.freeze(/** @type {const} */ (['center', 'edge']));
 export const VISUALIZER_FILL_DIRECTIONS = Object.freeze(/** @type {const} */ (['up', 'down']));
-/** The waveform style always stores two lanes (rest lines); `laneCount` says how many are drawn (ADR 0059). */
+/** The most waveform lanes drawn (`laneCount`); two lanes rest at `positionPercent` ∓ `gapPercent` / 2 (ADR 0059). */
 export const VISUALIZER_WAVE_LANE_COUNT = 2;
 export const VISUALIZER_WAVE_LANE_COUNT_MIN = 1;
 export const VISUALIZER_SPREAD_MODES = Object.freeze(/** @type {const} */ (['outward', 'inward', 'linear']));
@@ -50,18 +53,13 @@ export const VISUALIZER_STYLE_KEYS = Object.freeze({
   particles: Object.freeze(['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'spreadMode', 'angleDeg']),
   ring: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent']),
   milkdrop: Object.freeze(['opacityPercent', 'presetMode', 'fixedPreset', 'cycleSeconds', 'blendSeconds']),
-  waveform: Object.freeze(['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'fillDirection', 'lanes']),
+  waveform: Object.freeze(['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'fillDirection', 'positionPercent', 'gapPercent', 'frequencyScale']),
 });
-
-/** The rest line (percent of the window height from the top) of waveform lane `index` by default: the first near the bottom, the second near the top. @param {number} index */
-function defaultWaveLane(index) {
-  return Object.freeze({ positionPercent: index === 0 ? 75 : 25 });
-}
 
 /** The front-end copy of the Rust defaults (`get_visualizer_settings` when settings.json has no value); they must agree. */
 export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
   enabled: true,
-  style: /** @type {'ribbons' | 'particles' | 'ring' | 'milkdrop' | 'waveform'} */ ('ribbons'),
+  style: /** @type {'ribbons' | 'particles' | 'ring' | 'milkdrop' | 'waveform'} */ ('ring'),
   ribbons: Object.freeze({ speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60 }),
   particles: Object.freeze({
     speedPercent: 100,
@@ -89,29 +87,58 @@ export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
     fill: true,
     fillStyle: /** @type {'center' | 'edge'} */ ('center'),
     fillDirection: /** @type {'up' | 'down'} */ ('down'),
-    lanes: Object.freeze([defaultWaveLane(0), defaultWaveLane(1)]),
+    positionPercent: 50,
+    gapPercent: 50,
+    /** The frequency labels (Hz) along the bottom of the window. */
+    frequencyScale: false,
   }),
 });
 
-/** The style id for any input: an unknown or missing style is the ribbons. @param {unknown} style */
-function styleOf(style) {
-  return style === 'particles' || style === 'ring' || style === 'milkdrop' || style === 'waveform' ? style : 'ribbons';
+/** The style id for any input (every stored style, the hidden ribbons too): an unknown or missing style is the ring. @param {unknown} style */
+function styleIdOf(style) {
+  return style === 'ribbons' || style === 'particles' || style === 'milkdrop' || style === 'waveform' ? style : 'ring';
 }
 
 /**
- * The two waveform lanes from a stored value: a lane that is missing or malformed takes that lane's default, extra
- * entries are ignored (the Rust `lenient_visualizer` does the same). A lane holds only its rest line.
- * @param {unknown} value
+ * The style a settings value is read as. The ribbons are not offered while they are redesigned, so a stored `ribbons`
+ * reads as the ring (the Rust `VisualizerStyle::shown` does the same); the ribbons' own values stay stored.
+ * @param {unknown} style
  */
-function normalizeWaveLanes(value) {
-  const list = Array.isArray(value) ? value : [];
-  /** @param {number} index */
-  const lane = (index) => {
-    const d = defaultWaveLane(index);
-    const input = list[index] && typeof list[index] === 'object' ? /** @type {Record<string, unknown>} */ (list[index]) : {};
-    return { positionPercent: clampPercent(input.positionPercent, VISUALIZER_POSITION_PERCENT_MIN, VISUALIZER_POSITION_PERCENT_MAX, d.positionPercent) };
+function styleOf(style) {
+  const id = styleIdOf(style);
+  return id === 'ribbons' ? 'ring' : id;
+}
+
+/** The rest lines of the two lanes in a file written before the centre and the gap (the old defaults 75 and 25). */
+const LEGACY_WAVE_LANE_POSITIONS = Object.freeze([75, 25]);
+
+/**
+ * The waveform's centre (`positionPercent`; one lane rests on it, two lanes rest at centre ∓ gap / 2) and the gap
+ * between two lanes (`gapPercent`). A file written before them stored a rest line per lane (`lanes[i].positionPercent`);
+ * such a file is read once (the Rust `lenient_visualizer` does the same): the gap is the distance between the two
+ * lines; the centre is lane 1's line with one lane (so the shown line does not move) and the midpoint of the two lines
+ * (rounded) with two lanes. A missing or malformed old lane takes that lane's old default. A present `positionPercent`
+ * or `gapPercent` wins over the old lanes (malformed: the default). The next save writes only the new keys.
+ * @param {Record<string, any> | undefined} waveform
+ * @param {1 | 2} laneCount
+ */
+function normalizeWaveCenterAndGap(waveform, laneCount) {
+  const d = DEFAULT_VISUALIZER_SETTINGS.waveform;
+  const position = (/** @type {unknown} */ value, /** @type {number} */ fallback) =>
+    clampPercent(value, VISUALIZER_POSITION_PERCENT_MIN, VISUALIZER_POSITION_PERCENT_MAX, fallback);
+  const gap = (/** @type {unknown} */ value, /** @type {number} */ fallback) =>
+    clampPercent(value, VISUALIZER_GAP_PERCENT_MIN, VISUALIZER_GAP_PERCENT_MAX, fallback);
+  const list = Array.isArray(waveform?.lanes) ? /** @type {unknown[]} */ (waveform.lanes) : null;
+  const lane = (/** @type {0 | 1} */ index) => {
+    const input = list?.[index] && typeof list[index] === 'object' ? /** @type {Record<string, unknown>} */ (list[index]) : {};
+    return position(input.positionPercent, LEGACY_WAVE_LANE_POSITIONS[index]);
   };
-  return /** @type {[ReturnType<typeof lane>, ReturnType<typeof lane>]} */ ([lane(0), lane(1)]);
+  const oldCenter = list ? (laneCount === 2 ? Math.round((lane(0) + lane(1)) / 2) : lane(0)) : d.positionPercent;
+  const oldGap = list ? Math.abs(lane(0) - lane(1)) : d.gapPercent;
+  return {
+    positionPercent: waveform && 'positionPercent' in waveform ? position(waveform.positionPercent, d.positionPercent) : oldCenter,
+    gapPercent: waveform && 'gapPercent' in waveform ? gap(waveform.gapPercent, d.gapPercent) : oldGap,
+  };
 }
 
 /** The lane count: a whole number clamped to 1..2; anything else is the default. @param {unknown} value */
@@ -165,6 +192,7 @@ export function normalizeVisualizerSettings(value = {}) {
     return clampPercent(waveform?.[key], min, max, d.waveform[key]);
   };
   const spreadMode = read(particles, 'spreadMode', 'particleDirection');
+  const laneCount = normalizeWaveLaneCount(waveform?.laneCount);
   return {
     enabled: typeof value?.enabled === 'boolean' ? value.enabled : d.enabled,
     style: styleOf(value?.style),
@@ -200,11 +228,12 @@ export function normalizeVisualizerSettings(value = {}) {
       sensitivityPercent: wavePercent('sensitivityPercent'),
       opacityPercent: wavePercent('opacityPercent'),
       smoothingPercent: wavePercent('smoothingPercent'),
-      laneCount: normalizeWaveLaneCount(waveform?.laneCount),
+      laneCount,
       fill: typeof waveform?.fill === 'boolean' ? waveform.fill : d.waveform.fill,
       fillStyle: waveform?.fillStyle === 'edge' || waveform?.fillStyle === 'center' ? waveform.fillStyle : d.waveform.fillStyle,
       fillDirection: waveform?.fillDirection === 'up' || waveform?.fillDirection === 'down' ? waveform.fillDirection : d.waveform.fillDirection,
-      lanes: normalizeWaveLanes(waveform?.lanes),
+      ...normalizeWaveCenterAndGap(waveform ?? undefined, laneCount),
+      frequencyScale: typeof waveform?.frequencyScale === 'boolean' ? waveform.frequencyScale : d.waveform.frequencyScale,
     },
   };
 }
@@ -216,7 +245,7 @@ export function normalizeVisualizerSettings(value = {}) {
  */
 export function visualizerStyleSettings(settings) {
   const d = DEFAULT_VISUALIZER_SETTINGS;
-  const style = styleOf(settings?.style);
+  const style = styleIdOf(settings?.style);
   const own = /** @type {Record<string, any>} */ (settings?.[style] ?? d[style]);
   return {
     speedPercent: own.speedPercent ?? 100,
@@ -235,7 +264,7 @@ export function visualizerStyleSettings(settings) {
  * @param {readonly string[]} sliderKeys the keys of the slider table, in display order
  */
 export function visualizerShownSliderKeys(settings, sliderKeys) {
-  const style = styleOf(settings?.style);
+  const style = styleIdOf(settings?.style);
   const own = /** @type {readonly string[]} */ (VISUALIZER_STYLE_KEYS[style]);
   return sliderKeys.filter((key) => own.includes(key) && !(style === 'milkdrop' && key === 'cycleSeconds' && settings.milkdrop?.presetMode === 'fixed'));
 }
@@ -710,14 +739,15 @@ export const VISUALIZER_EFFECTS = Object.freeze({
     prepareBands: visualizerRingLevels,
   }),
 });
-export const VISUALIZER_DEFAULT_EFFECT = 'ribbons';
+/** The drawing used for an unknown id: the default style's. */
+export const VISUALIZER_DEFAULT_EFFECT = 'ring';
 
 /** Every uniform a style may declare; the component sets those the linked program has. */
 export const VISUALIZER_UNIFORMS = Object.freeze(['t', 'cText', 'cAccent', 'opacity', 'energy', 'px', 'size', 'dpr', 'flow', 'bass', 'center', 'inward', 'spread', 'heading', 'linear', 'ringCenter', 'radius', 'reach', 'rot', 'spin']);
 
 /** The style with that id; unknown ids fall back to the default style. @param {unknown} id */
 export function visualizerEffect(id) {
-  if (id === 'particles' || id === 'ring') return VISUALIZER_EFFECTS[id];
+  if (id === 'ribbons' || id === 'particles' || id === 'ring') return VISUALIZER_EFFECTS[id];
   return VISUALIZER_EFFECTS[VISUALIZER_DEFAULT_EFFECT];
 }
 

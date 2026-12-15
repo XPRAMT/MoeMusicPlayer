@@ -5,7 +5,8 @@
 //!   never waits and never allocates; a chunk that meets the emitter holding the lock is skipped).
 //! - One emitter thread, started at the first activation: while active it advances the analyzer's playhead by the wall
 //!   time since the last frame, computes the bands of the window ending there about 60 times per second and emits
-//!   [`BANDS_EVENT`] (`{ "bands": [u8; 96] }`: the 48 bands of the left channel, then the 48 of the right); while inactive it is parked (no polling). Audio that arrives in bursts
+//!   [`BANDS_EVENT`] (`{ "bands": [u8; 96], "highHz": f32 }`: the 48 bands of the left channel, then the 48 of the right,
+//!   and the upper edge of the highest band at the analysed sample rate); while inactive it is parked (no polling). Audio that arrives in bursts
 //!   (Android's ~100 ms Media3 buffers) is thus still shown at 60 frames per second. It emits nothing before a full
 //!   analysis window arrived, when the playhead did not move since the last frame (no new audio to show), and for the
 //!   second and later all-zero frames in a row (one zero frame is sent so the page can settle).
@@ -38,8 +39,12 @@ static EMITTER: OnceLock<Thread> = OnceLock::new();
 static PLATFORM_HOOK: Mutex<Option<fn(bool)>> = Mutex::new(None);
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct BandsPayload<'a> {
     bands: &'a [u8],
+    /// Upper edge of the highest band in Hz (`min(20 kHz, Nyquist)` of the analysed audio,
+    /// [`BandAnalyzer::high_hz`]); the waveform style's frequency scale places its labels with it.
+    high_hz: f32,
 }
 
 /// What the output taps call: interleaved `f32` PCM, its sample rate and its channel count.
@@ -168,9 +173,19 @@ fn run_emitter<R: Runtime>(app: &AppHandle<R>) {
         let elapsed = last_tick.map_or(Duration::ZERO, |last| now - last);
         last_tick = Some(now);
         let next = now + FRAME_INTERVAL;
-        let frame = next_frame(&mut lock_analyzer(), &mut gate, elapsed);
+        let (frame, high_hz) = {
+            let mut analyzer = lock_analyzer();
+            let frame = next_frame(&mut analyzer, &mut gate, elapsed);
+            (frame, analyzer.high_hz())
+        };
         if let Some(bands) = frame {
-            let _ = app.emit(BANDS_EVENT, BandsPayload { bands: &bands });
+            let _ = app.emit(
+                BANDS_EVENT,
+                BandsPayload {
+                    bands: &bands,
+                    high_hz,
+                },
+            );
         }
         let now = Instant::now();
         if next > now {

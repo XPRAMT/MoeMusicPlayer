@@ -67,7 +67,6 @@
     setVisualizerSettings,
     type MilkdropInstalledPreset,
     type VisualizerSettings,
-    type VisualizerWaveLaneSettings,
     type LibrarySyncFinishedEvent,
     type LibrarySyncProgressEvent,
     type LibrarySource,
@@ -313,6 +312,8 @@
     VISUALIZER_HEIGHT_PERCENT_MAX,
     VISUALIZER_HEIGHT_PERCENT_MIN,
     VISUALIZER_POSITION_PERCENT_MAX,
+    VISUALIZER_GAP_PERCENT_MIN,
+    VISUALIZER_GAP_PERCENT_MAX,
     VISUALIZER_POSITION_PERCENT_MIN,
     VISUALIZER_PERCENT_MAX,
     VISUALIZER_PERCENT_MIN,
@@ -741,12 +742,13 @@
     nowPlayingSettingsTab = tab;
     if (isTauri()) saveUiPreferences({ nowPlayingSettingsTab: tab });
   }
+  // The shown styles, in this order. 流動光帶 (`ribbons`) has no entry while it is redesigned; its drawing stays, and a
+  // stored `ribbons` reads as `ring` (`normalizeVisualizerSettings`).
   const VISUALIZER_STYLE_CHOICES = [
-    ['ribbons', tr('流動光帶'), tr('五道跟著頻譜起伏的光帶橫越整個視窗')],
+    ['waveform', tr('水平波形'), tr('橫向的一到兩條波形，跟著音樂擺動')],
     ['particles', tr('粒子'), tr('跟著聲音流動的光點，低音越重流得越快')],
     ['ring', tr('環形頻譜'), tr('以歌詞區為中心的環形頻譜，跟著聲音旋轉')],
     ['milkdrop', tr('MilkDrop 預設'), tr('社群的 MilkDrop 特效預設，需先在預設庫安裝')],
-    ['waveform', tr('水平波形'), tr('橫向的一到兩條波形，跟著音樂擺動')],
   ] as const;
   const WAVE_LANE_COUNT_CHOICES = [
     [1, tr('1 條'), tr('畫左右混合的一條波形')],
@@ -764,10 +766,9 @@
     ],
   } as const;
   const WAVE_FILL_DIRECTION_CHOICES = [
-    ['up', tr('向上'), tr('波形線以上，填到視窗最上緣')],
-    ['down', tr('向下'), tr('波形線以下，填到視窗最下緣')],
+    ['up', tr('上方'), tr('波形線上方填色，填到視窗最上緣')],
+    ['down', tr('下方'), tr('波形線下方填色，填到視窗最下緣')],
   ] as const;
-  const WAVE_LANE_LABELS = [tr('波形 1（左聲道）'), tr('波形 2（右聲道）')] as const;
   const MILKDROP_MODE_CHOICES = [
     ['cycle', tr('輪播'), tr('依序輪流顯示已安裝的預設')],
     ['fixed', tr('固定'), tr('只顯示你選的那一個預設')],
@@ -779,16 +780,17 @@
   ] as const;
   // The sliders of the 特效 tab: a style shows the ones listed in its `VISUALIZER_STYLE_KEYS` entry, in this order.
   const VISUALIZER_SLIDERS = [
-    { key: 'heightPercent', label: tr('波形高度'), hint: tr('頻帶滿刻度時，波形離基準線的高度，占視窗高度的百分比'), min: VISUALIZER_HEIGHT_PERCENT_MIN, max: VISUALIZER_HEIGHT_PERCENT_MAX },
-    { key: 'speedPercent', label: tr('動畫速度'), hint: tr('光帶流動、粒子飄動、光環旋轉、波形顏色流動的快慢'), min: VISUALIZER_SPEED_PERCENT_MIN, max: VISUALIZER_SPEED_PERCENT_MAX },
+    { key: 'speedPercent', label: tr('動畫速度'), hint: tr('粒子飄動、光環旋轉、波形顏色流動的快慢'), min: VISUALIZER_SPEED_PERCENT_MIN, max: VISUALIZER_SPEED_PERCENT_MAX },
     { key: 'sensitivityPercent', label: tr('聲音靈敏度'), hint: tr('越高，小聲也有明顯的變化'), min: VISUALIZER_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
     { key: 'opacityPercent', label: tr('不透明度'), hint: tr('越高越清楚，越低越淡'), min: VISUALIZER_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
     { key: 'smoothingPercent', label: tr('回落柔和度'), hint: tr('0% 立刻跟著聲音，越高回落越慢、越柔和'), min: VISUALIZER_SMOOTHING_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
     { key: 'cycleSeconds', label: tr('切換間隔'), hint: tr('每個預設顯示幾秒後換下一個'), min: MILKDROP_CYCLE_SECONDS_MIN, max: MILKDROP_CYCLE_SECONDS_MAX, step: 5, unit: tr('秒') },
     { key: 'blendSeconds', label: tr('轉場時間'), hint: tr('兩個預設之間漸變的秒數，0 秒為直接切換'), min: MILKDROP_BLEND_SECONDS_MIN, max: MILKDROP_BLEND_SECONDS_MAX, unit: tr('秒') },
   ] as const;
+  // The waveform's 波形高度 is not in the table: the waveform block shows it right above 垂直位置, with the same slider markup.
+  const WAVE_HEIGHT_SLIDER = { key: 'heightPercent', label: tr('波形高度'), hint: tr('頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比'), min: VISUALIZER_HEIGHT_PERCENT_MIN, max: VISUALIZER_HEIGHT_PERCENT_MAX } as const;
   const NOW_PLAYING_SETTINGS_TAB_LABELS = [['appearance', tr('外觀')], ['shuffle', tr('隨機模式')], ['effects', tr('特效')]] as const;
-  // Now-playing effect (flowing light ribbons, ADR 0056), shared by the settings page and the quick-settings drawer.
+  // Now-playing effect (ADR 0056, 0058, 0059), shared by the settings page and the quick-settings drawer.
   let visualizerSettings = $state<VisualizerSettings>(normalizeVisualizerSettings(DEFAULT_VISUALIZER_SETTINGS));
   let visualizerSettingsRevision = 0;
   let visualizerSettingsError = $state<string | null>(null);
@@ -848,11 +850,6 @@
     if (visualizerSettings.style !== 'milkdrop' || !isTauri()) return;
     untrack(() => void loadMilkdropInstalled());
   });
-  /** Changes the rest line of one waveform lane (the other keeps its value); a lane is always one of exactly two. */
-  function updateWaveLane(index: 0 | 1, patch: Partial<VisualizerWaveLaneSettings>, immediate = false): void {
-    const lanes = visualizerSettings.waveform.lanes.map((lane, position) => (position === index ? { ...lane, ...patch } : lane));
-    updateVisualizerStyleValues({ lanes }, immediate);
-  }
   function updateVisualizerStyleValues(patch: Record<string, unknown>, immediate = false): void {
     updateVisualizerSettings(withVisualizerStyleValues(visualizerSettings, visualizerSettings.style, patch), immediate);
   }
@@ -5443,7 +5440,7 @@
                   <div class="settings-panel-header">
                     <div>
                       <h3>{tr("播放頁特效")}</h3>
-                      <p>{tr("在播放頁跟著正在播放的聲音畫出流動光帶、粒子、環形頻譜或水平波形，鋪滿整個視窗並畫在封面、歌詞與所有按鈕後面；顏色是文字顏色到主色的漸層。")}</p>
+                      <p>{tr("在播放頁跟著正在播放的聲音畫出水平波形、粒子、環形頻譜或 MilkDrop 預設，鋪滿整個視窗並畫在封面、歌詞與所有按鈕後面；顏色是文字顏色到主色的漸層（MilkDrop 預設用預設本身的顏色）。")}</p>
                     </div>
                   </div>
                   <label class="settings-check">
@@ -5536,21 +5533,7 @@
                     {/if}
                   {/if}
                   {#each VISUALIZER_SLIDERS.filter((slider) => visualizerShownSliderKeys(visualizerSettings, VISUALIZER_SLIDERS.map((entry) => entry.key)).includes(slider.key)) as slider (slider.key)}
-                    {@const shownValues = visualizerSettings[visualizerSettings.style] as unknown as Record<string, number>}
-                    <div class="lyrics-preference-range">
-                      <span><strong>{slider.label}</strong><output>{shownValues[slider.key]}{'unit' in slider ? slider.unit : '%'}</output></span>
-                      <input
-                        type="range"
-                        min={slider.min}
-                        max={slider.max}
-                        step={'step' in slider ? slider.step : 1}
-                        value={shownValues[slider.key]}
-                        aria-label={slider.label}
-                        oninput={(event) => updateVisualizerStyleValues({ [slider.key]: Number(event.currentTarget.value) })}
-                        onchange={() => updateVisualizerSettings({}, true)}
-                      />
-                      <p class="source-muted-note">{slider.hint}</p>
-                    </div>
+                    {@render visualizerSlider(slider)}
                   {/each}
                   {#if visualizerSettings.style === 'waveform'}
                     {@const wave = visualizerSettings.waveform}
@@ -5597,8 +5580,8 @@
                         </div>
                       </div>
                       {#if wave.laneCount === 1}
-                        <div class="cover-corner-setting" role="group" aria-label={tr("填色方向")}>
-                          <span class="cover-corner-setting-label"><strong>{tr("填色方向")}</strong></span>
+                        <div class="cover-corner-setting" role="group" aria-label={tr("填色位置")}>
+                          <span class="cover-corner-setting-label"><strong>{tr("填色位置")}</strong></span>
                           <div class="layout-choice-row">
                             {#each WAVE_FILL_DIRECTION_CHOICES as [fillDirection, label, hint] (fillDirection)}
                               <button
@@ -5614,32 +5597,48 @@
                         </div>
                       {/if}
                     {/if}
-                    {#snippet wavePosition(laneIndex: 0 | 1)}
+                    {@render visualizerSlider(WAVE_HEIGHT_SLIDER)}
+                    <div class="lyrics-preference-range">
+                      <span><strong>{tr("垂直位置")}</strong><output>{wave.positionPercent}%</output></span>
+                      <input
+                        type="range"
+                        min={VISUALIZER_POSITION_PERCENT_MIN}
+                        max={VISUALIZER_POSITION_PERCENT_MAX}
+                        step="1"
+                        value={wave.positionPercent}
+                        aria-label={tr("垂直位置")}
+                        oninput={(event) => updateVisualizerStyleValues({ positionPercent: Number(event.currentTarget.value) })}
+                        onchange={() => updateVisualizerSettings({}, true)}
+                      />
+                      <p class="source-muted-note">{tr("0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心")}</p>
+                    </div>
+                    {#if wave.laneCount === 2}
                       <div class="lyrics-preference-range">
-                        <span><strong>{tr("垂直位置")}</strong><output>{wave.lanes[laneIndex].positionPercent}%</output></span>
+                        <span><strong>{tr("間距")}</strong><output>{wave.gapPercent}%</output></span>
                         <input
                           type="range"
-                          min={VISUALIZER_POSITION_PERCENT_MIN}
-                          max={VISUALIZER_POSITION_PERCENT_MAX}
+                          min={VISUALIZER_GAP_PERCENT_MIN}
+                          max={VISUALIZER_GAP_PERCENT_MAX}
                           step="1"
-                          value={wave.lanes[laneIndex].positionPercent}
-                          aria-label={wave.laneCount === 2 ? WAVE_LANE_LABELS[laneIndex] : tr("垂直位置")}
-                          oninput={(event) => updateWaveLane(laneIndex, { positionPercent: Number(event.currentTarget.value) })}
+                          value={wave.gapPercent}
+                          aria-label={tr("間距")}
+                          oninput={(event) => updateVisualizerStyleValues({ gapPercent: Number(event.currentTarget.value) })}
                           onchange={() => updateVisualizerSettings({}, true)}
                         />
-                        <p class="source-muted-note">{tr("0% 在視窗最上方，100% 在最下方")}</p>
+                        <p class="source-muted-note">{tr("兩條線之間的距離，占視窗高度的百分比")}</p>
                       </div>
-                    {/snippet}
-                    {#if wave.laneCount === 2}
-                      {#each WAVE_LANE_LABELS as laneLabel, index (index)}
-                        <div class="cover-corner-setting" role="group" aria-label={laneLabel}>
-                          <span class="cover-corner-setting-label"><strong>{laneLabel}</strong></span>
-                          {@render wavePosition(index as 0 | 1)}
-                        </div>
-                      {/each}
-                    {:else}
-                      {@render wavePosition(0)}
                     {/if}
+                    <label class="settings-check">
+                      <input
+                        type="checkbox"
+                        checked={wave.frequencyScale}
+                        onchange={(event) => updateVisualizerStyleValues({ frequencyScale: event.currentTarget.checked }, true)}
+                      />
+                      <span class="settings-check-copy">
+                        <strong>{tr("頻率刻度")}</strong>
+                        <small>{tr("在視窗最底部顯示頻率（Hz）的對數刻度")}</small>
+                      </span>
+                    </label>
                   {/if}
                   {#if visualizerSettings.style === 'milkdrop'}
                     {#if milkdropUnavailable}<p class="source-error-message" role="alert">{milkdropUnavailable === 'context-lost' ? tr("顯示卡的繪圖環境中斷了，MilkDrop 特效已停止。") : tr("這台裝置無法執行 MilkDrop 特效（需要 WebGL 2）。")}</p>{/if}
@@ -5654,6 +5653,24 @@
                     />
                   {/if}
                   {#if visualizerSettingsError}<p class="source-error-message" role="alert">{visualizerSettingsError}</p>{/if}
+                  <!-- One slider card of the 特效 tab: the generic table loop above and the waveform 波形高度 use it. -->
+                  {#snippet visualizerSlider(slider: (typeof VISUALIZER_SLIDERS)[number] | typeof WAVE_HEIGHT_SLIDER)}
+                    {@const shownValues = visualizerSettings[visualizerSettings.style] as unknown as Record<string, number>}
+                    <div class="lyrics-preference-range">
+                      <span><strong>{slider.label}</strong><output>{shownValues[slider.key]}{'unit' in slider ? slider.unit : '%'}</output></span>
+                      <input
+                        type="range"
+                        min={slider.min}
+                        max={slider.max}
+                        step={'step' in slider ? slider.step : 1}
+                        value={shownValues[slider.key]}
+                        aria-label={slider.label}
+                        oninput={(event) => updateVisualizerStyleValues({ [slider.key]: Number(event.currentTarget.value) })}
+                        onchange={() => updateVisualizerSettings({}, true)}
+                      />
+                      <p class="source-muted-note">{slider.hint}</p>
+                    </div>
+                  {/snippet}
                 {/if}
               </div>
             {:else if settingsSection === 'lyrics'}
