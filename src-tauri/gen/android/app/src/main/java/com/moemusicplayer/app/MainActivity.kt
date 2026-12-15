@@ -77,6 +77,10 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    // The only switch for WebView remote debugging (CDP) in builds without debug_assertions: on in the fast build, off
+    // in the full release build (BuildConfig.WEBVIEW_DEBUGGING, set by build.gradle.kts). Process-wide; set before the
+    // WebView exists. Off means no call at all, so the system default (disabled) stays.
+    if (BuildConfig.WEBVIEW_DEBUGGING) WebView.setWebContentsDebuggingEnabled(true)
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     LifecycleLog.write(this, "onCreate savedState=${savedInstanceState != null}")

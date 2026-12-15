@@ -24,6 +24,11 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        // WebView remote debugging (Chrome DevTools Protocol). scripts/build-android-release.ps1 sets
+        // MOE_ANDROID_WEBVIEW_DEBUGGING=1 for -Fast and -Debuggable and 0 for the full release build (another app on the
+        // phone could otherwise inspect the WebView). Absent or anything but "1" means off. MainActivity reads it.
+        val webViewDebugging = providers.environmentVariable("MOE_ANDROID_WEBVIEW_DEBUGGING").orNull == "1"
+        buildConfigField("boolean", "WEBVIEW_DEBUGGING", webViewDebugging.toString())
     }
     // The release key comes from the environment (scripts/build-android-release.ps1 sets it); nothing secret is stored in
     // the repository. Without it the release build falls back to the debug key, so anyone can still build.

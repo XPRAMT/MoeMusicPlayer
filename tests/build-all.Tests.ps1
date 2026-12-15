@@ -1,4 +1,4 @@
-﻿# PowerShell 5 integration tests; fake builds/adb run only in a unique temp fixture.
+# PowerShell 5 integration tests; fake builds/adb run only in a unique temp fixture.
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $source = Join-Path $repo 'scripts/build-all.ps1'
@@ -26,13 +26,32 @@ $code = @"
 using System;
 using System.IO;
 public class FakeAdb {
+  static string Env(string name) { return Environment.GetEnvironmentVariable(name) ?? ""; }
+  static string ModelOf(string serial) {
+    if (serial == "USBSER123") return "G8142";
+    if (serial.StartsWith("192.168.1.35:")) return Env("FAKE_ADB_REUSE") == "1" ? "NX809J" : "G8142";
+    if (serial.StartsWith("192.168.1.10:") || serial.StartsWith("100.70.68.65:")) return "NX809J";
+    if (serial.StartsWith("192.168.1.92:")) return "23046RP50C";
+    return "unknown";
+  }
   public static int Main(string[] args) {
     if (args.Length == 0) { System.Threading.Thread.Sleep(1000); return 0; }
+    if (args[0] == "start-server") return 0;
+    if (args[0] == "devices") {
+      Console.WriteLine("List of devices attached");
+      if (Env("FAKE_ADB_USB") == "1") Console.WriteLine("USBSER123              device usb:1-1 product:x model:G8142 device:x transport_id:9");
+      return 0;
+    }
+    if (args[0] == "mdns") { Console.WriteLine("List of discovered mdns services"); return 0; }
     if (args[0] == "connect") { Console.WriteLine("connected to " + args[1]); return 0; }
-    if (args[0] == "-s") {
-      File.AppendAllText(Environment.GetEnvironmentVariable("FAKE_ADB_CALLS"), args[1] + "\n");
-      if (Environment.GetEnvironmentVariable("FAKE_ADB_FAIL") == "1" && args[1].Contains(".10:")) { Console.WriteLine("Failure [TEST]"); return 1; }
-      Console.WriteLine("Success"); return 0;
+    if (args[0] == "-s" && args.Length > 2) {
+      string model = ModelOf(args[1]);
+      if (args[2] == "shell") { Console.WriteLine(model); return 0; }
+      if (args[2] == "install") {
+        File.AppendAllText(Env("FAKE_ADB_CALLS"), model + "@" + args[1] + "\n");
+        if (Env("FAKE_ADB_FAIL") == "1" && model == "NX809J") { Console.WriteLine("Failure [TEST]"); return 1; }
+        Console.WriteLine("Success"); return 0;
+      }
     }
     return 1;
   }
@@ -44,6 +63,7 @@ if (-not $detached.WaitForExit(10000)) { Stop-Process -Id $detached.Id -Force; t
 Write-Host "PASS: detached native launch with clean environment and no inherited handles"
 $script = [IO.File]::ReadAllText($source).Replace('$script:adb = Find-Adb', ('$script:adb = ''' + $fakeAdb + ''''))
 [IO.File]::WriteAllText((Join-Path $fixture 'scripts/build-all.ps1'), $script, [Text.UTF8Encoding]::new($true))
+Copy-Item -LiteralPath (Join-Path $repo 'scripts/android-device-install.ps1') -Destination (Join-Path $fixture 'scripts/android-device-install.ps1')
 $fakeBuild = @(
     'param([switch]$Fast)',
     'if (-not $Fast) { throw "Expected -Fast" }',
@@ -55,22 +75,34 @@ $fakeBuild = @(
 [IO.File]::WriteAllText((Join-Path $fixture 'scripts/build-android-release.ps1'), $fakeBuild, [Text.UTF8Encoding]::new($true))
 $env:FAKE_ADB_CALLS = Join-Path $fixture 'calls.txt'
 try {
-    foreach ($scenario in @('success', 'install-failure', 'build-failure')) {
+    # Each device installs exactly once, on a transport whose model is that device's model.
+    $expect = @{
+        'success' = @{ Exit = 0; Models = '23046RP50C,G8142,NX809J'; Args = @() }
+        'usb-transport' = @{ Exit = 0; Models = '23046RP50C,G8142,NX809J'; Args = @('-InstallOnly') }
+        'address-reused' = @{ Exit = 0; Models = '23046RP50C,NX809J'; Args = @('-InstallOnly') }
+        'dry-run' = @{ Exit = 0; Models = ''; Args = @('-DryRun') }
+        'install-failure' = @{ Exit = 1; Models = '23046RP50C,G8142,NX809J'; Args = @('-InstallOnly') }
+        'build-failure' = @{ Exit = 1; Models = ''; Args = @() }
+    }
+    foreach ($scenario in @('success', 'usb-transport', 'address-reused', 'dry-run', 'install-failure', 'build-failure')) {
         $env:FAKE_ADB_FAIL = if ($scenario -eq 'install-failure') { '1' } else { '0' }
         $env:FAKE_BUILD_FAIL = if ($scenario -eq 'build-failure') { '1' } else { '0' }
+        $env:FAKE_ADB_USB = if ($scenario -eq 'usb-transport') { '1' } else { '0' }
+        $env:FAKE_ADB_REUSE = if ($scenario -eq 'address-reused') { '1' } else { '0' }
         if (Test-Path $env:FAKE_ADB_CALLS) { Remove-Item $env:FAKE_ADB_CALLS }
-        & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $fixture 'scripts/build-all.ps1') -SkipWindows
+        $extra = $expect[$scenario].Args
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $fixture 'scripts/build-all.ps1') -SkipWindows @extra
         $exit = $LASTEXITCODE
-        if ($scenario -eq 'success' -and $exit -ne 0) { throw 'Successful workflow returned failure' }
-        if ($scenario -ne 'success' -and $exit -eq 0) { throw "$scenario returned success" }
+        if (($exit -eq 0) -ne ($expect[$scenario].Exit -eq 0)) { throw "$scenario returned exit $exit" }
         $calls = @(if (Test-Path $env:FAKE_ADB_CALLS) { Get-Content $env:FAKE_ADB_CALLS })
-        if ($scenario -eq 'build-failure') {
-            if ($calls.Count -ne 0) { throw 'Build failure did not stop before install' }
-        } elseif (($calls -join ',') -ne '192.168.1.35:5555,192.168.1.10:5555,192.168.1.92:5555') { throw "Not all devices attempted in order: $calls" }
-        Write-Host "PASS: $scenario (exit $exit)"
+        $models = (@($calls | ForEach-Object { ($_ -split '@')[0] } | Sort-Object)) -join ','
+        if ($models -ne $expect[$scenario].Models) { throw "$scenario installed on [$($calls -join ', ')], expected models [$($expect[$scenario].Models)]" }
+        if ($scenario -eq 'usb-transport' -and -not ($calls -contains 'G8142@USBSER123')) { throw "USB transport not used: $calls" }
+        if ($scenario -eq 'address-reused' -and ($calls -match '192\.168\.1\.35')) { throw "Installed on a reused address: $calls" }
+        Write-Host ("PASS: {0} (exit {1}, {2:N1} s) {3}" -f $scenario, $exit, $timer.Elapsed.TotalSeconds, ($calls -join ', '))
         Start-Sleep -Seconds 1
-    }
-} finally {
-    foreach ($name in @('FAKE_ADB_CALLS', 'FAKE_ADB_FAIL', 'FAKE_BUILD_FAIL')) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+    }} finally {
+    foreach ($name in @('FAKE_ADB_CALLS', 'FAKE_ADB_FAIL', 'FAKE_BUILD_FAIL', 'FAKE_ADB_USB', 'FAKE_ADB_REUSE')) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }
