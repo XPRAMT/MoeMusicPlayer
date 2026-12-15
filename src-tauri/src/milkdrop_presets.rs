@@ -811,7 +811,7 @@ mod tests {
         for name in ["CONSOLE", "com10", "com0", "LPT", "nullable", "a..b"] {
             assert!(sanitize_name(name).is_ok(), "{name}");
         }
-        // 120 characters of CJK are 360 bytes: refused by the byte cap; 80 are 240 bytes: accepted.
+        // Long CJK names are refused by the byte cap; shorter ones are accepted.
         assert!(sanitize_name(&"測".repeat(80)).is_ok());
         assert!(sanitize_name(&"測".repeat(81)).is_err());
     }

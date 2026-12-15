@@ -778,7 +778,7 @@ pub const SHUFFLE_RANDOMNESS_MAX_PERCENT: u8 = 100;
 pub const SHUFFLE_RANDOMNESS_DEFAULT_PERCENT: u8 = 20;
 
 /// User-selectable shuffle behaviour: the preference plus how random the order is
-/// (1 % is almost strictly sorted by listening ratio, 100 % is uniformly random).
+/// (low is almost strictly sorted by listening ratio, high is uniformly random).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShuffleMode {

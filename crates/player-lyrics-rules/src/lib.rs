@@ -174,7 +174,7 @@ pub fn knot_line_ends(
     (end, end.is_none().then(|| line_cap_ms(text)))
 }
 
-/// Clamp of the per-track delay (seconds, -10..10 in tenths).
+/// Clamp of the per-track delay (seconds).
 pub fn clamp_timing_delay_sec(value: f64) -> f64 {
     if !value.is_finite() {
         return 0.0;
@@ -209,7 +209,7 @@ pub fn active_index(starts: &[f64], position_ms: f64, offset_ms: f64) -> isize {
     starts.partition_point(|&s| s <= target) as isize - 1
 }
 
-/// The "none" mode long-line scroll: 0..1, reached at 90 % of the line's time.
+/// The "none" mode long-line scroll: 0..1, reached near the end of the line's time.
 pub fn scroll_progress(elapsed_ms: f64, duration_ms: f64) -> f64 {
     if duration_ms.is_nan() || duration_ms <= 0.0 || !elapsed_ms.is_finite() {
         return 0.0;
@@ -217,7 +217,7 @@ pub fn scroll_progress(elapsed_ms: f64, duration_ms: f64) -> f64 {
     (elapsed_ms / (duration_ms * 0.9)).clamp(0.0, 1.0)
 }
 
-/// How long line `index` is shown in the "none" mode (at least 1 s): to the next line, else to the track end, else
+/// How long line `index` is shown in the "none" mode: to the next line, else to the track end, else
 /// the fallback.
 pub fn line_shown_ms(
     starts: &[f64],

@@ -38,8 +38,8 @@ pub const WINDOW_LABEL: &str = "floating-lyrics";
 pub const SETTINGS_EVENT: &str = "floating-lyrics-settings";
 
 /// Keep in step with `FLOATING_LYRICS_LAYOUT` in `src/lib/floating-lyrics-settings.js`.
-/// Height of one drawn line in em: the text's own height (1.25 em) with a 10% buffer. The lyric area (the part with the
-/// move-mode background, where the text is drawn and aligned) is the lines at this height: text height x 1.1.
+/// Height of one drawn line in em: the text's own height with a small buffer. The lyric area (the part with the
+/// move-mode background, where the text is drawn and aligned) is the lines at this height.
 pub const LINE_HEIGHT: f64 = 1.375;
 /// Transparent room left of the lyric area and right of the lock, in em of the main font (for the shadow / glow).
 pub const SIDE_MARGIN_EM: f64 = 0.25;

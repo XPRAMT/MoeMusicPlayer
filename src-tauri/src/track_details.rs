@@ -433,7 +433,7 @@ fn present_details(
     details
 }
 
-/// Read a picked image (path, or Android document URI), bounded to 64 MiB.
+/// Read a picked image (path, or Android document URI).
 fn read_image_source(app: &AppHandle, value: &str) -> Result<Vec<u8>, String> {
     let _ = app;
     const MAX_IMAGE: u64 = 64 * 1024 * 1024;

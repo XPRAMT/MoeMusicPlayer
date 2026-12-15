@@ -18,11 +18,11 @@ use std::time::Duration;
 
 /// Length of one judged bucket.
 pub(crate) const BUCKET: Duration = Duration::from_secs(1);
-/// A bucket below this share of the nominal rate is slow. The measured slowdown is 2/3 (0.667); ordinary event jitter
-/// averages out over a second to well within a percent, so 80 % leaves a wide margin on both sides.
+/// A bucket below this share of the nominal rate is slow. The measured slowdown is well below nominal; ordinary event
+/// jitter averages out over a second, so this leaves a wide margin on both sides.
 pub(crate) const SLOW_BELOW: f64 = 0.8;
-/// Consecutive slow buckets before the slowdown counts. Together with [`WARM_UP`] a stream is never reopened in its
-/// first 8 seconds, and a stretch shorter than 5 seconds (a track change, a seek, a device hiccup) never counts.
+/// Consecutive slow buckets before the slowdown counts. Together with [`WARM_UP`] a stream is never reopened right
+/// after it starts, and a short stretch (a track change, a seek, a device hiccup) never counts.
 pub(crate) const SUSTAINED_BUCKETS: u32 = 5;
 /// Time after the stream starts during which nothing is judged (the device settles, the first buffers are prefilled).
 pub(crate) const WARM_UP: Duration = Duration::from_secs(3);

@@ -19,8 +19,6 @@ pub const TRACK_METADATA_VERSION: u32 = 8;
 pub const MP4_DURATION_RULE_VERSION: u32 = 1;
 use uuid::Uuid;
 
-/// Normalize a recording date to `YYYY`, `YYYY-MM`, or `YYYY-MM-DD`.
-/// Accepts one- or two-digit month/day components; rejects invalid dates and suffixes.
 pub fn parse_recording_date(value: &str) -> Option<String> {
     let mut parts = value.trim().split('-');
     let year = parse_four_digit_year(parts.next()?.as_bytes())?;

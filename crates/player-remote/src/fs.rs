@@ -364,7 +364,7 @@ pub fn fetched_bytes_on_thread() -> u64 {
     FETCHED_BYTES.with(std::cell::Cell::get)
 }
 
-/// The most blocks (1 MiB) one request of a tag read may grow to.
+/// The most blocks one request of a tag read may grow to.
 const METADATA_GROWTH_LIMIT_BLOCKS: u64 = 64;
 
 /// The one reader for reading tags, covers and lyrics out of a file (a library scan, an album cover, a lyrics lookup, local
@@ -378,7 +378,7 @@ pub fn metadata_reader(file: Box<dyn RemoteFile>) -> RangeReader {
         .with_growing_read_ahead(METADATA_GROWTH_LIMIT_BLOCKS)
 }
 
-/// Blocks kept in memory (16 MiB).
+/// Blocks kept in memory.
 const DEFAULT_CACHED_BLOCKS: usize = 64;
 /// A sequential reader fetches this many blocks per request, so a long track is a few big requests, not thousands of
 /// small ones.

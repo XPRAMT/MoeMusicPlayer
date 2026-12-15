@@ -11,7 +11,7 @@ pub const AUTO_MATCH_TITLE_MIN_SIMILARITY: f32 = 0.88;
 /// kept above `AUTO_MATCH_TITLE_MIN_SIMILARITY` so `Song (DSEE HX)` against `Song` still auto-applies.
 pub const STRIPPED_TITLE_FACTOR: f32 = 0.9;
 const _: () = assert!(STRIPPED_TITLE_FACTOR >= AUTO_MATCH_TITLE_MIN_SIMILARITY);
-/// Duration: the full-credit bucket of the duration score (|local - remote| <= 2 s).
+/// Duration: the full-credit bucket of the duration score.
 /// Both durations must be known; an unverifiable duration never auto-applies.
 pub const AUTO_MATCH_MAX_DURATION_DIFF_MS: u64 = 2_000;
 
@@ -432,7 +432,7 @@ fn candidate_title_similarity(local: &LyricsTrackMetadata, candidate: &LyricCand
 /// Normalized (NFKC, lower case, Traditional folded to Simplified) title similarity in 0..=1. The one rule for
 /// every TITLE comparison (all providers): the better of the full titles and `STRIPPED_TITLE_FACTOR` times the titles
 /// each without their trailing bracket groups (see `strip_trailing_bracket_groups`). So `Song (DSEE HX)` still passes
-/// the auto-match gate against `Song` (0.9), while an identical title (1.0) ranks above `Song (instrumental)`.
+/// the auto-match gate against `Song`, while an identical title ranks above `Song (instrumental)`.
 /// No keyword list: every bracket group is treated alike. Artist and album comparisons keep the plain
 /// `text_similarity`.
 pub fn title_similarity(left: &str, right: &str) -> f32 {
@@ -797,8 +797,8 @@ pub fn merge_lrc_auxiliary_nearest(
     Ok(())
 }
 
-/// Whether yrc lines can stand in for the provider's LRC: at least 80% as many lines and the
-/// last starts within 2 s of each other.
+/// Whether yrc lines can stand in for the provider's LRC: about the same number of lines and the
+/// last starts near in time.
 pub fn yrc_matches_lrc(yrc: &ParsedLyrics, lrc: &ParsedLyrics) -> bool {
     if !yrc.synced || yrc.lines.iter().all(|line| line.words.is_empty()) {
         return false;

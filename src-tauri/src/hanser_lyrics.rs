@@ -30,7 +30,7 @@ pub const MANIFEST_VERSION: u64 = 1;
 pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 /// Songs kept from one manifest (the rest are ignored).
 pub const MAX_MANIFEST_SONGS: usize = 20_000;
-/// Longest `file` path accepted (the candidate's provider track id is capped at 128 bytes by the search).
+/// Longest `file` path accepted (the candidate's provider track id is capped by the search).
 const MAX_FILE_PATH_BYTES: usize = 128;
 /// How long a parsed manifest is reused before it is asked for again (with `If-None-Match` when an ETag is known).
 pub const DEFAULT_MANIFEST_TTL: Duration = Duration::from_secs(10 * 60);

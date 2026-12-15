@@ -348,13 +348,13 @@ pub struct KnotLine {
 /// glyph's centre on the area's centre). A line with an end (`end_ms`: the last word's end, or the line's own end time)
 /// also has its end knot (last glyph's centre); a line without one that is not the last line has one at
 /// `start_ms + cap_ms` (its duration
-/// cap, `crate::line_cap_ms`: 1000 ms per wide grapheme, 500 ms per other one), so a long interlude after it does not
+/// cap, `crate::line_cap_ms`), so a long interlude after it does not
 /// drag it across the whole gap. An end knot is skipped for a one-glyph line, an end not after the start, when the
 /// next line starts at or before it (for a capped line: the next start is within the cap, so nothing changes), or when
 /// the gap from the end to the next line's start would move faster than the line itself (the strip then glides from
 /// this line's start straight to the next start; the last line keeps its end). When the last line has no `end_ms`,
-/// `final_arrival_ms` (`crate::final_arrival_with_end_ms`: its own end time, else 500 ms per wide grapheme and 250 ms
-/// per other one; capped at the track end) adds the terminal knot with its last glyph's centre, as the line glide
+/// `final_arrival_ms` (`crate::final_arrival_with_end_ms`: its own end time, else per-grapheme caps; capped at the
+/// track end) adds the terminal knot with its last glyph's centre, as the line glide
 /// (`strip_cubic`) does; a word-timed last line uses its last word's end instead. Times strictly increase (a later knot at or before an earlier one's time replaces it, so
 /// the later line's start wins an overlap) and values never decrease.
 pub fn word_strip_knots(lines: &[KnotLine], final_arrival_ms: Option<f64>) -> Vec<(f64, f64)> {

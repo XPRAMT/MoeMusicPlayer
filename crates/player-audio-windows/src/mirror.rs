@@ -23,7 +23,6 @@ use rodio::{ChannelCount, Sample, SampleRate, Source};
 use crate::output_devices::ChannelMixer;
 use crate::resample::Resampled;
 
-/// Samples (all channels) one ring holds: about 5 s of stereo at 96 kHz, 2.7 s at 192 kHz.
 pub(crate) const RING_SAMPLES: usize = 1 << 20;
 /// Most channels a track or device is mixed with; more are ignored.
 pub(crate) const MAX_CHANNELS: usize = 8;
@@ -539,7 +538,7 @@ pub(crate) struct MirrorControl {
     pub(crate) consumed: AtomicU64,
     /// Times the mirror ran dry and re-buffered (diagnostics).
     pub(crate) underruns: AtomicU64,
-    /// The device's channel map; the mirror picks a change up within about 10 ms.
+    /// The device's channel map.
     map: Mutex<Option<Vec<crate::output_devices::ChannelRoute>>>,
     map_version: AtomicU64,
 }
@@ -569,7 +568,7 @@ impl MirrorControl {
     }
 }
 
-/// Frames between two looks at the ring's fill level (about 10 ms).
+/// Frames between two looks at the ring's fill level.
 const DRIFT_CHECK_FRAMES: u32 = 512;
 /// How far the average fill may stray from its target before a frame is dropped or repeated.
 const DRIFT_TOLERANCE_SECONDS: f64 = 0.008;

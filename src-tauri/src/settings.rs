@@ -36,20 +36,20 @@ pub struct ThemeSettings {
     /// loads as the default.
     #[serde(default, deserialize_with = "deserialize_accent_mode")]
     pub accent_mode: AccentMode,
-    /// Opacity multiplier for shared control and surface borders (0–100).
+    /// Opacity multiplier for shared control and surface borders.
     #[serde(default = "default_border_opacity_percent")]
     pub border_opacity_percent: u8,
-    /// Opacity multiplier for shared content separators (0–100).
+    /// Opacity multiplier for shared content separators.
     #[serde(default = "default_divider_opacity_percent")]
     pub divider_opacity_percent: u8,
     #[serde(default)]
     pub color_mode: ThemeColorMode,
     #[serde(default)]
     pub background_opacity_text_color: BackgroundOpacityTextColor,
-    /// Main-window target clarity for automatic image opacity (0–100).
+    /// Main-window target clarity for automatic image opacity.
     #[serde(default = "default_main_background_clarity_percent")]
     pub main_background_clarity_percent: u8,
-    /// Now Playing cover target clarity for automatic image opacity (0–100).
+    /// Now Playing cover target clarity for automatic image opacity.
     #[serde(default = "default_cover_background_clarity_percent")]
     pub cover_background_clarity_percent: u8,
     #[serde(default = "default_quick_settings_opacity_percent")]
@@ -60,7 +60,7 @@ pub struct ThemeSettings {
     /// Main-window photo background blur. The image itself lives at `UserData/background`.
     #[serde(default = "default_main_background_blur_px")]
     pub main_background_blur_px: u8,
-    /// Image opacity percent (0–100). UI label is 背景透明度.
+    /// Image opacity percent. UI label is 背景透明度.
     #[serde(
         default = "default_main_background_opacity_percent",
         alias = "mainBackgroundBrightnessPercent"
@@ -72,12 +72,12 @@ pub struct ThemeSettings {
     /// Recursive image folder for slideshow mode.
     #[serde(default)]
     pub slideshow_folder: Option<StoredPath>,
-    /// Slideshow interval in minutes (1–120).
+    /// Slideshow interval in minutes.
     #[serde(default = "default_slideshow_interval_minutes")]
     pub slideshow_interval_minutes: u8,
     #[serde(default)]
     pub slideshow_order: SlideshowOrder,
-    /// Relative-luminance Y threshold (0–100). At/above → black text; below → white text.
+    /// Relative-luminance Y threshold. At/above → black text; below → white text.
     #[serde(default = "default_auto_text_color_threshold_percent")]
     pub auto_text_color_threshold_percent: u8,
 }
@@ -445,7 +445,7 @@ fn default_cover_corner_style() -> CoverCornerStyle {
 #[serde(rename_all = "camelCase")]
 pub struct NowPlayingAppearancePreferences {
     pub background_blur_px: u8,
-    /// Cover backdrop image opacity percent (0–100). UI label is 封面背景透明度.
+    /// Cover backdrop image opacity percent. UI label is 封面背景透明度.
     #[serde(
         default = "default_background_opacity_percent",
         alias = "backgroundBrightnessPercent"
@@ -1255,7 +1255,7 @@ pub struct VisualizerMilkdrop {
 /// scale of the drawing) along the bottom of the window (vertical: the left edge). `orientation` turns the picture
 /// (vertical: bottom / top become left / right, a peak up / down points right / left); `flip` puts
 /// the low bands at the right (vertical: the bottom) instead of the left (the top). `shape` is the shape drawn
-/// through the bands; `glow_percent` scales the thin line's glow (0..=100, default 50 by the owner's decision; 100 = the original look, used only without a fill).
+/// through the bands; `glow_percent` scales the thin line's glow.
 /// The thin line's thickness is fixed (a stored `lineWidthPercent` from an older file is ignored and not written
 /// again). The colour is always the flowing gradient from the text colour to the accent.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -2916,7 +2916,7 @@ fn lenient_taskbar_lyrics(value: Option<serde_json::Value>) -> TaskbarLyricsSett
 }
 
 /// DSD→PCM playback settings (Windows; stored everywhere so the file stays portable): the digital gain in dB
-/// (1 to 6) and the PCM rate DSD is converted to (176.4 or 352.8 kHz).
+/// and the PCM rate DSD is converted to.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DsdPlaybackSettings {
@@ -2965,7 +2965,7 @@ impl DsdPlaybackSettings {
     pub const OUTPUT_RATES_HZ: [u32; 2] = [176_400, 352_800];
     pub const DEFAULT_GAIN_DB: f32 = 3.0;
 
-    /// A gain outside the range is clamped (a non-finite one becomes the default); an unsupported rate becomes 176.4 kHz.
+    /// A gain outside the range is clamped (a non-finite one becomes the default); an unsupported rate becomes the default.
     pub fn normalized(self) -> Self {
         let gain_db = if self.gain_db.is_finite() {
             self.gain_db
@@ -6214,7 +6214,7 @@ mod tests {
             "|10 - 25|, the second lane's old default"
         );
         // A file with a rest line per lane: the gap is their distance; the centre is lane 1's line with one lane and the
-        // midpoint (rounded) with two lanes; a missing or malformed old lane is that lane's old default (75 / 25). The
+        // midpoint (rounded) with two lanes; a missing or malformed old lane is that lane's old default. The
         // old centre goes to the centre of the stored line count; the other centre is its default.
         let old_lanes = |lane_count: u8, lanes: serde_json::Value| {
             let read = lenient_visualizer(Some(&serde_json::json!({

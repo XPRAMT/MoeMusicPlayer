@@ -661,9 +661,9 @@ impl player_core::RemoteContent for RemoteFiles {
         }
         let (fs, full) = self.locate(source_id, path)?;
         // Tags, covers and lyrics need the tag of a file (its start or its end), never the song: the reader for tags asks for
-        // small blocks and grows its requests only while a picture is being read through. The SMB-tuned read-ahead (8 MiB per
-        // request) is for playing a file from start to end; with it, a screenful of album covers asked for at once is dozens of
-        // 8 MiB requests on one connection, which the server does not answer in time.
+        // small blocks and grows its requests only while a picture is being read through. The SMB-tuned read-ahead is for
+        // playing a file from start to end; with it, a screenful of album covers asked for at once is many large requests
+        // on one connection, which the server does not answer in time.
         let reader = player_remote::fs::metadata_reader(fs.open(&full)?);
         let len = reader.len();
         Ok(player_core::RemoteFileHandle {

@@ -902,7 +902,6 @@ fn rasterise_lock(
             radiusY: r - border / 2.0,
         };
         dc.DrawEllipse(&inner, &ring, border, None);
-        // The 24x24 icon at 62 % of the button, centred.
         let icon = s * 0.62;
         let unit = icon / 24.0;
         let origin = (s - icon) / 2.0;
@@ -969,7 +968,7 @@ fn rasterise_lock(
     })
 }
 
-/// The move-mode highlight behind the lyric area: rgba(0,0,0,0.28), 10 CSS px corners.
+/// The move-mode highlight behind the lyric area.
 fn rasterise_area(gfx: &Gfx, width: u32, height: u32, radius: f32) -> Result<Surface> {
     draw_surface(gfx, width, height, |dc, _| unsafe {
         let brush = dc.CreateSolidColorBrush(&rgba([0, 0, 0], 0.28), None)?;

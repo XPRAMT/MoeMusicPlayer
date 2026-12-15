@@ -87,7 +87,6 @@ impl<R: Read + Seek + Send> Source for OpusSource<R> {
 /// The concrete Opus source the playback chain plays.
 pub(crate) type OpusFileSource = OpusSource<Box<dyn player_wavpack::ReadSeek>>;
 
-/// Open an Ogg Opus file for playback.
 pub(crate) fn open_opus(path: &Path) -> Result<OpusFileSource, AudioError> {
     let file: Box<dyn player_wavpack::ReadSeek> = if crate::remote_input::is_remote(path) {
         crate::remote_input::open(path)?.main

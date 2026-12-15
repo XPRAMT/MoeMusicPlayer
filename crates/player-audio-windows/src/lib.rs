@@ -217,8 +217,7 @@ pub enum ResamplingMode {
     /// Open the stream at the track's rate and let the Windows audio engine
     /// convert to the mix format. The stream reopens when the rate changes.
     WindowsBuiltin,
-    /// Keep the stream at the mix rate and convert in-app with a 2048-frame
-    /// FFT resampler.
+    /// Keep the stream at the mix rate and convert in-app with an FFT resampler.
     #[default]
     HighQuality,
 }
@@ -352,9 +351,9 @@ pub struct ExclusiveDiagnostics {
 /// DSD→PCM playback settings (settings → output, ADR 0016).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DsdSettings {
-    /// Digital gain in dB (the settings page offers +1 to +6). Changes follow smoothly while a track plays.
+    /// Digital gain in dB. Changes follow smoothly while a track plays.
     pub gain_db: f32,
-    /// PCM rate the DSD is converted to: 176 400 or 352 800 Hz. A change reloads the playing track.
+    /// PCM rate the DSD is converted to. A change reloads the playing track.
     pub output_rate: u32,
     /// Send DSD to the device as DoP in exclusive mode (no conversion; the gain and rate above do not apply). A change
     /// reloads the playing DSD track.

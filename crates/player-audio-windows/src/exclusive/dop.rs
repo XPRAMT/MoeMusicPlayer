@@ -60,7 +60,6 @@ pub(crate) struct DopSource {
 }
 
 impl DopSource {
-    /// Open `path` and start at `frame`.
     pub(crate) fn open(path: &Path, frame: u64) -> Result<(Self, DopTrackInfo), DopOpenError> {
         let decode_error = |error: DsdError| {
             DopOpenError::Audio(AudioError::Decode {

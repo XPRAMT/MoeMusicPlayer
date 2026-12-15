@@ -6175,7 +6175,7 @@ impl Database {
     }
 
     /// Release date/year and file creation/modified time of the given tracks, for the date based
-    /// shuffle preferences (ADR 0005). One batched read per 500 ids; a track the catalog does not
+    /// shuffle preferences (ADR 0005). Batched reads; a track the catalog does not
     /// hold, or one without such data (remote tracks), comes back with empty fields.
     pub fn queue_order_info_for(
         &self,
@@ -6245,7 +6245,7 @@ impl Database {
         Ok(value.unwrap_or(0))
     }
 
-    /// Store the per-track lyric delay, clamped to ±100 tenths; 0 removes the row. Returns the stored value.
+    /// Store the per-track lyric delay, clamped; a zero delay removes the row. Returns the stored value.
     pub fn set_lyrics_timing_offset_tenths(
         &self,
         track_id: TrackId,

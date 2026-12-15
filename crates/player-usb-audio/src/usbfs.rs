@@ -29,8 +29,8 @@ use crate::ring::{Cursor, Ring};
 use crate::uac::{self, ControlRequest};
 use crate::{AttachError, AttachReply, EngineStatus};
 
-/// Data URBs kept in flight and isochronous packets (microframes at high speed) per URB: 16 × 8 = 16 ms queued at
-/// high speed, enough to ride out a scheduling hiccup of the thread (no underrun in ADR 0046's runs).
+/// Data URBs kept in flight and isochronous packets (microframes at high speed) per URB: enough queued to ride out
+/// a scheduling hiccup of the thread (no underrun in ADR 0046's runs).
 pub const DATA_URBS: usize = 16;
 pub const PACKETS_PER_URB: usize = 8;
 const FEEDBACK_URBS: usize = 2;

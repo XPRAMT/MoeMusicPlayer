@@ -56,7 +56,6 @@ fn source_for(
     .map_err(decode_error(path))
 }
 
-/// Open a DSF file for playback with the current DSD settings; the source follows the shared gain.
 pub(crate) fn open_dsf(path: &Path, options: &DsdOptions) -> Result<DsdFileSource, AudioError> {
     if crate::remote_input::is_remote(path) {
         let input = crate::remote_input::open(path)?;
@@ -73,7 +72,6 @@ pub(crate) fn open_dsf(path: &Path, options: &DsdOptions) -> Result<DsdFileSourc
     source_for(path, Box::new(reader), options)
 }
 
-/// Open a WavPack file that holds DSD for playback through the same converter, settings and gain as a DSF file.
 pub(crate) fn open_wavpack_dsd(
     path: &Path,
     options: &DsdOptions,

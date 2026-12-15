@@ -35,7 +35,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// on a new connection (`WebDavFile::read_at`), and the prefetcher keeps retrying with back-off before playback
 /// stops with `REMOTE_LINK_LOST` (ADR 0026, ADR 0035).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-/// The slowest transfer still accepted before a request is called stalled: 64 KiB/s on top of `REQUEST_TIMEOUT`.
+/// The slowest transfer still accepted before a request is called stalled, on top of `REQUEST_TIMEOUT`.
 const SLOWEST_BYTES_PER_SECOND: u64 = 64 * 1024;
 /// Nothing waits longer than this.
 const LONGEST_REQUEST: Duration = Duration::from_secs(30 * 60);

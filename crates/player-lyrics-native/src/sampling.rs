@@ -42,10 +42,9 @@ pub enum Kind {
     Opacity,
 }
 
-/// The offset step (device px): finer moves are not written. With linear filtering a 1/8 px move changes an edge
-/// pixel's coverage by at most 1/8 (about 32 of 255 levels on a hard edge, much less on anti-aliased text), below
-/// what reads as motion, while at the slowest glides (about 100 px/s) it is still under 2 ms of travel, so the
-/// glide stays even. It also caps the writes at 8 per pixel moved.
+/// The offset step (device px): finer moves are not written. With linear filtering a step this small changes an
+/// edge pixel's coverage by only a little, below what reads as motion, while at the slowest glides it is still
+/// under a frame of travel, so the glide stays even. It also caps the writes per pixel moved.
 pub const OFFSET_STEP_PX: f64 = 0.125;
 
 /// The written value of `v`: the nearest `OFFSET_STEP_PX` for an offset, the nearest 1/255 for an opacity.

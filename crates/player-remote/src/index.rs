@@ -20,7 +20,7 @@ use crate::fs::{RemoteError, RemoteFs, SharedRangeReader};
 /// faster on a distant server without loading it.
 const LIST_WORKERS: usize = 4;
 
-/// Tracks whose tags are read at the same time (16 on every platform, Windows and Android alike). Each read is a few
+/// Tracks whose tags are read at the same time on every platform, Windows and Android alike. Each read is a few
 /// round trips, so many at once keep a long link busy.
 pub const METADATA_READ_THREADS: usize = 16;
 

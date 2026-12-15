@@ -30,7 +30,6 @@ pub fn is_remote(path: &Path) -> bool {
 /// message instead of moving on (ADR 0026, "link lost").
 static LINK_LOST: Mutex<Option<String>> = Mutex::new(None);
 
-/// Take the "server could not be reached" failure of the playing remote track, if its stream reported one.
 pub(crate) fn take_link_lost() -> Option<String> {
     LINK_LOST
         .lock()
@@ -52,7 +51,6 @@ thread_local! {
     static PROBING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Run `check` as a probe on the calling thread (see [`PROBING`]).
 pub(crate) fn probing<T>(check: impl FnOnce() -> T) -> T {
     let before = PROBING.with(|flag| flag.replace(true));
     let result = check();

@@ -73,11 +73,9 @@ pub(crate) trait RenderStream {
     fn timing(&self) -> StreamTiming {
         StreamTiming::default()
     }
-    /// Wait until the device wants more audio (`true`) or the timeout passes (`false`).
     fn wait(&mut self, timeout: Duration) -> Result<bool, String>;
     /// Frames that can be written now.
     fn free_frames(&mut self) -> Result<usize, String>;
-    /// Write `frames` frames; `bytes` holds exactly that many.
     fn write(&mut self, frames: usize, bytes: &[u8]) -> Result<(), String>;
     fn start(&mut self) -> Result<(), String>;
 }

@@ -20,7 +20,6 @@ pub type PcmTap = Arc<dyn Fn(&[f32], u32, u16) + Send + Sync>;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static TAP: RwLock<Option<PcmTap>> = RwLock::new(None);
 
-/// Set (or with `None`, remove) the process-wide PCM tap.
 pub fn set_pcm_tap(tap: Option<PcmTap>) {
     let mut slot = TAP
         .write()
@@ -168,7 +167,6 @@ pub(crate) mod testing {
         pub(crate) channels: u16,
     }
 
-    /// Set a tap that records every buffer at `rate` (and only those) and return what it records.
     pub(crate) fn record_at(rate: u32) -> Arc<Mutex<Vec<Tapped>>> {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);

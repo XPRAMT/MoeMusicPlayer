@@ -44,10 +44,10 @@ use crate::BANDS;
 pub const LOW_MID_HZ: f32 = 250.0;
 /// The mid group ends and the high group starts near this frequency.
 pub const MID_HIGH_HZ: f32 = 2_000.0;
-/// First band of the mid group: the band edge nearest [`LOW_MID_HZ`] (about 256 Hz with the bands' full 60 Hz–20 kHz
-/// range; a sample rate under 40 kHz lowers the top edge and with it every edge).
+/// First band of the mid group: the band edge nearest [`LOW_MID_HZ`] (a sample rate under the nominal lowers the
+/// top edge and with it every edge).
 pub const MID_FIRST_BAND: usize = 12;
-/// First band of the high group: the band edge nearest [`MID_HIGH_HZ`] (about 2006 Hz).
+/// First band of the high group: the band edge nearest [`MID_HIGH_HZ`].
 pub const HIGH_FIRST_BAND: usize = 29;
 /// Number of groups: low, mid, high.
 pub const GROUPS: usize = 3;
