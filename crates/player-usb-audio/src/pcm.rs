@@ -104,7 +104,6 @@ fn convert(encoding: InputEncoding, bytes: &[u8], container: Container, gain: f3
     }
 }
 
-/// Pack `input` (whole frames of `encoding`) into `out` as `container` samples, with `gain` applied. `out` must hold
 /// exactly as many samples as `input`. Returns the bytes written.
 pub fn pack(
     encoding: InputEncoding,

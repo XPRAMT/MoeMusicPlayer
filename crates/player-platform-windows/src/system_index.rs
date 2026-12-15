@@ -1,4 +1,4 @@
-﻿use std::path::Path;
+use std::path::Path;
 
 use std::os::windows::ffi::OsStrExt;
 use windows::{
@@ -114,7 +114,7 @@ impl Drop for ComApartment {
     }
 }
 
-/// Convert a local absolute Windows path to a file URL without lossy `Path` conversion. UNC roots
+/// UNC roots
 /// and invalid UTF-16 are left to the filesystem fallback because they cannot be safely mapped by
 /// this diagnostic probe.
 fn scope_url(path: &Path) -> Result<Vec<u16>, String> {

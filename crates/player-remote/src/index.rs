@@ -102,8 +102,7 @@ impl RemoteMediaIndex {
 }
 
 impl RemoteMediaIndex {
-    /// Scan the files a playlist names instead of a folder tree. `paths` are relative to the source's base folder; the
-    /// result keeps the order of `paths`. A file that cannot be reached is an error of the scan, not of the playlist.
+    /// A file that cannot be reached is an error of the scan, not of the playlist.
     pub fn scan_paths(&self, source_id: SourceId, paths: &[String]) -> SourceScan {
         self.scan_paths_with_progress(source_id, paths, &mut |_| {})
     }
@@ -569,7 +568,6 @@ fn unavailable(error: &RemoteError) -> SourceScanState {
     }
 }
 
-/// Take directories off the queue and list them until the whole tree is done.
 fn list_worker(
     walk: &Walk,
     source_id: SourceId,

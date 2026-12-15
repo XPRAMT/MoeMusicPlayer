@@ -185,7 +185,6 @@ pub fn entry_texts(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Decode a playlist file's bytes to text the way the editor does (for reading with the same view of the lines).
 pub fn decode_text(bytes: &[u8], allow_utf16: bool) -> Result<String, String> {
     decode(bytes, allow_utf16).map(|(_, text)| text)
 }
@@ -353,7 +352,6 @@ fn edit_text(
     }
 }
 
-/// Apply `edit` to the bytes of a playlist file that sits in `folder`. `Ok(None)` means nothing needs to change.
 pub fn edit_playlist_bytes(
     bytes: &[u8],
     allow_utf16: bool,
@@ -365,7 +363,6 @@ pub fn edit_playlist_bytes(
     Ok(edit_text(&text, folder, exists, edit)?.map(|edited| encode(encoding, &edited)))
 }
 
-/// Read a whole (small) remote file.
 pub fn read_all(fs: &dyn RemoteFs, path: &str) -> Result<Vec<u8>, RemoteError> {
     let mut file = fs.open(path)?;
     if file.len() > MAX_PLAYLIST_BYTES {
@@ -397,7 +394,6 @@ pub fn folder_of(path: &str) -> &str {
         .map_or("", |(folder, _)| folder)
 }
 
-/// Add or remove a song in the playlist file `file_rel` on `fs`. Returns whether the file was rewritten. The file is
 /// read now; it is replaced only if it is still the file that was read ([`EditError::Changed`] otherwise).
 pub fn edit_playlist_file(
     fs: &dyn RemoteFs,

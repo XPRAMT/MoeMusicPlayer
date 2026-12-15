@@ -1,4 +1,4 @@
-﻿//! The one sample-rate converter of both platforms (user decision: always rubato FFT, no option; ADR 0065).
+//! The one sample-rate converter of both platforms (user decision: always rubato FFT, no option; ADR 0065).
 //!
 //! [`Converter`] turns interleaved `f32` frames at one rate into the same channels at another with rubato's
 //! synchronous FFT resampler, with the parameters Windows has always used:
@@ -202,7 +202,6 @@ impl Converter {
         &self.output[self.out_pos..self.out_end]
     }
 
-    /// Mark `samples` of [`pending`](Self::pending) as consumed.
     pub fn consume(&mut self, samples: usize) {
         self.out_pos = (self.out_pos + samples).min(self.out_end);
     }
@@ -228,7 +227,6 @@ impl Converter {
         self.chunk_frames() - self.input_frames
     }
 
-    /// Copy whole interleaved frames of `input` in; returns the frames taken. A chunk that fills is converted at once;
     /// writing stops as soon as there is output to consume ([`pending`](Self::pending)), and nothing is taken while
     /// output is pending or after [`finish`](Self::finish).
     pub fn write(&mut self, input: &[f32]) -> usize {
@@ -288,7 +286,6 @@ impl Converter {
         }
     }
 
-    /// Convert the buffered chunk. `partial` is the number of valid frames when the chunk is the (silence-padded) end
     /// of the stream. Returns the raw number of frames the resampler produced.
     fn process(&mut self, partial: Option<usize>) -> usize {
         let channels = self.channels;

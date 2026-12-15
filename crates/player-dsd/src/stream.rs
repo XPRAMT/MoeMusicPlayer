@@ -103,7 +103,6 @@ impl DsdStream for Box<dyn DsdStream> {
 pub trait DsdStream: Send {
     fn info(&self) -> DsdInfo;
 
-    /// Clear every buffer in `out` (one per channel) and refill each with the same number of bytes, at most
     /// `max_bytes`. Returns that count; 0 means the end of the stream.
     fn read(&mut self, max_bytes: usize, out: &mut [Vec<u8>]) -> Result<usize, DsdError>;
 

@@ -26,7 +26,6 @@ pub(crate) struct Registration {
 /// The right to run: held while a scan reads files.
 pub(crate) struct Turn(#[allow(dead_code)] MutexGuard<'static, ()>);
 
-/// Register the scan of `key`; the scan that was registered is cancelled.
 pub(crate) fn register(key: &str) -> Registration {
     let job = Arc::new(Job {
         key: key.to_owned(),
@@ -61,7 +60,6 @@ impl Registration {
         Arc::clone(&self.job.cancelled)
     }
 
-    /// Wait until the scan before this one has stopped. `None` when this scan was cancelled meanwhile (nothing is to be
     /// read). Blocks: call it on a blocking worker.
     pub(crate) fn wait_turn(&self) -> Option<Turn> {
         let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);

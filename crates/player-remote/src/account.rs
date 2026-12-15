@@ -147,8 +147,8 @@ impl CredentialVault {
         .map_err(|e| SecretError::Format(e.to_string()))
     }
 
-    /// Open an export file and return its accounts with their passwords sealed under THIS device's key (so they can be
-    /// stored in `settings.json`). The accounts keep their ids.
+    /// Sealed under THIS device's key (so they can be
+    /// stored in `settings.json`); the accounts keep their ids.
     pub fn import(&self, text: &str, passphrase: &str) -> Result<Vec<RemoteAccount>, SecretError> {
         let file: ExportFile = serde_json::from_str(text)
             .map_err(|_| SecretError::Format("不是遠端帳號匯出檔".to_owned()))?;

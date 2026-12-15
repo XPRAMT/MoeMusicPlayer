@@ -428,7 +428,6 @@ mod dsd_input {
     }
 }
 
-/// Convert Symphonia's `n_frames` (measured in `time_base` ticks, not always PCM samples — Matroska
 /// uses the container timestamp scale, typically 1 ms) into expected PCM sample frames.
 fn known_pcm_frames(
     n_frames: Option<u64>,

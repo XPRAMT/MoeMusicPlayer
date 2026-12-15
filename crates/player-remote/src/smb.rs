@@ -220,7 +220,7 @@ const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// How long connecting (negotiating and signing in) may take.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Run `work` on its own thread and wait at most `timeout` for it. The `smb` crate's own timeout does not always fire (a
+/// The `smb` crate's own timeout does not always fire (a
 /// connection that was dropped silently can leave a call waiting for good, and with it everything queued behind it), so
 /// every call to the server is bounded from outside: past the time the call is abandoned (its thread ends whenever the
 /// call does) and reported as a network failure, which the caller answers by connecting again.
@@ -482,7 +482,6 @@ pub struct SmbFs {
 }
 
 impl SmbFs {
-    /// Connect and sign in. Fails with [`RemoteError::Auth`] for a wrong account, name or password.
     pub fn connect(settings: SmbSettings) -> Result<Self, RemoteError> {
         let client = Self::new_client_bounded(&settings)?;
         Ok(Self {
@@ -514,7 +513,6 @@ impl SmbFs {
             .clone()
     }
 
-    /// Run `operation` against the server, at most [`OPERATION_TIMEOUT`]; when it fails because the link is gone (or
     /// did not answer), connect again (the lock is not held while connecting) and try once more.
     fn with_retry<T: Send + 'static>(
         &self,

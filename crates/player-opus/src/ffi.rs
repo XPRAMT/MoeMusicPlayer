@@ -88,7 +88,6 @@ impl Decoder {
         }
     }
 
-    /// Decode one packet into `out` (interleaved); returns the frames per channel written.
     pub fn decode_float(&mut self, packet: &[u8], out: &mut [f32]) -> Result<usize, String> {
         let frame_size = out.len() / self.channels.max(1);
         // SAFETY: `out` holds `frame_size` frames of `channels` samples; `packet` is valid for its length.
@@ -185,7 +184,6 @@ impl Encoder {
         }
     }
 
-    /// Encode one frame (interleaved, `pcm.len() / channels` frames) into `out`; returns the packet length.
     pub fn encode_float(&mut self, pcm: &[f32], out: &mut [u8]) -> Result<usize, String> {
         let frame_size = pcm.len() / self.channels.max(1);
         // SAFETY: `pcm` holds `frame_size` frames; `out` is valid for its length.

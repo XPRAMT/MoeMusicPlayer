@@ -384,7 +384,7 @@ fn command_snapshot_matches(
 }
 
 impl AndroidPlaybackService {
-    /// Start or attach to the app-process playback actor. The actor reopens the
+    /// The actor reopens the
     /// same App SQLite path so its lifetime is independent of `AppState`.
     pub(crate) fn start(
         database_path: &Path,
@@ -468,7 +468,6 @@ impl AndroidPlaybackService {
             .at(monotonic_now_nanos())
     }
 
-    /// Snapshot returned to the front end's `playback_get_snapshot`: marks an unseen start failure
     /// once so cold-launch failures that occurred before the first poll still surface on screen,
     /// without replaying after a page reload.
     pub(crate) fn snapshot_for_frontend(&self) -> PlaybackSnapshot {
@@ -770,7 +769,6 @@ impl AndroidActor {
         self.load_track_and_replace_queue(request_id, track, uri, queue, true)
     }
 
-    /// Close the listening segment of the track that is being replaced, as of now: it kept playing while the new file
     /// was opened, and that time counts. The newest snapshot of it still waiting in the queue is used.
     fn seal_outgoing_segment(&mut self) {
         self.drain_native_events();
@@ -790,7 +788,6 @@ impl AndroidActor {
             .seal_segment(fresh.as_ref().unwrap_or(&self.native), Instant::now());
     }
 
-    /// Save what the meter has counted after a switch of tracks; a failure shows as the stats status.
     fn flush_statistics_after_switch(&mut self) {
         if let Err(error) = self.flush_statistics() {
             self.stats_status = Some(error);
@@ -1083,7 +1080,6 @@ impl AndroidActor {
         self.publish_snapshot_checked(false)
     }
 
-    /// Start the queue entry at `target_cursor` (`track_id`): the file is opened first, and only then do the current
     /// track, the queue cursor and the saved session change. A failure changes nothing.
     fn start_entry(
         &mut self,

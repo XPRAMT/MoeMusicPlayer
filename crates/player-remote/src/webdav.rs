@@ -129,7 +129,6 @@ fn network(error: reqwest::Error) -> RemoteError {
     }
 }
 
-/// Parse `Digest realm="…", nonce="…", …` out of the challenge headers (Digest preferred over Basic).
 fn read_challenge(response: &Response) -> Option<AuthState> {
     let mut basic = false;
     for value in response.headers().get_all(WWW_AUTHENTICATE) {
@@ -171,7 +170,6 @@ fn read_challenge(response: &Response) -> Option<AuthState> {
     basic.then_some(AuthState::Basic)
 }
 
-/// Split on commas that are not inside quotes.
 fn split_challenge(text: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let (mut start, mut quoted) = (0, false);
@@ -319,7 +317,6 @@ impl WebDavClient {
         }
     }
 
-    /// Send a request with a body of bytes, answering one authentication challenge (the body is sent again after it).
     fn send_bytes(
         &self,
         method: Method,
@@ -364,7 +361,6 @@ impl WebDavClient {
         self.url(path)
     }
 
-    /// Send a request, answering one authentication challenge.
     fn send(
         &self,
         method: Method,

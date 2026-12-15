@@ -140,7 +140,6 @@ impl NoDelayTransport {
         Ok(())
     }
 
-    /// Read into `out[*filled..]` until it is full. A read timeout returns `WouldBlock` (what the crate's receive loop
     /// polls on) and keeps `filled`, so the next call continues where this one stopped.
     fn fill(
         reader: &mut TcpStream,

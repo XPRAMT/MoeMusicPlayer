@@ -84,7 +84,6 @@ impl Feedback {
         }
     }
 
-    /// Take one feedback packet; returns whether its value is now the current rate.
     pub fn push(&mut self, bytes: &[u8]) -> bool {
         if self.first_raw_q16.is_none() {
             self.first_raw_q16 = Self::raw_q16(bytes);

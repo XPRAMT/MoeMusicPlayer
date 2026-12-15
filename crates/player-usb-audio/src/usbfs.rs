@@ -350,7 +350,6 @@ impl Device {
         result
     }
 
-    /// Wait until a completed URB can be reaped (or `timeout_ms`); an error when the device is gone.
     fn wait(&self, timeout_ms: c_int) -> io::Result<()> {
         let mut poll = libc::pollfd {
             fd: self.fd,
@@ -641,7 +640,7 @@ impl Runtime<'_> {
         Ok(())
     }
 
-    /// Set the clock, let it settle and read it back; a read-back that is not the rate is an error.
+    /// a read-back that is not the rate is an error.
     fn set_clock(&mut self, plan: &StreamPlan, rate: u32) -> Result<(), String> {
         let read_back = if let Some(clock) = plan.clock_id {
             let mut set = uac::uac2_set_rate(clock, plan.ac_interface, rate);
@@ -772,7 +771,7 @@ impl Runtime<'_> {
         }
     }
 
-    /// Discard and reap every URB; what was packed but not played goes out again on the next start.
+    /// what was packed but not played goes out again on the next start.
     fn stop_streaming(&mut self) {
         let Some(mut stream) = self.stream.take() else {
             return;

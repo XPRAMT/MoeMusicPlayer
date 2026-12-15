@@ -182,7 +182,6 @@ impl Cursor {
         (ring.written.load(Ordering::Acquire) - self.sent) as usize
     }
 
-    /// Copy up to `max` bytes (whole frames) that were not packed yet into `out`; returns how many.
     pub fn take(&mut self, ring: &Ring, max: usize, out: &mut [u8]) -> usize {
         let count =
             (self.unsent(ring).min(max).min(out.len()) / ring.frame_bytes) * ring.frame_bytes;

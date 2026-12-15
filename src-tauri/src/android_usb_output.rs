@@ -125,7 +125,6 @@ mod engine {
         true
     }
 
-    /// Run the installed claim until the device is handed back; its last status as JSON.
     pub(super) fn run_loop() -> String {
         let Some(pending) = lock(&PENDING).take() else {
             return "null".to_owned();

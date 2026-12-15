@@ -188,7 +188,6 @@ impl WindowsMediaIndex {
     }
 }
 
-/// Read tags and codec properties for one file without adding it to a library or database.
 /// Used by Windows shell-open playback for files outside configured library roots.
 pub fn read_standalone_audio_metadata(path: &Path) -> Result<TrackMetadata, TrackMetadataError> {
     let canonical_path = fs::canonicalize(path).map_err(|error| TrackMetadataError {

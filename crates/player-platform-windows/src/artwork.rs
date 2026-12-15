@@ -28,7 +28,6 @@ struct ImageHeader {
     height: u32,
 }
 
-/// Find one original-resolution cover for a track.
 ///
 /// `locators` must come from `Database::track_locators(track_id)`, which filters disabled
 /// library roots and keeps the native filesystem path. Content URIs are ignored by this Windows

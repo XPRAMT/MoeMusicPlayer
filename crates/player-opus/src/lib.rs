@@ -148,7 +148,6 @@ impl PacketDecoder {
         self.channels
     }
 
-    /// Decode one packet and append its audio to `out`; returns the frames appended.
     pub fn decode(&mut self, packet: &[u8], out: &mut Vec<f32>) -> Result<usize, OpusError> {
         let frames = self
             .decoder
@@ -277,7 +276,6 @@ impl<R: Read + Seek + Send> OpusReader<R> {
         Ok(())
     }
 
-    /// Decode packets until some audio is available and append it (interleaved, gain applied) to `out`. Returns the
     /// number of frames appended; 0 is the end of the stream.
     pub fn read_frames(&mut self, out: &mut Vec<f32>) -> Result<usize, OpusError> {
         loop {

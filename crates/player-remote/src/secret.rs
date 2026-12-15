@@ -60,7 +60,6 @@ impl DeviceKey {
         Self(key)
     }
 
-    /// Read the key file, creating it (never overwriting an existing one) when it is not there yet.
     pub fn load_or_create(path: &Path) -> Result<Self, SecretError> {
         match std::fs::read_to_string(path) {
             Ok(text) => return Self::parse(&text),

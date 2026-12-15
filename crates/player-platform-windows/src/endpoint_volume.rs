@@ -68,7 +68,6 @@ pub(super) mod imp {
     }
 }
 
-/// Read the volume of the endpoint with this CPAL id (`None`: the default playback device).
 #[cfg(windows)]
 pub fn read_endpoint_volume(id: Option<&str>) -> Result<EndpointVolume, String> {
     imp::read(id)

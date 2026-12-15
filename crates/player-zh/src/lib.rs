@@ -39,7 +39,6 @@ struct Dict {
 }
 
 impl Dict {
-    /// Merge OpenCC text dictionaries; on equal keys the earlier source wins, which equals
     /// OpenCC's short-circuit group for these tables (the later ones hold single characters).
     fn from_sources(sources: &[&str]) -> Self {
         let mut dict = Self {

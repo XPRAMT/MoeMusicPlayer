@@ -15,7 +15,6 @@ pub struct WavPackDsdStream {
 }
 
 impl WavPackDsdStream {
-    /// Open a WavPack file that holds DSD (a PCM file is refused).
     pub fn open_path(path: &Path) -> Result<Self, WavPackError> {
         Self::from_reader(WavPackReader::open_path_with(path, true)?)
     }

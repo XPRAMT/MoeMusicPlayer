@@ -133,7 +133,6 @@ fn unescape(field: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Parse `/proc/self/mountinfo` (`id parent major:minor root mount_point options [optional…] - fs_type source super`).
 pub fn parse_mountinfo(text: &str) -> Vec<Mount> {
     text.lines()
         .filter_map(|line| {
@@ -148,7 +147,6 @@ pub fn parse_mountinfo(text: &str) -> Vec<Mount> {
         .collect()
 }
 
-/// Parse `/proc/mounts` (`source mount_point fs_type options dump pass`).
 pub fn parse_proc_mounts(text: &str) -> Vec<Mount> {
     text.lines()
         .filter_map(|line| {

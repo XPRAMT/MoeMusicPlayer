@@ -27,7 +27,6 @@ pub fn tone(rate: u32, frequency: f64, amplitude: f64) -> impl Fn(usize) -> f64 
     move |index| amplitude * (2.0 * PI * frequency * index as f64 / f64::from(rate)).sin()
 }
 
-/// Convert a mono byte stream completely, in chunks, with delay compensation and the exact frame count.
 pub fn convert_all(plan: &ConversionPlan, bytes: &[u8], samples: usize, chunk: usize) -> Vec<f32> {
     let mut converter = DsdPcmConverter::new(plan.clone(), 1, 0.0);
     let total_frames = samples / plan.ratio;
@@ -100,7 +99,6 @@ pub fn fit_sine(frames: &[f32], first_index: usize, rate: u32, frequency: f64) -
     (amplitude, -phase / omega)
 }
 
-/// Build a DSF image. `channel_bytes[c]` are the bytes of channel `c` in **file order** (LSB-first when
 /// `lsb_first`); each is zero-padded to whole blocks.
 pub fn build_dsf(
     sample_rate: u32,

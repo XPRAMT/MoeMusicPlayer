@@ -72,7 +72,6 @@ fn chunk_name(key: &str, chunk: u64) -> String {
 }
 
 impl DiskCache {
-    /// Open (and create) the folder and learn what is already in it, oldest first.
     pub fn open(dir: impl Into<PathBuf>, limit_bytes: u64) -> io::Result<Self> {
         let dir = dir.into();
         fs::create_dir_all(dir.join("meta"))?;
@@ -219,7 +218,7 @@ impl DiskCache {
         fs::read(self.dir.join(name)).ok()
     }
 
-    /// Store a chunk. It is written to a temporary name and renamed, so a chunk is either whole or absent. A chunk
+    /// It is written to a temporary name and renamed, so a chunk is either whole or absent. A chunk
     /// larger than the whole limit is not stored.
     pub fn put(&self, key: &str, chunk: u64, bytes: &[u8]) {
         let size = bytes.len() as u64;

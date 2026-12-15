@@ -94,7 +94,6 @@ fn regular_font(content: &str) -> Option<SystemFontRef> {
     (!fonts.is_empty()).then(|| fonts.swap_remove(regular).1)
 }
 
-/// Parse a `fonts.xml` / `font_fallback.xml`.
 pub fn parse_android_font_config(xml: &str) -> AndroidFontConfig {
     let mut config = AndroidFontConfig::default();
     let mut rest = xml;
