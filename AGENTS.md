@@ -124,6 +124,7 @@ MoeMusicPlayer 是以本機音樂庫為核心的 Windows／Android 播放器。�
 - 各功能目前狀態（行為、關鍵名稱、待驗收項目）：`docs/status/` 下依領域分檔，入口見「功能索引」。
 - 反覆修復過的功能的修復經過、邊界情況與驗證方式：`docs/lessons/`。改播放頁封面縮放（`cover-zoom.md`）、專輯詳情頁收合／摘要／封面掃描（`album-detail.md`）、Android root／Shizuku 與 USB 獨佔權限（`android-privileged-permissions.md`）、藍牙取樣率跟隨／混音器取樣率（`bluetooth-rate-follow.md`）之前先讀對應檔。
 - 藍牙取樣率跟隨現況：App 端只在廣播的編碼取樣率正好等於系統混音器取樣率時跳過；其餘一律由 helper `follow` 讀完整 selectable 清單決定（廣播的 selectable 清單可能只含目前取樣率，不可信；ADR 0051）。
+- 介紹影片系列（功能分類、介紹順序、各章台詞稿與製作狀態）：[`docs/intro-video/`](docs/intro-video/)
 - 產品詞彙：[`CONTEXT.md`](CONTEXT.md)；架構決策：[`docs/adr/`](docs/adr/)
 
 ## 待辦／下一步
