@@ -111,7 +111,7 @@ pub fn detect_lyric_format(input: &str) -> DetectedLyricFormat {
     }
 }
 
-/// Read a lyric text of any supported format. Plain text is a valid result; a text that looks
+/// A text that looks
 /// like a subtitle but does not parse is [`LyricsContent::Unusable`].
 pub fn parse_any_lyrics(input: &str) -> Result<LyricsContent, LyricsParseError> {
     if input.len() > MAX_LYRIC_PAYLOAD_BYTES {

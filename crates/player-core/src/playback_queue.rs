@@ -198,7 +198,6 @@ impl PlaybackQueue {
         self.cursor
     }
 
-    /// Track at a traversal cursor. `None` when the cursor is outside the queue.
     /// Cursors `len..2*len` address the planned next round and `2*len..3*len`
     /// the previous round (Shuffle + Repeat All, see `prepare_next_round`).
     pub fn track_at_cursor(&self, cursor: usize) -> Option<TrackId> {
@@ -258,7 +257,7 @@ impl PlaybackQueue {
         self.pending_round = Some(order);
     }
 
-    /// Map a natural-walk cursor onto the planned next round: positions before
+    /// Positions before
     /// the current slot are reached by wrapping, so they belong to that round.
     pub fn wrapped_cursor(&self, cursor: usize) -> usize {
         if self.pending_round.is_some() && cursor < self.cursor {

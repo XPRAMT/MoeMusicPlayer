@@ -256,7 +256,7 @@ impl ExclusiveBackend {
         self.slowdown_pending = false;
     }
 
-    /// Try to open `path` as DoP at `position`, paused. `Ok(None)` means DoP cannot carry this track on this device
+    /// `Ok(None)` means DoP cannot carry this track on this device
     /// (the reason is kept in `dop_fallback`) and the PCM route should be tried.
     fn open_dop(
         &mut self,
