@@ -93,6 +93,8 @@ npm install
 npm run tauri -- dev
 ```
 
+日常開發只需執行 `npm run build:all`：快速建置 Windows、以 SHA-256 核對部署、自動重啟並開啟 WebView2 CDP（`127.0.0.1:9222`，不要求播放），再快速建置 Android，以 `adb install -r` 覆蓋安裝 G8142、NX809J、liuqin。建置失敗立即停止；單台安裝失敗仍嘗試其餘裝置，最後以非零代碼結束。結尾列出各步驟耗時、各裝置結果與 APK 時間（UTC+8）；記錄檔放在 `.agent-scratch/build-all-*/`。只跑單一平台可用 `npm run build:all -- -SkipWindows` 或 `-- -SkipAndroid`，既有獨立腳本仍保留。
+
 建置 Windows 便攜版執行檔：
 
 ```sh
