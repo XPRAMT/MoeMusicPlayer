@@ -54,9 +54,9 @@ const fixtureUrl = new URL('./fixtures/visualizer-settings-defaults.json', impor
 /** The waveform style's defaults (ADR 0059): one filled lane near the bottom; the second rest line is near the top. */
 const WAVEFORM_DEFAULTS = {
   heightPercent: 18, speedPercent: 100, opacityPercent: 85, smoothingPercent: 60,
-  laneCount: 1, fill: true, fillStyle: 'center', singleDirection: 'up', pairDirection: 'outward',
+  laneCount: 1, fill: true, singleDirection: 'up', pairDirection: 'outward',
   positionPercent: 0, pairPositionPercent: 50, gapPercent: 50, frequencyScale: false, orientation: 'horizontal', flip: false,
-  shape: 'curve', glowPercent: 100,
+  shape: 'curve', glowPercent: 50,
 };
 
 test('front-end defaults equal the shared fixture and the Rust Default', () => {

@@ -45,7 +45,7 @@ export const VISUALIZER_WAVE_INWARD_GAP_PERCENT = 100;
 export const VISUALIZER_WAVE_INWARD_POSITION_PERCENT = 50;
 /** Strength of the glow around the waveform's thin line (100 = the original glow, 0 = none). */
 export const VISUALIZER_GLOW_PERCENT_MIN = 0;
-export const VISUALIZER_GLOW_PERCENT_MAX = 200;
+export const VISUALIZER_GLOW_PERCENT_MAX = 100;
 export const VISUALIZER_STYLES = Object.freeze(/** @type {const} */ (['ribbons', 'particles', 'ring', 'milkdrop', 'waveform']));
 export const VISUALIZER_FILL_STYLES = Object.freeze(/** @type {const} */ (['center', 'edge']));
 export const VISUALIZER_FILL_DIRECTIONS = Object.freeze(/** @type {const} */ (['up', 'down']));
@@ -68,7 +68,7 @@ export const VISUALIZER_STYLE_KEYS = Object.freeze({
   particles: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent', 'spreadMode', 'angleDeg']),
   ring: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent']),
   milkdrop: Object.freeze(['opacityPercent', 'presetMode', 'fixedPreset', 'cycleSeconds', 'blendSeconds']),
-  waveform: Object.freeze(['heightPercent', 'speedPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'singleDirection', 'pairDirection', 'positionPercent', 'pairPositionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'glowPercent']),
+  waveform: Object.freeze(['heightPercent', 'speedPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'singleDirection', 'pairDirection', 'positionPercent', 'pairPositionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'glowPercent']),
 });
 
 /**
@@ -103,8 +103,8 @@ export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
     opacityPercent: 85,
     smoothingPercent: 60,
     laneCount: 1,
+    /** Filled (dense at the fill's far boundary, fading toward the line; the only fill look) or thin lines. */
     fill: true,
-    fillStyle: /** @type {'center' | 'edge'} */ ('center'),
     /** One line: where its peaks point (vertical: up = right); the fill lies on the other side. */
     singleDirection: /** @type {'up' | 'down'} */ ('up'),
     /** Two lines: peaks away from the centre or toward it; the fill lies on the other side of each line. */
@@ -120,8 +120,8 @@ export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
     /** The low bands at the right (vertical: the bottom) instead of the left (the top). */
     flip: false,
     shape: /** @type {'curve' | 'steps'} */ ('curve'),
-    /** 0..200: the thin line's glow, 100 = the original look. */
-    glowPercent: 100,
+    /** 0..100: the thin line's glow, 100 = the original look (default 50, owner's decision). */
+    glowPercent: 50,
   }),
 });
 
@@ -267,7 +267,6 @@ export function normalizeVisualizerSettings(value = {}) {
       smoothingPercent: wavePercent('smoothingPercent'),
       laneCount,
       fill: typeof waveform?.fill === 'boolean' ? waveform.fill : d.waveform.fill,
-      fillStyle: waveform?.fillStyle === 'edge' || waveform?.fillStyle === 'center' ? waveform.fillStyle : d.waveform.fillStyle,
       singleDirection: waveform?.singleDirection === 'up' || waveform?.singleDirection === 'down' ? waveform.singleDirection : d.waveform.singleDirection,
       pairDirection: waveform?.pairDirection === 'outward' || waveform?.pairDirection === 'inward' ? waveform.pairDirection : d.waveform.pairDirection,
       ...normalizeWaveCenterAndGap(waveform ?? undefined, laneCount),

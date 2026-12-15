@@ -781,14 +781,6 @@
   const WAVE_ORIENTATION_CHOICES = [['horizontal', tr('水平')], ['vertical', tr('垂直')]] as const;
   const WAVE_LANE_COUNT_CHOICES = [[1, tr('1 條')], [2, tr('2 條（左右聲道）')]] as const;
   const WAVE_SHAPE_CHOICES = [['curve', tr('曲線')], ['steps', tr('階梯')]] as const;
-  // 填色 is one row over the two stored fields `fill` and `fillStyle`: 不填 = thin lines, 靠線濃 = dense at the line,
-  // 靠邊濃 = dense at the far boundary of the fill. The fill always lies opposite the peaks (波形方向).
-  const WAVE_FILL_CHOICES = [['none', tr('不填')], ['center', tr('靠線濃')], ['edge', tr('靠邊濃')]] as const;
-  const WAVE_FILL_PATCHES = {
-    none: { fill: false },
-    center: { fill: true, fillStyle: 'center' },
-    edge: { fill: true, fillStyle: 'edge' },
-  } as const;
   // 波形方向: one line stores `singleDirection` (vertical turns the picture 90° clockwise, so up / down show as
   // right / left), two lines store `pairDirection`; both are kept when the line count changes.
   const WAVE_SINGLE_DIRECTION_CHOICES = {
@@ -5612,7 +5604,17 @@
                     <div class="settings-subsection">
                       <div class="settings-panel-header"><div><h3>{tr("外形")}</h3></div></div>
                       {@render visualizerChoiceRow(tr('形狀'), WAVE_SHAPE_CHOICES, wave.shape, (shape) => ({ shape }))}
-                      {@render visualizerChoiceRow(tr('填色'), WAVE_FILL_CHOICES, wave.fill ? wave.fillStyle : 'none', (fill) => WAVE_FILL_PATCHES[fill as keyof typeof WAVE_FILL_PATCHES])}
+                      <!-- 填色 is the stored `fill`: checked = filled (dense at the fill's far boundary, the only fill look), unchecked = thin lines. The fill always lies opposite the peaks (波形方向). -->
+                      <label class="settings-check">
+                        <input
+                          type="checkbox"
+                          checked={wave.fill}
+                          onchange={(event) => updateVisualizerStyleValues({ fill: event.currentTarget.checked }, true)}
+                        />
+                        <span class="settings-check-copy">
+                          <strong>{tr("填色")}</strong>
+                        </span>
+                      </label>
                       {@render visualizerSlider(wave.laneCount === 2 ? WAVE_PAIR_HEIGHT_SLIDER : WAVE_HEIGHT_SLIDER)}
                       {#if !wave.fill}
                         {@render visualizerSlider(WAVE_GLOW_SLIDER)}

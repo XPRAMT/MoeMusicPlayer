@@ -23,7 +23,14 @@ import {
   withVisualizerStyleValues,
 } from '../src/lib/now-playing-visualizer.js';
 import {
+  WAVEFORM_EXP_STRIP_MARGIN,
   WAVEFORM_FRAGMENT_SHADER,
+  WAVEFORM_GLOW_FACTORS,
+  WAVEFORM_GLOW_FIELD_EXP,
+  WAVEFORM_GLOW_FIELD_SIGNED,
+  WAVEFORM_GLOW_KINK,
+  WAVEFORM_GLOW_SHADERS,
+  WAVEFORM_GLOW_UNIFORMS,
   WAVEFORM_MAX_DPR,
   WAVEFORM_PAIR_HEIGHT_SHARE,
   WAVEFORM_PEAK_DOWN,
@@ -37,7 +44,11 @@ import {
   WAVEFORM_UNIFORMS,
   WAVEFORM_VERTEX_SHADER,
   createWaveformUniforms,
+  replaceOnce,
+  shippedShaderFunction,
   waveformCanvasSize,
+  waveformGlowFieldSize,
+  waveformStripColumns,
   waveformTextureBytes,
   waveformUniforms,
 } from '../src/lib/waveform-visualizer.js';
@@ -56,11 +67,11 @@ test('waveform defaults: the shared fixture, one filled lane on its base edge (0
   assert.deepEqual(defaults, fixture.defaults.waveform);
   assert.deepEqual(defaults, {
     heightPercent: 18, speedPercent: 100, opacityPercent: 85, smoothingPercent: 60,
-    laneCount: 1, fill: true, fillStyle: 'center', singleDirection: 'up', pairDirection: 'outward', positionPercent: 0, pairPositionPercent: 50, gapPercent: 50,
+    laneCount: 1, fill: true, singleDirection: 'up', pairDirection: 'outward', positionPercent: 0, pairPositionPercent: 50, gapPercent: 50,
     frequencyScale: false, orientation: 'horizontal', flip: false,
-    shape: 'curve', glowPercent: 100,
+    shape: 'curve', glowPercent: 50,
   });
-  assert.deepEqual(fixture.styleKeys.waveform, ['heightPercent', 'speedPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'singleDirection', 'pairDirection', 'positionPercent', 'pairPositionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'glowPercent']);
+  assert.deepEqual(fixture.styleKeys.waveform, ['heightPercent', 'speedPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'singleDirection', 'pairDirection', 'positionPercent', 'pairPositionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'glowPercent']);
   assert.deepEqual(fixture.orientations, ['horizontal', 'vertical']);
   assert.deepEqual(fixture.shapes, ['curve', 'steps']);
   assert.deepEqual([...VISUALIZER_WAVE_SHAPES], fixture.shapes);
@@ -70,11 +81,12 @@ test('waveform defaults: the shared fixture, one filled lane on its base edge (0
   // The thin line's thickness is fixed: there is no line-width setting.
   assert.equal(fixture.ranges.lineWidthPercent, undefined);
   assert.ok(!('lineWidthPercent' in defaults) && !VISUALIZER_STYLE_KEYS.waveform.includes('lineWidthPercent'));
-  assert.deepEqual(fixture.ranges.glowPercent, [0, 200]);
+  assert.deepEqual(fixture.ranges.glowPercent, [0, 100]);
   assert.deepEqual([VISUALIZER_GLOW_PERCENT_MIN, VISUALIZER_GLOW_PERCENT_MAX], fixture.ranges.glowPercent);
   assert.deepEqual(JSON.parse(JSON.stringify(VISUALIZER_STYLE_KEYS.waveform)), fixture.styleKeys.waveform);
   assert.equal(fixture.laneKeys, undefined, 'no per-lane settings any more');
-  assert.deepEqual(fixture.fillStyles, ['center', 'edge']);
+  assert.equal(fixture.fillStyles, undefined, 'a fill is always dense at its far boundary');
+  assert.ok(!('fillStyle' in defaults) && !VISUALIZER_STYLE_KEYS.waveform.includes('fillStyle'));
   assert.equal(fixture.fillDirections, undefined, 'the fill side follows the peak direction');
   assert.ok(!('fillDirection' in defaults) && !VISUALIZER_STYLE_KEYS.waveform.includes('fillDirection'));
   assert.deepEqual(fixture.singleDirections, ['up', 'down']);
@@ -98,16 +110,19 @@ test('waveform settings normalize like the Rust lenient_visualizer: clamped, who
     heightPercent: 12, speedPercent: 50, sensitivityPercent: 70, opacityPercent: 40, smoothingPercent: 10,
     laneCount: 2, fill: false, fillStyle: 'edge', fillDirection: 'up', singleDirection: 'down', pairDirection: 'inward',
     positionPercent: 40, pairPositionPercent: 65, gapPercent: 30, frequencyScale: true, orientation: 'vertical', flip: true,
-    shape: 'steps', glowPercent: 150, colorMode: 'accent',
+    shape: 'steps', glowPercent: 70, colorMode: 'accent',
   });
   assert.ok(!('fillDirection' in stored), 'a stored fillDirection (the removed fill side) is ignored and not written back');
+  assert.ok(!('fillStyle' in stored), 'a stored fillStyle (the removed shading choice) is ignored and not written back');
+  // Either removed shading reads as the one fill look: a stored fill stays filled.
+  for (const fillStyle of ['center', 'edge']) assert.deepEqual(wave({ fill: true, fillStyle }), defaults, fillStyle);
   assert.ok(!('colorMode' in stored), 'a stored colorMode (the removed colour choice) is ignored');
   assert.ok(!('sensitivityPercent' in stored), 'a stored sensitivityPercent (the removed sound sensitivity) is ignored');
   assert.deepEqual(stored, {
     heightPercent: 12, speedPercent: 50, opacityPercent: 40, smoothingPercent: 10,
-    laneCount: 2, fill: false, fillStyle: 'edge', singleDirection: 'down', pairDirection: 'inward', positionPercent: 40, pairPositionPercent: 65, gapPercent: 30,
+    laneCount: 2, fill: false, singleDirection: 'down', pairDirection: 'inward', positionPercent: 40, pairPositionPercent: 65, gapPercent: 30,
     frequencyScale: true, orientation: 'vertical', flip: true,
-    shape: 'steps', glowPercent: 150,
+    shape: 'steps', glowPercent: 70,
   });
   // The two directions are their names; anything else is the default (like Rust).
   for (const singleDirection of ['left', 'Up', 'outward', 1, null, {}]) assert.equal(wave({ singleDirection }).singleDirection, 'up', JSON.stringify(singleDirection));
@@ -118,12 +133,14 @@ test('waveform settings normalize like the Rust lenient_visualizer: clamped, who
   for (const shape of VISUALIZER_WAVE_SHAPES) assert.equal(wave({ shape }).shape, shape);
   for (const shape of ['bars', 'dots', 'Bars', 'Steps', 1, null, {}, ['steps']]) assert.equal(wave({ shape }).shape, 'curve', JSON.stringify(shape));
   // An older file with the bars shape and a line width: the shape is the curve, the width is dropped, the rest is kept.
-  const oldLook = wave({ laneCount: 2, fill: false, shape: 'bars', lineWidthPercent: 250, glowPercent: 150 });
-  assert.deepEqual(oldLook, { ...defaults, laneCount: 2, fill: false, glowPercent: 150 });
+  const oldLook = wave({ laneCount: 2, fill: false, shape: 'bars', lineWidthPercent: 250, glowPercent: 70 });
+  assert.deepEqual(oldLook, { ...defaults, laneCount: 2, fill: false, glowPercent: 70 });
   assert.ok(!('lineWidthPercent' in oldLook), 'a stored lineWidthPercent is ignored and not written back');
-  // The glow (0..200) is rounded and clamped; a value that is no number is the default 100.
+  // The glow (0..100, owner's decision) is rounded and clamped; a value that is no number is the default 50. A stored
+  // value above the range (the former 0..200) reads as 100; one within it is kept as it is (no rescaling).
   const glow = (glowPercent) => wave({ glowPercent }).glowPercent;
-  assert.deepEqual([-5, 0, 200.4, 900, 12.6, null, Number.NaN, {}].map(glow), [0, 0, 200, 200, 13, 100, 100, 100]);
+  assert.deepEqual([-5, 0, 100.4, 900, 12.6, null, Number.NaN, {}].map(glow), [0, 0, 100, 100, 13, 50, 50, 50]);
+  assert.deepEqual([150, 200, 70, 100].map(glow), [100, 100, 70, 100]);
   // The frequency scale is a boolean; anything else is the default (like Rust).
   for (const frequencyScale of ['yes', 1, null, {}]) assert.equal(wave({ frequencyScale }).frequencyScale, false, JSON.stringify(frequencyScale));
   // The orientation is one of its two names and the flip a boolean; anything else is the default (like Rust).
@@ -340,7 +357,7 @@ test('uniforms: the peaks point where 波形方向 says, in every style; the def
   const signs = (patch) => [...uniformsOf(patch).sign];
   const outward = [WAVEFORM_PEAK_UP, WAVEFORM_PEAK_DOWN];
   const inward = [WAVEFORM_PEAK_DOWN, WAVEFORM_PEAK_UP];
-  for (const fillPatch of [{ fill: false }, { fillStyle: 'center' }, { fillStyle: 'edge' }]) {
+  for (const fillPatch of [{ fill: false }, { fill: true }]) {
     const label = JSON.stringify(fillPatch);
     // Two lines: outward = the upper line up, the lower line down; inward the other way.
     assert.deepEqual(signs({ ...fillPatch, laneCount: 2 }), outward, label);
@@ -376,7 +393,7 @@ test('uniforms: one line\'s height is the setting times its space; two lines sha
   const amps = (patch) => [...uniformsOf(patch).amp].map((value) => Math.round(value * 1000) / 1000);
   // One line at 30 % from the top (up: stored 70, from the bottom; down: stored 30): up into 0.30, down into 0.70,
   // thin or filled alike.
-  for (const fillPatch of [{ fill: false }, { fillStyle: 'center' }, { fillStyle: 'edge' }]) {
+  for (const fillPatch of [{ fill: false }, { fill: true }]) {
     assert.deepEqual(amps({ ...fillPatch, positionPercent: 70, heightPercent: 90 })[0], 0.27);
     assert.deepEqual(amps({ ...fillPatch, positionPercent: 30, heightPercent: 90, singleDirection: 'down' })[0], 0.63);
   }
@@ -384,7 +401,7 @@ test('uniforms: one line\'s height is the setting times its space; two lines sha
   // the smaller space of the two lines; the same in every style.
   assert.equal(WAVEFORM_PAIR_HEIGHT_SHARE, 0.5);
   // Outward at 30 % and 70 % (spaces 0.3 and 0.3): the target 0.25 fits.
-  for (const patch of [{ fill: false }, { fillStyle: 'center' }, { fillStyle: 'edge' }]) {
+  for (const patch of [{ fill: false }, { fill: true }]) {
     assert.deepEqual(amps({ ...patch, laneCount: 2, pairPositionPercent: 50, gapPercent: 40, heightPercent: 50 }), [0.25, 0.25], JSON.stringify(patch));
   }
   // The owner's examples, 60 % (target 0.30): centre 50, gap 50 rests at 25 / 75, each 0.25 from its edge, so 0.25;
@@ -424,25 +441,29 @@ test('uniforms: one line\'s height is the setting times its space; two lines sha
 });
 
 test('uniforms: the flags the shader branches on', () => {
-  const flags = (patch) => { const u = uniformsOf(patch); return [u.two, u.fill, u.grad]; };
-  assert.deepEqual(flags({}), [0, 1, 0], 'the defaults: one filled lane, centre shading');
-  assert.deepEqual(flags({ fillStyle: 'edge', singleDirection: 'down' }), [0, 1, 1]);
-  assert.deepEqual(flags({ fill: false }), [0, 0, 0]);
-  assert.deepEqual(flags({ laneCount: 2, fillStyle: 'edge', pairDirection: 'inward' }), [1, 1, 1]);
-  assert.deepEqual(flags({ laneCount: 2, fill: false }), [1, 0, 0]);
+  const flags = (patch) => { const u = uniformsOf(patch); return [u.two, u.fill]; };
+  assert.deepEqual(flags({}), [0, 1], 'the defaults: one filled lane');
+  assert.deepEqual(flags({ singleDirection: 'down' }), [0, 1]);
+  assert.deepEqual(flags({ fill: false }), [0, 0]);
+  assert.deepEqual(flags({ laneCount: 2, pairDirection: 'inward' }), [1, 1]);
+  assert.deepEqual(flags({ laneCount: 2, fill: false }), [1, 0]);
   assert.ok(!('dirUp' in createWaveformUniforms()), 'the removed fill side has no uniform');
+  assert.ok(!('grad' in createWaveformUniforms()), 'the removed shading choice has no uniform');
+  assert.ok(!('grad' in waveformUniforms(/** @type {any} */ ({ fill: true, fillStyle: 'center' }), createWaveformUniforms())));
 });
 
-test('uniforms: the shape and the glow; the defaults are the original picture', () => {
+test('uniforms: the shape and the glow; the defaults are the curve at half the original glow', () => {
   const look = (patch) => { const u = uniformsOf(patch); return [u.shape, u.glow]; };
-  assert.deepEqual(look({}), [WAVEFORM_SHAPE_CURVE, 1]);
+  // The default glow 50 (owner's decision) is half the original glow.
+  assert.deepEqual(look({}), [WAVEFORM_SHAPE_CURVE, 0.5]);
   // Two shapes, numbered without a gap; the shader tests uShape > 0.5, so only the curve is 0.
   assert.deepEqual([WAVEFORM_SHAPE_CURVE, WAVEFORM_SHAPE_STEPS], [0, 1]);
-  assert.deepEqual(look({ shape: 'steps' }), [WAVEFORM_SHAPE_STEPS, 1]);
+  assert.deepEqual(look({ shape: 'steps' }), [WAVEFORM_SHAPE_STEPS, 0.5]);
   // A value that skipped normalizing (the removed bars, anything unknown) draws the curve.
   for (const shape of ['bars', 'dots', undefined]) assert.equal(uniformsOf({ shape }).shape, WAVEFORM_SHAPE_CURVE, String(shape));
-  // glow = glowPercent / 100 over the whole range (0 stays 0); there is no thickness uniform.
-  assert.deepEqual([0, 150, 200].map((glowPercent) => uniformsOf({ glowPercent }).glow), [0, 1.5, 2]);
+  // glow = glowPercent / 100 over the whole range (0 stays 0, 100 is the original glow, the default 50 half of it);
+  // there is no thickness uniform.
+  assert.deepEqual([0, 50, 70, 100].map((glowPercent) => uniformsOf({ glowPercent }).glow), [0, 0.5, 0.7, 1]);
   assert.ok(!('thick' in createWaveformUniforms()) && !('thick' in uniformsOf({ lineWidthPercent: 400 })));
   // A value without the new keys (not normalized) still draws the original picture.
   const bare = waveformUniforms(/** @type {any} */ ({ laneCount: 1, fill: false, positionPercent: 50, heightPercent: 18, opacityPercent: 85 }), createWaveformUniforms());
@@ -451,12 +472,12 @@ test('uniforms: the shape and the glow; the defaults are the original picture', 
   assert.ok(!('colorMode' in createWaveformUniforms()));
   assert.ok(!('colorMode' in waveformUniforms(/** @type {any} */ ({ colorMode: 'accent' }), createWaveformUniforms())));
   // They never change the geometry.
-  const geometry = (u) => JSON.stringify({ row: [...u.row], pos: [...u.pos], sign: [...u.sign], amp: [...u.amp], two: u.two, fill: u.fill, grad: u.grad, dirUp: u.dirUp, vertical: u.vertical, flip: u.flip, opacity: u.opacity });
+  const geometry = (u) => JSON.stringify({ row: [...u.row], pos: [...u.pos], sign: [...u.sign], amp: [...u.amp], two: u.two, fill: u.fill, dirUp: u.dirUp, vertical: u.vertical, flip: u.flip, opacity: u.opacity });
   assert.equal(geometry(uniformsOf({ shape: 'steps', glowPercent: 0 })), geometry(uniformsOf({})));
 });
 
 test('uniforms: the orientation and the flip are two flags; every other uniform is the same in all four pictures', () => {
-  const base = { laneCount: 2, pairPositionPercent: 40, gapPercent: 30, heightPercent: 70, fillStyle: 'edge' };
+  const base = { laneCount: 2, pairPositionPercent: 40, gapPercent: 30, heightPercent: 70 };
   const of = (patch) => uniformsOf({ ...base, ...patch });
   assert.deepEqual([of({}).vertical, of({}).flip], [0, 0], 'the defaults: horizontal, not flipped');
   assert.deepEqual([of({ orientation: 'vertical' }).vertical, of({ orientation: 'vertical' }).flip], [1, 0]);
@@ -509,7 +530,7 @@ test('shaders: the drawing frame turns the horizontal picture 90° clockwise for
   assert.equal(frame(true, false, 300, 50).y / 300, 0);
   assert.equal(frame(true, false, 0, 50).y / 300, 1);
   // The thin-line grid and the dpr widths are in frame units, so they run along the frequency axis in both orientations.
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /float px = floor\(x \/ s\) \* s - 24\.0 \* s;/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /int c = int\(floor\(x \/ s\)\);/);
 });
 
 test('texture bytes: row 0 the mix of both channels, row 1 the left, row 2 the right', () => {
@@ -536,14 +557,69 @@ test('canvas size: device pixels with the pixel ratio capped at 2', () => {
   assert.deepEqual(waveformCanvasSize(0, 0, 0), { width: 1, height: 1, dpr: 1 });
 });
 
+/** The text of one GLSL function of the fragment shader, from its signature to its closing brace. @param {string} signature */
+function shaderFunction(signature) {
+  assert.ok(WAVEFORM_FRAGMENT_SHADER.includes(signature), signature);
+  const body = WAVEFORM_FRAGMENT_SHADER.slice(WAVEFORM_FRAGMENT_SHADER.indexOf(signature));
+  return body.slice(0, body.indexOf('\n}') + 2);
+}
+
 test('shaders: the thin-line polyline is aligned to a fixed grid, not to each pixel', () => {
-  const body = WAVEFORM_FRAGMENT_SHADER.slice(WAVEFORM_FRAGMENT_SHADER.indexOf('float lineStrength('));
-  const fn = body.slice(0, body.indexOf('\n}') + 2);
-  // The first vertex is a grid point (a multiple of s) minus whole segments, so neighbouring columns share every vertex.
-  assert.match(fn, /float px = floor\(x \/ s\) \* s - [0-9]+\.0 \* s;/);
-  assert.doesNotMatch(fn, /float px = x -/);
-  // Each step adds exactly one segment, so all vertices stay on the grid.
-  assert.match(fn, /float nx = px \+ s;/);
+  const fn = shaderFunction('float lineStrength(');
+  // Vertex n sits at n·s with s = 2·dpr; the window is counted from the grid vertex at or left of x, so neighbouring
+  // columns share every vertex.
+  assert.match(fn, /float s = 2\.0 \* uDpr;/);
+  assert.match(fn, /int c = int\(floor\(x \/ s\)\);/);
+  assert.doesNotMatch(WAVEFORM_FRAGMENT_SHADER, /float px = x -/);
+  assert.match(shaderFunction('float curveDist('), /float vx = float\(n\) \* s;/);
+  assert.match(shaderFunction('float stepsDist('), /float ax = float\(a\) \* s, bx = float\(b - 1\) \* s;/);
+  // Steps and the glow measure the same ±24-vertex window as always (±48·dpr); the core the 5 segments around x.
+  assert.match(fn, /stepsDist\(k, q, s, c - 24, c \+ 24\)/);
+  assert.match(fn, /best = curveDist\(k, q, s, c - 2, c \+ 3\);/);
+  assert.match(fn, /curveDist\(k, q, s, max\(c - 24, int\(floor\(\(x - best\) \/ s\)\)\), min\(c \+ 24, int\(ceil\(\(x \+ best\) \/ s\)\)\)\)/);
+});
+
+test('shaders: the thin line measures only the segments that can be nearest, and empty pixels exit early (GPU load, ADR 0059)', () => {
+  // No loop that measures all 48 segments around every pixel any more.
+  assert.doesNotMatch(WAVEFORM_FRAGMENT_SHADER, /for \(int i = 0; i < 48; i\+\+\)/);
+  assert.doesNotMatch(WAVEFORM_FRAGMENT_SHADER, /curveY\(k, nx\)/);
+  // The curve's polyline reads the band values once per span (they slide along the axis), not 4 per vertex.
+  const curve = shaderFunction('float curveDist(');
+  assert.match(curve, /for \(int m = 0; m < 48 && i < ni; m\+\+\) \{ i\+\+; p0 = p1; p1 = p2; p2 = p3; p3 = band\(i \+ 2, row\); \}/);
+  assert.equal((curve.match(/band\(/g) ?? []).length, 5, 'four band reads before the loop, one when a span is entered');
+  assert.doesNotMatch(curve, /level\(|curveY\(/);
+  // Steps keep the look they always had: the grid polyline through the step level, so a riser joins the last vertex of
+  // one cell to the first vertex of the next (slanted over one grid step), not a vertical edge at the cell boundary.
+  const steps = shaderFunction('float stepsDist(');
+  assert.match(steps, /if \(a > n0\) best = min\(best, segDist\(q, prev, vec2\(ax, yi\)\)\);/);
+  assert.match(steps, /prev = vec2\(bx, yi\);/);
+  assert.match(steps, /float yi = base \+ uSign\[k\] \* band\(i, row\) \* uAmp\[k\] \* res\.y;/);
+  assert.equal((steps.match(/band\(/g) ?? []).length, 1, 'one band read per cell');
+  assert.doesNotMatch(steps, /float\(i\) \* w|float\(i \+ 1\) \* w/, 'no riser at the exact cell boundary');
+  // The cell of a vertex is the function level uses, so a flat run ends exactly where the per-vertex level changes.
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /int stepCell\(float x\)\{ return int\(floor\(clamp\(x \/ res\.x, 0\.0, 0\.99999\) \* 48\.0\)\); \}/);
+  assert.match(shaderFunction('int nextCellVertex('), /stepCell\(float\(g - 1\) \* s\) > i[\s\S]*stepCell\(float\(g\) \* s\) <= i/);
+  // Early exits: a thin line past its reach (the core radius, or where the glow rounds to 0 in 8 bits), and a fill
+  // pixel on the peak side beyond the line's largest swing (a Catmull-Rom of values in 0..1 stays below 1.125).
+  const main = WAVEFORM_FRAGMENT_SHADER.slice(WAVEFORM_FRAGMENT_SHADER.indexOf('void main(){'));
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /vec2 swing\(int k\)\{ float a = uPos\[k\] \* res\.y, b = a \+ uSign\[k\] \* uAmp\[k\] \* res\.y \* 1\.125;/);
+  assert.match(main, /float e = 0\.25 \/ 255\.0 \/ max\(1\.0, max\(c\.r, max\(c\.g, c\.b\)\)\);/);
+  assert.match(main, /float r = max\(2\.2 \* uDpr, glow > e \? 14\.0 \* uDpr \* log\(glow \/ e\) : 0\.0\);/);
+  assert.equal((main.match(/\{ outColor = vec4\(0\.0\); return; \}/g) ?? []).length, 2, 'one early exit for thin lines, one for fills');
+  assert.ok(main.indexOf('if (!near0 && !near1) { outColor = vec4(0.0); return; }') < main.indexOf('lineStrength(0, x, y)'), 'thin lines exit before measuring');
+  assert.ok(main.indexOf('if (empty) { outColor = vec4(0.0); return; }') < main.indexOf('float y0 = curveY(0, x);'), 'fills exit before evaluating a curve');
+  // The bound: the Catmull-Rom weights of p1 and p2 sum to at most 1.125 (at t = 0.5), the two outer weights are never positive.
+  let largest = 0;
+  for (let n = 0; n <= 1000; n += 1) {
+    const t = n / 1000;
+    const w0 = 0.5 * (-t + 2 * t * t - t * t * t);
+    const w1 = 0.5 * (2 - 5 * t * t + 3 * t * t * t);
+    const w2 = 0.5 * (t + 4 * t * t - 3 * t * t * t);
+    const w3 = 0.5 * (-t * t + t * t * t);
+    assert.ok(w0 <= 1e-12 && w3 <= 1e-12, `outer weights at t ${t}`);
+    largest = Math.max(largest, w1 + w2);
+  }
+  assert.ok(Math.abs(largest - 1.125) < 1e-9, String(largest));
 });
 
 test('shaders: every smoothstep has its first edge below its second (GLSL ES leaves edge0 >= edge1 undefined)', () => {
@@ -585,24 +661,26 @@ test('shaders: GLSL ES 3.00, one program for one and two lines, the approved loo
   assert.match(WAVEFORM_FRAGMENT_SHADER, /uniform float uRow\[2\], uPos\[2\], uSign\[2\], uAmp\[2\], uBound\[2\];/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /uPos\[k\] \* res\.y \+ uSign\[k\] \* level\(x, int\(uRow\[k\] \+ 0\.5\)\) \* uAmp\[k\] \* res\.y/);
   assert.match(component, /context\.uniform1fv\(uniforms\.uAmp, settingUniforms\.amp\);/);
-  // Thin lines: 48 segments of 2·dpr device pixels (±48·dpr), vertices on a fixed grid, a core and a glow.
+  // Thin lines: a polyline with vertices on a fixed grid of 2·dpr device pixels (±24 vertices, ±48·dpr), a core and a glow.
   assert.match(WAVEFORM_FRAGMENT_SHADER, /float s = 2\.0 \* uDpr;/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /float px = floor\(x \/ s\) \* s - 24\.0 \* s;/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /for \(int i = 0; i < 48; i\+\+\)/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /int c = int\(floor\(x \/ s\)\);/);
   // The fixed core edges 0.4 dpr and 2.2 dpr (the original line); uGlow 1 gives the original glow factor 0.35.
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /return 1\.0 - smoothstep\(0\.4 \* uDpr, 2\.2 \* uDpr, best\) \+ exp\(-best \/ \(14\.0 \* uDpr\)\) \* 0\.35 \* uGlow;/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /return 1\.0 - smoothstep\(0\.4 \* uDpr, 2\.2 \* uDpr, best\) \+ exp\(-glowDist \/ \(14\.0 \* uDpr\)\) \* 0\.35 \* uGlow;/);
   assert.ok(!/uThick|core0|core1/.test(WAVEFORM_FRAGMENT_SHADER) && !WAVEFORM_UNIFORMS.includes('uThick') && !/uThick|\.thick\b/.test(component), 'no line-width uniform');
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /strength = lineStrength\(0, x, y\);\s*if \(uTwo > 0\.5\) strength \+= lineStrength\(1, x, y\);/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /bool near1 = uTwo > 0\.5 && swingGap\(1, y\) < r;/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /if \(near0\) strength = lineStrength\(0, x, y\);\s*if \(near1\) strength \+= lineStrength\(1, x, y\);/);
   // The fills: one formula for every case. Each line fills the side opposite its peaks; with two lines a pixel belongs
-  // to the line on its side of the midpoint between the curves. `center` decays from the curve, `edge` from the fill's
-  // far boundary `uBound` (a window edge, or the centre line between two outward lines); the 26-pixel feather is the
-  // distance to the curve.
+  // to the line on its side of the midpoint between the curves. The only shading decays from the fill's far boundary
+  // `uBound` (a window edge, or the centre line between two outward lines); the 26-pixel feather is the distance to the
+  // curve.
   assert.match(WAVEFORM_FRAGMENT_SHADER, /float feather = 26\.0 \* uDpr;/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /0\.04 \+ 0\.62 \* exp\(-d \/ \(res\.y \* 0\.2\)\)/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /int k = uTwo > 0\.5 && y > 0\.5 \* \(y0 \+ y1\) \? 1 : 0;/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /float depth = uSign\[k\] < 0\.0 \? y - yc : yc - y;/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /float f = smoothstep\(0\.0, feather, depth\);/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /strength = uGrad > 0\.5 \? f \* edgeWeight\(abs\(uBound\[k\] \* res\.y - y\)\) : f \* \(0\.22 \+ 0\.5 \* exp\(-depth \/ \(res\.y \* 0\.22\)\)\);/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /strength = f \* edgeWeight\(abs\(uBound\[k\] \* res\.y - y\)\);/);
+  // The removed shading choice (dense at the line) has no branch and no uniform.
+  assert.ok(!/uGrad|0\.22 \+ 0\.5/.test(WAVEFORM_FRAGMENT_SHADER) && !WAVEFORM_UNIFORMS.includes('uGrad') && !/uGrad|\.grad\b/.test(component));
   assert.match(component, /context\.uniform1fv\(uniforms\.uBound, settingUniforms\.bound\);/);
   // The removed fill side and the separate two-line shadings are gone.
   assert.ok(!/uDirUp|halfBand|0\.18 \+/.test(WAVEFORM_FRAGMENT_SHADER) && !WAVEFORM_UNIFORMS.includes('uDirUp') && !/uDirUp|dirUp/.test(component));
@@ -613,10 +691,12 @@ test('shaders: GLSL ES 3.00, one program for one and two lines, the approved loo
   assert.ok(!/uColorMode/.test(WAVEFORM_FRAGMENT_SHADER) && !WAVEFORM_UNIFORMS.includes('uColorMode') && !/uColorMode|colorMode/.test(component));
   // The shape: steps read one band per cell of 48 equal cells; the curve is untouched; no bars.
   assert.match(WAVEFORM_FRAGMENT_SHADER, /uniform float uShape, uGlow;/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /float level\(float x, int row\)\{\s*\/\/[^\n]*\n\s*if \(uShape > 0\.5\) return band\(int\(floor\(clamp\(x \/ res\.x, 0\.0, 0\.99999\) \* 48\.0\)\), row\);\s*float p = clamp\(x \/ res\.x, 0\.0, 1\.0\) \* 47\.0;/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /float level\(float x, int row\)\{\s*\/\/[^\n]*\n\s*if \(uShape > 0\.5\) return band\(stepCell\(x\), row\);\s*float p = clamp\(x \/ res\.x, 0\.0, 1\.0\) \* 47\.0;/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /int stepCell\(float x\)\{ return int\(floor\(clamp\(x \/ res\.x, 0\.0, 0\.99999\) \* 48\.0\)\); \}/);
   assert.ok(!/0\.14|0\.86|uShape > 1\.5|[Bb]ars/.test(WAVEFORM_FRAGMENT_SHADER), 'no bars branch');
   for (const name of ['uShape', 'uGlow']) assert.ok(WAVEFORM_UNIFORMS.includes(name), name);
-  assert.match(component, /if \(uniformsDirty\) \{[\s\S]*?context\.uniform1f\(uniforms\.uShape, settingUniforms\.shape\);\s*context\.uniform1f\(uniforms\.uGlow, settingUniforms\.glow\);\s*uniformsDirty = false;/);
+  assert.match(component, /function uploadSettings\([\s\S]*?context\.uniform1f\(uniforms\.uShape, settingUniforms\.shape\);\s*context\.uniform1f\(uniforms\.uGlow, settingUniforms\.glow\);\s*\}/);
+  assert.match(component, /if \(uniformsDirty\) \{\s*for \(let i = 0; i < passes\.length; i \+= 1\) uploadSettings\(context, passes\[i\]\);\s*uniformsDirty = false;/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /outColor = vec4\(col \* a, a\);/);
 });
 
@@ -654,8 +734,12 @@ test('the component: bands from the shared event and functions, never visualizer
   assert.match(frame, /if \(sizeDirty \|\| window\.devicePixelRatio !== canvasDpr\)/);
   // Destroy: stop, unsubscribe, release the GL resources and the context, report inactive.
   const destroy = component.slice(component.indexOf('onDestroy('));
-  for (const call of ['stopLoop()', 'unlistenBands?.()', 'deleteTexture', 'deleteProgram', 'WEBGL_lose_context', 'setVisualizerActive(false)', "removeEventListener('resize', markSize)", 'themeObserver?.disconnect()']) {
+  for (const call of ['stopLoop()', 'unlistenBands?.()', 'deleteBuilt(gl, built)', 'WEBGL_lose_context', 'setVisualizerActive(false)', "removeEventListener('resize', markSize)", 'themeObserver?.disconnect()']) {
     assert.ok(destroy.includes(call), call);
+  }
+  const deleteBuilt = component.slice(component.indexOf('function deleteBuilt('), component.indexOf('function initGl('));
+  for (const call of ['deleteGlow(context, resources.glow)', 'deleteProgram(resources.full.program)', 'deleteTexture(resources.bands)', 'deleteTexture(resources.glowTexture)', 'deleteFramebuffer(resources.framebuffer)', 'deleteVertexArray(resources.vertexArray)']) {
+    assert.ok(deleteBuilt.includes(call), call);
   }
 });
 
@@ -707,9 +791,11 @@ test('the 特效 tab: the waveform settings are four titled groups right after t
   assert.equal((block.match(/class="settings-subsection"/g) ?? []).length, 4);
   // The shared sliders are not repeated below for the waveform.
   assert.match(tab, /\{#if visualizerSettings\.style !== 'waveform'\}\s*\{#each VISUALIZER_SLIDERS\.filter\(\(slider\) => visualizerShownSliderKeys\(visualizerSettings, VISUALIZER_SLIDERS\.map\(\(entry\) => entry\.key\)\)\.includes\(slider\.key\)\) as slider \(slider\.key\)\}\s*\{@render visualizerSlider\(slider\)\}\s*\{\/each\}\s*\{\/if\}/);
-  // The big choice cards and the 填滿 switch of the waveform are gone; the other styles' cards stay.
+  // The big choice cards, the old 填滿 switch and the 填色方式 cards of the waveform are gone (填色 is now the one
+  // shared checkbox card over `fill`, checked in the 外形 test); the other styles' cards stay.
   assert.ok(!block.includes('layout-choice-row') && !block.includes('cover-corner-setting'), 'no big cards in the waveform block');
-  assert.ok(!/checked=\{wave\.fill\}|填滿|填色方式|WAVE_FILL_STYLE_CHOICES/.test(app), 'no 填滿 switch and no 填色方式 cards');
+  assert.ok(!/填滿|填色方式|WAVE_FILL_STYLE_CHOICES/.test(app), 'no 填滿 switch and no 填色方式 cards');
+  assert.equal(block.split('checked={wave.fill}').length - 1, 1, 'one 填色 checkbox');
   assert.match(tab, /\{#each VISUALIZER_STYLE_CHOICES as \[style, label, hint\] \(style\)\}/);
   assert.match(tab, /\{#each VISUALIZER_SPREAD_CHOICES as \[spreadMode, label, hint\] \(spreadMode\)\}/);
   assert.match(tab, /\{#each MILKDROP_MODE_CHOICES as \[presetMode, label, hint\] \(presetMode\)\}/);
@@ -780,15 +866,14 @@ test('the 特效 tab, 版面: 條數, 波形方向 (水平／垂直), 波峰方�
   assert.ok(!layout.includes('<small>'), 'no small hints under the checkboxes');
 });
 
-test('the 特效 tab, 外形: 形狀 (曲線｜階梯), 填色 (one row over fill and fillStyle), 波形高度, and 光暈 only without a fill', () => {
+test('the 特效 tab, 外形: 形狀 (曲線｜階梯), 填色 (the shared checkbox card over fill), 波形高度, and 光暈 only without a fill', () => {
   const { tab, block, group } = effectsTab();
   const look = group('外形');
-  assert.match(look, /^[^\n]*\n\s*\{@render visualizerChoiceRow\('形狀', WAVE_SHAPE_CHOICES, wave\.shape, \(shape\) => \(\{ shape \}\)\)\}\s*\{@render visualizerChoiceRow\('填色', WAVE_FILL_CHOICES, wave\.fill \? wave\.fillStyle : 'none', \(fill\) => WAVE_FILL_PATCHES\[fill as keyof typeof WAVE_FILL_PATCHES\]\)\}\s*\{@render visualizerSlider\(wave\.laneCount === 2 \? WAVE_PAIR_HEIGHT_SLIDER : WAVE_HEIGHT_SLIDER\)\}\s*\{#if !wave\.fill\}\s*\{@render visualizerSlider\(WAVE_GLOW_SLIDER\)\}\s*\{\/if\}\s*<\/div>\s*$/);
+  assert.match(look, /^[^\n]*\n\s*\{@render visualizerChoiceRow\('形狀', WAVE_SHAPE_CHOICES, wave\.shape, \(shape\) => \(\{ shape \}\)\)\}\s*<!--[^\n]*-->\s*<label class="settings-check">\s*<input\s+type="checkbox"\s+checked=\{wave\.fill\}\s+onchange=\{\(event\) => updateVisualizerStyleValues\(\{ fill: event\.currentTarget\.checked \}, true\)\}\s*\/>\s*<span class="settings-check-copy">\s*<strong>填色<\/strong>\s*<\/span>\s*<\/label>\s*\{@render visualizerSlider\(wave\.laneCount === 2 \? WAVE_PAIR_HEIGHT_SLIDER : WAVE_HEIGHT_SLIDER\)\}\s*\{#if !wave\.fill\}\s*\{@render visualizerSlider\(WAVE_GLOW_SLIDER\)\}\s*\{\/if\}\s*<\/div>\s*$/);
   assert.match(app, /const WAVE_SHAPE_CHOICES = \[\['curve', '曲線'\], \['steps', '階梯'\]\] as const;/);
   assert.ok(!/'bars'|柱狀|WAVE_LINE_WIDTH_SLIDER|lineWidthPercent|VISUALIZER_LINE_WIDTH/.test(app), 'no bars shape and no line-width slider');
-  // 填色 writes the two existing fields; there is no new stored field for it.
-  assert.match(app, /const WAVE_FILL_CHOICES = \[\['none', '不填'\], \['center', '靠線濃'\], \['edge', '靠邊濃'\]\] as const;/);
-  assert.match(app, /const WAVE_FILL_PATCHES = \{\s*none: \{ fill: false \},\s*center: \{ fill: true, fillStyle: 'center' \},\s*edge: \{ fill: true, fillStyle: 'edge' \},\s*\} as const;/);
+  // 填色 is one checkbox over `fill` (owner's decision): one fill look, dense at its far boundary; no shading choice.
+  assert.ok(!/WAVE_FILL_CHOICES|WAVE_FILL_PATCHES|fillStyle|靠線濃|靠邊濃|不填/.test(app), 'the shading choice is gone');
   // The fill side follows 波形方向: there is no 填色位置 row any more.
   assert.ok(!/填色位置|WAVE_FILL_DIRECTION_CHOICES|fillDirection/.test(app), 'the fill side is gone');
   // The sliders: 波形高度 keeps its hint; 光暈 has none; neither is in the generic table.
@@ -822,7 +907,7 @@ test('the 特效 tab, 顏色 and 聲音反應: 不透明度 and 流動速度 (al
   // Every key the style stores has a control in the block.
   const { block } = effectsTab();
   const sliderKeys = { WAVE_HEIGHT_SLIDER: 'heightPercent', WAVE_PAIR_HEIGHT_SLIDER: 'heightPercent', WAVE_GLOW_SLIDER: 'glowPercent' };
-  const shown = new Set(['fill', 'fillStyle']);
+  const shown = new Set();
   for (const [, key] of block.matchAll(/VISUALIZER_SLIDER_BY_KEY\.(\w+)/g)) shown.add(key);
   for (const [, name] of block.matchAll(/\b(WAVE_\w+_SLIDER)\b/g)) shown.add(sliderKeys[name]);
   for (const [, key] of block.matchAll(/=> \(\{ (\w+) \}\)/g)) shown.add(key);
@@ -839,7 +924,7 @@ test('every new string is in the English, Japanese and Simplified catalogs and n
     '兩條線的中心：0% 在視窗最下方，100% 在最上方', '兩條線的中心：0% 在視窗最左側，100% 在最右側',
     '間距', '兩條線之間的距離，占視窗高度的百分比', '翻轉（低頻改在右側）', '翻轉（低頻改在下方）', '頻率刻度',
     '波形方向', '波峰方向', '向上', '向下', '向右', '向左', '向外', '向內',
-    '形狀', '曲線', '階梯', '填色', '不填', '靠線濃', '靠邊濃',
+    '形狀', '曲線', '階梯', '填色',
     '波形高度', '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣（2 條向內時是兩條線的中心）之間空間的百分比', '光暈',
     '兩條時：頻帶滿刻度時的高度是視窗高度的一半乘以這個百分比，兩條高度相同；空間不夠時以空間較小的那條為準',
     '不透明度', '流動速度', '動畫速度', '聲音靈敏度', '回落柔和度',
@@ -861,7 +946,9 @@ test('every new string is in the English, Japanese and Simplified catalogs and n
     // The removed colour choice, the removed bars shape and the removed line-width slider.
     '文字色', '柱狀', '線條粗細',
     // The removed fill side (填色位置) and the old height hint.
-    '填色位置', '上方', '下方', '右側', '左側', '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比'];
+    '填色位置', '上方', '下方', '右側', '左側', '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比',
+    // The removed shading choice of 填色 (now one checkbox).
+    '不填', '靠線濃', '靠邊濃'];
   for (const language of ['en', 'ja', 'zh-CN']) {
     const catalog = JSON.parse(readFileSync(new URL(`../src/lib/i18n/${language}.json`, import.meta.url), 'utf8'));
     for (const text of strings) assert.ok(typeof catalog[text] === 'string' && catalog[text].length > 0, `${language}: ${text}`);
@@ -958,4 +1045,179 @@ test('frequency scale: one function for both orientations; the flip mirrors the 
   for (const [orientation, flip] of [['horizontal', false], ['horizontal', true], ['vertical', false], ['vertical', true]]) {
     assert.ok(!frequencyScaleLabels(16000, /** @type {any} */ (orientation), flip).some((entry) => entry.label === '16k'), `${orientation} ${flip}`);
   }
+});
+
+// ---- Thin lines: the low-resolution glow (ADR 0059, "Thin lines: a low-resolution glow") ----
+const FORMATS = [WAVEFORM_GLOW_FIELD_SIGNED, WAVEFORM_GLOW_FIELD_EXP];
+const SHIPPED_LIB = WAVEFORM_FRAGMENT_SHADER.slice(0, WAVEFORM_FRAGMENT_SHADER.indexOf('void main(){'));
+const SHIPPED_MAIN = WAVEFORM_FRAGMENT_SHADER.slice(WAVEFORM_FRAGMENT_SHADER.indexOf('void main(){'));
+/** A function of a derived shader, from its signature to the closing brace at the start of a line. */
+const functionOf = (source, signature) => {
+  assert.equal(source.split(signature).length - 1, 1, signature);
+  const body = source.slice(source.indexOf(signature));
+  return body.slice(0, body.indexOf('\n}') + 2);
+};
+const mainOf = (source) => source.slice(source.lastIndexOf('void main(){'));
+
+test('glow helpers: replaceOnce replaces exactly one hit and throws on none or several', () => {
+  assert.equal(replaceOnce('a b c', 'b', 'x'), 'a x c');
+  assert.equal(replaceOnce('a $& c', '$&', 'y'), 'a y c', 'no replacement patterns');
+  assert.equal(replaceOnce('a b', 'b', '$&$&'), 'a $&$&', 'the replacement is literal');
+  assert.throws(() => replaceOnce('a b c', 'z', 'x'), /expected one 'z', found 0/);
+  assert.throws(() => replaceOnce('b b', 'b', 'x'), /expected one 'b', found 2/);
+  assert.throws(() => replaceOnce('abc', '', 'x'), /found 0/);
+  assert.equal(shippedShaderFunction('float segDist('), shaderFunction('float segDist('));
+  assert.throws(() => shippedShaderFunction('float noSuchFunction('), /no single/);
+  assert.throws(() => shippedShaderFunction('band('), /no single/, 'a name used more than once is not a signature');
+});
+
+test('glow helpers: the field is 1/4 of the canvas per axis (8-bit fallback 1/2), rounded up, at least 2 x 2; one strip column per grid step', () => {
+  assert.deepEqual({ ...WAVEFORM_GLOW_FACTORS }, { signed: 4, exp: 2 });
+  assert.deepEqual(waveformGlowFieldSize(748, 1654, WAVEFORM_GLOW_FIELD_SIGNED), { width: 187, height: 414 });
+  assert.deepEqual(waveformGlowFieldSize(1654, 748, WAVEFORM_GLOW_FIELD_SIGNED), { width: 414, height: 187 });
+  assert.deepEqual(waveformGlowFieldSize(748, 1654, WAVEFORM_GLOW_FIELD_EXP), { width: 374, height: 827 });
+  assert.deepEqual(waveformGlowFieldSize(1, 3, WAVEFORM_GLOW_FIELD_SIGNED), { width: 2, height: 2 });
+  // Grid steps of 2·dpr along the frequency axis (the width; vertical: the height), rounded up so the last pixel is covered.
+  assert.equal(waveformStripColumns(748, 1654, 2, 0), 187);
+  assert.equal(waveformStripColumns(748, 1654, 2, 1), 414);
+  assert.equal(waveformStripColumns(1654, 748, 2, false), 414);
+  assert.equal(waveformStripColumns(1001, 10, 1.5, 0), 334);
+  assert.equal(waveformStripColumns(0, 0, 1, 0), 1);
+});
+
+test('glow shaders: built from the shipped text, so the polyline, the distances and every constant are the shipped ones', () => {
+  for (const format of FORMATS) {
+    const shaders = WAVEFORM_GLOW_SHADERS[format];
+    assert.deepEqual(Object.keys(shaders), ['field', 'composite', 'stripVertex', 'stripFragment'], format);
+    for (const key of ['field', 'composite', 'stripFragment']) {
+      assert.ok(shaders[key].startsWith(SHIPPED_LIB), `${format} ${key} starts with the shipped declarations and functions`);
+      assert.equal(shaders[key].split('void main(){').length - 1, 1, `${format} ${key}: one main`);
+    }
+    assert.ok(shaders.stripVertex.startsWith(SHIPPED_LIB.replace('out vec4 outColor;', '')), `${format} strip vertex: the shipped text without the fragment output`);
+    assert.doesNotMatch(shaders.stripVertex, /\bout vec4 outColor;/);
+    const shippedLines = SHIPPED_MAIN.split('\n').filter((line) => /vec3 c = max\(uA, uB\)|float e = 0\.25|float glow = 0\.35|float r = max\(2\.2|res = uVertical|float x = uVertical|float y = uVertical|if \(uFlip > 0\.5\) x = res\.x - x;/.test(line));
+    assert.equal(shippedLines.length, 8);
+    for (const [key, source] of Object.entries(shaders)) {
+      // The reach and the frame mapping are the shipped lines of main.
+      for (const line of shippedLines) assert.ok(source.includes(line), `${format} ${key}: ${line.trim()}`);
+      assert.match(source, new RegExp(`const float GLOW_FACTOR = ${WAVEFORM_GLOW_FACTORS[format]}\\.0;`), `${format} ${key}: its factor`);
+      // Every uniform it uses is declared and looked up by the component.
+      for (const [, name] of source.matchAll(/\b(u[A-Z]\w*)\b/g)) {
+        assert.ok(WAVEFORM_GLOW_UNIFORMS.includes(name), `${format} ${key}: ${name} is in WAVEFORM_GLOW_UNIFORMS`);
+        assert.match(source, new RegExp(`uniform [^;]*\\b${name}\\b`), `${format} ${key}: ${name} declared`);
+      }
+      // Every smoothstep after the shipped functions is the shipped core with its defined edge order.
+      for (const [call] of source.slice(SHIPPED_LIB.length - 1).matchAll(/smoothstep\([^;]*?\)/g)) assert.equal(call, 'smoothstep(0.4 * uDpr, 2.2 * uDpr, d)');
+    }
+    for (const key of ['composite', 'stripFragment']) {
+      // The shipped colour, core and glow terms and early-exit test.
+      assert.match(functionOf(shaders[key], 'vec4 shade(float strength, float x){'), /float t = 0\.5 \+ 0\.5 \* sin\(x \/ res\.x \* 9\.4248 \+ uFlow\);\s*vec3 col = mix\(uA, uB, t\) \* \(1\.0 \+ uBeat \* 0\.6\);\s*float a = clamp\(strength, 0\.0, 1\.0\) \* uOpacity;\s*return vec4\(col \* a, a\);/);
+      assert.match(shaders[key], /float coreOf\(float d\)\{ return 1\.0 - smoothstep\(0\.4 \* uDpr, 2\.2 \* uDpr, d\); \}/);
+      assert.match(shaders[key], /float glowOf\(float d\)\{ return exp\(-d \/ \(14\.0 \* uDpr\)\); \}/);
+      assert.match(mainOf(shaders[key]), /bool n0 = swingGap\(0, f\.y\) < r;\s*bool n1 = uTwo > 0\.5 && swingGap\(1, f\.y\) < r;/);
+      assert.match(shaders[key], /uniform sampler2D uGlowTex;/);
+    }
+    // The field pass never samples the texture it renders to (no feedback loop).
+    assert.doesNotMatch(shaders.field, /uGlowTex/);
+    assert.match(mainOf(shaders.field), /frameOf\(gl_FragCoord\.xy \* GLOW_FACTOR\)/);
+    assert.match(mainOf(shaders.field), /float r = reach\(\) \+ 1\.5 \* GLOW_FACTOR;/);
+    // The composite: transparent past the reach, the glow of both lines with the shipped 0.35 * uGlow.
+    assert.match(mainOf(shaders.composite), /if \(!n0 && !n1\) \{ outColor = vec4\(0\.0\); return; \}\s*vec2 E = glowE\(f, n0, n1\);\s*outColor = shade\(\(E\.x \+ E\.y\) \* 0\.35 \* uGlow, f\.x\);/);
+    // The strip box: instance = line * uCols + column, neighbour vertices n - K .. n + 1 + K, the reach plus 1 pixel.
+    const strip = mainOf(shaders.stripVertex);
+    assert.match(strip, /int k = gl_InstanceID >= cols \? 1 : 0;\s*int n = gl_InstanceID - k \* cols;/);
+    assert.match(strip, /int K = int\(ceil\(R \/ s\)\);/);
+    assert.match(strip, /for \(int m = -K; m <= K \+ 1; m\+\+\) \{ float y = curveY\(k, float\(n \+ m\) \* s\);/);
+    assert.match(strip, /lo -= R \+ 1\.0;\s*hi \+= R \+ 1\.0;/);
+    assert.match(strip, /if \(uFlip > 0\.5\) fx = res\.x - fx;\s*vec2 top = uVertical > 0\.5 \? vec2\(uRes\.x - fy, fx\) : vec2\(fx, fy\);/);
+  }
+  // signed: the strip covers only the core; the glow comes from the field everywhere (also on the strip).
+  const signed = WAVEFORM_GLOW_SHADERS.signed;
+  assert.match(mainOf(signed.stripVertex), /float R = 2\.2 \* uDpr;/);
+  assert.match(mainOf(signed.stripFragment), /vec2 E = uGlow > 0\.0 \? glowE\(f, n0, n1\) : vec2\(0\.0\);\s*if \(n0\) strength = coreOf\(coreDist\(0, f\)\) \+ E\.x \* 0\.35 \* uGlow;\s*if \(n1\) strength \+= coreOf\(coreDist\(1, f\)\) \+ E\.y \* 0\.35 \* uGlow;/);
+  assert.equal(WAVEFORM_GLOW_KINK, 0.15);
+  assert.match(signed.composite, /const float GLOW_KINK = 0\.15;/);
+  const glowE = functionOf(signed.composite, 'vec2 glowE(vec2 f, bool n0, bool n1){');
+  assert.match(glowE, /ivec2 a = clamp\(ivec2\(floor\(u\)\), ivec2\(0\), textureSize\(uGlowTex, 0\) - 2\), b = a \+ 1;/);
+  assert.match(glowE, /bool edge = t\.x < 0\.0 \|\| t\.y < 0\.0 \|\| t\.x > 1\.0 \|\| t\.y > 1\.0;/);
+  assert.match(glowE, /if \(n0\) E\.x = edge \|\| hi\.y - lo\.y > GLOW_KINK \? glowOf\(lineDists\(0, f\.x, f\.y\)\.y\) : glowOf\(abs\(v\.x\)\);/);
+  assert.match(glowE, /if \(n1\) E\.y = edge \|\| hi\.w - lo\.w > GLOW_KINK \? glowOf\(lineDists\(1, f\.x, f\.y\)\.y\) : glowOf\(abs\(v\.z\)\);/);
+  assert.match(mainOf(signed.field), /vec4 w = vec4\(1e4, 0\.0, 1e4, 0\.0\);/, 'a line out of reach is far, not 0');
+  // exp: the strip computes the whole line exactly, a margin of field texels past the core.
+  const exp = WAVEFORM_GLOW_SHADERS.exp;
+  assert.equal(WAVEFORM_EXP_STRIP_MARGIN, 4);
+  assert.match(mainOf(exp.stripVertex), /float R = 2\.2 \* uDpr \+ \(uGlow > 0\.0 \? 4\.0 \* GLOW_FACTOR : 0\.0\);/);
+  assert.match(mainOf(exp.stripFragment), /if \(n0\) \{ vec2 d = lineDists\(0, f\.x, f\.y\); strength = coreOf\(d\.x\) \+ glowOf\(d\.y\) \* 0\.35 \* uGlow; \}/);
+  assert.doesNotMatch(mainOf(exp.stripFragment), /glowE\(/);
+  assert.deepEqual(WAVEFORM_GLOW_UNIFORMS.slice(0, WAVEFORM_UNIFORMS.length), [...WAVEFORM_UNIFORMS]);
+  assert.deepEqual(WAVEFORM_GLOW_UNIFORMS.slice(WAVEFORM_UNIFORMS.length), ['uGlowTex', 'uCols']);
+});
+
+test('glow shaders: the nearest-point loops are the shipped curveDist / stepsDist with checked one-hit changes', () => {
+  const near = WAVEFORM_GLOW_SHADERS.signed.field;
+  const undo = (source, pairs) => pairs.reduce((text, [from, to]) => replaceOnce(text, from, to), source);
+  assert.equal(undo(functionOf(near, 'vec2 curveNear('), [
+    ['vec2 curveNear(', 'float curveDist('],
+    ['vec2 best = vec2(1e9, 0.0);', 'float best = 1e9;'],
+    ['if (n > n0) best = nearer(best, q, prev, v);', 'if (n > n0) best = min(best, segDist(q, prev, v));'],
+  ]), shaderFunction('float curveDist('));
+  assert.equal(undo(functionOf(near, 'vec2 stepsNear('), [
+    ['vec2 stepsNear(', 'float stepsDist('],
+    ['vec2 best = vec2(1e9, 0.0);', 'float best = 1e9;'],
+    ['{ float d = length(vec2(max(max(ax - q.x, q.x - bx), 0.0), q.y - yi)); if (d < best.x) best = vec2(d, clamp(q.x, ax, bx)); }', 'best = min(best, length(vec2(max(max(ax - q.x, q.x - bx), 0.0), q.y - yi)));'],
+    ['if (a > n0) best = nearer(best, q, prev, vec2(ax, yi));', 'if (a > n0) best = min(best, segDist(q, prev, vec2(ax, yi)));'],
+  ]), shaderFunction('float stepsDist('));
+  // nearer is segDist plus the x of the nearest point.
+  assert.match(near, /vec2 nearer\(vec2 best, vec2 p, vec2 a, vec2 b\)\{ vec2 pa = p - a, ba = b - a; float h = clamp\(dot\(pa, ba\) \/ dot\(ba, ba\), 0\.0, 1\.0\); float d = length\(pa - ba \* h\);/);
+  // The distances: the shipped windows (core c - 2 .. c + 3, the glow narrowed inside ±24).
+  for (const format of FORMATS) {
+    const source = WAVEFORM_GLOW_SHADERS[format].composite;
+    assert.match(functionOf(source, 'vec2 lineDists('), /int a = max\(c - 24, int\(floor\(\(x - best\) \/ s\)\)\), b = min\(c \+ 24, int\(ceil\(\(x \+ best\) \/ s\)\)\);/);
+    assert.match(functionOf(source, 'float coreDist('), /stepsDist\(k, q, s, c - 2, c \+ 3\) : curveDist\(k, q, s, c - 2, c \+ 3\)/);
+  }
+});
+
+test('the component: thin lines in three passes over a glow field, fills on the one full-window program, nothing allocated per frame', () => {
+  // Capability detection, not a platform branch: half floats when an extension allows rendering to them.
+  assert.match(component, /context\.getExtension\('EXT_color_buffer_float'\) \|\| context\.getExtension\('EXT_color_buffer_half_float'\)/);
+  assert.match(component, /halfFloat \? \[WAVEFORM_GLOW_FIELD_SIGNED, WAVEFORM_GLOW_FIELD_EXP\] : \[WAVEFORM_GLOW_FIELD_EXP\]/);
+  assert.ok(!/isAndroidPlatform|isWindowsPlatform|runtimePlatform|navigator\./.test(component), 'no platform branch');
+  // The field texture: RGBA16F half floats or the RG8 fallback; an incomplete framebuffer steps down.
+  const allocate = component.slice(component.indexOf('function allocateGlowField('), component.indexOf('function applySize('));
+  assert.match(allocate, /context\.RGBA16F, fieldWidth, fieldHeight, 0, context\.RGBA, context\.HALF_FLOAT, null/);
+  assert.match(allocate, /context\.RG8, fieldWidth, fieldHeight, 0, context\.RG, context\.UNSIGNED_BYTE, null/);
+  assert.match(allocate, /checkFramebufferStatus\(context\.FRAMEBUFFER\) === context\.FRAMEBUFFER_COMPLETE/);
+  assert.match(allocate, /if \(signed\) \{\s*try \{ next = linkGlow\(context, WAVEFORM_GLOW_FIELD_EXP\); \}/);
+  assert.match(allocate, /const size = waveformGlowFieldSize\(canvasWidth, canvasHeight, resources\.glow\.format\);/);
+  // Rebuilt only on a size change (or for a new context).
+  const applySize = component.slice(component.indexOf('function applySize('), component.indexOf('// ---- Bands and the frame loop'));
+  assert.match(applySize, /if \(resized \|\| fieldAllocatedFor !== resources\) \{\s*allocateGlowField\(context, resources\);/);
+  const frame = component.slice(component.indexOf('function frame('), component.indexOf('function startLoop'));
+  assert.ok(!/texImage2D|allocateGlowField|createTexture|createFramebuffer|createProgram|linkGlow/.test(frame), 'no GL resource is made per frame');
+  assert.equal((frame.match(/texSubImage2D/g) ?? []).length, 1, 'one band upload per frame');
+  // Fills (or no glow programs): the full program; thin lines: field + composite when there is a glow, then the strips.
+  assert.match(frame, /if \(settingUniforms\.fill \|\| !glow\) \{\s*\/\/[^\n]*\n\s*usePass\(context, resources\.full, beat\);\s*context\.drawArrays\(context\.TRIANGLES, 0, 3\);\s*return;/);
+  assert.match(frame, /if \(settingUniforms\.glow > 0\) \{[\s\S]*?bindFramebuffer\(context\.FRAMEBUFFER, resources\.framebuffer\);\s*context\.viewport\(0, 0, fieldWidth, fieldHeight\);\s*usePass\(context, glow\.field, beat\);\s*context\.drawArrays\(context\.TRIANGLES, 0, 3\);\s*context\.bindFramebuffer\(context\.FRAMEBUFFER, null\);\s*context\.viewport\(0, 0, canvasWidth, canvasHeight\);\s*usePass\(context, glow\.composite, beat\);\s*context\.drawArrays\(context\.TRIANGLES, 0, 3\);/);
+  assert.match(frame, /usePass\(context, glow\.strip, beat\);\s*context\.drawArraysInstanced\(context\.TRIANGLES, 0, 6, stripInstances\);/);
+  assert.match(frame, /const columns = waveformStripColumns\(canvasWidth, canvasHeight, canvasRatio, settingUniforms\.vertical\);\s*stripInstances = columns \* \(settingUniforms\.two \? 2 : 1\);/);
+  assert.match(frame, /context\.uniform1f\(glow\.strip\.uniforms\.uCols, columns\);/);
+  // No vertex buffers: one empty vertex array; no blending (the strips overwrite the composite).
+  assert.match(component, /vertexArray = context\.createVertexArray\(\);/);
+  assert.match(component, /context\.bindVertexArray\(vertexArray\);/);
+  assert.ok(!/createBuffer|vertexAttribPointer/.test(component), 'no vertex buffer');
+  assert.match(component, /context\.disable\(context\.BLEND\);/);
+  assert.ok(!/enable\(context\.BLEND\)|blendFunc/.test(component));
+  // Fixed texture units: bands 0, the field 1.
+  assert.match(component, /context\.uniform1i\(uniforms\.uBands, 0\);\s*if \(uniforms\.uGlowTex\) context\.uniform1i\(uniforms\.uGlowTex, 1\);/);
+  // Context loss forgets every resource; the restored context builds them all again (initGl).
+  for (const handler of ['function handleContextLost(', 'function handleContextRestored(']) {
+    const body = component.slice(component.indexOf(handler), component.indexOf('\n  }', component.indexOf(handler)));
+    assert.match(body, /gl = null;\s*built = null;/, handler);
+  }
+  assert.match(component, /if \(gl && built && !gl\.isContextLost\(\)\) return true;/);
+  // A failed setup deletes what it made.
+  const setupCatch = component.slice(component.indexOf("console.warn('[waveform] WebGL 2 setup failed'"), component.indexOf('function handleContextLost('));
+  for (const call of ['deleteGlow(context, glow)', 'deleteProgram(full.program)', 'deleteTexture(bands)', 'deleteTexture(glowTexture)', 'deleteFramebuffer(framebuffer)', 'deleteVertexArray(vertexArray)']) assert.ok(setupCatch.includes(call), call);
+  // No new settings or storage.
+  assert.ok(!/localStorage|sessionStorage|indexedDB|setVisualizerSettings/.test(component));
 });
