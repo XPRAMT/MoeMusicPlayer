@@ -1,6 +1,6 @@
 ﻿# Automatic accent colour from the visible image
 
-Status: Accepted; implemented with unit and node tests. Not yet checked in the running app on Windows or Android.
+Status: Accepted; implemented with unit and node tests. The HCT pick with tone 70–90 (replacing the HSV value-1 pick with an OKLab lightness floor) is checked against the reference implementation in unit tests; not yet checked in the running app after that change.
 
 ## Context
 
@@ -25,15 +25,25 @@ A CDP preview in the running app (a script injected into the page) was approved 
 2. Each counted pixel in HSV; pixels with saturation < 0.25 or value < 0.2 (white, grey, black, very dark) do not vote.
 3. Coloured pixels < 2 % of the counted pixels: no colour (`None`, the fixed accent is used).
 4. Hue histogram of 360 one-degree bins, one vote per pixel (so the vote is area-weighted), with the per-bin sum of saturation. Circular triangular smoothing ±10 bins (weight 11 − |k|); the peak is the argmax of the smoothed histogram.
-5. Hue = circular mean of the raw histogram within ±15 bins of the peak; saturation = mean saturation of those bins, clamped to [0.30, 1.00].
-6. Value = 1.0. Then, while the OKLab L of hsv(hue, sat, 1) is below 0.78 and sat > 0.05, sat −= 0.01: a perceived-lightness floor, so red, blue and purple are lightened towards white instead of looking dark on a dark interface. Yellow, green and cyan pass the floor at full saturation.
+5. Voted colour = circular mean of the raw histogram within ±15 bins of the peak (hue) with the mean saturation of those bins, at HSV value 1.
+6. That colour's HCT hue (`material-colors` 0.4.2, `Hct::new`) is the accent hue. For each tone from 70 to 90 in steps of 1 (`ACCENT_TONE_RANGE`, `ACCENT_TONE_STEP`) the accent candidate is `Hct::from(hue, 200, tone)`: chroma 200 is far above what sRGB can show, so the solver returns the most colourful sRGB colour of that hue at that tone — "the closest available colour". The candidate with the largest chroma wins (the first one on a tie). The hue covers the whole circle; the tone is chosen inside the range, the chroma is the gamut's maximum.
 7. Output `#RRGGBB`.
 
-Examples (tests): an all-white image gives none; a brown-haired figure on white gives an orange around 15°; pure red gives a light red with saturation ≈ 0.41; pure blue ≈ 0.31; pure yellow keeps 1.00 (`#FFFF00`); a large dull green area wins over a small vivid blue ribbon.
+Examples (tests, expected values from Google's `material-color-utilities` 0.3.0): pure red gives `#FF8A78` (tone 70, chroma 51), pure blue `#9DA3FF` (tone 70), pure yellow `#EAEA00` (tone 90), a mid green `#00FF52` (tone 88, chroma 96); a pale pink gives the same kind of colour as a vivid one (`#FF888C`), because the image's own saturation no longer matters. Reds, blues and purples are most colourful below tone 70 and greens, yellows and cyans at tone 85–94, so inside the range they sit at its lower or upper edge respectively; reds, purples and blues therefore stay pale (chroma 50 at tone 70 against 102 at their own peak, tone 55).
 
-#### Why a hue vote with a lightness floor
+#### Why a hue vote with a tone range
 
-The owner wants "the colour of the image", recognisable at a glance. Counting hues by area keeps the colour that covers the most of the picture; ignoring white, grey and black keeps backgrounds and line art from voting; taking the colour's own saturation keeps pastel covers pastel. HSV value 1 plus an OKLab lightness floor makes every pick readable as an accent on the dark default theme without darkening it.
+The owner wants "the colour of the image", recognisable at a glance. Counting hues by area keeps the colour that covers the most of the picture; ignoring white, grey and black keeps backgrounds and line art from voting. HCT tone is perceptual lightness, so a tone range keeps every accent light enough to read on the dark interface, and taking the largest chroma the gamut allows inside it keeps the accent as vivid as that hue can be there.
+
+#### Tone choice
+
+The owner compared, on a blue and a lime cover: tone 40–60 and 50–70 (maximum chroma inside the range), a fixed tone 80, a fixed tone 75, a user slider, the tone of the cover's own pixels clamped to a range, and the hue's peak-chroma tone without a range.
+
+- Tone 40–60 made the selected-button text and the progress bar hard to read on the dark interface (the selected button text is the accent itself, `--accent`, so a darker tone lowers its contrast).
+- A fixed tone 75 gives every hue the same contrast (about 10.7 against black) but turns a lime cover (`#ADFE00`, tone ≈ 91) into a duller `#8FCA00`, because yellow-greens and cyans are most colourful at tone 85–94. A fixed tone discards the cover's own lightness.
+- The hue's peak-chroma tone without a range is the most vivid, but purples peak at tone 33–49 (contrast against black 2.5–4.5) and become hard to read.
+- A slider was dropped.
+- The decision is **tone 70–90, maximum chroma inside the range**: greens, cyans and yellows reach their own brightness (the lime cover gives a colour close to its original), and every accent stays light enough to read; reds, blues and purples are paler than their peak because their peak is below 70.
 
 #### Alternatives tried in the preview
 
