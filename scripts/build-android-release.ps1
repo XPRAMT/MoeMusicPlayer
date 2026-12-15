@@ -20,7 +20,10 @@ date as a number (26.10.19 becomes 261019), so every day's upload to Google Play
   release\moemusicplayer-android-arm64-release.aab   (uploaded to Google Play by hand)
 -Fast: the same signed APK without the slow size optimizations (no LTO, 16 codegen units; still stripped and
 opt-level s), only the APK (no AAB), written as release\moemusicplayer-android-arm64-fast.apk. For everyday small
-changes; it installs over the full build because the signing key is the same.
+changes; it installs over the full build because the signing key is the same. Unlike the full build it allows WebView
+remote debugging (MOE_ANDROID_WEBVIEW_DEBUGGING=1 -> BuildConfig.WEBVIEW_DEBUGGING), so Chrome DevTools Protocol works
+on the device (adb forward tcp:<port> localabstract:webview_devtools_remote_<pid>); the full build keeps it off, since
+another app on the phone could otherwise inspect the WebView.
 -Debuggable: the debug variant of the same Gradle build (debuggable, so WebView CDP works; no release profile
 overrides, no AAB), signed with the same key as the fast and full builds, so debug, fast and release APKs install over
 each other and the app data survives. Written as release\moemusicplayer-android-arm64-debug.apk (with "-debugkey"
@@ -50,6 +53,9 @@ $overrides = [ordered]@{
 }
 if ($Debuggable) { $overrides = [ordered]@{} }
 elseif ($Fast) { $overrides['CARGO_PROFILE_RELEASE_LTO'] = 'false'; $overrides['CARGO_PROFILE_RELEASE_CODEGEN_UNITS'] = '16' }
+# WebView remote debugging (CDP): on for -Fast and -Debuggable, explicitly off for the full release build so a value
+# left in the caller's environment cannot turn it on (read by src-tauri\genndroidppuild.gradle.kts).
+$overrides['MOE_ANDROID_WEBVIEW_DEBUGGING'] = if ($Fast -or $Debuggable) { '1' } else { '0' }
 $configPath = $null
 $saved = @{}
 try {

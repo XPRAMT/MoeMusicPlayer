@@ -1,5 +1,9 @@
-<# One command: clean old build data, fast Windows build/deploy/CDP restart, fast Android build/deploy. #>
-param([switch]$SkipWindows, [switch]$SkipAndroid, [switch]$DeepClean)
+<# One command: clean old build data, fast Windows build/deploy/CDP restart, fast Android build/deploy.
+-InstallOnly: skip cleaning and both builds; install the existing fast APK on the Android devices.
+-DryRun: like -InstallOnly, but only find each device and report which transport it would use (no install, no history). #>
+param([switch]$SkipWindows, [switch]$SkipAndroid, [switch]$DeepClean, [switch]$InstallOnly, [switch]$DryRun)
+if ($DryRun) { $InstallOnly = $true }
+if ($InstallOnly) { $SkipWindows = $true }
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 # Launched through npm.cmd, Windows PowerShell 5.1 inherits PowerShell 7 module paths, whose modules shadow the 5.1 ones
@@ -290,81 +294,49 @@ function Find-Adb {
     throw 'adb.exe not found on PATH or in Android SDK platform-tools'
 }
 
-# Per-device installer script started as its own process: up to 3 connect tries, waiting 2/4 s between them, then it
-# gives up and writes a JSON result the parent collects. Each `adb connect` is capped at 5 s, because an unreachable
-# host makes adb sit on its own TCP timeout (21 s measured) and the waits would no longer be what bounds the run.
-function Start-DeviceInstall([string]$Name, [string]$Address, [string]$Apk, [string]$Adb) {
-    $script = Join-Path $logDirectory ("install-$Name.ps1")
-    $result = Join-Path $logDirectory ("install-$Name.json")
-    $log = Join-Path $logDirectory ("install-$Name.log")
-    $body = @'
-param([string]$Name, [string]$Address, [string]$Apk, [string]$AdbPath, [string]$ResultPath)
-$started = Get-Date
-$waits = @(2, 4)
-$connectTimeoutSeconds = 2
-$tries = New-Object 'System.Collections.Generic.List[string]'
-function Invoke-ConnectCapped([string]$AdbExe, [string]$Target, [int]$TimeoutSeconds) {
-    $id = [Guid]::NewGuid().ToString('N')
-    $stdout = Join-Path $env:TEMP "adb-connect-$id.out"
-    $stderr = Join-Path $env:TEMP "adb-connect-$id.err"
-    $process = Start-Process -FilePath $AdbExe -ArgumentList ('connect "' + $Target + '"') -NoNewWindow -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-    $null = $process.Handle
-    $finished = $process.WaitForExit($TimeoutSeconds * 1000)
-    if (-not $finished) {
-        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-        $null = $process.WaitForExit(3000)
-    }
-    $text = (@((Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue), (Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue)) -join ' ').Trim()
-    Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
-    if (-not $finished) { $text = "(no answer within ${TimeoutSeconds}s) " + $text }
-    return $text
+# The adb server must be running before the device processes start, so their many parallel adb clients do not race to
+# start it. Output goes to files: a server started from a piped client could keep the pipe open.
+function Start-AdbServer([string]$Adb) {
+    $out = Join-Path $logDirectory 'adb-start-server.log'
+    $process = Start-Process -FilePath $Adb -ArgumentList 'start-server' -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+    if (-not $process.WaitForExit(15000)) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue; throw 'adb start-server did not finish within 15 s' }
 }
-$connected = $null
-for ($i = 0; $i -le $waits.Count; $i++) {
-    $out = Invoke-ConnectCapped $AdbPath $Address $connectTimeoutSeconds
-    $tries.Add(("try {0}: {1}" -f ($i + 1), $out))
-    if ($out -match '(already connected to|connected to)') { $connected = $Address; break }
-    if ($i -lt $waits.Count) { Start-Sleep -Seconds $waits[$i] }
-}
-$seconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
-if (-not $connected) {
-    [pscustomobject]@{ device = $Name; result = 'UNREACHABLE'; seconds = $seconds; detail = ($tries -join ' | ') } |
-        ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8
-    exit 0
-}
-$install = ((& $AdbPath -s $connected install -r $Apk 2>&1) | Out-String).Trim()
-$seconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
-$ok = $install -match '(?m)^Success\s*$'
-[pscustomobject]@{
-    device = $Name
-    result = $(if ($ok) { 'OK' } else { 'FAILED' })
-    seconds = $seconds
-    detail = (($install -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 1) + ' | ' + ($tries -join ' | '))
-} | ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8
-exit 0
-'@
-    Set-Content -LiteralPath $script -Value $body -Encoding UTF8
-    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Name "{1}" -Address "{2}" -Apk "{3}" -AdbPath "{4}" -ResultPath "{5}"' -f $script, $Name, $Address, $Apk, $Adb, $result
+
+# One process per device (scripts/android-device-install.ps1): it tries every place the device can be in parallel
+# (already-connected transports, every known address, mDNS), confirms the model, and installs on the first match.
+function Start-DeviceInstall($Device, [string]$Apk, [string]$Adb) {
+    $script = Join-Path $PSScriptRoot 'android-device-install.ps1'
+    $result = Join-Path $logDirectory ("install-$($Device.Name).json")
+    $log = Join-Path $logDirectory ("install-$($Device.Name).log")
+    $addresses = $Device.Addresses -join ','
+    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Name "{1}" -Model "{2}" -Addresses "{3}" -Apk "{4}" -AdbPath "{5}" -ResultPath "{6}"' -f $script, $Device.Name, $Device.Model, $addresses, $Apk, $Adb, $result
+    if ($DryRun) { $arguments += ' -DryRun' }
     return Start-Process -FilePath $powershell -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
 }
 
-$planned = @('Clean old build data', 'Builds: Windows + Android in parallel')
+$planned = @()
+if (-not $InstallOnly) { $planned += 'Clean old build data', 'Builds: Windows + Android in parallel' }
 if (-not $SkipWindows) { $planned += 'Windows fast build + verified deploy', 'Windows restart + CDP 9222' }
+# A device is identified by its model (ro.product.model), never by an address alone: an address can be reused by
+# another device. Addresses lists every place it is known to answer; add more as they appear.
 $devices = @(
-    @{ Name = 'G8142'; Address = '192.168.1.35:5555' },
-    @{ Name = 'NX809J'; Address = '192.168.1.10:5555' },
-    @{ Name = 'liuqin'; Address = '192.168.1.92:5555' }
+    @{ Name = 'G8142'; Model = 'G8142'; Addresses = @('192.168.1.35:5555') },
+    @{ Name = 'NX809J'; Model = 'NX809J'; Addresses = @('192.168.1.10:5555', '100.70.68.65:5555') },
+    @{ Name = 'liuqin'; Model = '23046RP50C'; Addresses = @('192.168.1.92:5555') }
 )
+$installStep = 'Android installs (3 devices, parallel)'
+if ($DryRun) { $installStep = 'Android device discovery (dry run, parallel)' }
 if (-not $SkipAndroid) {
-    $planned += 'Android fast build', 'Android APK + adb preflight', 'Android installs (3 devices, parallel)'
-    foreach ($device in $devices) { $planned += "Android install $($device.Name) [$($device.Address)]" }
+    if (-not $InstallOnly) { $planned += 'Android fast build' }
+    $planned += 'Android APK + adb preflight', $installStep
+    foreach ($device in $devices) { $planned += "Android install $($device.Name) [model $($device.Model)]" }
 }
 Push-Location -LiteralPath $repoRoot
 try {
-    Invoke-Step 'Clean old build data' { Clear-OldBuildData }
+    if (-not $InstallOnly) { Invoke-Step 'Clean old build data' { Clear-OldBuildData } }
     # Windows and Android build at the same time (they use different target directories); the player restart happens as
     # soon as the Windows build is done, while the Android build keeps running.
-    Invoke-Step 'Builds: Windows + Android in parallel' {
+    if (-not $InstallOnly) { Invoke-Step 'Builds: Windows + Android in parallel' {
         $phaseStarted = Get-Date
         $sampler = Start-RamSampler
         $script:windowsBuild = $null
@@ -393,17 +365,20 @@ try {
         }
         $script:buildWallSeconds = [math]::Round(((Get-Date) - $phaseStarted).TotalSeconds, 1)
         Write-Host ("  builds overlapped: wall {0:N1} s (Windows {1:N1} s + Android {2:N1} s counted from their own start)" -f $script:buildWallSeconds, [double](($results | Where-Object Step -like 'Windows fast build*' | Measure-Object Seconds -Sum).Sum), [double](($results | Where-Object Step -eq 'Android fast build' | Measure-Object Seconds -Sum).Sum))
-    }
+    } }
     if (-not $SkipAndroid) {
         $apk = Join-Path $repoRoot 'src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk'
         Invoke-Step 'Android APK + adb preflight' {
-            if (-not (Test-Path -LiteralPath $apk -PathType Leaf) -or (Get-Item -LiteralPath $apk).Length -le 0) { throw "Missing/empty APK: $apk" }
-            $script:apkTime = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId((Get-Item -LiteralPath $apk).LastWriteTimeUtc, 'Taipei Standard Time').ToString('yyyy-MM-dd HH:mm:ss') + ' UTC+8 (Taipei)'
+            if (-not $DryRun) {
+                if (-not (Test-Path -LiteralPath $apk -PathType Leaf) -or (Get-Item -LiteralPath $apk).Length -le 0) { throw "Missing/empty APK: $apk" }
+                $script:apkTime = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId((Get-Item -LiteralPath $apk).LastWriteTimeUtc, 'Taipei Standard Time').ToString('yyyy-MM-dd HH:mm:ss') + ' UTC+8 (Taipei)'
+            }
             $script:adb = Find-Adb
+            Start-AdbServer $script:adb
         }
-        Invoke-Step 'Android installs (3 devices, parallel)' {
+        Invoke-Step $installStep {
             $processes = @{}
-            foreach ($device in $devices) { $processes[$device.Name] = Start-DeviceInstall $device.Name $device.Address $apk $script:adb }
+            foreach ($device in $devices) { $processes[$device.Name] = Start-DeviceInstall $device $apk $script:adb }
             $deadline = (Get-Date).AddSeconds(300)
             while (($processes.Values | Where-Object { -not $_.HasExited })) {
                 if ((Get-Date) -gt $deadline) {
@@ -415,17 +390,24 @@ try {
             $failedDevices = @()
             $absentDevices = @()
             foreach ($device in $devices) {
-                $name = "Android install $($device.Name) [$($device.Address)]"
+                $name = "Android install $($device.Name) [model $($device.Model)]"
                 $path = Join-Path $logDirectory ("install-$($device.Name).json")
                 $result = if (Test-Path -LiteralPath $path) { Get-Content -LiteralPath $path -Encoding UTF8 -Raw | ConvertFrom-Json } else { $null }
                 $status = if ($result) { $result.result } else { 'FAILED' }
                 $seconds = if ($result) { [double]$result.seconds } else { 0 }
                 $detail = if ($result) { $result.detail } else { "no result file (timed out or crashed); log $logDirectory/install-$($device.Name).log" }
-                $results.Add([pscustomobject]@{ Step = $name; Result = $status; Seconds = $seconds; Detail = $detail })
+                $transport = if ($result) { $result.transport } else { $null }
+                $results.Add([pscustomobject]@{ Step = $name; Result = $status; Seconds = $seconds; Detail = $detail; Transport = $transport })
                 # A phone or tablet is a mobile device: being away from the network is normal, so only a device that
-                # answered and then failed to install counts as a failure.
-                if ($status -eq 'UNREACHABLE') { $absentDevices += $device.Name } elseif ($status -ne 'OK') { $failedDevices += $device.Name }
+                # answered and then failed to install counts as a failure. FOUND is the dry-run success.
+                if ($status -eq 'UNREACHABLE') { $absentDevices += $device.Name } elseif ($status -ne 'OK' -and $status -ne 'FOUND') { $failedDevices += $device.Name }
                 Write-Host ("{0,-8} {1,-11} {2,6:N1} s  {3}" -f $device.Name, $status, $seconds, $detail)
+                if ($result) {
+                    Write-Host ("           {0}; {1}" -f $result.devicesList, $result.mdns)
+                    foreach ($candidate in @($result.candidates)) {
+                        Write-Host ("           {0,-22} {1,-6} {2,5:N2}-{3,5:N2} s  {4}  [{5}]" -f $candidate.address, $candidate.source, [double]$candidate.start, [double]$candidate.end, $candidate.outcome, $candidate.log)
+                    }
+                }
             }
             if ($absentDevices.Count -gt 0) { Write-Host ("  not on the network (normal for a mobile device): {0}" -f ($absentDevices -join ', ')) }
             if ($failedDevices.Count -gt 0) { throw "Install failed on: $($failedDevices -join ', ')" }
@@ -454,11 +436,18 @@ finally {
         android = -not $SkipAndroid
         buildWallSeconds = $script:buildWallSeconds
         ram = $script:ramInfo
-        steps = @($results | ForEach-Object { [pscustomobject]@{ step = $_.Step; result = $_.Result; seconds = $_.Seconds; detail = $_.Detail } })
+        steps = @($results | ForEach-Object {
+                $row = [pscustomobject]@{ step = $_.Step; result = $_.Result; seconds = $_.Seconds; detail = $_.Detail }
+                if ($_.PSObject.Properties['Transport'] -and $_.Transport) { $row | Add-Member -NotePropertyName transport -NotePropertyValue $_.Transport }
+                $row
+            })
     }
-    $historyDirectory = Join-Path $repoRoot 'release'
-    if (-not (Test-Path -LiteralPath $historyDirectory)) { New-Item -ItemType Directory -Path $historyDirectory -Force | Out-Null }
-    Add-Content -LiteralPath (Join-Path $historyDirectory 'build-all-timings.jsonl') -Value ($timings | ConvertTo-Json -Depth 5 -Compress) -Encoding UTF8
+    # A dry run builds and installs nothing, so it stays out of the timing history.
+    if (-not $DryRun) {
+        $historyDirectory = Join-Path $repoRoot 'release'
+        if (-not (Test-Path -LiteralPath $historyDirectory)) { New-Item -ItemType Directory -Path $historyDirectory -Force | Out-Null }
+        Add-Content -LiteralPath (Join-Path $historyDirectory 'build-all-timings.jsonl') -Value ($timings | ConvertTo-Json -Depth 5 -Compress) -Encoding UTF8
+    }
     # Device rows repeat the time already counted by the parallel install step, so they stay out of the per-platform sums.
     $deviceRows = @($results | Where-Object { $_.Step -match '^Android install .+ \[' })
     $platformRows = @($results | Where-Object { $_.Step -notmatch '^Android install .+ \[' })
