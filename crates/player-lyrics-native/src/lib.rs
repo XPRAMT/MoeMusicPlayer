@@ -105,7 +105,8 @@ impl PlayState {
     }
 }
 
-/// A reading of the audio engine's own clock: the backend's played position `position_ms` as read at `at`.
+/// A reading of the audio engine's own clock: the backend's played position `position_ms` at the instant `at` it was
+/// read (the engine's measured position advanced to that instant, `PlaybackSnapshot::position_now`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AudioClock {
     pub position_ms: f64,
@@ -113,7 +114,8 @@ pub struct AudioClock {
     pub playing: bool,
 }
 
-/// Reads the audio engine's clock (cheap; called on every frame while lyrics move).
+/// Reads the audio engine's clock (cheap; called once per playback sample, `clock::SAMPLE_INTERVAL_MS`, and after a
+/// change of track, state or a manual jump).
 pub type ClockSource = std::sync::Arc<dyn Fn() -> Option<AudioClock> + Send + Sync>;
 
 /// Reads what the audio engine is doing for 「暫停時隱藏」 (`None`: no player). Called on the renderer thread when it
@@ -128,6 +130,9 @@ pub struct PlaybackSample {
     pub state: PlayState,
     pub position_ms: f64,
     pub duration_ms: Option<f64>,
+    /// The page's count of manual jumps (a seek or track change the app itself sent, `force` of the page's clock); a
+    /// new value makes the renderer's clock jump too. `None`: unknown.
+    pub manual_jump_id: Option<u64>,
 }
 
 /// The look of one window, from `TaskbarLyricsSettings` / `FloatingLyricsSettings`.

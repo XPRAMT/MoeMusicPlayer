@@ -52,6 +52,7 @@ fn main() {
         },
         position_ms: started.elapsed().as_secs_f64() * 1000.0,
         duration_ms: Some(400_000.0),
+        manual_jump_id: None,
     };
     // The engine's state: read by the renderer at start and at each `activity_changed` wake-up.
     let engine_playing = Arc::new(AtomicBool::new(true));

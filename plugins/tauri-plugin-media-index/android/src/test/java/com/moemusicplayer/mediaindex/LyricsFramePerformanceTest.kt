@@ -213,23 +213,6 @@ class LyricsFramePerformanceTest {
     }
 
     @Test
-    fun fractionalClockSmoothingEqualsTheWholeMillisecondOne() {
-        val random = Random(9)
-        repeat(500) {
-            val previous = random.nextInt(100_000).toDouble()
-            val previousAt = random.nextInt(100_000).toLong()
-            val reported = random.nextInt(100_000).toLong()
-            val reportedAt = random.nextInt(100_000).toLong()
-            val now = previousAt + random.nextInt(40)
-            val playing = random.nextBoolean()
-            val has = random.nextBoolean()
-            val expected = FloatingLyricsRules.smoothPositionMs(if (has) previous else null, previousAt, reported, reportedAt, now, playing)
-            val actual = FloatingLyricsRules.smoothPosition(previous, has, previousAt.toDouble(), reported, reportedAt.toDouble(), now.toDouble(), playing)
-            assertEquals(expected, actual, 0.0)
-        }
-    }
-
-    @Test
     fun finalArrivalFromTheEstimateMadeOnce() {
         for (text in listOf("", "a", "最後一句", "Aが🙂")) {
             for (end in listOf(null, 6_200L, 100_000L)) {

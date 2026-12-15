@@ -142,12 +142,18 @@ struct NativePlaybackSnapshot {
     /// The player's speed at that reading; absent means 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     speed: Option<f64>,
+    /// The reading's interval (`player_output_rules::position::reading_interval_ms`: how often the sink measures plus
+    /// how often the service reports); a reading is advanced by at most two of them. Without it the position is not
+    /// advanced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    position_interval_ms: Option<u64>,
 }
 
 impl NativePlaybackSnapshot {
     /// This module changed `position_ms` or `state` itself: the service's reading time no longer describes them.
     fn forget_reading_time(&mut self) {
         self.position_at_nanos = None;
+        self.position_interval_ms = None;
     }
 }
 
@@ -165,6 +171,7 @@ impl Default for NativePlaybackSnapshot {
             error: None,
             position_at_nanos: None,
             speed: None,
+            position_interval_ms: None,
         }
     }
 }
@@ -176,6 +183,8 @@ struct PositionReading {
     reported_ms: u64,
     at_nanos: u64,
     speed: f64,
+    /// The reading's interval (capping the advance at two of them).
+    interval_ms: u64,
 }
 
 /// What `playback_get_snapshot` hands out: the snapshot as last published, plus the reading its position came from.
@@ -190,7 +199,6 @@ impl PublishedSnapshot {
     fn at(&self, now_nanos: Option<u64>) -> PlaybackSnapshot {
         let mut snapshot = self.snapshot.clone();
         if let (Some(reading), Some(now_nanos)) = (self.reading, now_nanos) {
-            // The service reports a stall itself (`buffering`), so the reading's age is not capped.
             snapshot.position_ms = player_output_rules::position::extrapolate_position_ms(
                 reading.reported_ms,
                 reading.at_nanos,
@@ -198,7 +206,7 @@ impl PublishedSnapshot {
                 reading.speed,
                 snapshot.duration_ms,
                 snapshot.state == "playing",
-                None,
+                reading.interval_ms,
             );
         }
         snapshot
@@ -336,6 +344,9 @@ struct NativeEvent {
     /// When `position_ms` became the player's position (CLOCK_MONOTONIC), on a transport seek.
     #[serde(default)]
     position_at_nanos: Option<u64>,
+    /// That position's reading interval (see [`NativePlaybackSnapshot::position_interval_ms`]).
+    #[serde(default)]
+    position_interval_ms: Option<u64>,
     snapshot: Option<NativePlaybackSnapshot>,
     /// On a failed load: the track that was playing was left alone (the new file could not be opened first), so
     /// nothing of the old state is lost (ADR 0036).
@@ -1644,6 +1655,7 @@ impl AndroidActor {
             error: Some(error.to_owned()),
             position_at_nanos: None,
             speed: None,
+            position_interval_ms: None,
         };
         self.meter.reset_segment(&self.native, Instant::now());
         if self.queue.is_some() {
@@ -1829,6 +1841,7 @@ impl AndroidActor {
                     self.meter.seal_segment(&self.native, Instant::now());
                     self.native.position_ms = position;
                     self.native.position_at_nanos = event.position_at_nanos;
+                    self.native.position_interval_ms = event.position_interval_ms;
                     self.meter.reset_segment(&self.native, Instant::now());
                     let _ = self.checkpoint_position(true);
                 }
@@ -1935,10 +1948,12 @@ impl AndroidActor {
         let reading = self.native.track_id.as_ref().and_then(|_| {
             self.native
                 .position_at_nanos
-                .map(|at_nanos| PositionReading {
+                .zip(self.native.position_interval_ms)
+                .map(|(at_nanos, interval_ms)| PositionReading {
                     reported_ms: self.native.position_ms,
                     at_nanos,
                     speed: self.native.speed.unwrap_or(1.0),
+                    interval_ms,
                 })
         });
         let published = PublishedSnapshot { snapshot, reading };
@@ -2476,6 +2491,7 @@ mod tests {
                 reported_ms: 1_000,
                 at_nanos: 10 * MS,
                 speed: 1.0,
+                interval_ms: 260,
             }),
         };
         assert_eq!(snapshot("playing").at(Some(260 * MS)).position_ms, 1_250);
@@ -2501,6 +2517,7 @@ mod tests {
                 reported_ms: 1_000,
                 at_nanos: 10 * MS,
                 speed: 1.0,
+                interval_ms: 260,
             }),
         };
         assert_eq!(published.at(None).position_ms, 1_000);
@@ -2569,7 +2586,7 @@ mod tests {
         let fixtures = [
             r#"{"v":1,"kind":"service_ready","eventId":"1","serviceGeneration":2,"snapshot":{"serviceGeneration":2,"loadInstance":0,"trackId":null,"mediaKey":null,"state":"empty","positionMs":0,"durationMs":null,"volume":1.0,"error":null}}"#,
             r#"{"v":1,"kind":"ack","eventId":"3","commandId":"load-9","requestId":"8","serviceGeneration":2,"snapshot":{"serviceGeneration":2,"loadInstance":1,"trackId":"track-1","mediaKey":"load-9","state":"paused","positionMs":1200,"durationMs":5000,"volume":1.0,"error":null}}"#,
-            r#"{"v":1,"kind":"snapshot","eventId":"4","serviceGeneration":2,"snapshot":{"serviceGeneration":2,"loadInstance":1,"trackId":"track-1","mediaKey":"load-9","state":"playing","positionMs":1450,"durationMs":5000,"volume":1.0,"error":null,"positionAtNanos":987654321000,"speed":1.25}}"#,
+            r#"{"v":1,"kind":"snapshot","eventId":"4","serviceGeneration":2,"snapshot":{"serviceGeneration":2,"loadInstance":1,"trackId":"track-1","mediaKey":"load-9","state":"playing","positionMs":1450,"durationMs":5000,"volume":1.0,"error":null,"positionAtNanos":987654321000,"speed":1.25,"positionIntervalMs":260}}"#,
             r#"{"v":1,"kind":"ended","eventId":"5","serviceGeneration":2,"trackId":"track-1","mediaKey":"load-9","loadInstance":1}"#,
         ];
         let ready: NativeEvent =
@@ -2595,17 +2612,22 @@ mod tests {
             Some(987_654_321_000)
         );
         assert_eq!(snapshot.snapshot.as_ref().unwrap().speed, Some(1.25));
+        assert_eq!(
+            snapshot.snapshot.as_ref().unwrap().position_interval_ms,
+            Some(260)
+        );
         // An event from before the reading time existed: nothing to advance from.
         assert_eq!(ack.snapshot.as_ref().unwrap().position_at_nanos, None);
         assert_eq!(ack.snapshot.as_ref().unwrap().speed, None);
         let null_time: NativeEvent = serde_json::from_str(fixtures[0]).unwrap();
         assert_eq!(null_time.snapshot.unwrap().position_at_nanos, None);
         let seek: NativeEvent = serde_json::from_str(
-            r#"{"v":1,"kind":"transport","eventId":"6","action":"seek","positionMs":3000,"positionAtNanos":42000000,"trackId":"track-1","mediaKey":"load-9","loadInstance":1}"#,
+            r#"{"v":1,"kind":"transport","eventId":"6","action":"seek","positionMs":3000,"positionAtNanos":42000000,"positionIntervalMs":250,"trackId":"track-1","mediaKey":"load-9","loadInstance":1}"#,
         )
         .expect("Kotlin transport seek fixture");
         assert_eq!(seek.position_ms, Some(3_000));
         assert_eq!(seek.position_at_nanos, Some(42_000_000));
+        assert_eq!(seek.position_interval_ms, Some(250));
         let ended: NativeEvent = serde_json::from_str(fixtures[3]).expect("Kotlin ended fixture");
         assert_eq!(ended.load_instance, Some(1));
         assert_eq!(ended.media_key.as_deref(), Some("load-9"));
@@ -2626,6 +2648,7 @@ mod tests {
             error: None,
             position_at_nanos: None,
             speed: None,
+            position_interval_ms: None,
         };
         let stale_position = NativePlaybackSnapshot {
             position_ms: 950,
@@ -2658,6 +2681,7 @@ mod tests {
             track_id: Some(track_id),
             position_ms: None,
             position_at_nanos: None,
+            position_interval_ms: None,
             snapshot: None,
             retained: None,
         };
@@ -2683,6 +2707,7 @@ mod tests {
             error: None,
             position_at_nanos: None,
             speed: None,
+            position_interval_ms: None,
         };
         let load = NativeCommand {
             v: 1,
@@ -2767,6 +2792,7 @@ mod tests {
             error: None,
             position_at_nanos: None,
             speed: None,
+            position_interval_ms: None,
         };
         meter.observe(&playing(100), start);
         meter.observe(&playing(349), start + Duration::from_millis(250));
@@ -2794,6 +2820,7 @@ mod tests {
             error: None,
             position_at_nanos: None,
             speed: None,
+            position_interval_ms: None,
         };
         meter.observe(&snapshot(first, "playing", 100), start);
         meter.observe(

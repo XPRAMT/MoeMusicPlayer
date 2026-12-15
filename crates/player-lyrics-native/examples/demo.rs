@@ -135,6 +135,7 @@ fn main() {
         state: PlayState::Playing,
         position_ms: 0.0,
         duration_ms: Some(600_000.0),
+        manual_jump_id: None,
     });
     r.set_activity_source(std::sync::Arc::new(|| {
         Some(player_lyrics_native::pause_hide::Activity::Playing)

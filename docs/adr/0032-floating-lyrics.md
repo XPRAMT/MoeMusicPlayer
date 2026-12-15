@@ -130,8 +130,8 @@ configured separately, and a way to make it ignore the mouse or finger once it i
   `PlaybackService.overlaySample()` returns ExoPlayer `currentPosition`, which only advances in coarse steps, and
   `LyricLineView` only invalidates when the progress changes, so the line moved only at those steps. Fix: the
   overlay carries the position on from the last report by the elapsed `uptimeMillis` while playing
-  (`FloatingLyricsRules.smoothPositionMs`; a report slightly behind is held so the text never steps back, a jump of
-  more than 250 ms resyncs), so every Choreographer frame has new progress and is drawn.
+  (then `FloatingLyricsRules.smoothPositionMs`; replaced by the shared playback clock, see the GL clock below), so every
+  Choreographer frame has new progress and is drawn.
 
 ## Amendment (2026-10-23): shadow room, 「移動到狀態列」 is a move only
 
@@ -446,12 +446,15 @@ own: the app's main thread, which the WebView shares, pays nothing per frame.
 - **Clock.** `PlaybackService` publishes an immutable `ClockSnapshot` (track, generation, position, anchor, playing,
   speed, active, duration) into `LyricsClock.snapshot` on the player's (main) thread on every player event
   (`onIsPlayingChanged`, `onPositionDiscontinuity`, `onMediaItemTransition`, `onPlaybackStateChanged`,
-  `onPlaybackParametersChanged`) and, while the GL overlay exists and the player plays, re-anchors at every step of
-  ExoPlayer's coarse position (40 ms poll; the anchor sits in the middle of the poll interval). The anchor is
-  `System.nanoTime()`, the same base as `Choreographer`'s frame time (CLOCK_MONOTONIC; `elapsedRealtimeNanos` is
-  CLOCK_BOOTTIME and would differ after a suspend). The render thread extrapolates `position + (frame time - anchor) *
-  speed` and smooths it with `smoothPosition` (a drift under 250 ms is slewed and never steps back, a larger jump is
-  taken as is).
+  `onPlaybackParametersChanged`) and, while the GL overlay exists, every 40 ms (`CLOCK_POLL_MS`) with the newest position.
+  The position is the one the service reports to Rust (`reportedPosition`: the output sink's own record and its time;
+  not sounding yet = held at the start of the course, not carried), with its interval (the sink's measured update
+  interval plus the poll's). The anchor is `System.nanoTime()`, the same base as `Choreographer`'s frame time
+  (CLOCK_MONOTONIC; `elapsedRealtimeNanos` is CLOCK_BOOTTIME and would differ after a suspend). The render thread
+  (`ClockModel`) runs the shared playback clock (`PlaybackClockRules`, ADR 0028, the same rule as the page and the
+  Windows renderer): every `SAMPLE_INTERVAL_MS`, and at once after a wake publication, it advances the reading to the
+  frame time (`extrapolatePositionMs`, at most two intervals) and applies it as a sample; a seek discontinuity is a
+  manual jump.
 - **Planning** is a pure function, `LyricsFramePlanner`: clock + model + look -> `FrameParams` (strip offset and cell
   window, line indices and x, karaoke edge x, whether anything moves, the lyrics time of the next change). Same rules
   and shared vectors as the Windows planner, on a fractional clock. Positions are rounded to 1/8 px while moving and to whole

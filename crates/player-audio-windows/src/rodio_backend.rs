@@ -58,7 +58,7 @@ use crate::resample::{needs_resampling, Resampled};
 use crate::{
     accepted_pull_interval, AudioBackend, AudioError, DsdOptions, DsdSettings, DseeHxState,
     OutputStatus, PositionMeasurement, PositionReading, ResamplingConfig, ResamplingConversion,
-    ResamplingInfo, ResamplingMode, MEASUREMENT_MAX_AGE_PULLS,
+    ResamplingInfo, ResamplingMode,
 };
 use player_output_rules::{FailureClass, Trigger};
 
@@ -1590,7 +1590,7 @@ impl PullStamp {
         }
         Some(PositionMeasurement {
             at: self.epoch + Duration::from_nanos(last - 1),
-            max_age: Some(Duration::from_nanos(interval) * MEASUREMENT_MAX_AGE_PULLS),
+            interval: Duration::from_nanos(interval),
         })
     }
 }
@@ -3366,10 +3366,10 @@ mod tests {
             measured.at >= before && measured.at <= after,
             "the measurement is the time of the latest pull"
         );
-        let max_age = measured.max_age.expect("the cadence is known");
+        let interval = measured.interval;
         assert!(
-            max_age >= Duration::from_millis(2) && max_age < Duration::from_secs(1),
-            "{max_age:?}"
+            interval >= Duration::from_millis(1) && interval < Duration::from_millis(500),
+            "{interval:?}"
         );
 
         // The worker reads again without a new pull: the same measurement.
@@ -3384,8 +3384,7 @@ mod tests {
         let resumed = track.position_reading().measured.expect("measured again");
         assert!(resumed.at > measured.at);
         assert_eq!(
-            resumed.max_age,
-            Some(max_age),
+            resumed.interval, interval,
             "the cadence is the stream's and carries over"
         );
 

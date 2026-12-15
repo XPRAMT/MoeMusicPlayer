@@ -38,7 +38,7 @@ use crate::rodio_backend::{default_output_device_id, open_decoder_with, AudioDec
 use crate::{
     AudioBackend, AudioError, DsdSettings, DseeHxState, ExclusiveDiagnostics, ExclusiveInfo,
     ExclusiveRetryState, OutputStatus, PositionMeasurement, PositionReading, ResamplingConfig,
-    ResamplingConversion, ResamplingInfo, ResamplingMode, MEASUREMENT_MAX_AGE_PULLS,
+    ResamplingConversion, ResamplingInfo, ResamplingMode,
 };
 
 /// Milliseconds on a monotonic clock (replaceable in tests).
@@ -993,10 +993,7 @@ impl AudioBackend for ExclusiveBackend {
         // Before the track's first frame is audible the position stands at its start: nothing to advance yet.
         let measured = match (pulled_at, pull_interval) {
             (Some(at), Some(interval)) if !self.paused && played > latency => {
-                Some(PositionMeasurement {
-                    at,
-                    max_age: Some(interval * MEASUREMENT_MAX_AGE_PULLS),
-                })
+                Some(PositionMeasurement { at, interval })
             }
             _ => None,
         };
@@ -1813,7 +1810,7 @@ mod tests {
         let reading = backend.position_reading();
         let measured = reading.measured.unwrap();
         assert!(Instant::now().duration_since(measured.at) < Duration::from_secs(1));
-        assert!(measured.max_age.is_some_and(|age| age > Duration::ZERO));
+        assert!(measured.interval > Duration::ZERO);
         assert!(reading.position > Duration::ZERO);
         // The render thread keeps asking: each request dates the position anew.
         wait_until("a newer measurement", || {

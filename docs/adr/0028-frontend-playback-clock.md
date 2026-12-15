@@ -16,17 +16,38 @@ playback-state events, so the poll did two jobs at once: animating the position 
   any playback command, when the page becomes visible, on window focus, on `audio-devices-changed` and when the clock
   reaches the end of the track.
 - `src/lib/playback-clock.ts` estimates the position between samples: base position + elapsed `performance.now()`
-  time × rate (1 while playing, 0 otherwise), clamped to 0..duration. Corrections: deviation < 30 ms ignored;
-  30–250 ms absorbed by a rate change over 750 ms (rate stays above 0, so never backwards); anything larger, a new
-  track, a play/pause change or a new duration jumps and bumps `jumpId`.
+  time × rate while playing (standing still otherwise), clamped to 0..duration.
+- The shown position never moves back or skips, except for a manual jump or a repeat (user decision, 2026-11-16:
+  「除手動與循環外不倒退不跳動，只用變速」); every other correction is a change of speed. Values are the constants in
+  `playback-clock.ts`. Jumps (bump `jumpId`): a seek or a track change the app sent itself (`force`: `App.svelte`
+  passes it for the reply of `seekPlayback`, of the "previous restarts the track" seek and of every command that
+  starts a track; play and pause are not forced), a new track id (natural advance, previous/next, a choice), and any
+  sample more than `JUMP_DEVIATION_MS` (1 s) away from the shown estimate in either direction, whatever the play
+  state: a seek nobody told the page about (SMTC, a headset, another window) or a repeat-one back to the start. The
+  1 s threshold (it was 250 ms) is the user's decision; since the app's own seeks are forced, it only has to catch
+  seeks from outside, and anything smaller is treated as the backend correcting its own position.
+  - Playing: a deviation under `IGNORE_DEVIATION_MS` (30 ms) is ignored (the same object is returned, nothing
+    reruns); a larger one is absorbed from the shown estimate by `convergencePlan`: rate = 1 + deviation /
+    `CONVERGE_MS` (750 ms), clamped to `MIN_CONVERGE_RATE`..`MAX_CONVERGE_RATE` (1/3..3), for as long as it takes to
+    absorb the whole deviation at that rate (750 ms unless clamped; 1 s behind: 2.33 × for 750 ms; 1 s ahead: 1/3 ×
+    for 1000 / (1 − 1/3) = 1500 ms). The limits 1/3 and 3 are the user's decision: a clock ahead of the real position
+    never stops or moves back. Within the 1 s threshold an unclamped plan stays at or below 2.33 ×, so the upper limit
+    is reached only by deviations the threshold already jumps.
+  - Not playing (paused, buffering, stopped, ended): the clock holds the shown estimate (it is not aligned with the
+    backend, so a pause never steps back to the paused position); later not-playing samples within 1 s change
+    nothing, beyond 1 s jump (a seek while paused). Playing again starts from the held position, and the resuming
+    sample's own deviation is applied at once with the rules above (absorbed by a change of speed up to 1 s, a jump
+    beyond; rate 1 when it is negligible), not left to the next sample (user decision).
+  - A new duration is taken over without a jump (the estimate stays clamped to it).
 - A snapshot's position is the position at the moment the snapshot is read, on every platform; the clock treats it
   as "now". Windows: the engine's position moved in whole output buffers (rodio counts the samples each CPAL callback
   takes, in ~50 ms steps), and the worker copied it every 40 ms, so a plain copy was 0–50 ms old and the clock was
   pulled late. Both Windows backends now date the position where the audio is taken (shared mode: `PullClock`, the
   outermost source the CPAL callback pulls; exclusive: the render thread's `SampleRing::pop_into`), the snapshot keeps
   that measurement (`position_measured`), and `WindowsPlaybackService::snapshot` advances it to now with the same
-  `player_output_rules::position::extrapolate_position_ms` as Android, capped at two pull intervals so a stalled
-  callback stands still; any position the worker sets (load, seek, pause, play, a new state) is not advanced until the
+  `player_output_rules::position::extrapolate_position_ms` as Android, capped at two reading intervals (the pull interval
+  plus the worker's copy interval, `reading_interval_ms`, the same cap rule as Android) so a stalled callback stands
+  still; any position the worker sets (load, seek, pause, play, a new state) is not advanced until the
   audio thread measures again. Exclusive mode subtracts the endpoint buffer; shared mode cannot (rodio does not expose
   the callback's playback timestamp). Android's `PlaybackService` reports
   `player.currentPosition` only every 250 ms (`SNAPSHOT_SAMPLE_INTERVAL_MS`), so a plain copy was old when the page
@@ -37,8 +58,9 @@ playback-state events, so the poll did two jobs at once: animating the position 
   next to the published snapshot (`PublishedSnapshot`) and `snapshot()` (what `playback_get_snapshot` returns), as
   well as a command's reply, advances it to the moment it is handed out: while the state is `playing`, position =
   reported + (now − read time) × speed, clamped to the track length and never below the reported position
-  (`player_output_rules::position::extrapolate_position_ms`, no age cap since the service reports stalls as
-  `buffering`; now from `libc::clock_gettime(CLOCK_MONOTONIC)`, the same clock as Kotlin's). Paused,
+  (`player_output_rules::position::extrapolate_position_ms`, capped at two reading intervals like Windows: the service
+  sends `positionIntervalMs`, the sink's measured update interval plus its own report interval, so a blocked playback
+  thread stands still; now from `libc::clock_gettime(CLOCK_MONOTONIC)`, the same clock as Kotlin's). Paused,
   buffering, stopped, ready and ended states, events without a reading time, and any position the actor sets itself
   (end of track, pause/play without a snapshot) are not advanced. The session checkpoint and the listening meter keep
   the reported position: they are not shown live, and the meter measures time between readings itself. The page
@@ -58,35 +80,31 @@ playback-state events, so the poll did two jobs at once: animating the position 
   the track still plays what it holds, but `getTimestamp` fails once it is stopped (AOSP `AudioTrack.cpp`), so the
   position at the stop runs on at 1 × up to what was written. The USB exclusive output (its own device frame count) and
   any speed other than 1 × keep the sink's answer. Not changed: the page clock runs from the held position at once; a
-  sample that still sees it held is taken as a stall (the bar freezes where it is shown and resumes when the real
-  position moves, see the stall rule above).
-- Stalls never move the clock back. When a remote stream waits for data the backend still reports "playing" while its
-  position stands still; plain extrapolation ran ~500 ms ahead, the next sample jumped it back, and the bar and the
-  lyrics showed a sawtooth with the poll period. The clock keeps the previous sample (`lastSample`, a class instance
-  so Svelte's deep `$state` does not proxy it; ignored samples update it in place and still return the same clock, so
-  nothing reruns). A playing sample is stalled when at least `STALL_MIN_WALL_MS` (250 ms, half a poll) passed since
-  the previous one and the position advanced by less than `STALL_MAX_RATE` (0.5) of that time without going back by
-  more than 30 ms. A stalled sample 30 ms–`STALL_HOLD_MAX_MS` (1000 ms, two polls) behind the estimate freezes the
-  clock where it is shown (`frozen`, rate 0, `playing` stays true). A frozen clock stays put until the real position
-  is within 30 ms of it, or is moving again (not stalled) and at most 250 ms behind; then it resumes from the frozen
-  position with the usual convergence (rate > 0). So it only waits, at most about the time it had shown ahead. Still
-  jumping at once: a new track, state or duration, `force` (user seeks), a sample ahead by more than 250 ms, and a
-  sample behind by more than 1000 ms (e.g. an external seek back, or a stall after a long gap between samples). An
-  external seek back by less than about 250 ms looks like a stall and is waited out instead of jumped.
-- Freeze and resume do not bump `jumpId` (they are not seeks); they bump `runKey`. While frozen
-  `playbackClockRunning` is false: `msUntilPlaybackPosition` returns null (no cue or second timers), the estimate is
-  the frozen position, `playbackProgressRun` parks the bar, and the Now Playing karaoke sweep stops; on resume each
-  restarts from the frozen position.
+  sample that still sees it held is just a clock ahead of the backend (slowed, at least 1/3 ×, see above).
+- Stalls (the backend still says "playing" while its position stands still, e.g. a remote stream waiting for data)
+  have no rule of their own: plain extrapolation runs ahead of them, so the next samples slow the clock to 1/3 ×, and
+  only a stall that lets it get more than 1 s ahead jumps back. This replaced a stall detector that froze the clock
+  (rate 0, `frozen`, `runKey`, `STALL_*` constants, the previous sample kept for comparison): a frozen bar broke the
+  "never stop" rule, and the detector also treated a short external seek back as a stall. `playbackClockRunning` is
+  now just "playing".
 - The progress bar is a Web Animation (`src/lib/progress-run.js`, `use:progressRun`) from the current ratio to 1
   over the remaining time, and it animates `transform` only, so it runs on the compositor and costs no style, layout or
   paint work per frame. The glow track is a fixed gradient band 3 × the track wide (`.progress-band`, translated by
   ratio / 3 of its own width) and the thumb sits in a mover as wide as its travel (`.progress-thumb-mover`, translated
   by ratio × 100%), so both positions are percentage based and a width change needs no position recalculation. It
-  restarts from the current estimate (so the thumb never moves when it restarts) when `jumpId`, the play state,
-  `convergeId` or `runKey` (stall freeze/resume) changes or a drag ends.
-  - Smooth corrections: `run()` in the clock bumps `convergeId` whenever it starts a convergence (a 30–250 ms
-    deviation, also on a stall resume that has one to absorb; ignored samples return the same clock and change
-    nothing). `playbackProgressRun` then describes the run in two parts: from the estimate to the position at
+  restarts from the current estimate (so the thumb never moves when it restarts) when `jumpId`, the play state or
+  `convergeId` changes or a drag ends.
+  - Anchoring: a run starts at the instant its ratio was computed. `PlaybackProgress.svelte` takes one
+    `performance.now()` (`at`) for `playbackProgressRun` and passes it on (`ProgressMotion.at`); `progressRun` sets
+    each new animation's `startTime` to it (`anchorAnimation`; the main document's timeline has the same time base as
+    `performance.now()`). Why: a new Web Animation is "play pending" and only gets its start time when the next frame
+    is committed; measured on Windows right after a restart, the first play started the run about 90 ms late, so the
+    thumb stood still that long and then ran about 90 ms behind the clock until the next restart (a pause), which
+    then jumped it forward. Setting `currentTime` instead would not help: the pending play still takes its start from
+    the late ready time. The resize re-stepping (`setKeyframes`) never touches the start. The karaoke sweep is
+    anchored the same way (below).
+  - Smooth corrections: the clock bumps `convergeId` whenever it starts a convergence (a deviation between the
+    ignore and the jump thresholds while playing; ignored samples return the same clock and change nothing). `playbackProgressRun` then describes the run in two parts: from the estimate to the position at
     `convergeUntil` (`via`, reached `convergeUntil − now` later) at the converging rate, then to the end at rate 1;
     when the track would end before `convergeUntil`, it is one part to the end at the converging rate. So the thumb
     equals `estimatePlaybackPosition` at every moment (less than one step behind) and the rate stays above 0.
@@ -135,9 +153,8 @@ playback-state events, so the poll did two jobs at once: animating the position 
   A 500 ms poll sees a spell end up to 500 ms late (a 0.6 s spell could look like 1 s), so while it is `buffering` the poll
   timer is restarted at 100 ms (`playbackPollIntervalMs`, `BUFFERING_POLL_MS`) and goes back to 500 ms as soon as the
   state changes; no second poll, and minimized windows keep polling as before. Buffering samples are not "playing"
-  (`isPlaying && state === 'playing'`), so they park the clock and never reach the stall check; the playing sample
-  after them jumps and the next one comes 500 ms later, so `STALL_MIN_WALL_MS` keeps working
-  (`tests/playback-clock.test.mjs`). Every started cycle plays to its end, so it never snaps from a dimmed frame: a
+  (`isPlaying && state === 'playing'`), so they hold the clock where it is shown; the playing sample after them
+  resumes from there (`tests/playback-clock.test.mjs`). Every started cycle plays to its end, so it never snaps from a dimmed frame: a
   "pulsing" flag (`nextBufferingPulse`) is set once that second has passed and cleared only at a cycle boundary
   (`animationiteration` on the thumb) when buffering is over (`bufferingPulseStartMs`/`bufferingPulseStopMs`: 0.8 s of
   buffering never pulses; 1.3 s starts at 1.0 s and stops at 2.0 s); buffering again during that last cycle just
@@ -160,6 +177,16 @@ playback-state events, so the poll did two jobs at once: animating the position 
   `--dock-timeline-band`) and so stops at the line's top. Why not an absolutely positioned line over the dock top
   with a hit band centred on it (the first version): the line and the upper half of the hit area lay on the bottom
   of the content area and covered its horizontal scrollbar. Test `tests/dock-timeline-band.test.mjs`.
+- The Now Playing karaoke sweep (ADR 0041 D8) follows the clock's smooth corrections like the progress bar (user
+  decision): `playbackClockTimeline` gives the wall time at which the clock reaches each position
+  (`playbackClockTimeAt`, the inverse of the estimate) and the positions where its rate changes (the position now and
+  `playbackClockBend`, the same bend as the bar's `via`); `karaokeLineAnimation` lays the line's curve out on it with
+  a keyframe at each rate change, so the edge equals the clock's estimate at every moment. A new correction
+  (`convergeId`) restarts only the line's animations from the clock's position then (`karaokeLine`'s `update` on a
+  new `run`), on the layers already built: no new elements, no per-frame script, compositor only
+  (`tests/karaoke-clock-timeline.test.mjs`). While playing, its animations are anchored with `anchorAnimation` at the
+  instant the position and timeline were taken (`at`, also after a rebuild on resize, so the sweep carries on);
+  paused ones are held at the time they had reached.
 - Lyrics (Now Playing and taskbar) read the same clock and are woken by a timer at the next line start instead of
   recomputing per sample. The taskbar window no longer polls: the main window forwards each sample as
   `taskbar-lyrics-playback`, and the taskbar window asks with `taskbar-lyrics-playback-request` when it opens.
@@ -170,12 +197,19 @@ playback-state events, so the poll did two jobs at once: animating the position 
 
 - About 10 → 2 snapshot calls per second (20 → 2 with taskbar lyrics); no per-frame JS work for the bar.
 - Without backend events, a change the front end did not cause (end of track, SMTC/headset controls, buffering on a
-  remote source, output reopen) shows up within 500 ms; when a remote stream stalls the bar and the lyrics freeze up to
-  one poll ahead of the real position and wait for it instead of jumping back.
-- The native lyric windows (ADR 0034) do not use this clock: they follow the audio engine's own reading
-  (`position_ms` at `position_at`, the time the audio thread measured it), so during a stall in which no new
-  reading comes (a blocked callback) they keep extrapolating and correct once (slew or jump back) when the audio
-  moves again.
+  remote source, output reopen) shows up within 500 ms; when a remote stream stalls the bar and the lyrics slow down
+  (at least 1/3 ×) instead of jumping back, and jump back only once they are more than 1 s ahead.
+- The native lyric windows (ADR 0034) and the Android floating lyrics follow the same clock rule (user decision,
+  2026-11-16: shared features follow one rule on both platforms): its reference is Rust
+  `crates/player-output-rules/src/clock.rs` (the same constant names and values as `playback-clock.ts`), the Kotlin
+  mirror is `PlaybackClockRules.kt`, and `tests/fixtures/playback-clock-vectors.json` (generated from Rust) is checked by
+  Rust, `tests/playback-clock-vectors.test.mjs` and `PlaybackClockVectorsTest.kt`. Each reader samples at the page's pace
+  (`SAMPLE_INTERVAL_MS` = `PLAYBACK_POLL_MS`) and at once after a change of track or state or a manual jump; the rule is
+  laid out for that pace (a sample every frame would restart every correction). Windows reads the engine
+  (`PlaybackSnapshot::position_now`) and takes the page's manual jumps from the forwarded `manualJumpId`; Android reads
+  the position it reports to Rust (`reportedPosition`) and treats a Media3 seek discontinuity as a manual jump. Replaced:
+  the Windows renderer's own 4 ms / 250 ms / 750 ms correction and its audio-clock averaging (`plan::Motion`,
+  `AudioSync`), and Android's per-frame smoothing (`smoothPosition`, 250 ms jump, rate 0.5–1.5).
 - Later: a backend `playback-state-changed` event (position, rate, sequence) emitted on play/pause/seek/track change/
   buffering/output reopen for both Windows and Android would let the poll drop to a slow backstop.
 
@@ -183,4 +217,4 @@ playback-state events, so the poll did two jobs at once: animating the position 
 
 以下是目前仍有效的實作細節；AGENTS.md 只保留摘要與指向本節的連結。
 
-播放進度時鐘（ADR 0028）：主視窗每 500 ms 取播放快照（`App.svelte` 的 `PLAYBACK_POLL_MS`，最小化時照跑），之間由 `src/lib/playback-clock.ts` 推算（基準＋`performance.now()` 經過時間 × rate，限制在 0..曲長）；偏差 < 30 ms 忽略、30–250 ms 以 750 ms 微調速率（恆 > 0）、> 250 ms／換歌／狀態或曲長改變直接跳（`jumpId` +1）；卡住（播放中但位置不動，判定與門檻見上方 Decision）時凍結在畫面位置（`frozen`、`runKey` +1、不動 `jumpId`），不往回跳，真實位置追上或恢復前進且落後 ≤ 250 ms 才從凍結位置繼續（`playbackClockRunning`）；送指令後、`visibilitychange`、focus、`audio-devices-changed`、推算到曲長時立即再取。進度條：`PlaybackProgress.svelte` 的 `use:progressRun`（`src/lib/progress-run.js`）只在 `jumpId`／狀態／`convergeId`（平滑校正開始）／`runKey` 改變或拖動結束時，從目前推算位置以四分之一實體像素步進（每段各自 `steps(n)`，見上方 Decision）的 Web Animation 走到 1（`run.name` 交替作為重啟鍵；平滑校正期間分兩段：先以校正速率走到 `convergeUntil` 的位置，再以 1 倍速走到結尾，曲尾在校正結束前就到時只有一段），暫停或拖動時固定在該比例；只動畫 `transform`（`.progress-band` 寬 300% 的固定光暈漸層平移 ratio/3、`.progress-thumb-mover` 平移 ratio×100%），不動畫 `left`／`width`／漸層停點／自訂屬性，所以每幀不產生樣式重算或排版；Web Animation 不受 `prefers-reduced-motion` 影響，維持真實時間；光暈為固定形狀（±32% 後 34% 漸弱到底色 alpha），與舊版在軌道兩端夾限的停點僅在兩端約 32% 內有 ≤ 0.1 alpha 差異；經過時間文字每整秒重讀。`LyricsView` 只在下一句開始時由計時器喚醒（`nextCuePosition`＋`msUntilPlaybackPosition`）。上一首 3 秒判斷與鍵盤／手把快轉用 `currentPlaybackPositionMs()`。後端事件推送尚未做。測試 `tests/playback-clock.test.mjs`。
+播放進度時鐘（ADR 0028）：主視窗每 500 ms 取播放快照（`App.svelte` 的 `PLAYBACK_POLL_MS`，最小化時照跑），之間由 `src/lib/playback-clock.ts` 推算（基準＋`performance.now()` 經過時間 × rate，限制在 0..曲長）；除了 App 自己送出的跳轉與換曲（`force`）、換歌、偏差超過 `JUMP_DEVIATION_MS` 直接跳（`jumpId` +1）之外，畫面位置不倒退、不跳動（使用者定案）：偏差 < `IGNORE_DEVIATION_MS` 忽略，其餘以 `convergencePlan` 變速吸收（速度夾在 `MIN_CONVERGE_RATE`～`MAX_CONVERGE_RATE`，夾住時延長校正時間，剛好吸收完）；不在播放時停在當下推算值、不對齊後端，恢復播放從停住的位置出發並立即依該筆取樣變速；卡住（播放中但位置不動）沒有專屬規則，視為時鐘超前而減速；送指令後、`visibilitychange`、focus、`audio-devices-changed`、推算到曲長時立即再取。進度條：`PlaybackProgress.svelte` 的 `use:progressRun`（`src/lib/progress-run.js`）只在 `jumpId`／狀態／`convergeId`（平滑校正開始）／`runKey` 改變或拖動結束時，從目前推算位置以四分之一實體像素步進（每段各自 `steps(n)`，見上方 Decision）的 Web Animation 走到 1（`run.name` 交替作為重啟鍵；平滑校正期間分兩段：先以校正速率走到 `convergeUntil` 的位置，再以 1 倍速走到結尾，曲尾在校正結束前就到時只有一段），暫停或拖動時固定在該比例；只動畫 `transform`（`.progress-band` 寬 300% 的固定光暈漸層平移 ratio/3、`.progress-thumb-mover` 平移 ratio×100%），不動畫 `left`／`width`／漸層停點／自訂屬性，所以每幀不產生樣式重算或排版；Web Animation 不受 `prefers-reduced-motion` 影響，維持真實時間；光暈為固定形狀（±32% 後 34% 漸弱到底色 alpha），與舊版在軌道兩端夾限的停點僅在兩端約 32% 內有 ≤ 0.1 alpha 差異；經過時間文字每整秒重讀。`LyricsView` 只在下一句開始時由計時器喚醒（`nextCuePosition`＋`msUntilPlaybackPosition`）。上一首 3 秒判斷與鍵盤／手把快轉用 `currentPlaybackPositionMs()`。後端事件推送尚未做。測試 `tests/playback-clock.test.mjs`。

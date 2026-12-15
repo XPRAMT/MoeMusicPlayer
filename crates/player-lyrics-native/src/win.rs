@@ -55,6 +55,7 @@ use crate::{
     translation_weight, Chrome, Events, Kind, Look, LyricsData, PlayState, PlaybackSample,
     FLOATING_LINE_HEIGHT, TASKBAR_LINE_HEIGHT, TASKBAR_SIDE_PADDING_CSS,
 };
+use player_output_rules::clock;
 
 const WM_WAKE: u32 = WM_APP + 41;
 
@@ -1678,37 +1679,48 @@ fn update_tooltip(win: &mut Win, rect: RECT, text: &str) {
 
 // ---------------------------------------------------------------- renderer state
 
+/// The renderer's playback clock: the shared rule (`player_output_rules::clock`, ADR 0028), the same one the page's
+/// progress bar and lyrics follow, fed with the audio engine's own position (`ClockSource`, the position at the moment
+/// it is read) every `SAMPLE_INTERVAL_MS` and at once after a change of track, state or a manual jump; without an
+/// engine, with the page's samples. The page's track, state and duration decide what is shown.
 struct Clock {
     track_id: Option<String>,
     state: PlayState,
-    motion: plan::Motion,
-    at: Instant,
     duration_ms: Option<f64>,
+    /// The shared clock (`None` until the first sample).
+    shared: Option<clock::PlaybackClock>,
+    /// Time base of `shared` (its milliseconds count from here).
+    epoch: Instant,
+    /// The page's count of manual jumps last seen (a new one forces the next sample to jump).
+    manual_jump_id: Option<u64>,
+    /// The page's last position (the sample when there is no engine clock).
+    page_position_ms: f64,
+    /// When the last sample was applied.
+    sampled_at: Option<Instant>,
 }
 
 impl Clock {
-    fn dt(&self, now: Instant) -> f64 {
-        now.saturating_duration_since(self.at).as_secs_f64() * 1000.0
+    fn ms(&self, t: Instant) -> f64 {
+        t.saturating_duration_since(self.epoch).as_secs_f64() * 1000.0
     }
 
-    /// The drift correction still running at `now`: (rate, lyrics ms until it ends).
+    /// True while the shown position advances.
+    fn playing(&self) -> bool {
+        self.shared.as_ref().is_some_and(|c| c.playing)
+    }
+
+    /// The smooth correction still running at `now`: (rate, lyrics ms until it ends).
     fn slew(&self, now: Instant) -> Option<(f64, f64)> {
-        if self.state != PlayState::Playing {
-            return None;
-        }
-        self.motion.slew(self.dt(now))
+        let c = self.shared.as_ref()?;
+        let t = self.ms(now);
+        c.bend(t)
+            .map(|b| (c.rate, (b.position_ms - c.estimate(t)).max(0.0)))
     }
 
     fn position(&self, now: Instant) -> f64 {
-        let p = if self.state == PlayState::Playing {
-            self.motion.position(self.dt(now))
-        } else {
-            self.motion.base_ms
-        };
-        match self.duration_ms {
-            Some(d) if d > 0.0 => p.clamp(0.0, d),
-            _ => p.max(0.0),
-        }
+        self.shared
+            .as_ref()
+            .map_or(0.0, |c| c.estimate(self.ms(now)))
     }
 }
 
@@ -1722,8 +1734,6 @@ struct Renderer {
     events: Arc<dyn Events>,
     dirty: Vec<String>,
     source: Option<crate::ClockSource>,
-    sync: plan::AudioSync,
-    last_reading: Option<Instant>,
     /// False on Windows older than 10 1809, or without a dispatcher queue: no lyrics windows at all.
     supported: bool,
     /// 「暫停時隱藏」: the playback activity seen so far (one gate for every window; each window's own setting decides).
@@ -1765,17 +1775,18 @@ fn run(rx: Receiver<Cmd>, events: Arc<dyn Events>) {
         clock: Clock {
             track_id: None,
             state: PlayState::Stopped,
-            motion: plan::Motion::at(0.0),
-            at: Instant::now(),
             duration_ms: None,
+            shared: None,
+            epoch: Instant::now(),
+            manual_jump_id: None,
+            page_position_ms: 0.0,
+            sampled_at: None,
         },
         accent: DEFAULT_ACCENT,
         delay: None,
         events,
         dirty: Vec::new(),
         source: None,
-        sync: plan::AudioSync::default(),
-        last_reading: None,
         gate: PauseGate::new(),
         epoch: Instant::now(),
         activity_source: None,
@@ -1818,7 +1829,7 @@ fn run(rx: Receiver<Cmd>, events: Arc<dyn Events>) {
                 r.apply_pause_hide(None, true);
             }
         }
-        r.audio_sync();
+        r.sample_tick();
         r.refresh_dirty();
         if r.windows.values().any(|w| w.moving_until.is_some()) {
             // Per-frame commit: sample every moving window for the next frame, commit (the message pump runs the
@@ -1851,6 +1862,7 @@ fn run(rx: Receiver<Cmd>, events: Arc<dyn Events>) {
             .values()
             .filter_map(|w| w.wake_at)
             .chain(r.pause_due())
+            .chain(r.sample_due())
             .min();
         let mut timeout = DEVICE_CHECK.saturating_sub(last_check.elapsed());
         if let Some(at) = next {
@@ -1869,8 +1881,9 @@ fn run(rx: Receiver<Cmd>, events: Arc<dyn Events>) {
 
 /// Diagnostics: with `MOE_LYRICS_FRAME_LOG=<file>` every sampled frame appends
 /// `<ms> frame <id> <wake_ms> <sample_ms> <clock_ms> <offset> <committed 0|1>` (the renderer's playback clock at the sample time and
-/// the first per-frame property, the strip or the first row, as written) and every new audio-clock reading
-/// `<ms> audio <dt_ms> <audio_ms> <predicted_ms> <error_ms>`; ms since the first logged line.
+/// the first per-frame property, the strip or the first row, as written) and
+/// every applied playback sample `<ms> clock <clock_ms> <sample_ms> <shown_ms> rate <r> jump <n> converge <n>`; ms since the
+/// first logged line.
 fn frame_log(id: &str, woke: Instant, frame: Instant, clock_ms: f64, win: &Win, changed: bool) {
     let Some(first) = win.live.first() else {
         return;
@@ -1981,66 +1994,63 @@ impl Renderer {
         }
     }
 
-    /// Compares each new audio-clock reading with the renderer's clock; a window's mean error corrects the clock
-    /// gently (or jumps on a seek or stall).
-    fn audio_sync(&mut self) {
-        if self.clock.state != PlayState::Playing {
-            return;
+    /// When the next periodic sample of the engine's clock is due: every `SAMPLE_INTERVAL_MS` while a window shows
+    /// lyrics and the engine's clock is known (without it the page's samples are the samples).
+    fn sample_due(&self) -> Option<Instant> {
+        if self.source.is_none() || self.windows.is_empty() || !self.clock.state.shows_lyrics() {
+            return None;
         }
-        let Some(reading) = self.source.as_ref().and_then(|s| s()) else {
-            return;
+        let interval = Duration::from_secs_f64(clock::SAMPLE_INTERVAL_MS / 1000.0);
+        Some(
+            self.clock
+                .sampled_at
+                .map_or_else(Instant::now, |at| at + interval),
+        )
+    }
+
+    /// Takes the periodic sample when it is due.
+    fn sample_tick(&mut self) {
+        if self.sample_due().is_some_and(|at| at <= Instant::now()) {
+            self.sample(false);
+        }
+    }
+
+    /// Applies one sample to the clock with the shared rule: the engine's position at the moment it is read (the
+    /// page's last position without an engine clock); `force` for a manual jump. Re-plans only when the clock changed
+    /// (an ignored sample or a held pause changes nothing).
+    fn sample(&mut self, force: bool) {
+        let reading = self.source.as_ref().and_then(|s| s());
+        let (now, position_ms, playing) = match reading {
+            Some(r) => (r.at, r.position_ms, r.playing),
+            None => (
+                Instant::now(),
+                self.clock.page_position_ms,
+                self.clock.state == PlayState::Playing,
+            ),
         };
-        if !reading.playing || self.last_reading == Some(reading.at) {
+        let sample = clock::ClockSample {
+            track_id: self.clock.track_id.clone(),
+            position_ms,
+            playing: playing && self.clock.state.shows_lyrics(),
+            duration_ms: self.clock.duration_ms,
+        };
+        let at = self.clock.ms(now);
+        let next = clock::correct(self.clock.shared.as_ref(), &sample, at, force);
+        self.clock.sampled_at = Some(now);
+        if self.clock.shared.as_ref() == Some(&next) {
             return;
         }
-        self.last_reading = Some(reading.at);
-        let dt = reading
-            .at
-            .saturating_duration_since(self.clock.at)
-            .as_secs_f64()
-            * 1000.0;
-        if reading.at < self.clock.at {
-            return;
-        }
-        let predicted = self.clock.motion.position(dt);
-        let error = reading.position_ms - predicted;
+        let shown = self.clock.shared.as_ref().map(|c| c.estimate(at));
         frame_log_line(&format!(
-            "audio {:.3} {:.3} {:.3} {:.3}",
-            dt, reading.position_ms, predicted, error
+            "clock {:.3} {:.3} {:?} rate {:.4} jump {} converge {}",
+            at, position_ms, shown, next.rate, next.jump_id, next.converge_id
         ));
-        let wall = reading
-            .at
-            .saturating_duration_since(self.clock.at)
-            .as_secs_f64()
-            * 1000.0;
-        let Some(mean) = self.sync.observe(wall, error) else {
-            return;
-        };
-        match self.clock.motion.audio_correct(dt, mean) {
-            plan::Correction::Keep => {}
-            plan::Correction::Slew(motion) => {
-                debug_log(&format!(
-                    "audio slew: mean error {mean:.1} rate {:.5}",
-                    motion.rate
-                ));
-                self.clock.motion = motion;
-                self.clock.at = reading.at;
-                self.sync.reset();
-                self.mark_all();
-            }
-            plan::Correction::Jump => {
-                let now = Instant::now();
-                let position = reading.position_ms
-                    + now.saturating_duration_since(reading.at).as_secs_f64() * 1000.0;
-                debug_log(&format!(
-                    "audio jump: mean error {mean:.1} to {position:.0}"
-                ));
-                self.clock.motion = plan::Motion::at(position);
-                self.clock.at = now;
-                self.sync.reset();
-                self.mark_all();
-            }
-        }
+        debug_log(&format!(
+            "clock: sample {position_ms:.1} shown {shown:?} playing {playing} rate {:.4} jumps {} corrections {}",
+            next.rate, next.jump_id, next.converge_id
+        ));
+        self.clock.shared = Some(next);
+        self.mark_all();
     }
 
     fn gate_ms(&self, now: Instant) -> f64 {
@@ -2211,69 +2221,26 @@ impl Renderer {
                 }
             }
             Cmd::Playback(sample) => {
-                let now = Instant::now();
-                let same = self.clock.track_id == sample.track_id
-                    && self.clock.state == sample.state
-                    && self.clock.duration_ms == sample.duration_ms;
-                // The audio engine's clock, when there is one, is the position (the page's sample is up to
-                // 500 ms old and arrives with a variable latency).
-                let reading = self.source.as_ref().and_then(|s| s());
-                let mut sample = sample;
-                if let Some(r) = reading {
-                    sample.position_ms = r.position_ms
-                        + if r.playing && sample.state == PlayState::Playing {
-                            now.saturating_duration_since(r.at).as_secs_f64() * 1000.0
-                        } else {
-                            0.0
-                        };
+                // The page's track, state and duration; its manual jumps (a seek or track change the app sent).
+                let changed = self.clock.track_id != sample.track_id
+                    || self.clock.state != sample.state
+                    || self.clock.duration_ms != sample.duration_ms;
+                let force = sample.manual_jump_id.is_some()
+                    && self.clock.manual_jump_id.is_some()
+                    && sample.manual_jump_id != self.clock.manual_jump_id;
+                self.clock.manual_jump_id = sample.manual_jump_id;
+                self.clock.track_id = sample.track_id;
+                self.clock.state = sample.state;
+                self.clock.duration_ms = sample.duration_ms;
+                self.clock.page_position_ms = sample.position_ms;
+                if changed {
+                    // What is shown depends on the track and state too, even when the clock does not change.
+                    self.mark_all();
                 }
-                let correction = if !same {
-                    plan::Correction::Jump
-                } else if sample.state == PlayState::Playing && reading.is_some() {
-                    // Playing on: the audio clock keeps the glide in sync (`audio_sync`).
-                    plan::Correction::Keep
-                } else if sample.state == PlayState::Playing {
-                    // Small drift is absorbed by a rate change from the current position (never a step).
-                    self.clock
-                        .motion
-                        .correct(self.clock.dt(now), sample.position_ms)
-                } else if (self.clock.position(now) - sample.position_ms).abs()
-                    < plan::CLOCK_TOLERANCE_MS
-                {
-                    plan::Correction::Keep
-                } else {
-                    plan::Correction::Jump
-                };
-                match correction {
-                    plan::Correction::Keep => {}
-                    plan::Correction::Slew(motion) => {
-                        debug_log(&format!(
-                            "slew: predicted {:.1} sample {:.1} rate {:.4}",
-                            motion.base_ms, sample.position_ms, motion.rate
-                        ));
-                        self.clock.motion = motion;
-                        self.clock.at = now;
-                        self.mark_all();
-                    }
-                    plan::Correction::Jump => {
-                        debug_log(&format!(
-                            "rebase: predicted {:.0} sample {:.0} state {:?}->{:?} track same {}",
-                            self.clock.position(now),
-                            sample.position_ms,
-                            self.clock.state,
-                            sample.state,
-                            self.clock.track_id == sample.track_id
-                        ));
-                        self.sync.reset();
-                        self.clock = Clock {
-                            track_id: sample.track_id,
-                            state: sample.state,
-                            motion: plan::Motion::at(sample.position_ms),
-                            at: now,
-                            duration_ms: sample.duration_ms,
-                        };
-                        self.mark_all();
-                    }
+                // With the engine's clock the periodic sample keeps it in step; the page's own samples are the
+                // samples only without one.
+                if changed || force || self.clock.shared.is_none() || self.source.is_none() {
+                    self.sample(force);
                 }
             }
             Cmd::Accent(rgb) => {
@@ -2298,13 +2265,19 @@ impl Renderer {
             Cmd::Shutdown => return false,
             Cmd::Clock(source) => {
                 self.source = Some(source);
-                self.sync.reset();
+                self.sample(false);
             }
             Cmd::ActivitySource(source) => {
                 self.activity_source = Some(source);
                 self.observe_activity();
             }
-            Cmd::ActivityChanged => self.observe_activity(),
+            Cmd::ActivityChanged => {
+                self.observe_activity();
+                // The engine started, paused or stopped: the clock follows at once, not at the next sample.
+                if self.source.is_some() && self.clock.shared.is_some() {
+                    self.sample(false);
+                }
+            }
         }
         true
     }
@@ -2623,7 +2596,7 @@ fn live(
         written: f64::NAN,
     };
     l.sample(ctx.frame.saturating_duration_since(ctx.now).as_secs_f64())?;
-    if ctx.clock.state == PlayState::Playing && end > 0.0 {
+    if ctx.clock.playing() && end > 0.0 {
         let until = ctx.now + Duration::from_secs_f64(end);
         win.moving_until = Some(win.moving_until.map_or(until, |u| u.max(until)));
     }
@@ -2730,7 +2703,7 @@ fn refresh(gfx: &Gfx, win: &mut Win, ctx: &Context) -> Result<bool> {
         .map_or(0.0, |d| d.1);
     let offset = rules::display_offset_ms(lyrics.offset_ms, delay);
     let position = ctx.clock.position(ctx.now);
-    let playing = state == PlayState::Playing;
+    let playing = ctx.clock.playing();
     let style = TextStyle {
         color: look.color,
         effect: look.effect,

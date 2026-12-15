@@ -2,7 +2,6 @@ package com.moemusicplayer.mediaindex
 
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -20,34 +19,28 @@ class LyricsClockTest {
 
     private fun publish(
         position: Long, nowMs: Long, playing: Boolean = true, wake: Boolean = false, track: String = "a",
-        speed: Float = 1f, back: Long = 0L,
-    ) = LyricsClock.publish(track, position, playing, speed, true, 200_000L, nowMs * ms, wake, back)
+        readAtMs: Long? = nowMs, manualJump: Boolean = false,
+    ) = LyricsClock.publish(
+        track, position, playing, 1f, true, 200_000L, nowMs * ms, wake,
+        readAtNanos = readAtMs?.let { it * ms }, intervalMs = 50L, manualJump = manualJump,
+    )
 
     @Test
-    fun aPlainRepublishOfTheSameStepKeepsTheAnchor() {
-        publish(1000, 100)
+    fun aRepublishOfTheSameReadingKeepsTheSnapshot() {
+        publish(1000, 140, readAtMs = 100)
         val first = LyricsClock.snapshot!!
-        publish(1000, 140)
+        publish(1000, 180, readAtMs = 100)
         assertSame(first, LyricsClock.snapshot)
-        publish(1100, 180)
+        publish(1040, 180, readAtMs = 140)
         val second = LyricsClock.snapshot!!
-        assertEquals(1100L, second.positionMs)
-        assertEquals(180 * ms, second.anchorNanos)
+        assertEquals(1040L, second.positionMs)
+        assertEquals(140 * ms, second.anchorNanos)
+        assertEquals(50L, second.intervalMs)
         assertTrue(second.generation > first.generation)
     }
 
     @Test
-    fun aPlayingPositionThatDoesNotStepIsReanchoredAfterHalfASecond() {
-        publish(1000, 100)
-        val first = LyricsClock.snapshot!!
-        publish(1000, 700)
-        val second = LyricsClock.snapshot!!
-        assertTrue(second.generation > first.generation)
-        assertEquals(700 * ms, second.anchorNanos)
-    }
-
-    @Test
-    fun aPausedPositionKeepsItsAnchorForever() {
+    fun aPausedPositionIsTheSameAtAnyTime() {
         publish(1000, 100, playing = false)
         val first = LyricsClock.snapshot!!
         publish(1000, 5000, playing = false)
@@ -55,9 +48,11 @@ class LyricsClockTest {
     }
 
     @Test
-    fun theAnchorCanBeMovedBackByHalfAPollInterval() {
-        publish(2000, 1000, back = 20 * ms)
-        assertEquals(980 * ms, LyricsClock.snapshot!!.anchorNanos)
+    fun aPositionThatIsNotSoundingYetIsNotCarried() {
+        publish(2000, 1000, readAtMs = null)
+        val s = LyricsClock.snapshot!!
+        assertEquals(false, s.carried)
+        assertEquals(1000 * ms, s.anchorNanos)
     }
 
     @Test
@@ -66,12 +61,15 @@ class LyricsClockTest {
         LyricsClock.onWake = { wakes++ }
         publish(1000, 100)
         assertEquals(0, wakes)
-        publish(1000, 110, wake = true)
+        val before = LyricsClock.snapshot!!.wakeGeneration
+        publish(1000, 100, wake = true)
         assertEquals(1, wakes)
-        assertEquals(110 * ms, LyricsClock.snapshot!!.anchorNanos)
+        assertTrue(LyricsClock.snapshot!!.wakeGeneration > before)
+        publish(1000, 100, wake = true, manualJump = true)
+        assertEquals(1L, LyricsClock.snapshot!!.manualJumps)
         LyricsClock.clear()
         assertNull(LyricsClock.snapshot)
-        assertEquals(2, wakes)
+        assertEquals(3, wakes)
     }
 
     @Test
@@ -85,72 +83,113 @@ class LyricsClockTest {
         }
     }
 
-    private fun snapshot(position: Long, anchorMs: Double, playing: Boolean = true, speed: Float = 1f, track: String = "a", gen: Long = 1) =
-        ClockSnapshot(track, gen, position, (anchorMs * ms).toLong(), playing, speed, true, 200_000L)
+    private fun snapshot(
+        position: Long, anchorMs: Double, playing: Boolean = true, track: String = "a", gen: Long = 1,
+        wake: Long = 1, jumps: Long = 0, carried: Boolean = true,
+    ) = ClockSnapshot(
+        track, gen, position, (anchorMs * ms).toLong(), playing, 1f, true, 200_000L,
+        carried = carried, intervalMs = 50L, wakeGeneration = wake, manualJumps = jumps,
+    )
+
+    private fun at(t: Double) = (t * ms).toLong()
 
     @Test
-    fun theModelExtrapolatesFromTheAnchorAtTheFrameTime() {
+    fun theFirstReportIsAdvancedToTheFrameTimeAndThenRunsOn() {
         val model = ClockModel()
         val s = snapshot(1000, 100.0)
-        assertEquals(1000.0, model.positionAt(s, (100.0 * ms).toLong()), 1e-6)
-        assertEquals(1016.0, model.positionAt(s, (116.0 * ms).toLong()), 1e-6)
+        assertEquals(1016.0, model.positionAt(s, at(116.0)), 1e-6)
+        assertEquals(1100.0, model.positionAt(s, at(200.0)), 1e-6)
     }
 
     @Test
-    fun aFrameTimeBeforeTheAnchorIsTheAnchor() {
+    fun aFrameTimeBeforeTheReportIsTheReport() {
         val model = ClockModel()
-        assertEquals(1000.0, model.positionAt(snapshot(1000, 100.0), (90.0 * ms).toLong()), 1e-6)
+        assertEquals(1000.0, model.positionAt(snapshot(1000, 100.0), at(90.0)), 1e-6)
     }
 
     @Test
-    fun thePlaybackSpeedScalesTheExtrapolation() {
+    fun theAdvanceStopsAtTwoIntervals() {
         val model = ClockModel()
-        val s = snapshot(1000, 100.0, speed = 2f)
-        model.positionAt(s, (100.0 * ms).toLong())
-        assertEquals(1100.0, model.positionAt(s, (150.0 * ms).toLong()), 1e-6)
+        // A reading 400 ms old with an interval of 50 ms: advanced by 100 ms only (the sink stopped).
+        assertEquals(1100.0, model.positionAt(snapshot(1000, 0.0), at(400.0)), 1e-6)
     }
 
     @Test
-    fun aPausedClockIsExactAndNeverCarriedOn() {
+    fun aPausedClockHoldsWhereItIsShown() {
         val model = ClockModel()
-        val s = snapshot(1500, 100.0, playing = false)
-        assertEquals(1500.0, model.positionAt(s, (100.0 * ms).toLong()), 0.0)
-        assertEquals(1500.0, model.positionAt(s, (900.0 * ms).toLong()), 0.0)
+        model.positionAt(snapshot(1000, 0.0), at(0.0))
+        // Paused 300 ms later, the service's paused position a little behind: it holds where it was shown.
+        val paused = snapshot(1250, 300.0, playing = false, gen = 2, wake = 2)
+        assertEquals(1300.0, model.positionAt(paused, at(300.0)), 1e-6)
+        assertEquals(1300.0, model.positionAt(paused, at(5_000.0)), 1e-6)
     }
 
     @Test
-    fun aSmallDriftBetweenReportsIsSlewedNotStepped() {
+    fun aDeviationBetweenReportsChangesOnlyTheSpeed() {
         val model = ClockModel()
-        var t = 0.0
-        model.positionAt(snapshot(0, 0.0, gen = 1), 0)
+        model.positionAt(snapshot(0, 0.0), at(0.0))
         var last = 0.0
-        // 60 frames of 1/60 s, then a report that is 40 ms ahead of the carried position.
-        repeat(60) { i -> t = (i + 1) * 16.6667; last = model.positionAt(snapshot(0, 0.0, gen = 1), (t * ms).toLong()) }
-        val ahead = snapshot((t + 40).toLong(), t, gen = 2)
-        val next = model.positionAt(ahead, ((t + 16.6667) * ms).toLong())
-        assertTrue("never backwards", next >= last)
-        assertTrue("not a step of 40 ms", next - last < 16.6667 * 1.2)
+        var t = 0.0
+        // Frames at 120 Hz; the reports run 200 ms ahead from 1 s on (sampled at the next 500 ms sample).
+        while (t < 3_000.0) {
+            val s = if (t < 1_000.0) snapshot(t.toLong(), t, gen = 2) else snapshot((t + 200).toLong(), t, gen = 3)
+            val p = model.positionAt(s, at(t))
+            assertTrue("never backwards at $t", p >= last)
+            assertTrue("no step at $t: $last -> $p", p - last < 8.3334 * PlaybackClockRules.MAX_CONVERGE_RATE + 1e-6)
+            last = p
+            t += 8.3333
+        }
+        assertEquals(t - 8.3333 + 200.0, last, 5.0)
     }
 
     @Test
     fun aBigJumpIsTakenAtOnce() {
         val model = ClockModel()
-        model.positionAt(snapshot(1000, 0.0, gen = 1), 0)
-        val seek = snapshot(60_000, 100.0, gen = 2)
-        assertEquals(60_000.0, model.positionAt(seek, (100.0 * ms).toLong()), 1e-6)
+        model.positionAt(snapshot(1000, 0.0), at(0.0))
+        val seek = snapshot(60_000, 100.0, gen = 2, wake = 2)
+        assertEquals(60_000.0, model.positionAt(seek, at(100.0)), 1e-6)
+    }
+
+    @Test
+    fun aManualSeekJumpsHoweverSmall() {
+        val model = ClockModel()
+        model.positionAt(snapshot(1000, 0.0), at(0.0))
+        val seek = snapshot(1400, 100.0, gen = 2, wake = 2, jumps = 1)
+        assertEquals(1400.0, model.positionAt(seek, at(100.0)), 1e-6)
+    }
+
+    @Test
+    fun aPositionNotSoundingYetStandsStillAndTheClockSlowsDown() {
+        val model = ClockModel()
+        model.positionAt(snapshot(5_000, 0.0), at(0.0))
+        // After a seek the course stands at its start until the output sounds: the clock runs on at a third.
+        val held = snapshot(5_000, 500.0, gen = 2, carried = false)
+        val p = model.positionAt(held, at(500.0))
+        assertEquals(5_500.0, p, 1e-6)
+        assertEquals(5_500.0 + 100.0 / 3.0, model.positionAt(held, at(600.0)), 1e-6)
     }
 
     @Test
     fun aNewTrackStartsFromItsOwnReport() {
         val model = ClockModel()
-        model.positionAt(snapshot(1000, 0.0, track = "a"), (1.0 * ms).toLong())
-        assertEquals(10.0, model.positionAt(snapshot(10, 5.0, track = "b", gen = 2), (5.0 * ms).toLong()), 1e-6)
+        model.positionAt(snapshot(1000, 0.0, track = "a"), at(1.0))
+        assertEquals(10.0, model.positionAt(snapshot(10, 5.0, track = "b", gen = 2, wake = 2), at(5.0)), 1e-6)
+    }
+
+    @Test
+    fun theWakeTimeFollowsTheClockThroughACorrection() {
+        val model = ClockModel()
+        model.positionAt(snapshot(0, 0.0), at(0.0))
+        // 300 ms behind at the next sample: 1.4 for 750 ms.
+        model.positionAt(snapshot(800, 500.0, gen = 2), at(500.0))
+        assertEquals(100.0 / 1.4, model.msUntil(at(500.0), 600.0)!!, 1e-6)
+        assertEquals(500.0, model.msUntilSample(at(500.0))!!, 1e-6)
     }
 
     @Test
     fun noSnapshotIsNoClock() {
         val model = ClockModel()
         assertTrue(model.positionAt(null, 0).isNaN())
-        assertNotNull(snapshot(0, 0.0))
+        assertNull(model.msUntil(0, 100.0))
     }
 }

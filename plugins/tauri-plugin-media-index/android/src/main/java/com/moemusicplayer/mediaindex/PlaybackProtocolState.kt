@@ -92,6 +92,7 @@ internal object PlaybackEventEnvelope {
         error: String?,
         positionAtNanos: Long? = null,
         speed: Double = 1.0,
+        positionIntervalMs: Long? = null,
     ): JSONObject = JSONObject().apply {
         put("serviceGeneration", serviceGeneration)
         put("loadInstance", loadInstance)
@@ -103,6 +104,8 @@ internal object PlaybackEventEnvelope {
         // adds the time since then while playing, so the page gets the position of the moment it asks (ADR 0028).
         put("positionAtNanos", positionAtNanos ?: JSONObject.NULL)
         put("speed", speed)
+        // The reading's interval: Rust advances the position by at most two of them (a stalled sink stands still).
+        put("positionIntervalMs", positionIntervalMs ?: JSONObject.NULL)
         put("durationMs", durationMs ?: JSONObject.NULL)
         put("volume", volume)
         put("error", error ?: JSONObject.NULL)

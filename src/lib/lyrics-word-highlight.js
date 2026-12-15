@@ -65,11 +65,15 @@ const round = (x) => Math.round(x * 1e4) / 1e4;
  * @param {boolean} [reduced] prefers-reduced-motion: steps at the word starts instead of the sweep
  * @param {[number, number][]} [spaces] per word, the drawn width of the spaces at its start and at its end (same unit
  *   as `widths`): the line's spaces take no time and show no sweep, so a word's span leaves them out (`karaokeGlide`)
+ * @param {{ timeAt: (positionMs: number) => number, bendsMs: number[] } | null} [timeline] how the playback
+ *   clock maps positions onto time from now (`playbackClockTimeline`, ADR 0028): during a smooth correction the curve
+ *   is laid out in wall time, with a point at each of the clock's rate changes, so the edge follows the clock's rate
+ *   and equals its estimate at every moment. Without it the line runs at rate 1 from `positionMs`.
  * @returns {{ delayMs: number, durationMs: number, points: [number, number][] } | null} null when there is nothing
  *   to light; `points` are the curve as `[edge 0..1 (share of the line's total width), progress 0..1]`, linear between
  *   neighbours, progress never decreasing (two points at one progress are a jump)
  */
-export function karaokeLineAnimation(words, widths, positionMs, offsetMs, reduced = false, spaces = []) {
+export function karaokeLineAnimation(words, widths, positionMs, offsetMs, reduced = false, spaces = [], timeline = null) {
   const n = Math.min(words.length, widths.length);
   const total = widths.slice(0, n).reduce((sum, w) => sum + Math.max(0, w || 0), 0);
   if (n === 0 || !(total > 0)) return null;
@@ -113,10 +117,46 @@ export function karaokeLineAnimation(words, widths, positionMs, offsetMs, reduce
     }
     points.push([1, 1]);
   }
+  if (timeline) return karaokeOnTimeline(points, start, duration, timeline);
   return {
     delayMs: Math.round(start - positionMs),
     durationMs: Math.round(duration),
     points: points.map(([v, p]) => [round(v), round(Math.min(1, Math.max(0, p)))]),
+  };
+}
+
+/**
+ * The same curve laid out on the clock's timeline: each point's progress becomes its share of the wall time from the
+ * line's start to its end, and a point is added at each of the clock's rate changes (the edge there interpolated
+ * between its neighbours), so the linear keyframe parts stay exact on both sides of every change.
+ * @param {[number, number][]} points `[edge, progress]` over the position span `start..start + duration`
+ * @param {number} start @param {number} duration
+ * @param {{ timeAt: (positionMs: number) => number, bendsMs: number[] }} timeline
+ */
+function karaokeOnTimeline(points, start, duration, timeline) {
+  const clamped = points.map(([v, p]) => /** @type {[number, number]} */ ([v, Math.min(1, Math.max(0, p))]));
+  const bends = timeline.bendsMs.map((ms) => (ms - start) / duration);
+  /** @type {[number, number][]} */
+  const bent = [];
+  for (const point of clamped) {
+    const previous = bent[bent.length - 1];
+    if (previous) {
+      for (const bend of bends) {
+        const from = bent[bent.length - 1];
+        if (from[1] < bend && point[1] > bend) {
+          const share = (bend - from[1]) / (point[1] - from[1]);
+          bent.push([from[0] + (point[0] - from[0]) * share, bend]);
+        }
+      }
+    }
+    bent.push(point);
+  }
+  const begin = timeline.timeAt(start);
+  const span = Math.max(1, timeline.timeAt(start + duration) - begin);
+  return {
+    delayMs: Math.round(begin),
+    durationMs: Math.round(span),
+    points: bent.map(([v, p]) => /** @type {[number, number]} */ ([round(v), round(Math.min(1, Math.max(0, (timeline.timeAt(start + p * duration) - begin) / span)))])),
   };
 }
 

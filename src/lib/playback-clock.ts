@@ -1,33 +1,27 @@
 // Front-end playback clock (ADR 0028): the shell polls the playback snapshot only every 500 ms, so the progress bar
-// and the lyrics advance between samples from a local estimate: the last sampled position plus the time since then
-// (performance.now()) at the playback rate (1 while playing, 0 otherwise).
-// A new sample corrects the estimate: a deviation under 30 ms is ignored, 30–250 ms is absorbed by running slightly
-// faster or slower for CONVERGE_MS (never backwards), anything larger, a new track or a play/pause change jumps.
-// A stall (the backend still says "playing" but its position stopped, e.g. a remote stream waiting for data) never
-// moves the clock back: it freezes where it is shown and resumes once the real position is moving again and close
-// enough (see `correctPlaybackClock`).
+// and the lyrics advance between samples from a local estimate: the base position plus the time since then
+// (performance.now()) at the clock's rate while playing, standing still otherwise.
+// The shown position never moves back or skips (user decision), except for a jump: a manual seek or track change sent
+// by the app (`force`), another track, or a sample more than JUMP_DEVIATION_MS away from the estimate (an external
+// seek, a repeat back to the start). Any other deviation of at least IGNORE_DEVIATION_MS is absorbed only by running
+// faster or slower (MIN_CONVERGE_RATE..MAX_CONVERGE_RATE, never stopping, never backwards). Not playing (paused,
+// buffering, stopped) holds the estimate where it is shown, and playing again starts from there.
+// The rule is shared (one rule for the page, the Windows native lyric windows and the Android floating lyrics): its
+// reference is Rust `crates/player-output-rules/src/clock.rs`, and `tests/playback-clock-vectors.test.mjs` checks this
+// file against the vectors generated from it; keep the constants and the behaviour in step.
 
 import type { PlaybackSnapshot } from './ipc';
 
+/** A smaller deviation from the estimate is ignored. */
 export const IGNORE_DEVIATION_MS = 30;
-export const JUMP_DEVIATION_MS = 250;
+/** A deviation larger than this (either way) is taken as a seek nobody told the page about: the clock jumps. */
+export const JUMP_DEVIATION_MS = 1000;
+/** A smooth correction lasts this long, unless its rate is clamped (then longer, see `convergencePlan`). */
 export const CONVERGE_MS = 750;
-/** Stall detection needs at least this much wall time since the previous sample (about half a poll interval). */
-export const STALL_MIN_WALL_MS = 250;
-/** Between two samples the position advanced less than this fraction of the wall time: the playback is stalling. */
-export const STALL_MAX_RATE = 0.5;
-/** A stalled sample at most this far behind the estimate freezes the clock; further behind it jumps (two polls). */
-export const STALL_HOLD_MAX_MS = 1000;
-
-/** The previous sample (a class, so Svelte's deep `$state` never proxies it; updating it reruns nothing). */
-export class PlaybackClockSampleRecord {
-  positionMs: number;
-  at: number;
-  constructor(positionMs: number, at: number) {
-    this.positionMs = positionMs;
-    this.at = at;
-  }
-}
+/** The slowest a correction runs: the clock never stops or moves back while playing. */
+export const MIN_CONVERGE_RATE = 1 / 3;
+/** The fastest a correction runs. */
+export const MAX_CONVERGE_RATE = 3;
 
 export interface PlaybackClock {
   trackId: string | null;
@@ -41,25 +35,18 @@ export interface PlaybackClock {
   convergeUntil: number;
   playing: boolean;
   durationMs: number | null;
-  /** Bumped on every jump (seek, new track, play/pause, large deviation); never by a smooth correction or a stall. */
+  /** Bumped on every jump (manual seek, new track, deviation > JUMP_DEVIATION_MS); never by a correction or a pause. */
   jumpId: number;
   /**
-   * Bumped whenever a sample starts a smooth correction (a 30–250 ms deviation absorbed over CONVERGE_MS, also when a
-   * stall resumes with one); never by an ignored sample. The progress bar restarts its run from the current estimate
-   * on it, so its compositor animation follows the converging rate (`playbackProgressRun`).
+   * Bumped whenever a sample starts a smooth correction; never by an ignored sample. The progress bar restarts its run
+   * from the current estimate on it, so its compositor animation follows the converging rate (`playbackProgressRun`).
    */
   convergeId: number;
-  /** Playing but held at `baseMs` while the real position is stalled (rate 0). `playing` stays true. */
-  frozen: boolean;
-  /** Bumped when a stall freezes or resumes the clock (not a jump): a run that is stopped or restarted by it. */
-  runKey: number;
-  /** The last sample applied (position and time), for stall detection. Updated in place, even by ignored samples. */
-  lastSample: PlaybackClockSampleRecord;
 }
 
-/** True while the clock really advances: playing and not frozen by a stall. */
+/** True while the clock advances (playing). */
 export function playbackClockRunning(clock: PlaybackClock | null): boolean {
-  return !!clock && clock.playing && !clock.frozen;
+  return !!clock && clock.playing;
 }
 
 export interface PlaybackClockSample {
@@ -76,6 +63,8 @@ export interface TaskbarLyricsPlayback {
   durationMs: number | null;
   state: PlaybackSnapshot['state'];
   playing: boolean;
+  /** How many manual jumps (`force`) the clock has taken: the native lyric windows jump when it changes. */
+  manualJumpId: number;
 }
 
 export function clampToDuration(positionMs: number, durationMs: number | null): number {
@@ -102,6 +91,17 @@ export function playbackClockPastEnd(clock: PlaybackClock | null, now: number): 
     && rawPlaybackClockPosition(clock, now) >= clock.durationMs;
 }
 
+/**
+ * How a deviation (sample − estimate, at least IGNORE_DEVIATION_MS either way) is absorbed: rate 1 + deviation /
+ * CONVERGE_MS, clamped to MIN_CONVERGE_RATE..MAX_CONVERGE_RATE, for as long as it takes to absorb the whole deviation
+ * at that rate (CONVERGE_MS unless clamped; e.g. 1000 ms ahead of the real position: 1/3 for 1500 ms).
+ */
+export function convergencePlan(deviation: number): { rate: number; ms: number } {
+  const wanted = 1 + deviation / CONVERGE_MS;
+  const rate = Math.min(MAX_CONVERGE_RATE, Math.max(MIN_CONVERGE_RATE, wanted));
+  return { rate, ms: rate === wanted ? CONVERGE_MS : deviation / (rate - 1) };
+}
+
 function jump(sample: PlaybackClockSample, now: number, previous: PlaybackClock | null): PlaybackClock {
   return {
     jumpId: (previous?.jumpId ?? 0) + 1,
@@ -113,37 +113,41 @@ function jump(sample: PlaybackClockSample, now: number, previous: PlaybackClock 
     convergeUntil: now,
     playing: sample.playing,
     durationMs: sample.durationMs,
-    frozen: false,
-    runKey: previous?.runKey ?? 0,
-    lastSample: new PlaybackClockSampleRecord(sample.positionMs, now),
   };
 }
 
-/** Continue at rate 1 from `fromMs`, absorbing `deviation` over CONVERGE_MS when it is not negligible. */
-function run(clock: PlaybackClock, sample: PlaybackClockSample, now: number, fromMs: number, deviation: number, extra: Partial<PlaybackClock> = {}): PlaybackClock {
-  const converge = Math.abs(deviation) >= IGNORE_DEVIATION_MS;
+/** Continue from `fromMs` at `now`: at rate 1 without a plan, or absorbing a deviation by `plan`. */
+function continueFrom(
+  clock: PlaybackClock,
+  sample: PlaybackClockSample,
+  now: number,
+  fromMs: number,
+  plan: { rate: number; ms: number } | null,
+): PlaybackClock {
   return {
     ...clock,
-    ...extra,
-    baseMs: fromMs,
+    baseMs: clampToDuration(fromMs, sample.durationMs),
     baseAt: now,
-    rate: converge ? 1 + deviation / CONVERGE_MS : 1,
-    convergeUntil: converge ? now + CONVERGE_MS : now,
-    convergeId: converge ? clock.convergeId + 1 : clock.convergeId,
-    lastSample: new PlaybackClockSampleRecord(sample.positionMs, now),
+    rate: plan ? plan.rate : 1,
+    convergeUntil: plan ? now + plan.ms : now,
+    convergeId: plan ? clock.convergeId + 1 : clock.convergeId,
+    playing: sample.playing,
+    durationMs: sample.durationMs,
   };
 }
 
 /**
- * Apply a sampled position (taken at `now`) to the clock.
- *
- * Stalls: a playing sample is "stalled" when at least STALL_MIN_WALL_MS passed since the previous sample and the
- * position advanced by less than STALL_MAX_RATE of that time (but did not go back by more than IGNORE_DEVIATION_MS).
- * A stalled sample that is behind the estimate by IGNORE_DEVIATION_MS..STALL_HOLD_MAX_MS freezes the clock where it is
- * shown (rate 0, `runKey` +1, `jumpId` unchanged). While frozen, the clock stays put until the real position is at most
- * IGNORE_DEVIATION_MS behind it, or is moving again and at most JUMP_DEVIATION_MS behind it; then it resumes from the
- * frozen position (`runKey` +1), converging the rest with a rate above 0, so the bar never moves back. A sample ahead
- * by more than JUMP_DEVIATION_MS, behind by more than STALL_HOLD_MAX_MS, a new track, state, duration or `force` jumps.
+ * Apply a sampled position (taken at `now`) to the clock. Jumps (`jumpId` +1): no clock yet, `force` (a seek or a
+ * track change the app itself sent), another track, or a sample more than JUMP_DEVIATION_MS from the shown estimate,
+ * whatever the play state. Otherwise the shown position stays continuous and never goes back:
+ * - playing → not playing (pause, buffering, stop): held at the shown estimate; later not-playing samples change
+ *   nothing (the same object is returned, so nothing reruns);
+ * - not playing → playing: runs on from the held position; the resuming sample's own deviation is absorbed at once,
+ *   as below (rate 1 when it is negligible);
+ * - playing: a deviation under IGNORE_DEVIATION_MS is ignored, a larger one is absorbed by `convergencePlan` from the
+ *   shown estimate (`convergeId` +1). A playing backend whose position stands still (a stall) is just a clock ahead of
+ *   it: it slows to MIN_CONVERGE_RATE, and jumps back only once the gap exceeds JUMP_DEVIATION_MS.
+ * A new duration is taken over without a jump (the estimate stays clamped to it).
  */
 export function correctPlaybackClock(
   clock: PlaybackClock | null,
@@ -151,69 +155,80 @@ export function correctPlaybackClock(
   now: number,
   options: { force?: boolean } = {},
 ): PlaybackClock {
-  if (
-    !clock
-    || options.force
-    || clock.trackId !== sample.trackId
-    || clock.playing !== sample.playing
-    || clock.durationMs !== sample.durationMs
-  ) {
-    return jump(sample, now, clock);
+  if (!clock || options.force || clock.trackId !== sample.trackId) return jump(sample, now, clock);
+  const shown = estimatePlaybackPosition(clock, now);
+  const deviation = clampToDuration(sample.positionMs, sample.durationMs) - shown;
+  if (Math.abs(deviation) > JUMP_DEVIATION_MS) return jump(sample, now, clock);
+  const sameDuration = clock.durationMs === sample.durationMs;
+  if (!sample.playing) {
+    // Hold where it is shown; a clock that is not playing is never aligned with the backend.
+    return !clock.playing && sameDuration ? clock : continueFrom(clock, sample, now, shown, null);
   }
-  const previous = clock.lastSample;
-  const wallMs = now - previous.at;
-  const advancedMs = sample.positionMs - previous.positionMs;
-  const judged = sample.playing && wallMs >= STALL_MIN_WALL_MS;
-  const stalled = judged && advancedMs >= -IGNORE_DEVIATION_MS && advancedMs < wallMs * STALL_MAX_RATE;
-  const moving = judged && advancedMs >= wallMs * STALL_MAX_RATE;
-  const record = () => { previous.positionMs = sample.positionMs; previous.at = now; };
-
-  if (clock.frozen) {
-    const deviation = sample.positionMs - clock.baseMs;
-    if (deviation > JUMP_DEVIATION_MS || deviation < -STALL_HOLD_MAX_MS) return jump(sample, now, clock);
-    if (deviation >= -IGNORE_DEVIATION_MS || (moving && deviation >= -JUMP_DEVIATION_MS)) {
-      return run(clock, sample, now, clock.baseMs, deviation, { frozen: false, runKey: clock.runKey + 1 });
-    }
-    record();
-    return clock;
+  // Playing again: from the held position, absorbing this sample's deviation at once (1 when it is negligible).
+  if (!clock.playing) {
+    return continueFrom(clock, sample, now, shown, Math.abs(deviation) < IGNORE_DEVIATION_MS ? null : convergencePlan(deviation));
   }
-
-  const estimate = rawPlaybackClockPosition(clock, now);
-  const deviation = sample.positionMs - estimate;
-  if (stalled && deviation <= -IGNORE_DEVIATION_MS && deviation >= -STALL_HOLD_MAX_MS) {
-    // Hold where the bar is now; never jump back to the stalled position.
-    const shown = clampToDuration(estimate, clock.durationMs);
-    return {
-      ...clock,
-      baseMs: shown,
-      baseAt: now,
-      rate: 1,
-      convergeUntil: now,
-      frozen: true,
-      runKey: clock.runKey + 1,
-      lastSample: new PlaybackClockSampleRecord(sample.positionMs, now),
-    };
-  }
-  if (Math.abs(deviation) < IGNORE_DEVIATION_MS) {
-    record();
-    return clock;
-  }
-  if (Math.abs(deviation) > JUMP_DEVIATION_MS || !sample.playing) return jump(sample, now, clock);
-  // Catch up (or wait) over CONVERGE_MS from where the bar is now; the rate stays above 0, so it never moves back.
-  return run(clock, sample, now, estimate, deviation);
+  if (Math.abs(deviation) < IGNORE_DEVIATION_MS) return sameDuration ? clock : { ...clock, durationMs: sample.durationMs };
+  // Catch up or fall back over the plan's time from where it is shown; the rate stays above 0, so it never moves back.
+  return continueFrom(clock, sample, now, shown, convergencePlan(deviation));
 }
 
 /**
- * Milliseconds until the clock reaches `targetMs` (0 if it already has), or null when it is not running (paused or
- * frozen by a stall). Used to wake a timer exactly when the next lyric line or the next whole second starts.
+ * Milliseconds until the clock reaches `targetMs` (0 if it already has), or null when it is not running (not
+ * playing). Used to wake a timer exactly when the next lyric line or the next whole second starts.
  */
 export function msUntilPlaybackPosition(clock: PlaybackClock | null, now: number, targetMs: number): number | null {
   if (!clock || !playbackClockRunning(clock) || !Number.isFinite(targetMs)) return null;
-  const raw = rawPlaybackClockPosition(clock, now);
-  if (targetMs <= raw) return 0;
+  return Math.max(0, playbackClockTimeAt(clock, now, targetMs));
+}
+
+/**
+ * Where a running smooth correction ends: the position the clock reaches at `convergeUntil` and the time until then.
+ * Null when the clock is not playing or runs at rate 1. The clock moves at `clock.rate` from now up to this bend and
+ * at rate 1 after it; the progress bar's run (`playbackProgressRun`'s `via`) and the karaoke sweep
+ * (`playbackClockTimeline`) both bend here, so they equal the estimate at every moment.
+ */
+export function playbackClockBend(clock: PlaybackClock | null, now: number): { positionMs: number; ms: number } | null {
+  if (!clock || !playbackClockRunning(clock)) return null;
   const convergeLeft = Math.max(0, clock.convergeUntil - Math.max(now, clock.baseAt));
-  if (convergeLeft > 0 && raw + convergeLeft * clock.rate >= targetMs) return (targetMs - raw) / clock.rate;
-  return convergeLeft + (targetMs - raw - convergeLeft * clock.rate);
+  if (!(convergeLeft > 0) || clock.rate === 1 || !(clock.rate > 0)) return null;
+  return { positionMs: rawPlaybackClockPosition(clock, now) + convergeLeft * clock.rate, ms: convergeLeft };
+}
+
+/**
+ * Milliseconds from `now` until the clock reaches `positionMs` if it kept running as it is (through the bend of a
+ * running correction, then at rate 1). Positions already passed get negative times at rate 1, so the mapping is
+ * continuous and increasing everywhere; a clock that is not playing is mapped at rate 1 from where it stands.
+ */
+export function playbackClockTimeAt(clock: PlaybackClock, now: number, positionMs: number): number {
+  const raw = rawPlaybackClockPosition(clock, now);
+  if (positionMs <= raw) return positionMs - raw;
+  const bend = playbackClockBend(clock, now);
+  if (!bend) return positionMs - raw;
+  if (positionMs <= bend.positionMs) return (positionMs - raw) / clock.rate;
+  return bend.ms + (positionMs - bend.positionMs);
+}
+
+/** How a compositor animation laid out in playback positions follows the clock: wall time per position, and its bend. */
+export interface PlaybackClockTimeline {
+  /** Milliseconds from the moment the timeline was taken until the clock reaches `positionMs` (negative: passed). */
+  timeAt: (positionMs: number) => number;
+  /**
+   * The positions where the rate changes, in order (a keyframe must sit at each): during a correction the position now
+   * (passed positions are mapped at rate 1, the rest at the converging rate) and the bend back to rate 1; empty at a
+   * constant rate.
+   */
+  bendsMs: number[];
+}
+
+/** The clock's timeline at `now` (rate 1 from `positionMs` without a clock). Used by the karaoke sweep. */
+export function playbackClockTimeline(clock: PlaybackClock | null, now: number, positionMs = 0): PlaybackClockTimeline {
+  if (!clock) return { timeAt: (target) => target - positionMs, bendsMs: [] };
+  const bend = playbackClockBend(clock, now);
+  return {
+    timeAt: (target) => playbackClockTimeAt(clock, now, target),
+    bendsMs: bend ? [rawPlaybackClockPosition(clock, now), bend.positionMs] : [],
+  };
 }
 
 /** The first playback position after `positionMs` at which a line starts (`startMs - offsetMs`), or null. */
@@ -250,7 +265,7 @@ export interface PlaybackProgressRun {
 
 /**
  * The progress bar's run from the clock as it is at `now` (null `remainingMs` when it should stand still: paused,
- * frozen by a stall, unknown length or already at the end). While a smooth correction runs the run has two parts
+ * unknown length or already at the end). While a smooth correction runs the run has two parts
  * (`via`), so the bar's position equals `estimatePlaybackPosition(clock, t)` at every later t, as long as the clock
  * itself does not change.
  */
@@ -261,14 +276,13 @@ export function playbackProgressRun(clock: PlaybackClock | null, now: number): P
   const ratio = Math.min(1, Math.max(0, position / durationMs));
   const left = durationMs - position;
   if (!playbackClockRunning(clock) || !(left > 0)) return { ratio, remainingMs: null, via: null };
-  const convergeLeft = Math.max(0, clock.convergeUntil - Math.max(now, clock.baseAt));
-  if (!(convergeLeft > 0) || clock.rate === 1 || !(clock.rate > 0)) return { ratio, remainingMs: left, via: null };
-  const convergedAt = position + convergeLeft * clock.rate;
+  const bend = playbackClockBend(clock, now);
+  if (!bend) return { ratio, remainingMs: left, via: null };
   // The track ends before the correction does: one run at the converging rate.
-  if (convergedAt >= durationMs) return { ratio, remainingMs: left / clock.rate, via: null };
+  if (bend.positionMs >= durationMs) return { ratio, remainingMs: left / clock.rate, via: null };
   return {
     ratio,
-    remainingMs: convergeLeft + (durationMs - convergedAt),
-    via: { ratio: convergedAt / durationMs, ms: convergeLeft },
+    remainingMs: bend.ms + (durationMs - bend.positionMs),
+    via: { ratio: bend.positionMs / durationMs, ms: bend.ms },
   };
 }

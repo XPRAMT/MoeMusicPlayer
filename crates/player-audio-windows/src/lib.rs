@@ -143,8 +143,8 @@ impl Default for PlaybackSnapshot {
 
 impl PlaybackSnapshot {
     /// The position at `now`: a position the audio thread measured, while `Playing`, advanced by the time since it was
-    /// measured (the shared rule `player_output_rules::position`, capped at the measurement's `max_age` and at the
-    /// track length); any other position as it is.
+    /// measured (the shared rule `player_output_rules::position`, capped at two reading intervals, the pull interval
+    /// plus the worker's copy interval `POSITION_POLL_INTERVAL`, and at the track length); any other position as it is.
     pub fn position_now(&self, now: Instant) -> Duration {
         let Some(measured) = self.position_measured else {
             return self.position;
@@ -160,9 +160,10 @@ impl PlaybackSnapshot {
             self.duration
                 .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
             self.state == PlaybackState::Playing,
-            measured
-                .max_age
-                .map(|age| u64::try_from(age.as_millis()).unwrap_or(u64::MAX)),
+            player_output_rules::position::reading_interval_ms(
+                u64::try_from(measured.interval.as_millis()).unwrap_or(u64::MAX),
+                POSITION_POLL_INTERVAL.as_millis() as u64,
+            ),
         );
         if advanced == reported_ms {
             self.position
@@ -177,9 +178,10 @@ impl PlaybackSnapshot {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PositionMeasurement {
     pub at: Instant,
-    /// The audio thread takes audio in regular pulls; a measurement older than this means the pulls stopped (a stall),
-    /// so the position is not advanced further. `None`: no limit.
-    pub max_age: Option<Duration>,
+    /// How often the audio thread takes audio (the measured pull interval). With the worker's copy interval it is the
+    /// reading's interval: a measurement older than two of those means the pulls stopped (a stall), so the position is
+    /// not advanced further (`player_output_rules::position`).
+    pub interval: Duration,
 }
 
 /// A backend's position together with when the audio thread measured it (see [`AudioBackend::position_reading`]).
@@ -188,10 +190,6 @@ pub struct PositionReading {
     pub position: Duration,
     pub measured: Option<PositionMeasurement>,
 }
-
-/// A measurement may be advanced by at most this many intervals between the audio thread's pulls: one interval is
-/// the normal age of a measurement, the second absorbs scheduling jitter; past it the pulls have stopped.
-pub(crate) const MEASUREMENT_MAX_AGE_PULLS: u32 = 2;
 
 /// The pull interval to keep after the audio thread pulled again `candidate` nanoseconds after its previous pull, given
 /// the interval `known` so far (0: none); both Windows backends. A gap far longer than the known interval is a stall (a
@@ -3115,7 +3113,7 @@ mod tests {
             position_at: Some(at),
             position_measured: Some(PositionMeasurement {
                 at,
-                max_age: Some(Duration::from_millis(100)),
+                interval: Duration::from_millis(10),
             }),
             ..PlaybackSnapshot::default()
         }
@@ -3131,7 +3129,7 @@ mod tests {
         );
         // Read at the moment it was measured, or with a clock before it: exactly as measured.
         assert_eq!(playing.position_now(at), Duration::from_millis(1_000));
-        // A measurement older than its age limit: the pulls stopped, the position goes no further.
+        // A measurement older than two reading intervals (pull + copy): the pulls stopped, the position goes no further.
         assert_eq!(
             playing.position_now(at + Duration::from_secs(3)),
             Duration::from_millis(1_100)
@@ -3188,7 +3186,7 @@ mod tests {
             state.position = Duration::from_millis(1_045);
             state.position_measured = Some(PositionMeasurement {
                 at: later,
-                max_age: None,
+                interval: Duration::from_millis(10),
             });
         });
         assert_eq!(read_snapshot(&snapshot).position_at, Some(later));
@@ -3203,7 +3201,7 @@ mod tests {
         update_snapshot(&snapshot, &events, |state| {
             state.position_measured = Some(PositionMeasurement {
                 at: later,
-                max_age: None,
+                interval: Duration::from_millis(10),
             });
         });
         update_snapshot(&snapshot, &events, |state| {
@@ -3306,7 +3304,7 @@ mod tests {
         let pulled = Instant::now() - Duration::from_millis(30);
         let measurement = PositionMeasurement {
             at: pulled,
-            max_age: Some(Duration::from_millis(100)),
+            interval: Duration::from_millis(10),
         };
         *reading.lock().unwrap() = PositionReading {
             position: Duration::from_secs(2),
@@ -3342,7 +3340,7 @@ mod tests {
         // Measured again after the seek, then paused: a paused position is never advanced.
         let measurement = PositionMeasurement {
             at: Instant::now(),
-            max_age: Some(Duration::from_millis(100)),
+            interval: Duration::from_millis(10),
         };
         *reading.lock().unwrap() = PositionReading {
             position: Duration::from_millis(10_020),

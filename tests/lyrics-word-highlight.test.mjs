@@ -306,9 +306,9 @@ test('karaoke: still copies in moving windows, compositor only, no per-frame scr
 
   // The line and its still shadow copy hold the same word spans (same glyph positions), from one snippet.
   assert.match(source, /\{#snippet karaokeWordSpans\(words: \{ t: string \}\[\]\)\}\{#each wordTexts\(words, null\) as text, wordIndex \(wordIndex\)\}<span class="lyric-word">\{text\}<\/span>\{\/each\}\{\/snippet\}/);
-  assert.match(source, /<p class="lyric-primary has-words" data-word-count=\{currentLineWords\.words\.length\}><span class="lyric-karaoke" use:karaokeLine=\{\{ words: currentLineWords\.words, position: currentLineWords\.position, offset: currentLineWords\.offset, playing: currentLineWords\.playing \}\}>\{@render karaokeWordSpans\(currentLineWords\.words\)\}<\/span><\/p>/);
+  assert.match(source, /<p class="lyric-primary has-words" data-word-count=\{currentLineWords\.words\.length\}><span class="lyric-karaoke" use:karaokeLine=\{\{ words: currentLineWords\.words, position: currentLineWords\.position, offset: currentLineWords\.offset, playing: currentLineWords\.playing, timeline: currentLineWords\.timeline, at: currentLineWords\.at, run: currentLineWords\.run \}\}>\{@render karaokeWordSpans\(currentLineWords\.words\)\}<\/span><\/p>/);
   // The romanization uses the very same action and snippet: one implementation.
-  assert.match(source, /<p class="lyric-romanization has-words"><span class="lyric-karaoke" use:karaokeLine=\{\{ words: currentLineWords\.romanizationWords, position: currentLineWords\.position, offset: currentLineWords\.offset, playing: currentLineWords\.playing \}\}>\{@render karaokeWordSpans\(currentLineWords\.romanizationWords\)\}<\/span><\/p>/);
+  assert.match(source, /<p class="lyric-romanization has-words"><span class="lyric-karaoke" use:karaokeLine=\{\{ words: currentLineWords\.romanizationWords, position: currentLineWords\.position, offset: currentLineWords\.offset, playing: currentLineWords\.playing, timeline: currentLineWords\.timeline, at: currentLineWords\.at, run: currentLineWords\.run \}\}>\{@render karaokeWordSpans\(currentLineWords\.romanizationWords\)\}<\/span><\/p>/);
   assert.equal(source.match(/function karaokeLine\(/g)?.length, 1);
   assert.doesNotMatch(source, /class="lyric-word" style=/, 'words are not animated one by one');
 
@@ -320,22 +320,26 @@ test('karaoke: still copies in moving windows, compositor only, no per-frame scr
   assert.match(action, /root\.style\.setProperty\('--lyric-karaoke-band', `\$\{2 \* edge\}px`\)/, 'the mask is 2 x the half width');
   assert.match(action, /KARAOKE_WINDOW_PAD_EM \* fontPx/);
   assert.match(action, /karaokeWindowBoxes\(/);
-  assert.match(action, /karaokeRowFrames\(animation\.points, total, box\.rowStart, box\.rowWidth, edge\)/);
-  assert.match(action, /karaokeWindowKeyframes\(layer, frames, box\.rowWidth\)/);
-  assert.match(action, /moving\.push\(\[windowElement, keyframes\.window\], \[copyBox, keyframes\.copy\]\)/);
+  assert.match(action, /karaokeRowFrames\(animation\.points, measured\.total, target\.rowStart, target\.rowWidth, measured\.edge\)/);
+  assert.match(action, /karaokeWindowKeyframes\(target\.layer, frames, target\.rowWidth\)/);
+  assert.match(action, /targets\.push\(\{ window: windowElement, copy: copyBox, layer, rowStart: box\.rowStart, rowWidth: box\.rowWidth \}\)/);
+  // The curve follows the clock's timeline (ADR 0028); a new correction (`run`) restarts the animations only.
+  assert.match(action, /karaokeLineAnimation\(params\.words, measured\.widths, params\.position, params\.offset, measured\.reduced, measured\.spaces, params\.timeline\)/);
+  assert.match(action, /const restart = next\.run !== params\.run;\s*params = next;[\s\S]*if \(measured\) animate\(0\);\s*else build\(\);/);
   // Same timing for every animation; sung text stays lit (fill forwards / both); paused when not playing.
   assert.match(action, /const timing: KeyframeAnimationOptions = \{ delay: animation\.delayMs, duration: animation\.durationMs, easing: 'linear' \};/);
   assert.match(action, /root\.animate\(\[\{ opacity: 1 \}, \{ opacity: 1 \}\], \{ \.\.\.timing, fill: 'forwards' \}\)/, 'layers show from the first word start on');
   assert.match(action, /node\.animate\(\[\{ opacity: 0 \}, \{ opacity: 0 \}\], \{ \.\.\.timing, fill: 'forwards' \}\)/, 'before it the plain text shows: no accent');
-  assert.match(action, /target\.animate\(keyframes, \{ \.\.\.timing, fill: 'both' \}\)/);
-  assert.match(action, /created\.currentTime = reached;\s*if \(!params\.playing\) created\.pause\(\);/);
+  assert.match(action, /target\.window\.animate\(keyframes\.window, \{ \.\.\.timing, fill: 'both' \}\), target\.copy\.animate\(keyframes\.copy, \{ \.\.\.timing, fill: 'both' \}\)/);
+  // Playing: anchored at the instant the position was taken (not at the first frame); paused: held where it reached.
+  assert.match(action, /if \(params\.playing\) \{\s*anchorAnimation\(created, params\.at\);\s*\} else \{\s*created\.currentTime = reached;\s*created\.pause\(\);\s*\}/);
   // Nothing per frame: no frame callbacks, timers or scroll work; rebuilt only by the ResizeObserver, and only when the rows changed.
   assert.doesNotMatch(action, /requestAnimationFrame|setInterval|setTimeout|onfinish|addEventListener/);
   assert.match(action, /if \(layers && next === signature\) return;/);
   assert.match(action, /new ResizeObserver\(build\)/);
   assert.match(action, /observer\?\.disconnect\(\);\s*for \(const animation of animations\) animation\.cancel\(\);/);
   // Only transform and opacity are animated (compositor properties).
-  assert.equal(action.match(/\.animate\(/g)?.length, 3);
+  assert.equal(action.match(/\.animate\(/g)?.length, 4);
 
   // Styles. The copies are painted like the old gradient line: transparent fill, plain background clipped to the glyphs.
   const copy = rule(source, ':global(.lyric-karaoke-copy)');

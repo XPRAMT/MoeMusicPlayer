@@ -26,132 +26,6 @@ pub fn raster_key<T: std::fmt::Debug>(
     format!("{rows:?}|{family:?}|{color:?}|{effect_from:?}|{effect}|{line_height}")
 }
 
-/// Playback samples within this of the running clock are ignored (about 1 device px of glide).
-pub const CLOCK_TOLERANCE_MS: f64 = 4.0;
-/// Larger differences are a seek and jump; smaller ones are absorbed by a rate change (ADR 0028 / 0034).
-pub const CLOCK_JUMP_MS: f64 = 250.0;
-/// Wall time over which a small drift is absorbed.
-pub const CLOCK_SLEW_MS: f64 = 750.0;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Correction {
-    Keep,
-    Slew(Motion),
-    Jump,
-}
-
-/// The renderer's playing clock from its last base: position `base_ms`, running at `rate` lyrics ms per wall ms for
-/// the first `slew_ms` wall ms (a drift correction), then at 1. Continuous in position by construction.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Motion {
-    pub base_ms: f64,
-    pub rate: f64,
-    pub slew_ms: f64,
-}
-
-impl Motion {
-    pub fn at(base_ms: f64) -> Self {
-        Motion {
-            base_ms,
-            rate: 1.0,
-            slew_ms: 0.0,
-        }
-    }
-
-    /// Position `dt_ms` wall ms after the base (playing).
-    pub fn position(&self, dt_ms: f64) -> f64 {
-        let dt = dt_ms.max(0.0);
-        self.base_ms
-            + if dt <= self.slew_ms {
-                self.rate * dt
-            } else {
-                self.rate * self.slew_ms + (dt - self.slew_ms)
-            }
-    }
-
-    /// The correction still running `dt_ms` after the base: (rate, lyrics ms until it ends).
-    pub fn slew(&self, dt_ms: f64) -> Option<(f64, f64)> {
-        let dt = dt_ms.max(0.0);
-        (dt < self.slew_ms).then_some((self.rate, self.rate * (self.slew_ms - dt)))
-    }
-
-    /// A sample `sample_ms` arrives `dt_ms` after the base while playing on: `Ok(None)` keeps the motion, `Ok(Some)`
-    /// continues from the current position with a rate that absorbs the drift over `CLOCK_SLEW_MS`, `Jump` is a
-    /// seek (jump to the sample).
-    pub fn correct(&self, dt_ms: f64, sample_ms: f64) -> Correction {
-        let predicted = self.position(dt_ms);
-        let drift = sample_ms - predicted;
-        if drift.abs() < CLOCK_TOLERANCE_MS {
-            Correction::Keep
-        } else if drift.abs() < CLOCK_JUMP_MS {
-            Correction::Slew(Motion {
-                base_ms: predicted,
-                rate: 1.0 + drift / CLOCK_SLEW_MS,
-                slew_ms: CLOCK_SLEW_MS,
-            })
-        } else {
-            Correction::Jump
-        }
-    }
-}
-
-/// Audio-clock sync (ADR 0034): the mean error of the audio engine's position readings against the renderer's
-/// clock over this much wall time decides a correction. The readings step with the backend's buffer (a few ms to
-/// tens of ms); the mean over a window cancels that, so the correction is not driven by the steps.
-pub const AUDIO_SYNC_WINDOW_MS: f64 = 1000.0;
-/// A mean error under this is left alone; larger ones up to `CLOCK_JUMP_MS` are absorbed over `AUDIO_SLEW_MS`.
-pub const AUDIO_SYNC_TOLERANCE_MS: f64 = 3.0;
-/// Wall time over which an audio-clock error is absorbed: a 10 ms error changes the speed by 0.25 %.
-pub const AUDIO_SLEW_MS: f64 = 4000.0;
-
-/// The running mean of audio-clock errors over `AUDIO_SYNC_WINDOW_MS`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct AudioSync {
-    started_ms: f64,
-    sum: f64,
-    count: usize,
-}
-
-impl AudioSync {
-    pub fn reset(&mut self) {
-        *self = AudioSync::default();
-    }
-
-    /// One reading `error_ms` (audio position minus the renderer's clock, both at the reading's instant) at wall
-    /// time `wall_ms`; returns the window's mean error when the window is complete.
-    pub fn observe(&mut self, wall_ms: f64, error_ms: f64) -> Option<f64> {
-        if self.count == 0 {
-            self.started_ms = wall_ms;
-        }
-        self.sum += error_ms;
-        self.count += 1;
-        if wall_ms - self.started_ms >= AUDIO_SYNC_WINDOW_MS && self.count >= 4 {
-            let mean = self.sum / self.count as f64;
-            self.reset();
-            return Some(mean);
-        }
-        None
-    }
-}
-
-impl Motion {
-    /// The audio-clock correction for a window's mean error `error_ms` at `dt_ms` after the base: keep, a slow
-    /// slew (`AUDIO_SLEW_MS`, so the speed changes by a fraction of a percent), or a jump (a seek or a stall).
-    pub fn audio_correct(&self, dt_ms: f64, error_ms: f64) -> Correction {
-        if error_ms.abs() < AUDIO_SYNC_TOLERANCE_MS {
-            Correction::Keep
-        } else if error_ms.abs() < CLOCK_JUMP_MS {
-            Correction::Slew(Motion {
-                base_ms: self.position(dt_ms),
-                rate: 1.0 + error_ms / AUDIO_SLEW_MS,
-                slew_ms: AUDIO_SLEW_MS,
-            })
-        } else {
-            Correction::Jump
-        }
-    }
-}
-
 /// How many glide breaks (line starts) one plan covers, so a late wake-up never stalls the strip.
 pub const HORIZON_BREAKS: usize = 3;
 
@@ -175,7 +49,8 @@ pub struct StripInput<'a> {
     /// Lyrics time now (playback position plus the display offset).
     pub at_ms: f64,
     pub playing: bool,
-    /// Lyrics ms per wall ms while a small drift is being absorbed (1 otherwise, always > 0).
+    /// Lyrics ms per wall ms while the playback clock absorbs a deviation (`player_output_rules::clock`, 1 otherwise,
+    /// always > 0).
     pub rate: f64,
     /// Lyrics time at which `rate` returns to 1 (`None` = no correction running).
     pub slew_until_ms: Option<f64>,
@@ -452,6 +327,7 @@ pub fn value_at(keys: &Keys, t: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use player_output_rules::clock;
 
     #[test]
     fn the_raster_key_includes_each_rows_weight() {
@@ -688,8 +564,31 @@ mod tests {
         );
     }
 
-    /// Replays a jittery, drifting sample feed through the renderer's clock and re-plans (every correction and
-    /// every line start), evaluating what DWM shows each ms: the strip never moves back and never steps.
+    /// The strip input of the shared playback clock at wall time `now` (as the renderer builds it).
+    fn clock_input<'a>(
+        starts: &'a [f64],
+        layout: &'a rules::StripLayout,
+        c: &clock::PlaybackClock,
+        now: f64,
+    ) -> StripInput<'a> {
+        let at = c.estimate(now);
+        let bend = c.bend(now);
+        StripInput {
+            starts,
+            layout,
+            view_width: 400.0,
+            final_line: None,
+            at_ms: at,
+            playing: c.playing,
+            rate: bend.map_or(1.0, |_| c.rate),
+            slew_until_ms: bend.map(|b| b.position_ms),
+            word_glide: None,
+        }
+    }
+
+    /// Replays a jittery, drifting sample feed (every `SAMPLE_INTERVAL_MS`) through the shared playback clock and
+    /// re-plans (every correction and every line start), evaluating what DWM shows each ms: the strip never moves
+    /// back and never steps, also through a backend that runs ahead, falls behind or stalls (up to the jump threshold).
     #[test]
     fn a_jittery_drifting_sample_feed_never_steps_or_reverses_the_strip() {
         let starts: Vec<f64> = (0..40)
@@ -697,7 +596,8 @@ mod tests {
             .collect();
         let widths: Vec<f64> = (0..40).map(|i| 150.0 + (i * 37 % 120) as f64).collect();
         let layout = rules::layout_strip(&widths, &[], 20.0);
-        // Pseudo random latency 0..25 ms, a 0.3 % fast player and one 120 ms hiccup.
+        // Pseudo random latency 0..25 ms, a 0.3 % fast player, a 120 ms hiccup, a 400 ms correction back and a
+        // 700 ms stall.
         let mut seed = 7u64;
         let mut rand = || {
             seed = seed
@@ -705,52 +605,45 @@ mod tests {
                 .wrapping_add(1442695040888963407);
             (seed >> 33) as f64 / (1u64 << 31) as f64
         };
-        let truth = |w: f64| w * 1.003 + if w > 30_000.0 { 120.0 } else { 0.0 };
-        let mut motion = Motion::at(0.0);
-        let mut base_wall = 0.0;
-        let plan_at = |motion: &Motion, base_wall: f64, w: f64| {
-            let dt = w - base_wall;
-            let at = motion.position(dt);
-            let slew = motion.slew(dt);
-            let i = StripInput {
-                starts: &starts,
-                layout: &layout,
-                view_width: 400.0,
-                final_line: None,
-                at_ms: at,
-                playing: true,
-                rate: slew.map_or(1.0, |s| s.0),
-                slew_until_ms: slew.map(|s| at + s.1),
-                word_glide: None,
-            };
-            plan_strip(&i)
+        let truth = |w: f64| {
+            let base = w * 1.003 + if w > 30_000.0 { 120.0 } else { 0.0 }
+                - if w > 40_000.0 { 400.0 } else { 0.0 };
+            if (50_000.0..50_700.0).contains(&w) {
+                50_000.0 * 1.003 + 120.0 - 400.0
+            } else if w >= 50_700.0 {
+                base - 700.0
+            } else {
+                base
+            }
         };
-        let mut plan = plan_at(&motion, base_wall, 0.0);
+        let sample = |position_ms: f64| clock::ClockSample {
+            track_id: Some("t".into()),
+            position_ms,
+            playing: true,
+            duration_ms: None,
+        };
+        let mut c = clock::correct(None, &sample(0.0), 0.0, false);
+        let mut plan = plan_strip(&clock_input(&starts, &layout, &c, 0.0));
         let mut plan_wall = 0.0;
         let mut wake = plan.wake_ms;
-        let mut next_sample = 500.0 + rand() * 25.0;
+        let mut next_sample = clock::SAMPLE_INTERVAL_MS + rand() * 25.0;
         let mut last: Option<f64> = None;
+        let mut corrections = 0;
         let mut w = 0.0;
         while w < 60_000.0 {
-            let replan = if w >= next_sample {
-                let sample = truth(w - rand() * 25.0);
-                match motion.correct(w - base_wall, sample) {
-                    Correction::Keep => false,
-                    Correction::Slew(m) => {
-                        motion = m;
-                        base_wall = w;
-                        true
-                    }
-                    Correction::Jump => panic!("a sample at {w} jumped"),
-                }
-            } else {
-                false
-            };
+            let mut replan = false;
             if w >= next_sample {
-                next_sample += 500.0;
+                next_sample += clock::SAMPLE_INTERVAL_MS;
+                let next = clock::correct(Some(&c), &sample(truth(w - rand() * 25.0)), w, false);
+                assert_eq!(next.jump_id, c.jump_id, "a sample at {w} jumped");
+                if next != c {
+                    corrections += 1;
+                    c = next;
+                    replan = true;
+                }
             }
             if replan || wake.is_some_and(|ms| w - plan_wall >= ms) {
-                plan = plan_at(&motion, base_wall, w);
+                plan = plan_strip(&clock_input(&starts, &layout, &c, w));
                 plan_wall = w;
                 wake = plan.wake_ms;
             }
@@ -762,62 +655,29 @@ mod tests {
             last = Some(x);
             w += 1.0;
         }
-    }
-
-    /// Readings that step like a buffered backend (10 ms chunks, read every 40 ms at arbitrary phases) against an
-    /// exact clock: the window mean stays within the tolerance, so no correction is made; a real 20 ms offset is
-    /// found and absorbed by a speed change under 1 %.
-    #[test]
-    fn audio_sync_ignores_buffer_steps_and_absorbs_real_offsets() {
-        let stepped = |t: f64| (t / 10.0).floor() * 10.0 + 5.0;
-        let motion = Motion::at(0.0);
-        let mut sync = AudioSync::default();
-        let mut decisions = Vec::new();
-        let mut t = 0.0;
-        while t < 10_000.0 {
-            let at = t + (t * 0.37) % 7.0;
-            if let Some(e) = sync.observe(at, stepped(at) - motion.position(at)) {
-                decisions.push(motion.audio_correct(at, e));
-            }
-            t += 40.0;
-        }
-        assert!(decisions.len() >= 8);
-        assert!(
-            decisions.iter().all(|d| *d == Correction::Keep),
-            "{decisions:?}"
-        );
-        let mut sync = AudioSync::default();
-        let mut t = 0.0;
-        let found = loop {
-            let at = t + (t * 0.37) % 7.0;
-            if let Some(e) = sync.observe(at, stepped(at) + 20.0 - motion.position(at)) {
-                break e;
-            }
-            t += 40.0;
-        };
-        assert!((found - 20.0).abs() < 3.0, "{found}");
-        match motion.audio_correct(t, found) {
-            Correction::Slew(m) => assert!((m.rate - 1.0).abs() < 0.01),
-            other => panic!("{other:?}"),
-        }
+        assert!(corrections >= 4, "{corrections}");
     }
 
     #[test]
     fn a_slew_plan_follows_the_corrected_clock() {
         let starts = [1000.0, 3000.0, 5000.0, 9000.0];
         let layout = rules::layout_strip(&[100.0, 50.0, 80.0, 120.0], &[], 20.0);
-        let motion = Motion {
-            base_ms: 2000.0,
-            rate: 1.1,
-            slew_ms: 750.0,
+        let sample = |position_ms: f64| clock::ClockSample {
+            track_id: Some("t".into()),
+            position_ms,
+            playing: true,
+            duration_ms: None,
         };
-        let mut i = input(&starts, &layout, 2000.0, true);
-        i.rate = 1.1;
-        i.slew_until_ms = Some(2000.0 + 1.1 * 750.0);
+        // Behind by 75 ms: 1.1 for 750 ms.
+        let start = clock::correct(None, &sample(1500.0), 0.0, false);
+        let c = clock::correct(Some(&start), &sample(2075.0), 500.0, false);
+        assert!((c.rate - 1.1).abs() < 1e-12);
+        let i = clock_input(&starts, &layout, &c, 500.0);
+        assert_eq!(i.at_ms, 2000.0);
         let plan = plan_strip(&i);
         let mut t = 0.0;
         while t < 3.0 {
-            let want = offset_at(&i, motion.position(t * 1000.0));
+            let want = offset_at(&i, c.estimate(500.0 + t * 1000.0));
             assert!(
                 (cubic_value_at(&plan.offset, t) - want).abs() < 1e-6,
                 "at {t}"

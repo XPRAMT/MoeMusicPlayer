@@ -15,6 +15,9 @@ pub mod rates;
 /// Advancing a position read at one instant to a later one (the snapshots of both platforms).
 pub mod position;
 
+/// The playback clock shown between position readings (page, Windows native lyrics, Android floating lyrics).
+pub mod clock;
+
 /// Minimum spacing between two attempts caused by automatic triggers.
 pub const MIN_GAP_MS: u64 = 1000;
 /// How long an automatic trigger waits, so a burst of device notifications settles into one attempt.

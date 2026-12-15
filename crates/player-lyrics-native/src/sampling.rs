@@ -1,6 +1,6 @@
 //! Per-frame sampling of the plans (ADR 0034): the renderer thread waits for each composition frame, evaluates every
 //! window's glide, fades and long-line scroll from its own playback clock (the plan's curves, which already carry the
-//! drift slewing), and writes a property only when its value changed visibly: an offset in steps of
+//! clock's smooth corrections), and writes a property only when its value changed visibly: an offset in steps of
 //! `OFFSET_STEP_PX` (1/8 device px, sub-pixel; the sprites are sampled with linear filtering), an opacity in 1/255
 //! steps. Nothing is rasterised per frame.
 
@@ -77,6 +77,7 @@ pub fn edge_fade_stops(area_width: f64, area_height: f64) -> Vec<(f64, f64)> {
 mod tests {
     use super::*;
     use crate::plan;
+    use player_output_rules::clock;
 
     fn layout_for(widths: &[f64]) -> rules::StripLayout {
         rules::layout_strip(widths, &[], 24.0)
@@ -85,11 +86,11 @@ mod tests {
     fn input<'a>(
         starts: &'a [f64],
         layout: &'a rules::StripLayout,
-        motion: &plan::Motion,
-        dt_ms: f64,
+        c: &clock::PlaybackClock,
+        now: f64,
     ) -> plan::StripInput<'a> {
-        let slew = motion.slew(dt_ms);
-        let at = motion.position(dt_ms);
+        let at = c.estimate(now);
+        let bend = c.bend(now);
         plan::StripInput {
             starts,
             layout,
@@ -97,16 +98,16 @@ mod tests {
             final_line: None,
             at_ms: at,
             playing: true,
-            rate: slew.map_or(1.0, |s| s.0),
-            slew_until_ms: slew.map(|s| at + s.1),
+            rate: bend.map_or(1.0, |_| c.rate),
+            slew_until_ms: bend.map(|b| b.position_ms),
             word_glide: None,
         }
     }
 
     /// Per-frame sampling at 120 Hz over two minutes with re-plans at line changes and at every playback sample
-    /// (drift corrections of either sign, up to the jump threshold): the written offset never moves backwards, and
-    /// at every re-plan the old and new plan agree within one offset step (no step), and every frame's delta is the
-    /// curve's own motion within the rounding.
+    /// (deviations of either sign, up to the jump threshold, absorbed by the shared clock): the written offset never
+    /// moves backwards, and at every re-plan the old and new plan agree within one offset step (no step), and every
+    /// frame's delta is the curve's own motion within the rounding.
     #[test]
     fn per_frame_samples_never_step_or_go_back() {
         let starts: Vec<f64> = (0..60)
@@ -116,14 +117,19 @@ mod tests {
         let layout = layout_for(&widths);
         let frame = 1000.0 / 120.0;
         let drifts = [
-            0.0, 12.0, -9.0, 30.0, -25.0, 5.0, 100.0, -100.0, 240.0, -240.0,
+            0.0, 12.0, -9.0, 30.0, -25.0, 5.0, 100.0, -100.0, 240.0, -240.0, 900.0, -900.0,
         ];
-        let mut motion = plan::Motion::at(0.0);
-        let mut base = 0.0;
-        let mut planned = plan::plan_strip(&input(&starts, &layout, &motion, 0.0));
+        let sample = |position_ms: f64| clock::ClockSample {
+            track_id: Some("t".into()),
+            position_ms,
+            playing: true,
+            duration_ms: None,
+        };
+        let mut c = clock::correct(None, &sample(0.0), 0.0, false);
+        let mut planned = plan::plan_strip(&input(&starts, &layout, &c, 0.0));
         let mut plan_at = 0.0;
         let mut written = f64::NAN;
-        let mut next_sample = 500.0;
+        let mut next_sample = clock::SAMPLE_INTERVAL_MS;
         let mut samples = 0;
         let mut w = 0.0;
         let mut max_step: f64 = 0.0;
@@ -131,18 +137,18 @@ mod tests {
         while w < 120_000.0 {
             let mut replan = planned.wake_ms.is_some_and(|ms| w - plan_at >= ms);
             if w >= next_sample {
-                next_sample += 500.0;
+                next_sample += clock::SAMPLE_INTERVAL_MS;
                 samples += 1;
                 let drift = drifts[samples % drifts.len()];
-                let dt = w - base;
-                if let plan::Correction::Slew(m) = motion.correct(dt, motion.position(dt) + drift) {
-                    motion = m;
-                    base = w;
+                let next = clock::correct(Some(&c), &sample(c.estimate(w) + drift), w, false);
+                assert_eq!(next.jump_id, c.jump_id);
+                if next != c {
+                    c = next;
                     replan = true;
                 }
             }
             if replan {
-                let next = plan::plan_strip(&input(&starts, &layout, &motion, w - base));
+                let next = plan::plan_strip(&input(&starts, &layout, &c, w));
                 let old = quantize(
                     Kind::OffsetX,
                     cubic_value_at(&planned.offset, (w - plan_at) / 1000.0),

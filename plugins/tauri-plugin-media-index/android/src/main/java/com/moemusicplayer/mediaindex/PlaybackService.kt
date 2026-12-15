@@ -384,8 +384,8 @@ class PlaybackService : MediaSessionService() {
 
     /**
      * The playback clock for the GL lyrics overlay (ADR 0032): every event that changes the position's course publishes a
-     * [ClockSnapshot] (and wakes the render thread); while the overlay wants it, a poll re-anchors on every step of the
-     * player's coarse position. Main thread (the player's thread) only.
+     * [ClockSnapshot] (and wakes the render thread, which samples it at once); while the overlay wants it, a poll
+     * publishes the newest reported position every [CLOCK_POLL_MS]. Main thread (the player's thread) only.
      */
     private val clockListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -400,11 +400,15 @@ class PlaybackService : MediaSessionService() {
 
         override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) = publishClock(true)
 
+        // A seek (from the app, the notification or a headset) is a manual jump: the lyrics clock jumps with it.
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
             reason: Int,
-        ) = publishClock(true)
+        ) = publishClock(
+            true,
+            manualJump = reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT,
+        )
 
         override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) = publishClock(true)
     }
@@ -450,6 +454,7 @@ class PlaybackService : MediaSessionService() {
             durationMs = player.duration.takeIf { it >= 0L },
             nowNanos = nowNanos,
             recordSounding = sinkPositionScratch[4] != 0L,
+            recordIntervalNanos = sinkPositionScratch[5],
         )
     }
 
@@ -471,7 +476,13 @@ class PlaybackService : MediaSessionService() {
         mainHandler.postDelayed(clockPoll, CLOCK_POLL_MS)
     }
 
-    internal fun publishClock(wake: Boolean) {
+    /**
+     * Publishes the clock for the GL overlay from the position reported to Rust ([reportedPosition]: the sink's own
+     * record with its time, "not sounding yet" held at the start of the course, the pause position, the drain after the
+     * end of a track), with the interval the render thread caps its advance by (the sink's update interval plus this
+     * poll's, `PlaybackClockRules.readingIntervalMs`).
+     */
+    internal fun publishClock(wake: Boolean, manualJump: Boolean = false) {
         val player = exoPlayer
         val item = player?.currentMediaItem
         if (player == null || item == null) {
@@ -480,17 +491,19 @@ class PlaybackService : MediaSessionService() {
         }
         val state = player.playbackState
         val active = state == Player.STATE_READY || state == Player.STATE_BUFFERING
+        val reported = reportedPosition(player)
         LyricsClock.publish(
             trackId = item.mediaId,
-            positionMs = player.currentPosition,
+            positionMs = reported.positionMs,
             playing = player.isPlaying,
             speed = player.playbackParameters.speed,
             active = active,
             durationMs = player.duration.takeIf { it > 0 } ?: FloatingLyricsRules.NO_TIME,
             nowNanos = System.nanoTime(),
             wake = wake,
-            // A stepped position was reached somewhere in the last poll interval: anchor in the middle of it.
-            anchorBackNanos = if (wake) 0L else CLOCK_POLL_MS * 1_000_000L / 2,
+            readAtNanos = reported.atNanos,
+            intervalMs = PlaybackClockRules.readingIntervalMs(reported.measureIntervalMs, CLOCK_POLL_MS),
+            manualJump = manualJump,
             wantsPlay = player.playWhenReady || heldWantsPlay(),
             buffering = state == Player.STATE_BUFFERING || heldWantsPlay(),
         )
@@ -1365,6 +1378,8 @@ class PlaybackService : MediaSessionService() {
             error = current.playerError?.let { remoteLinkLostMessage(it) ?: it.message },
             positionAtNanos = positionAtNanos,
             speed = current.playbackParameters.speed.toDouble(),
+            // How often the sink measures plus how often this service reports it: Rust advances it by at most two.
+            positionIntervalMs = PlaybackClockRules.readingIntervalMs(position.measureIntervalMs, SNAPSHOT_SAMPLE_INTERVAL_MS),
         )
     }
 
@@ -1491,6 +1506,7 @@ class PlaybackService : MediaSessionService() {
                 put("positionMs", positionMs.coerceAtLeast(0L))
                 // The seek target is the player's position from this moment on.
                 put("positionAtNanos", System.nanoTime())
+                put("positionIntervalMs", PlaybackClockRules.readingIntervalMs(0L, SNAPSHOT_SAMPLE_INTERVAL_MS))
             }
             put("trackId", exoPlayer?.currentMediaItem?.mediaId ?: JSONObject.NULL)
             put("mediaKey", exoPlayer?.currentMediaItem?.localConfiguration?.tag?.toString() ?: JSONObject.NULL)

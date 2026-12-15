@@ -1045,6 +1045,8 @@
   // Playback clock (ADR 0028): the progress bar and the lyrics advance from it between the 500 ms samples.
   let playbackClock = $state<PlaybackClock | null>(null);
   let lastTaskbarLyricsPlayback: TaskbarLyricsPlayback | null = null;
+  /** Manual jumps of the playback clock so far (`force`); forwarded so the native lyric windows jump with it. */
+  let manualClockJumps = 0;
   let playbackQueueResetKey = $state(0);
   // The queue's order generation the list is based on (events, snapshots and fetched pages all report to it). A different
   // one means the cached pages are of an old order: the list reloads (once per frame however many reports arrive).
@@ -4486,7 +4488,7 @@
   ): Promise<void> {
     if (!playbackReady || isSendingPlaybackCommand || isSeeking) return;
     if (command === 'playback_previous' && currentPlaybackPositionMs() > 3000) {
-      await sendPlaybackCommand(() => seekPlayback(0));
+      await sendPlaybackCommand(() => seekPlayback(0), { jumpsClock: true });
       return;
     }
     await sendPlaybackCommand(() => invokeCommand(command, {}), {
@@ -4511,6 +4513,7 @@
     snapshotVersion?: number,
     volumeGenerationAtRequest?: number,
     forceQueueCursorProbe = false,
+    jumpClock = false,
   ): void {
     if (snapshotVersion !== undefined && snapshotVersion <= playbackSnapshotFence) return;
     const volumeIsStale = volumeGenerationAtRequest !== undefined
@@ -4539,7 +4542,7 @@
     if (startFailure.kind) showStartNotice(startFailure.kind);
     observeQueueOrderGeneration(resolved.queueOrderGeneration);
     playback = resolved;
-    updatePlaybackClock(resolved);
+    updatePlaybackClock(resolved, jumpClock);
     if (Object.hasOwn(resolved, 'queueSort')) queueSort = resolved.queueSort ?? null;
     confirmedVolume = resolved.volume;
     if (trackChanged || positionReset || forceQueueCursorProbe) playbackQueueCursorChangeKey += 1;
@@ -4554,15 +4557,18 @@
     }
   }
 
-  function updatePlaybackClock(snapshot: PlaybackSnapshot): void {
+  /** `jump`: the snapshot answers a seek or a track change the user asked for in the app, so the clock jumps to it. */
+  function updatePlaybackClock(snapshot: PlaybackSnapshot, jump = false): void {
+    if (jump) manualClockJumps += 1;
     const sample: TaskbarLyricsPlayback = {
       trackId: snapshot.currentTrack?.id ?? null,
       positionMs: snapshot.positionMs,
       durationMs: effectivePlaybackDurationMs(snapshot.durationMs, snapshot.currentTrack?.durationMs),
       state: snapshot.state,
       playing: snapshot.isPlaying && snapshot.state === 'playing',
+      manualJumpId: manualClockJumps,
     };
-    playbackClock = correctPlaybackClock(untrack(() => playbackClock), sample, performance.now());
+    playbackClock = correctPlaybackClock(untrack(() => playbackClock), sample, performance.now(), { force: jump });
     lastTaskbarLyricsPlayback = sample;
     untrack(forwardTaskbarLyricsPlayback);
   }
@@ -4697,6 +4703,11 @@
     seek?: boolean;
     /** The command starts another track on the user's request: it may show the loading notice. */
     startsTrack?: boolean;
+    /**
+     * The reply is a position the user asked for (ADR 0028): the clock jumps to it instead of converging. Implied by
+     * `seek` and `startsTrack`.
+     */
+    jumpsClock?: boolean;
   }
 
   async function sendPlaybackCommand(
@@ -4723,7 +4734,13 @@
     try {
       const snapshot = await request();
       if (isLatest()) {
-        applyPlaybackSnapshot(snapshot, undefined, undefined, options.forceQueueCursorProbe);
+        applyPlaybackSnapshot(
+          snapshot,
+          undefined,
+          undefined,
+          options.forceQueueCursorProbe,
+          options.seek === true || options.startsTrack === true || options.jumpsClock === true,
+        );
         if (options.refreshQueueList) playbackQueueResetKey += 1;
       }
     } catch (error) {

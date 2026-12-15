@@ -482,54 +482,6 @@ object FloatingLyricsRules {
     /** Top of a panel `heightPx` tall whose vertical centre is the status bar's (can be above the screen top). */
     fun centredOnBar(barHeightPx: Int, heightPx: Int): Int = (barHeightPx - heightPx) / 2
 
-    /**
-     * The playback position for this display frame. ExoPlayer's reported position only advances in coarse steps (it
-     * is refreshed when the playback thread does work, every ~100-200 ms for audio), so while playing it is carried on
-     * from the last report by the time since then. A difference between that and the position shown on the previous
-     * frame of less than `resyncMs` is never stepped over: the shown position keeps running from where it was, a
-     * little fast or slow (`slewMs` time constant), so it stays continuous with a continuous speed and never moves
-     * back. A larger jump (seek, a new track, a stall) is taken as is.
-     */
-    fun smoothPositionMs(
-        previousMs: Double?,
-        previousAtMs: Long,
-        reportedMs: Long,
-        reportedAtMs: Long,
-        nowMs: Long,
-        playing: Boolean,
-        resyncMs: Long = 250,
-        slewMs: Double = 750.0,
-    ): Double = smoothPosition(
-        previousMs ?: 0.0, previousMs != null, previousAtMs.toDouble(), reportedMs, reportedAtMs.toDouble(), nowMs.toDouble(),
-        playing, resyncMs, slewMs,
-    )
-
-    /**
-     * [smoothPositionMs] on a fractional millisecond clock (the display frame's time is not a whole millisecond) and
-     * without boxing: `hasPrevious` false = no previous position. Whole-millisecond inputs give the same result.
-     */
-    fun smoothPosition(
-        previousMs: Double,
-        hasPrevious: Boolean,
-        previousAtMs: Double,
-        reportedMs: Long,
-        reportedAtMs: Double,
-        nowMs: Double,
-        playing: Boolean,
-        resyncMs: Long = 250,
-        slewMs: Double = 750.0,
-        speed: Double = 1.0,
-    ): Double {
-        if (!playing) return reportedMs.toDouble()
-        val carried = reportedMs + maxOf(0.0, nowMs - reportedAtMs) * speed
-        if (!hasPrevious) return carried
-        val step = maxOf(0.0, nowMs - previousAtMs) * speed
-        val drift = carried - (previousMs + step)
-        if (kotlin.math.abs(drift) >= resyncMs) return carried
-        val rate = (1.0 + drift / slewMs).coerceIn(0.5, 1.5)
-        return previousMs + step * rate
-    }
-
     /** Height of one drawn line: the text's own height (ascent to descent) with a 10% buffer. */
     fun lineHeightPx(ascent: Float, descent: Float): Int = Math.ceil(((descent - ascent) * 1.1f).toDouble()).toInt()
 
