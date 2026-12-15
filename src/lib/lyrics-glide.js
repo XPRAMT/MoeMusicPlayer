@@ -15,10 +15,15 @@
 // `v + s u + c u^2` (`u = time - t`); the last piece is the rest value (s = c = 0). Before the first piece the value is
 // the first piece's `v`.
 
-export const GLIDE_MIN_SPEED = 0.5;
-export const GLIDE_MAX_SPEED = 1.5;
+export const GLIDE_MIN_SPEED = 0.2;
+export const GLIDE_MAX_SPEED = 2.0;
 /** Each hard knot's straight run on each side, as a fraction of the shorter neighbouring stretch. */
 export const GLIDE_KNOT_WINDOW = 0.125;
+/**
+ * A word is long when its own speed (its width over its time) is below this fraction of the line's average speed: a
+ * long word's start and end are hard knots (`karaokeGlide`).
+ */
+export const GLIDE_LONG_WORD_SPEED = 0.5;
 
 /** @typedef {[number, number, number, number]} GlidePiece */
 
@@ -149,14 +154,97 @@ export function glideAt(pieces, time) {
 export function karaokeGlide(spans, words) {
   const n = Math.min(spans.length, words.length);
   if (n === 0) return [];
+  /** @type {[number, number][]} */
+  const closed = [];
+  /** @type {[number, number][]} `[closed x of the gap, its width]` */
+  const bounds = [];
+  let removed = 0;
+  for (let i = 0; i < n; i += 1) {
+    if (i > 0) {
+      const gap = spans[i][0] - spans[i - 1][1];
+      if (gap > 0) {
+        bounds.push([spans[i - 1][1] - removed, gap]);
+        removed += gap;
+      }
+    }
+    closed.push([spans[i][0] - removed, spans[i][1] - removed]);
+  }
   const start = words[0][0];
   let end = words[n - 1][1];
   if (!(end > start)) end = start + 1;
+  // Hard knots: the line's start and end and, for every long word (slower than GLIDE_LONG_WORD_SPEED x the line's
+  // average speed), its start and its end; the other words are soft guides inside the stretch they fall in. A line
+  // without a long word is one stretch between its two ends.
+  const average = (closed[n - 1][1] - closed[0][0]) / (end - start);
+  const long = (/** @type {number} */ i) => {
+    const width = closed[i][1] - closed[i][0];
+    const time = words[i][1] - words[i][0];
+    return width > 0 && time > 0 && width / time < GLIDE_LONG_WORD_SPEED * average;
+  };
   /** @type {[number, number][]} */
-  const guides = [];
+  const hard = [[start, closed[0][0]]];
+  /** @type {[number, number][][]} */
+  const guides = [[]];
   for (let i = 0; i < n; i += 1) {
-    if (i > 0) guides.push([words[i][0], spans[i][0]]);
-    if (i < n - 1 && words[i][1] < words[i + 1][0]) guides.push([words[i][1], spans[i][1]]);
+    if (long(i)) {
+      for (const knot of /** @type {[number, number][]} */ ([[words[i][0], closed[i][0]], [words[i][1], closed[i][1]]])) {
+        if (knot[0] > hard[hard.length - 1][0] && knot[0] < end) {
+          hard.push(knot);
+          guides.push([]);
+        }
+      }
+    } else {
+      const stretch = guides[guides.length - 1];
+      if (i > 0) stretch.push([words[i][0], closed[i][0]]);
+      if (i < n - 1 && words[i][1] < words[i + 1][0]) stretch.push([words[i][1], closed[i][1]]);
+    }
   }
-  return smoothGlide([[start, spans[0][0]], [end, spans[n - 1][1]]], [guides], false);
+  hard.push([end, closed[n - 1][1]]);
+  return expandGaps(smoothGlide(hard, guides, false), bounds);
+}
+
+/**
+ * Opens the gaps `bounds` (`[x, width]` in the closed coordinate, ascending) of a glide that ran without them: from the
+ * instant the curve reaches a gap's x on, every value is `width` larger. A piece that crosses a gap is split there.
+ * @param {GlidePiece[]} pieces @param {[number, number][]} bounds @returns {GlidePiece[]}
+ */
+function expandGaps(pieces, bounds) {
+  if (bounds.length === 0) return pieces;
+  const offset = (/** @type {number} */ v) => {
+    let sum = 0;
+    for (const [x, width] of bounds) {
+      if (x > v + 1e-9) break;
+      sum += width;
+    }
+    return sum;
+  };
+  /** @type {GlidePiece[]} */
+  const out = [];
+  pieces.forEach((piece, i) => {
+    const until = i + 1 < pieces.length ? pieces[i + 1][0] : Infinity;
+    const c = piece[3];
+    let [t, v, s] = piece;
+    for (;;) {
+      out.push([t, v + offset(v), s, c]);
+      const bound = bounds.find((b) => b[0] > v + 1e-9);
+      if (!bound) break;
+      const x = bound[0];
+      const d = v - x;
+      let u = Infinity;
+      if (Math.abs(c) < 1e-12) {
+        if (s > 0) u = -d / s;
+      } else {
+        const disc = s * s - 4 * c * d;
+        if (disc >= 0) {
+          const r = Math.sqrt(disc);
+          for (const root of [(-s - r) / (2 * c), (-s + r) / (2 * c)]) if (root > 1e-9 && root < u) u = root;
+        }
+      }
+      if (!Number.isFinite(u) || t + u >= until - 1e-9) break;
+      t += u;
+      v = x;
+      s += 2 * c * u;
+    }
+  });
+  return out;
 }

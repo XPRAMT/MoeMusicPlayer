@@ -13,11 +13,15 @@
 //! (monotone) and continuous (C1).
 
 /// The slowest the glide moves inside a stretch, as a fraction of the stretch's average speed.
-pub const GLIDE_MIN_SPEED: f64 = 0.5;
+pub const GLIDE_MIN_SPEED: f64 = 0.2;
 /// The fastest the glide moves inside a stretch, as a multiple of the stretch's average speed.
-pub const GLIDE_MAX_SPEED: f64 = 1.5;
+pub const GLIDE_MAX_SPEED: f64 = 2.0;
 /// Each hard knot's straight run on each side, as a fraction of the shorter neighbouring stretch.
 pub const GLIDE_KNOT_WINDOW: f64 = 0.125;
+/// A word is long when its own speed (its width over its time) is below this fraction of the line's average speed:
+/// a long word's start and end are hard knots, so the edge is exactly at its left when it starts and at its right when
+/// it ends and the lag built up before it cannot be carried through it (`karaoke_glide`).
+pub const GLIDE_LONG_WORD_SPEED: f64 = 0.5;
 
 /// One piece of a glide: from lyrics time `t` up to the next piece the value is `v + s u + c u^2` (`u` = time - `t`).
 /// The last piece is the rest value (`s = c = 0`); before the first piece the value is the first piece's `v`.
@@ -201,30 +205,127 @@ pub fn next_glide_break(pieces: &[GlidePiece], time: f64) -> Option<f64> {
 /// The karaoke edge of one line (「無」 mode): the x in the row's own px up to which the line is lit. Hard at the
 /// first word's start (its left) and the last word's end (its right: the whole line lit); each word's start (left)
 /// and end (right) guide it in between (`karaokeGlide` in JS). Empty without words (the edge is then 0).
+///
+/// A gap between one word's right and the next word's left (the spaces of the line, which the callers leave out of the
+/// spans) takes no time and shows no sweep: the curve runs over the words as if the gaps were not there and the edge
+/// jumps across a gap at the instant it reaches the end of the word before it (`expand_gaps`).
 pub fn karaoke_glide(spans: &[(f64, f64)], words: &[(f64, f64)]) -> Vec<GlidePiece> {
     let n = spans.len().min(words.len());
     if n == 0 {
         return Vec::new();
+    }
+    // Close the gaps: `bounds` = (collapsed x of the gap, its width) in order.
+    let mut closed: Vec<(f64, f64)> = Vec::with_capacity(n);
+    let mut bounds: Vec<(f64, f64)> = Vec::new();
+    let mut removed = 0.0;
+    for i in 0..n {
+        if i > 0 {
+            let gap = spans[i].0 - spans[i - 1].1;
+            if gap > 0.0 {
+                bounds.push((spans[i - 1].1 - removed, gap));
+                removed += gap;
+            }
+        }
+        closed.push((spans[i].0 - removed, spans[i].1 - removed));
     }
     let start = words[0].0;
     let mut end = words[n - 1].1;
     if end.partial_cmp(&start) != Some(std::cmp::Ordering::Greater) {
         end = start + 1.0;
     }
-    let mut guides = Vec::new();
+    // Hard knots: the line's start and end and, for every long word (slower than `GLIDE_LONG_WORD_SPEED` x the line's
+    // average speed), its start and its end; the other words are soft guides inside the stretch they fall in. A line
+    // without a long word is one stretch between its two ends.
+    let average = (closed[n - 1].1 - closed[0].0) / (end - start);
+    let long = |i: usize| {
+        let (width, time) = (closed[i].1 - closed[i].0, words[i].1 - words[i].0);
+        width > 0.0 && time > 0.0 && width / time < GLIDE_LONG_WORD_SPEED * average
+    };
+    let mut hard = vec![(start, closed[0].0)];
+    let mut guides: Vec<Vec<(f64, f64)>> = vec![Vec::new()];
     for i in 0..n {
-        if i > 0 {
-            guides.push((words[i].0, spans[i].0));
-        }
-        if i < n - 1 && words[i].1 < words[i + 1].0 {
-            guides.push((words[i].1, spans[i].1));
+        if long(i) {
+            for knot in [(words[i].0, closed[i].0), (words[i].1, closed[i].1)] {
+                if knot.0 > hard[hard.len() - 1].0 && knot.0 < end {
+                    hard.push(knot);
+                    guides.push(Vec::new());
+                }
+            }
+        } else {
+            let stretch = guides.len() - 1;
+            if i > 0 {
+                guides[stretch].push((words[i].0, closed[i].0));
+            }
+            if i < n - 1 && words[i].1 < words[i + 1].0 {
+                guides[stretch].push((words[i].1, closed[i].1));
+            }
         }
     }
-    smooth_glide(
-        &[(start, spans[0].0), (end, spans[n - 1].1)],
-        &[guides],
-        false,
-    )
+    hard.push((end, closed[n - 1].1));
+    let pieces = smooth_glide(&hard, &guides, false);
+    expand_gaps(&pieces, &bounds)
+}
+
+/// Opens the gaps `bounds` (`(x, width)` in the closed coordinate, ascending) of a glide that ran without them: from the
+/// instant the curve reaches a gap's x on, every value is `width` larger, so the edge jumps across the gap at that
+/// instant. A piece that crosses a gap is split there.
+fn expand_gaps(pieces: &[GlidePiece], bounds: &[(f64, f64)]) -> Vec<GlidePiece> {
+    if bounds.is_empty() {
+        return pieces.to_vec();
+    }
+    // Total width of the gaps at or before closed value `v`.
+    let offset = |v: f64| -> f64 {
+        bounds
+            .iter()
+            .take_while(|b| b.0 <= v + 1e-9)
+            .map(|b| b.1)
+            .sum()
+    };
+    let mut out = Vec::with_capacity(pieces.len() + bounds.len());
+    for (i, piece) in pieces.iter().enumerate() {
+        let until = pieces.get(i + 1).map_or(f64::INFINITY, |next| next.t);
+        let (mut t, mut v, mut s) = (piece.t, piece.v, piece.s);
+        loop {
+            out.push(GlidePiece {
+                t,
+                v: v + offset(v),
+                s,
+                c: piece.c,
+            });
+            let Some(&(x, _)) = bounds.iter().find(|b| b.0 > v + 1e-9) else {
+                break;
+            };
+            // Earliest u > 0 with v + s u + c u^2 = x, while the piece lasts.
+            let c = piece.c;
+            let d = v - x;
+            let u = if c.abs() < 1e-12 {
+                if s > 0.0 {
+                    -d / s
+                } else {
+                    f64::INFINITY
+                }
+            } else {
+                let disc = s * s - 4.0 * c * d;
+                if disc < 0.0 {
+                    f64::INFINITY
+                } else {
+                    let r = disc.sqrt();
+                    let (a, b) = ((-s - r) / (2.0 * c), (-s + r) / (2.0 * c));
+                    [a, b]
+                        .into_iter()
+                        .filter(|u| *u > 1e-9)
+                        .fold(f64::INFINITY, f64::min)
+                }
+            };
+            if !(u.is_finite()) || t + u >= until - 1e-9 {
+                break;
+            }
+            t += u;
+            v = x;
+            s += 2.0 * c * u;
+        }
+    }
+    out
 }
 
 /// One line of the continuous strip for the word glide: its start, its cell's left edge (px along the strip), its first
@@ -480,15 +581,40 @@ mod tests {
             (0.0, 20.0),
             (20.0, 40.0),
             (40.0, 60.0),
-            (64.0, 80.0),
-            (80.0, 120.0),
+            (60.0, 76.0),
+            (76.0, 116.0),
         ];
         let p = karaoke_glide(&spans, &words);
-        check(&p, &[(1000.0, 0.0), (2400.0, 120.0)], false);
+        check(&p, &[(1000.0, 0.0), (2400.0, 116.0)], false);
         assert_eq!(glide_value(&p, 500.0), 0.0);
-        assert_eq!(glide_value(&p, 9000.0), 120.0);
+        assert_eq!(glide_value(&p, 9000.0), 116.0);
         assert!(karaoke_glide(&[], &[]).is_empty());
         assert_eq!(glide_value(&[], 5.0), 0.0);
+    }
+
+    #[test]
+    fn karaoke_edge_jumps_across_a_gap_without_taking_time() {
+        // Three words with a 10 px gap (a space) before the third; the closed curve is the same as without the gap.
+        let words = [(0.0, 400.0), (400.0, 800.0), (800.0, 1200.0)];
+        let gapped = [(0.0, 20.0), (20.0, 40.0), (50.0, 70.0)];
+        let closed = [(0.0, 20.0), (20.0, 40.0), (40.0, 60.0)];
+        let g = karaoke_glide(&gapped, &words);
+        let c = karaoke_glide(&closed, &words);
+        let mut t = 0.0;
+        while t <= 1300.0 {
+            let (a, b) = (glide_value(&g, t), glide_value(&c, t));
+            let expected = if b >= 40.0 - 1e-9 { b + 10.0 } else { b };
+            assert!((a - expected).abs() < 1e-6, "t {t}: {a} vs {expected}");
+            t += 1.0;
+        }
+        // The jump happens at one instant: the value just before is the gap's left, just after its right.
+        let crossing = (0..1200)
+            .map(f64::from)
+            .find(|&t| glide_value(&c, t) >= 40.0)
+            .unwrap();
+        assert!((glide_value(&g, crossing - 1.0) - 40.0).abs() < 1.0);
+        assert!(glide_value(&g, crossing) >= 50.0 - 1e-6);
+        assert_eq!(glide_value(&g, 5000.0), 70.0);
     }
 
     fn line(start: f64, cell: f64, anchor: f64, end: Option<f64>, last: f64) -> KnotLine {

@@ -1010,12 +1010,37 @@ impl WordClip {
     }
 }
 
+/// The UTF-16 range `(start, len)` without the spaces at its two ends (the line's spaces take no time and show no
+/// sweep, `rules::karaoke_glide`); a range of only spaces is a word the file timed itself and keeps its width.
+fn trim_spaces(units: &[u16], start: usize, len: usize) -> (usize, usize) {
+    let end = (start + len).min(units.len());
+    let mut a = start.min(end);
+    let mut b = end;
+    let is_space = |u: u16| char::from_u32(u as u32).is_some_and(char::is_whitespace);
+    if units[a..b].iter().all(|&u| is_space(u)) {
+        return (a, b - a);
+    }
+    while a < b && is_space(units[a]) {
+        a += 1;
+    }
+    while b > a && is_space(units[b - 1]) {
+        b -= 1;
+    }
+    (a, b - a)
+}
+
 /// Each word's x range `(left, right)` in a row's layout (px from the text's left edge), from DirectWrite's hit
 /// testing on the whole line (so kerning and CJK spacing are the line's); an empty word is a point.
-fn word_spans(layout: &IDWriteTextLayout, ranges: &[(usize, usize)]) -> Vec<(f32, f32)> {
+fn word_spans(
+    layout: &IDWriteTextLayout,
+    text: &str,
+    ranges: &[(usize, usize)],
+) -> Vec<(f32, f32)> {
+    let units: Vec<u16> = text.encode_utf16().collect();
     ranges
         .iter()
         .map(|&(start, len)| unsafe {
+            let (start, len) = trim_spaces(&units, start, len);
             if len > 0 {
                 let mut metrics = [DWRITE_HIT_TEST_METRICS::default(); 16];
                 let mut count = 0u32;
@@ -3053,7 +3078,7 @@ fn refresh(gfx: &Gfx, win: &mut Win, ctx: &Context) -> Result<bool> {
                 style.line_height,
             )
             .ok()?;
-            Some(word_spans(&layout, ranges))
+            Some(word_spans(&layout, text, ranges))
         });
         let accent_style = TextStyle {
             color: ctx.accent,
