@@ -3,6 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::{TrackFieldFilter, TrackId, TrackListSort};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,6 +77,10 @@ impl PlaybackQueueSnapshot {
     }
 }
 
+/// Source of `PlaybackQueue::order_generation` values. One process-wide counter, so a queue that
+/// replaces another never reuses a generation the front end may still hold.
+static ORDER_GENERATION: AtomicU64 = AtomicU64::new(0);
+
 /// A stable, session-local traversal over entries. `entries` retain source
 /// order; `play_order` stores the active shuffled or natural traversal.
 #[derive(Clone, Debug)]
@@ -95,6 +100,9 @@ pub struct PlaybackQueue {
     /// Shuffle + Repeat All: the round before the active one, so Previous from
     /// the first slot returns to it. Addressed by cursors `2*len..3*len`.
     previous_round: Option<Vec<usize>>,
+    /// Order generation: changes exactly when the traversal order or the entries
+    /// change (see `bump_order_generation`). Not persisted.
+    order_generation: u64,
 }
 
 impl PlaybackQueue {
@@ -156,7 +164,26 @@ impl PlaybackQueue {
             random_state: random_state.max(1),
             pending_round: None,
             previous_round: None,
+            order_generation: next_order_generation(),
         })
+    }
+
+    /// Generation of the traversal order and entries. It changes only when the
+    /// order or the entries change (shuffle toggled, manual move, sort, a wrap
+    /// into the planned next round, a new or restored queue), never when only
+    /// the cursor moves or the repeat mode changes. A front end that cached the
+    /// queue list compares it to know the list is stale.
+    pub fn order_generation(&self) -> u64 {
+        self.order_generation
+    }
+
+    /// Every place that rewrites `play_order` or `entries` calls this, so the
+    /// generation cannot be forgotten. Places: `with_entries_and_seed`,
+    /// `restore`, `set_shuffle` (on change), `set_shuffle_with_stats`,
+    /// `set_cursor` (commit of the next/previous round), `move_traversal`,
+    /// `set_traversal_order`.
+    fn bump_order_generation(&mut self) {
+        self.order_generation = next_order_generation();
     }
 
     pub fn current(&self) -> TrackId {
@@ -295,6 +322,7 @@ impl PlaybackQueue {
         } else {
             self.restore_pre_shuffle_order();
         }
+        self.bump_order_generation();
     }
 
     /// Enable or disable shuffle, using the latest listening statistics when
@@ -325,6 +353,7 @@ impl PlaybackQueue {
         );
         self.cursor = 0;
         self.shuffle = true;
+        self.bump_order_generation();
     }
 
     /// Move to the next queue entry. Natural completion repeats the current
@@ -455,6 +484,7 @@ impl PlaybackQueue {
             random_state: snapshot.random_state,
             pending_round: None,
             previous_round: None,
+            order_generation: next_order_generation(),
         })
     }
 
@@ -478,6 +508,7 @@ impl PlaybackQueue {
                 .ok_or("queue cursor is out of range")?;
             self.previous_round = Some(std::mem::replace(&mut self.play_order, round));
             self.cursor = cursor - length;
+            self.bump_order_generation();
             return Ok(());
         }
         if cursor < 3 * length {
@@ -487,6 +518,7 @@ impl PlaybackQueue {
                 .ok_or("queue cursor is out of range")?;
             self.pending_round = Some(std::mem::replace(&mut self.play_order, round));
             self.cursor = cursor - 2 * length;
+            self.bump_order_generation();
             return Ok(());
         }
         Err("queue cursor is out of range")
@@ -512,6 +544,7 @@ impl PlaybackQueue {
         } else if to <= self.cursor && self.cursor < from {
             self.cursor += 1;
         }
+        self.bump_order_generation();
         Ok(())
     }
 
@@ -550,6 +583,7 @@ impl PlaybackQueue {
         self.shuffle = false;
         self.shuffle_restore_order = None;
         self.queue_sort = Some(sort);
+        self.bump_order_generation();
         Ok(())
     }
 
@@ -585,6 +619,42 @@ impl PlaybackQueue {
         value ^= value >> 27;
         self.random_state = value;
         value.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+}
+
+fn next_order_generation() -> u64 {
+    ORDER_GENERATION.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// Remembers the queue order generation last announced to the front end, so an announcement goes out only when the
+/// generation differs (ADR 0060). Windows and Android share it, so both announce under the same rule; only the
+/// transport differs. Real generations start at 1, so a fresh notifier (0) announces the first queue.
+#[derive(Debug, Default)]
+pub struct QueueOrderNotifier {
+    announced: AtomicU64,
+}
+
+impl QueueOrderNotifier {
+    pub const fn new() -> Self {
+        Self {
+            announced: AtomicU64::new(0),
+        }
+    }
+
+    /// Record `generation` as announced. True when it differs from the one announced before, i.e. the caller must
+    /// announce it now.
+    pub fn should_announce(&self, generation: u64) -> bool {
+        self.announced.swap(generation, Ordering::AcqRel) != generation
+    }
+
+    /// The announcement could not be handed to the transport: forget it so the next call announces again.
+    pub fn announcement_failed(&self) {
+        self.announced.store(0, Ordering::Release);
+    }
+
+    /// The generation announced last (0 before any).
+    pub fn announced(&self) -> u64 {
+        self.announced.load(Ordering::Acquire)
     }
 }
 
@@ -881,6 +951,30 @@ fn random_seed() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Shared vectors: Windows (`notify_queue_order`) and Android (`announce_queue_order`) both use this type.
+    #[test]
+    fn queue_order_notifier_announces_only_when_the_generation_differs() {
+        let notifier = QueueOrderNotifier::new();
+        assert_eq!(notifier.announced(), 0);
+        assert!(notifier.should_announce(5), "the first queue is announced");
+        assert!(
+            !notifier.should_announce(5),
+            "the same generation is not repeated"
+        );
+        assert!(notifier.should_announce(6), "a new generation is announced");
+        assert!(!notifier.should_announce(6));
+        assert_eq!(notifier.announced(), 6);
+        notifier.announcement_failed();
+        assert!(
+            notifier.should_announce(6),
+            "a failed hand-off is announced again"
+        );
+        assert!(
+            notifier.should_announce(3),
+            "any different value counts, not only larger ones"
+        );
+    }
 
     fn ids(count: usize) -> Vec<TrackId> {
         (0..count).map(|_| TrackId::new()).collect()
@@ -1423,6 +1517,91 @@ mod tests {
         single.set_repeat_mode(QueueRepeatMode::All);
         single.set_shuffle(true);
         assert!(!single.needs_next_round());
+    }
+
+    #[test]
+    fn order_generation_changes_only_when_order_or_entries_change() {
+        let mut queue = PlaybackQueue::with_seed(ids(6), 0, 7).unwrap();
+        let mut generation = queue.order_generation();
+
+        // Cursor movement and repeat mode never change the order.
+        queue.set_cursor(1).unwrap();
+        queue.next(true);
+        queue.previous();
+        queue.set_repeat_mode(QueueRepeatMode::All);
+        queue.set_repeat_mode(QueueRepeatMode::One);
+        queue.set_repeat_mode(QueueRepeatMode::Off);
+        assert_eq!(queue.order_generation(), generation);
+
+        // A manual move that does nothing keeps it; a real one changes it.
+        queue.move_traversal(2, 2).unwrap();
+        assert_eq!(queue.order_generation(), generation);
+        queue.move_traversal(0, 3).unwrap();
+        assert!(queue.order_generation() > generation);
+        generation = queue.order_generation();
+
+        // Toggling shuffle (plain and with statistics) and back changes it each time.
+        queue.set_shuffle(true);
+        assert!(queue.order_generation() > generation);
+        generation = queue.order_generation();
+        queue.set_shuffle(true);
+        assert_eq!(queue.order_generation(), generation);
+        queue.set_shuffle(false);
+        assert!(queue.order_generation() > generation);
+        generation = queue.order_generation();
+        queue.set_shuffle_with_stats(
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
+            ShuffleMode::default(),
+        );
+        assert!(queue.order_generation() > generation);
+        generation = queue.order_generation();
+        queue.set_shuffle_with_stats(
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
+            ShuffleMode::default(),
+        );
+        assert_eq!(queue.order_generation(), generation);
+
+        // Sorting replaces the traversal.
+        let order: Vec<usize> = (0..6).rev().collect();
+        queue
+            .set_traversal_order(order, TrackListSort::default())
+            .unwrap();
+        assert!(queue.order_generation() > generation);
+
+        // A new or restored queue never reuses a generation.
+        let other = PlaybackQueue::with_seed(ids(6), 0, 7).unwrap();
+        assert_ne!(other.order_generation(), queue.order_generation());
+        let restored = PlaybackQueue::restore(queue.snapshot()).unwrap();
+        assert_ne!(restored.order_generation(), queue.order_generation());
+    }
+
+    #[test]
+    fn order_generation_changes_when_shuffle_repeat_all_wraps_into_the_next_round() {
+        let mut queue = PlaybackQueue::with_seed(ids(4), 0, 5).unwrap();
+        queue.set_repeat_mode(QueueRepeatMode::All);
+        queue.set_shuffle_with_stats(
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
+            ShuffleMode::default(),
+        );
+        queue.set_cursor(3).unwrap();
+        let before_plan = queue.order_generation();
+        // Planning the next round does not touch the active traversal.
+        queue.prepare_next_round(&HashMap::new(), &HashMap::new(), ShuffleMode::default());
+        assert_eq!(queue.order_generation(), before_plan);
+        // Wrapping commits the planned round as the new traversal.
+        queue.set_cursor(queue.wrapped_cursor(0)).unwrap();
+        let after_wrap = queue.order_generation();
+        assert!(after_wrap > before_plan);
+        // Previous from the first slot returns to the earlier round: changes again.
+        let (_, cursor) = queue.preview_previous().unwrap();
+        queue.set_cursor(cursor).unwrap();
+        assert!(queue.order_generation() > after_wrap);
     }
 
     #[test]

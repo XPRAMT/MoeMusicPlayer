@@ -167,6 +167,7 @@ impl ActorFixture {
             snapshot: RwLock::new(empty_snapshot(false, RepeatMode::Off, 1.0)),
             queue: RwLock::new(None),
             queue_revision: AtomicU64::new(0),
+            queue_order_generation: AtomicU64::new(0),
         });
         let runtime_id = uuid::Uuid::new_v4();
         let mut actor = AndroidActor::new(
@@ -219,6 +220,9 @@ struct FakeNative {
     event_sender: SyncSender<NativeEvent>,
     snapshot: NativePlaybackSnapshot,
     event_id: u64,
+    /// `queue_order_changed` commands seen so far as `(orderGeneration, queueTotal)`. They are sent without waiting
+    /// for an acknowledgement, so `receive` records them instead of returning them.
+    order_notices: Mutex<Vec<(u64, u64)>>,
 }
 
 impl FakeNative {
@@ -232,30 +236,49 @@ impl FakeNative {
             event_sender,
             snapshot,
             event_id: 0,
+            order_notices: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The next command that is not a queue order announcement (those are recorded in `order_notices`).
+    fn receive(&self, timeout: Duration) -> Result<NativeCommand, RecvTimeoutError> {
+        loop {
+            let command = self
+                .shared
+                .native_commands
+                .lock()
+                .expect("native command receiver lock")
+                .recv_timeout(timeout)?;
+            if command.op == "queue_order_changed" {
+                assert_eq!(command.kind, "command");
+                self.order_notices.lock().expect("notices").push((
+                    command.order_generation.expect("a generation"),
+                    command.queue_total.expect("a total"),
+                ));
+                continue;
+            }
+            return Ok(command);
         }
     }
 
     fn next_command(&self) -> NativeCommand {
-        self.shared
-            .native_commands
-            .lock()
-            .expect("native command receiver lock")
-            .recv_timeout(WAIT)
+        self.receive(WAIT)
             .expect("actor should issue a native command")
     }
 
     fn no_command(&self) {
-        match self
-            .shared
-            .native_commands
-            .lock()
-            .expect("native command receiver lock")
-            .recv_timeout(Duration::from_millis(100))
-        {
+        match self.receive(Duration::from_millis(100)) {
             Err(RecvTimeoutError::Timeout) => {}
             Ok(command) => panic!("unexpected native command: {}", command.op),
             Err(RecvTimeoutError::Disconnected) => panic!("native command channel disconnected"),
         }
+    }
+
+    /// The queue order announcements sent since the last call, as `(orderGeneration, queueTotal)`. Any other command
+    /// still waiting is a test error.
+    fn take_order_notices(&self) -> Vec<(u64, u64)> {
+        self.no_command();
+        std::mem::take(&mut *self.order_notices.lock().expect("notices"))
     }
 
     /// Nothing follows the track that ended: the actor tells the service to hand the USB device back (ADR 0047).
@@ -1768,4 +1791,114 @@ fn a_file_the_service_refuses_leaves_the_playing_queue_and_forgets_the_new_track
         Some(fixture.first)
     );
     assert!(!crate::external_open::registry().contains(refused));
+}
+
+/// Run `operation` on the actor's thread and answer every command it issues, like the service would.
+fn run_acking(
+    harness: &mut ActorFixture,
+    operation: impl FnOnce(&mut AndroidActor) -> Result<PlaybackSnapshot, String> + Send + 'static,
+) -> Result<PlaybackSnapshot, String> {
+    let actor = harness.take_actor();
+    let handle = perform_on_thread(actor, operation);
+    while !handle.is_finished() {
+        if let Ok(command) = harness.fake.receive(Duration::from_millis(20)) {
+            harness.fake.ack(&command);
+        }
+    }
+    let (actor, result) = handle.join().expect("actor thread");
+    harness.actor = Some(actor);
+    result
+}
+
+fn order_of(harness: &ActorFixture) -> (u64, u64) {
+    let queue = harness.actor().queue.as_ref().expect("queue");
+    (queue.order_generation(), queue.len() as u64)
+}
+
+/// The queue order announcement (ADR 0060), the Android counterpart of the Windows `playback-queue-changed` event:
+/// sent once per new order generation, with the number of entries, and never for a mere move of the cursor.
+#[test]
+fn a_change_of_queue_order_is_announced_once_and_a_move_of_the_cursor_is_not() {
+    let temporary = TemporaryDatabase::new();
+    let mut seed_db = temporary.open();
+    let fixture = seed_library(&mut seed_db);
+    drop(seed_db);
+    let mut harness = playing_first_entry(&temporary, &fixture, QueueRepeatMode::Off);
+
+    // The first queue the service hears about is announced.
+    harness.actor_mut().publish_queue();
+    let (first, total) = order_of(&harness);
+    assert_eq!(harness.fake.take_order_notices(), vec![(first, total)]);
+
+    // Publishing the same order again, moving the cursor and changing the repeat mode announce nothing.
+    harness.actor_mut().publish_queue();
+    let queue = harness.actor_mut().queue.as_mut().expect("queue");
+    queue.set_cursor(1).expect("cursor");
+    harness.actor_mut().publish_queue();
+    let queue = harness.actor_mut().queue.as_mut().expect("queue");
+    queue.set_repeat_mode(QueueRepeatMode::All);
+    harness.actor_mut().publish_queue();
+    assert_eq!(harness.fake.take_order_notices(), vec![]);
+
+    // A manual move changes the order: one announcement with the new generation, not repeated by a second publish.
+    let queue = harness.actor_mut().queue.as_mut().expect("queue");
+    queue.move_traversal(0, 2).expect("move");
+    harness.actor_mut().publish_queue();
+    harness.actor_mut().publish_queue();
+    let (moved, _) = order_of(&harness);
+    assert_ne!(moved, first);
+    assert_eq!(harness.fake.take_order_notices(), vec![(moved, total)]);
+}
+
+#[test]
+fn the_actions_that_change_the_order_announce_it_and_a_plain_next_does_not() {
+    let temporary = TemporaryDatabase::new();
+    let mut seed_db = temporary.open();
+    let fixture = seed_library(&mut seed_db);
+    drop(seed_db);
+    let mut harness = playing_first_entry(&temporary, &fixture, QueueRepeatMode::All);
+    harness.actor_mut().publish_queue();
+    harness.fake.take_order_notices();
+
+    // Reordering the list.
+    let result = run_acking(&mut harness, |actor| {
+        actor.handle_action("reorder", PlaybackAction::ReorderQueue { from: 0, to: 2 })
+    });
+    assert!(result.is_ok(), "{:?}", result.err());
+    let (after_reorder, total) = order_of(&harness);
+    assert_eq!(
+        harness.fake.take_order_notices(),
+        vec![(after_reorder, total)]
+    );
+
+    // Toggling shuffle.
+    let result = run_acking(&mut harness, |actor| {
+        actor.handle_action("shuffle", PlaybackAction::SetShuffle(true))
+    });
+    assert!(result.is_ok(), "{:?}", result.err());
+    let (after_shuffle, _) = order_of(&harness);
+    assert_ne!(after_shuffle, after_reorder);
+    assert_eq!(
+        harness.fake.take_order_notices(),
+        vec![(after_shuffle, total)]
+    );
+
+    // A shuffled Repeat All queue wrapped past its last slot by Next starts a new round: announced once.
+    let queue = harness.actor_mut().queue.as_mut().expect("queue");
+    queue.set_cursor(total as usize - 1).expect("last slot");
+    let result = run_acking(&mut harness, |actor| {
+        actor.handle_action("wrap", PlaybackAction::Next { natural: false })
+    });
+    assert!(result.is_ok(), "{:?}", result.err());
+    let (after_wrap, _) = order_of(&harness);
+    assert_ne!(after_wrap, after_shuffle);
+    assert_eq!(harness.fake.take_order_notices(), vec![(after_wrap, total)]);
+
+    // A plain Next inside the round only moves the cursor.
+    let result = run_acking(&mut harness, |actor| {
+        actor.handle_action("next", PlaybackAction::Next { natural: false })
+    });
+    assert!(result.is_ok(), "{:?}", result.err());
+    assert_eq!(order_of(&harness).0, after_wrap);
+    assert_eq!(harness.fake.take_order_notices(), vec![]);
 }

@@ -779,6 +779,15 @@ class PlaybackService : MediaSessionService() {
                     ack.put("snapshot", snapshot(player))
                     sendAck(ack)
                 }
+                "queue_order_changed" -> {
+                    // Rust changed the order of the queue (ADR 0060): the Activity, when there is one, tells the WebView.
+                    QueueOrderBridge.publish(
+                        command.optLong("orderGeneration", 0L),
+                        command.optLong("queueTotal", 0L),
+                    )
+                    ack.put("snapshot", snapshot(player))
+                    sendAck(ack)
+                }
                 "set_volume" -> {
                     val volume = command.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1f)
                     player.volume = volume

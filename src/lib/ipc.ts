@@ -817,6 +817,14 @@ export interface PlaybackQueuePage {
   cursor: number | null;
   currentEntryPosition: number | null;
   items: PlaybackQueuePageItem[];
+  /** Grows when the traversal order or the entries change (not when the cursor moves); absent from an older backend. */
+  orderGeneration?: number;
+}
+
+/** Payload of the `playback-queue-changed` event (the name is `PLAYBACK_QUEUE_CHANGED_EVENT`). */
+export interface PlaybackQueueChangedPayload {
+  orderGeneration: number;
+  total: number;
 }
 
 export interface PlaylistImportResult {
@@ -891,6 +899,8 @@ export interface PlaybackSnapshot {
   outputFormat?: PlaybackOutputFormat | null;
   /** The newest start of a track that could not happen; `sequence` grows with each one (ADR 0036). */
   startFailure?: { kind: 'unreachable' | 'unplayable'; sequence: number } | null;
+  /** The queue's order generation (0 without a queue): a change means the list of the queue page is out of date. */
+  queueOrderGeneration?: number;
 }
 
 export interface PlaybackOutputFormat {

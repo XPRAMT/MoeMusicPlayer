@@ -343,8 +343,15 @@ mod album_artwork_responsiveness_tests {
             0,
         )
         .expect("queue");
-        let page = build_playback_queue_page(Some(&database), 1, Some(queue.snapshot()), 0, 10)
-            .expect("queue page");
+        let page = build_playback_queue_page(
+            Some(&database),
+            1,
+            queue.order_generation(),
+            Some(queue.snapshot()),
+            0,
+            10,
+        )
+        .expect("queue page");
         let track = page.items[0].track.as_ref().expect("track summary");
         assert_eq!(track.modified_at_utc_ms, Some(4_242));
         assert_eq!(track.source_name.as_deref(), Some("本地"));
@@ -787,6 +794,10 @@ struct WindowsPlaybackService {
     temporary_catalog: Mutex<Option<Arc<Database>>>,
     external_queue_active: AtomicBool,
     queue_revision: AtomicU64,
+    /// Lets the service tell the front end the queue order changed (`playback-queue-changed`); set once at startup.
+    app_handle: std::sync::OnceLock<AppHandle>,
+    /// The queue order generation last announced, so an event is sent only when it differs.
+    notified_order_generation: player_core::QueueOrderNotifier,
     repeat_mode: Mutex<RepeatMode>,
     shuffle: Mutex<bool>,
     queue_advance_pending: Mutex<bool>,
@@ -1558,6 +1569,8 @@ impl WindowsPlaybackService {
             temporary_catalog: Mutex::new(None),
             external_queue_active: AtomicBool::new(false),
             queue_revision: AtomicU64::new(0),
+            app_handle: std::sync::OnceLock::new(),
+            notified_order_generation: player_core::QueueOrderNotifier::new(),
             repeat_mode: Mutex::new(repeat_mode),
             shuffle: Mutex::new(shuffle),
             queue_advance_pending: Mutex::new(false),
@@ -1566,6 +1579,11 @@ impl WindowsPlaybackService {
             restore_warning: Mutex::new(None),
             start_failures: Mutex::new((0, None)),
         }
+    }
+
+    /// Hand over the app handle used for `playback-queue-changed`.
+    fn set_app_handle(&self, app: AppHandle) {
+        let _ = self.app_handle.set(app);
     }
 
     /// A track could not be started (nothing changed: the music that plays goes on). The snapshot carries it to the
@@ -1733,6 +1751,7 @@ impl WindowsPlaybackService {
         let can_next = queue.as_ref().is_some_and(PlaybackQueue::can_next);
         let can_previous = queue.as_ref().is_some_and(PlaybackQueue::can_previous);
         let queue_sort = queue.as_ref().and_then(PlaybackQueue::queue_sort);
+        let queue_order_generation = queue.as_ref().map_or(0, PlaybackQueue::order_generation);
         let duration_ms = playback_duration_ms(
             audio.duration,
             current_track.as_ref().and_then(|track| track.duration_ms),
@@ -1776,6 +1795,7 @@ impl WindowsPlaybackService {
                     sequence: failures.0,
                 })
             },
+            queue_order_generation,
         }
     }
 }
@@ -2652,6 +2672,10 @@ struct PlaybackSnapshot {
     output_format: Option<PlaybackOutputFormat>,
     /// The newest start of a track that could not happen (ADR 0036).
     start_failure: Option<StartFailureNotice>,
+    /// Order generation of the playback queue (0 without a queue): changes only
+    /// when the queue's traversal order or entries change. Every snapshot carries
+    /// it, so a missed `playback-queue-changed` event is caught by the next one.
+    queue_order_generation: u64,
 }
 
 /// Who converts the current track's sample rate.
@@ -2745,6 +2769,8 @@ impl Serialize for Millis {
 #[serde(rename_all = "camelCase")]
 struct PlaybackQueuePage {
     revision: u64,
+    /// `PlaybackQueue::order_generation` the page was read at (ADR 0060).
+    order_generation: u64,
     total: u64,
     offset: u64,
     cursor: Option<u64>,
@@ -2913,6 +2939,7 @@ mod playback_queue_ipc_tests {
             can_next: true,
             can_previous: false,
             start_failure: None,
+            queue_order_generation: 9,
             output_format: Some(PlaybackOutputFormat {
                 mode: ResamplingMode::WindowsBuiltin,
                 source_rate_hz: Some(44_100),
@@ -3137,6 +3164,7 @@ mod playback_queue_ipc_tests {
     fn playback_queue_page_serializes_traversal_and_stable_entry_positions() {
         let page = PlaybackQueuePage {
             revision: 12,
+            order_generation: 5,
             total: 3,
             offset: 1,
             cursor: Some(1),
@@ -10381,14 +10409,20 @@ fn playback_get_queue_page(
     #[cfg(target_os = "windows")]
     {
         let service = windows_playback_service(&state)?;
-        let (revision, queue) = snapshot_playback_queue(service);
+        let (revision, order_generation, queue) = snapshot_playback_queue(service);
         let temporary_database = service
             .temporary_catalog
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let mut page =
-            build_playback_queue_page(state.database.as_ref(), revision, queue, offset, limit)?;
+        let mut page = build_playback_queue_page(
+            state.database.as_ref(),
+            revision,
+            order_generation,
+            queue,
+            offset,
+            limit,
+        )?;
         if let Some(temporary_database) = temporary_database.as_ref() {
             let temporary_ids = page
                 .items
@@ -10426,11 +10460,20 @@ fn playback_get_queue_page(
     #[cfg(target_os = "android")]
     {
         let service = android_playback_service(&state)?;
+        // Read the generation first: a queue change in between only makes the page look older than its
+        // contents, which the next snapshot's generation corrects.
+        let order_generation = service.queue_order_generation();
         let (revision, queue) = service
             .queue_snapshot()?
             .map_or((0, None), |(revision, queue)| (revision, Some(queue)));
-        let mut page =
-            build_playback_queue_page(state.database.as_ref(), revision, queue, offset, limit)?;
+        let mut page = build_playback_queue_page(
+            state.database.as_ref(),
+            revision,
+            order_generation,
+            queue,
+            offset,
+            limit,
+        )?;
         // The tracks of a queue built for a file another app opened (ADR 0054) are not in the library.
         let missing = page
             .items
@@ -10473,7 +10516,8 @@ fn playback_get_queue_quick_index_groupings(
     #[cfg(target_os = "windows")]
     let (_revision, queue) = {
         let service = windows_playback_service(&state)?;
-        snapshot_playback_queue(service)
+        let (revision, _order_generation, queue) = snapshot_playback_queue(service);
+        (revision, queue)
     };
     #[cfg(target_os = "android")]
     let (_revision, queue) = {
@@ -11282,6 +11326,7 @@ async fn playback_reorder_queue(
             if before.play_order != after.play_order || before.cursor != after.cursor {
                 bump_queue_revision(service);
             }
+            notify_queue_order(service, queue);
         }
         if let Some(database) = state.database.as_ref() {
             save_playback_session(database, service)?;
@@ -11377,6 +11422,7 @@ async fn playback_sort_queue(
             if before.play_order != after.play_order || before.cursor != after.cursor {
                 bump_queue_revision(service);
             }
+            notify_queue_order(service, queue);
         }
         *service
             .shuffle
@@ -11484,6 +11530,7 @@ async fn playback_set_shuffle(
             if before.play_order != after.play_order || before.cursor != after.cursor {
                 bump_queue_revision(service);
             }
+            notify_queue_order(service, queue);
         }
         if let Some(database) = state.database.as_ref() {
             save_playback_session(database, service)?;
@@ -11612,13 +11659,17 @@ fn dispatch_external_audio_open(app: AppHandle, path: std::path::PathBuf) {
 #[cfg(target_os = "windows")]
 fn snapshot_playback_queue(
     service: &WindowsPlaybackService,
-) -> (u64, Option<PlaybackQueueSnapshot>) {
+) -> (u64, u64, Option<PlaybackQueueSnapshot>) {
     let queue = service
         .queue
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let revision = service.queue_revision.load(Ordering::Relaxed);
-    (revision, queue.as_ref().map(PlaybackQueue::snapshot))
+    (
+        revision,
+        queue.as_ref().map_or(0, PlaybackQueue::order_generation),
+        queue.as_ref().map(PlaybackQueue::snapshot),
+    )
 }
 
 fn cached_queue_display_order(
@@ -11748,6 +11799,7 @@ fn sort_queue_entry_order_sql(
 fn build_playback_queue_page(
     database: Option<&Database>,
     revision: u64,
+    order_generation: u64,
     queue: Option<PlaybackQueueSnapshot>,
     offset: u64,
     requested_limit: u32,
@@ -11755,6 +11807,7 @@ fn build_playback_queue_page(
     let Some(queue) = queue else {
         return Ok(PlaybackQueuePage {
             revision,
+            order_generation,
             total: 0,
             offset,
             cursor: None,
@@ -11828,6 +11881,7 @@ fn build_playback_queue_page(
 
     Ok(PlaybackQueuePage {
         revision,
+        order_generation,
         total,
         offset,
         cursor: Some(cursor),
@@ -11839,6 +11893,54 @@ fn build_playback_queue_page(
 #[cfg(target_os = "windows")]
 fn bump_queue_revision(service: &WindowsPlaybackService) {
     service.queue_revision.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Sent when the playback queue's traversal order or entries changed (ADR 0060). A front end that cached a page of the
+/// queue is stale from then on.
+#[cfg(target_os = "windows")]
+const PLAYBACK_QUEUE_CHANGED_EVENT: &str = "playback-queue-changed";
+
+#[cfg(target_os = "windows")]
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaybackQueueChangedPayload {
+    order_generation: u64,
+    total: u64,
+}
+
+/// Announce the queue's order generation when it differs from the last announced one. Takes the queue the caller
+/// already holds (it never locks `service.queue`, so it is safe inside the queue lock); emitting is a non-blocking
+/// hand-off to the event loop. Call it after every change that may rewrite the traversal order or the entries.
+#[cfg(target_os = "windows")]
+fn notify_queue_order(service: &WindowsPlaybackService, queue: &PlaybackQueue) {
+    let generation = queue.order_generation();
+    if !service
+        .notified_order_generation
+        .should_announce(generation)
+    {
+        return;
+    }
+    if let Some(app) = service.app_handle.get() {
+        let _ = app.emit(
+            PLAYBACK_QUEUE_CHANGED_EVENT,
+            PlaybackQueueChangedPayload {
+                order_generation: generation,
+                total: queue.len() as u64,
+            },
+        );
+    }
+}
+
+/// As [`notify_queue_order`] for callers that do not hold the queue lock.
+#[cfg(target_os = "windows")]
+fn notify_queue_order_if_changed(service: &WindowsPlaybackService) {
+    let queue = service
+        .queue
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(queue) = queue.as_ref() {
+        notify_queue_order(service, queue);
+    }
 }
 
 #[cfg(any(target_os = "windows", target_os = "android"))]
@@ -12620,6 +12722,7 @@ fn open_external_audio_path(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(selected_track);
     bump_queue_revision(service);
+    notify_queue_order_if_changed(service);
     Ok(())
 }
 
@@ -13165,6 +13268,9 @@ fn commit_track_change(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *current_queue = Some(queue);
         bump_queue_revision(service);
+        if let Some(queue) = current_queue.as_ref() {
+            notify_queue_order(service, queue);
+        }
         if !contains_temporary_tracks {
             *service
                 .external_tracks
@@ -13185,6 +13291,10 @@ fn commit_track_change(
             .set_cursor(cursor)
             .map_err(|error| format!("播放佇列游標無效：{error}"))?;
         bump_queue_revision(service);
+        // Wrapping into the planned next round (or back to the previous one) swaps the traversal order.
+        if let Some(queue) = queue.as_ref() {
+            notify_queue_order(service, queue);
+        }
     }
     *service
         .current_track
@@ -13722,6 +13832,9 @@ fn restore_playback_session(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     *current_queue = Some(queue.clone());
     bump_queue_revision(service);
+    if let Some(queue) = current_queue.as_ref() {
+        notify_queue_order(service, queue);
+    }
     *service
         .current_track
         .lock()
@@ -14528,6 +14641,7 @@ pub fn run() {
                         initial_settings.shuffle,
                         initial_settings.repeat_mode,
                     );
+                    service.set_app_handle(app.handle().clone());
                     if let Some(database) = database.as_ref() {
                         // Spectrum-only start: no restore, so no output stream is opened and
                         // the saved session (and resume mark) stays for the next normal start.
@@ -16515,6 +16629,13 @@ mod windows_library_integration_tests {
         });
         let before_playback = serde_json::to_value(service.snapshot())
             .expect("serialize playback snapshot before query");
+        let generation_before = service
+            .queue
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(PlaybackQueue::order_generation)
+            .expect("queue");
         let before_audio = service.player.snapshot();
         database
             .save_playback_session(&PlaybackSessionCheckpoint {
@@ -16526,10 +16647,18 @@ mod windows_library_integration_tests {
             .load_playback_session()
             .expect("read baseline session");
 
-        let (revision, queue) = snapshot_playback_queue(&service);
-        let first_page = build_playback_queue_page(Some(&database), revision, queue, 0, 2)
-            .expect("read first queue page");
+        let (revision, order_generation, queue) = snapshot_playback_queue(&service);
+        let first_page =
+            build_playback_queue_page(Some(&database), revision, order_generation, queue, 0, 2)
+                .expect("read first queue page");
         assert_eq!(first_page.revision, 7);
+        assert_eq!(first_page.order_generation, generation_before);
+        assert_ne!(first_page.order_generation, 0);
+        assert_eq!(
+            before_playback["queueOrderGeneration"],
+            serde_json::json!(generation_before),
+            "the snapshot carries the same generation as the page"
+        );
         assert_eq!(first_page.total, 3);
         assert_eq!(first_page.offset, 0);
         assert_eq!(first_page.cursor, Some(1));
@@ -16546,9 +16675,10 @@ mod windows_library_integration_tests {
         assert_eq!(first_page.items[1].track_id, first_track);
         assert!(first_page.items[1].is_current);
 
-        let (revision, queue) = snapshot_playback_queue(&service);
-        let second_page = build_playback_queue_page(Some(&database), revision, queue, 2, 2)
-            .expect("read final queue page");
+        let (revision, order_generation, queue) = snapshot_playback_queue(&service);
+        let second_page =
+            build_playback_queue_page(Some(&database), revision, order_generation, queue, 2, 2)
+                .expect("read final queue page");
         assert_eq!(second_page.total, 3);
         assert_eq!(second_page.offset, 2);
         assert_eq!(second_page.items.len(), 1);
@@ -16556,13 +16686,15 @@ mod windows_library_integration_tests {
         assert_eq!(second_page.items[0].track_id, second_track);
         assert!(second_page.items[0].track.is_none());
 
-        let (revision, queue) = snapshot_playback_queue(&service);
-        let past_end = build_playback_queue_page(Some(&database), revision, queue, 3, 2)
-            .expect("read page beyond queue end");
+        let (revision, order_generation, queue) = snapshot_playback_queue(&service);
+        let past_end =
+            build_playback_queue_page(Some(&database), revision, order_generation, queue, 3, 2)
+                .expect("read page beyond queue end");
         assert!(past_end.items.is_empty());
         assert_eq!(past_end.total, 3);
-        let empty = build_playback_queue_page(None, 8, None, 0, 2)
+        let empty = build_playback_queue_page(None, 8, 0, None, 0, 2)
             .expect("empty queue remains readable without database");
+        assert_eq!(empty.order_generation, 0);
         assert_eq!(empty.total, 0);
         assert_eq!(empty.cursor, None);
         assert_eq!(empty.current_entry_position, None);
@@ -16579,6 +16711,45 @@ mod windows_library_integration_tests {
                 .expect("read session after query"),
             before_session,
             "a queue page query must not alter the persisted session"
+        );
+
+        // The generation moves only with the order: cursor moves keep it, a reorder changes it, and
+        // the announcement bookkeeping follows it.
+        let snapshot_generation = |service: &WindowsPlaybackService| {
+            serde_json::to_value(service.snapshot()).expect("serialize playback snapshot")
+                ["queueOrderGeneration"]
+                .as_u64()
+                .expect("generation")
+        };
+        assert_eq!(snapshot_generation(&service), generation_before);
+        service
+            .queue
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .set_cursor(0)
+            .expect("move cursor");
+        assert_eq!(snapshot_generation(&service), generation_before);
+        super::notify_queue_order_if_changed(&service);
+        assert_eq!(
+            service.notified_order_generation.announced(),
+            generation_before
+        );
+        service
+            .queue
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .move_traversal(0, 2)
+            .expect("reorder");
+        let generation_after = snapshot_generation(&service);
+        assert!(generation_after > generation_before);
+        super::notify_queue_order_if_changed(&service);
+        assert_eq!(
+            service.notified_order_generation.announced(),
+            generation_after
         );
     }
 

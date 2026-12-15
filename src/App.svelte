@@ -163,6 +163,7 @@
     shouldShowStartNotice,
     snapshotReportsNewUnreachable,
   } from './lib/start-failure-notice.js';
+  import { PLAYBACK_QUEUE_CHANGED_EVENT, PLAYBACK_QUEUE_CHANGED_WINDOW_EVENT, decideQueueOrderReset } from './lib/queue-order-generation.js';
   import SourceScopeSwitch from './lib/SourceScopeSwitch.svelte';
   import { formatSyncResultLine } from './lib/sync-result-line.js';
   import { normalizeSourceScope, shouldShowSourceScopeSwitch, sourceScopeSwitchAppliesTo } from './lib/source-scope.js';
@@ -191,7 +192,7 @@
   import PlaylistEntryList from './lib/PlaylistEntryList.svelte';
   import PlaylistTree from './lib/PlaylistTree.svelte';
   import { SLEEP_TIMER_DRAG_STEP_PX, SLEEP_TIMER_MAX_HOURS, SLEEP_TIMER_MAX_MINUTE_FIELD, SLEEP_TIMER_MAX_MINUTES, SLEEP_TIMER_WHEEL_STEP_PX, accumulateSleepTimerSteps, adjustSleepTimerField, splitSleepTimer, splitSleepTimerClock, beginSleepTimerEdit, getSleepTimerEditMinutes, stepSleepTimerEdit, SLEEP_TIMER_EDIT_IDLE_MS, formatSleepTimer, getSleepTimerDisplayMinutes, getSleepTimerRemainingMs } from './lib/sleep-timer.js';
-  import type { SleepTimerSnapshot } from './lib/ipc';
+  import type { PlaybackQueueChangedPayload, SleepTimerSnapshot } from './lib/ipc';
   import { seekPlayback } from './lib/ipc';
   import { refreshRemoteSourceNames } from './lib/source-column-width.js';
   import { acceptsTrackChoice, createPlaybackCommandOrder } from './lib/playback-command-order.js';
@@ -436,6 +437,26 @@
       .then((stop) => { if (disposed) stop(); else unlisten = stop; })
       .catch(() => {});
     return () => { disposed = true; unlisten?.(); };
+  });
+
+  // The backend changed the queue's order (a new round, another window's file): the queue page's list may be stale.
+  // Two transports, one handler (ADR 0060): the Tauri event (sent by the Windows backend) and the window event the
+  // Android activity raises (the Android backend keeps no AppHandle). Each only ever fires on its own platform.
+  $effect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<PlaybackQueueChangedPayload>(PLAYBACK_QUEUE_CHANGED_EVENT, (event) => observeQueueOrderGeneration(event.payload?.orderGeneration))
+      .then((stop) => { if (disposed) stop(); else unlisten = stop; })
+      .catch(() => {});
+    const handleWindowEvent = (event: Event): void => {
+      observeQueueOrderGeneration((event as CustomEvent<PlaybackQueueChangedPayload>).detail?.orderGeneration);
+    };
+    window.addEventListener(PLAYBACK_QUEUE_CHANGED_WINDOW_EVENT, handleWindowEvent);
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.removeEventListener(PLAYBACK_QUEUE_CHANGED_WINDOW_EVENT, handleWindowEvent);
+    };
   });
 
   $effect(() => {
@@ -982,11 +1003,13 @@
   /** The number of the newest failed start the backend reported (`null` until the first snapshot). */
   let lastStartFailureSequence: number | null = null;
 
-  function showStartNotice(kind: 'unreachable' | 'unplayable'): void {
+  function showStartNotice(kind: 'unreachable' | 'unplayable' | 'queue-changed'): void {
     const now = performance.now();
     if (!shouldShowStartNotice(playbackNoticeShownAt, now)) return;
     playbackNoticeShownAt = now;
-    playbackNotice = kind === 'unreachable' ? tr('伺服器無法連線') : tr('無法播放這首歌');
+    playbackNotice = kind === 'unreachable'
+      ? tr('伺服器無法連線')
+      : kind === 'queue-changed' ? tr('播放佇列已更新，請再選一次。') : tr('無法播放這首歌');
     clearTimeout(playbackNoticeTimer);
     playbackNoticeTimer = setTimeout(() => { playbackNotice = null; }, START_NOTICE_VISIBLE_MS);
   }
@@ -1000,6 +1023,23 @@
   let playbackClock = $state<PlaybackClock | null>(null);
   let lastTaskbarLyricsPlayback: TaskbarLyricsPlayback | null = null;
   let playbackQueueResetKey = $state(0);
+  // The queue's order generation the list is based on (events, snapshots and fetched pages all report to it). A different
+  // one means the cached pages are of an old order: the list reloads (once per frame however many reports arrive).
+  let queueOrderKnown: number | null = null;
+  let queueResetFrame = 0;
+  function resetQueueList(): void {
+    if (queueResetFrame) return;
+    queueResetFrame = requestAnimationFrame(() => {
+      queueResetFrame = 0;
+      playbackQueueResetKey += 1;
+    });
+  }
+  function observeQueueOrderGeneration(observed: unknown): void {
+    const decision = decideQueueOrderReset(queueOrderKnown, observed);
+    queueOrderKnown = decision.known;
+    // Not mounted: the next open fetches fresh pages anyway.
+    if (decision.reset && activeView === 'queue') resetQueueList();
+  }
   let playbackQueueCursorChangeKey = $state(0);
   let volumeDraft = $state<number | null>(null);
   let activeArtwork = $state<ActiveArtworkState>({ trackId: null, status: 'empty', objectUrl: null });
@@ -4480,6 +4520,7 @@
     const startFailure = readStartFailure(lastStartFailureSequence, resolved.startFailure);
     lastStartFailureSequence = startFailure.sequence;
     if (startFailure.kind) showStartNotice(startFailure.kind);
+    observeQueueOrderGeneration(resolved.queueOrderGeneration);
     playback = resolved;
     updatePlaybackClock(resolved);
     if (Object.hasOwn(resolved, 'queueSort')) queueSort = resolved.queueSort ?? null;
@@ -4675,7 +4716,11 @@
         // A track that could not be started is told by the transient notice, not left as a standing dock error; a start
         // that a newer choice replaced is not told at all.
         if (kind === 'unreachable' || kind === 'unplayable') showStartNotice(kind);
-        else if (kind !== 'superseded') playbackError = text;
+        else if (kind === 'queue-changed') {
+          // The chosen row belonged to an older order: reload the list and say so (never swallowed).
+          playbackQueueResetKey += 1;
+          showStartNotice(kind);
+        } else if (kind !== 'superseded') playbackError = text;
       }
     } finally {
       if (token !== null && isLatest()) {
@@ -6324,6 +6369,7 @@
                 livePlayCount={livePlayCount}
                 onPlay={playQueueEntry}
                 onTotalCount={(count) => (queueTrackCount = count)}
+                onOrderGeneration={observeQueueOrderGeneration}
                 onColumnResize={handleTrackColumnResize}
               />
             {/if}

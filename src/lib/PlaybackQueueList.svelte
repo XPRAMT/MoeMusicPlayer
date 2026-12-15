@@ -50,6 +50,8 @@
     livePlayCount?: { trackId: string; playedMs: number }[];
     onPlay?: (entry: PlaybackQueuePageItem) => void;
     onTotalCount?: (count: number | null) => void;
+    /** Every page the list fetches reports its order generation; the owner decides whether the cached pages are stale. */
+    onOrderGeneration?: (generation: number | undefined) => void;
   }
 
   let {
@@ -68,6 +70,7 @@
     livePlayCount = [],
     onPlay = () => {},
     onTotalCount,
+    onOrderGeneration,
   }: Props = $props();
 
   let normalizedColumns = $derived(normalizeTrackColumnPreferences(columns));
@@ -112,6 +115,8 @@
     async ({ scope, offset, limit }) => {
       const requestCursorGeneration = cursorProbeGeneration;
       const page = await requestPage({ offset, limit });
+      // A page of another order than the cached ones is never mixed in: the owner resets the list (new scope).
+      if (scope === queueScope) onOrderGeneration?.(page.orderGeneration);
       updateCurrentEntry(page, scope, requestCursorGeneration);
       return adaptPlaybackQueuePage(page, { offset, limit });
     },
@@ -199,6 +204,7 @@
     cursorError = null;
     try {
       const page = await requestPage({ offset: 0, limit: 1 });
+      if (requestedScope === queueScope) onOrderGeneration?.(page.orderGeneration);
       updateCurrentEntry(page, requestedScope, requestedCursorGeneration);
       return page;
     } catch (error) {

@@ -7,6 +7,8 @@
  * `LOAD_SUPERSEDED` in `player-core`; `tests/start-failure-notice.test.mjs` checks they have not drifted).
  */
 
+import { QUEUE_CHANGED_ERROR_MARKER } from './queue-order-generation.js';
+
 /** Two reports of the same failed attempt (the command's error and the snapshot's notice) are one notice. */
 export const START_NOTICE_DEDUPE_MS = 2000;
 
@@ -27,13 +29,15 @@ export function isRemoteUnreachableMessage(message) {
 /**
  * What a rejected playback command was about.
  * @param {unknown} message
- * @returns {'unreachable' | 'unplayable' | 'superseded' | null} `null` for any other error (shown as an error).
+ * @returns {'unreachable' | 'unplayable' | 'superseded' | 'queue-changed' | null} `null` for any other error (shown as an error).
  */
 export function classifyStartError(message) {
   if (typeof message !== 'string') return null;
   if (isRemoteUnreachableMessage(message)) return 'unreachable';
   if (message.includes(UNPLAYABLE_MARKER)) return 'unplayable';
   // A start that a newer choice of track replaced: nothing shows it.
+  // A start that named an entry of an older queue order: the list reloads and the user is told to choose again.
+  if (message.includes(QUEUE_CHANGED_ERROR_MARKER)) return 'queue-changed';
   if (message === 'superseded' || message.includes('load superseded')) return 'superseded';
   return null;
 }

@@ -20,8 +20,8 @@ use std::{
 
 use player_core::{
     display_track_title, MediaLocator, NaturalWalk, PlaybackCheckpoint, PlaybackQueue,
-    PlaybackQueueContext, PlaybackQueueEntry, PlaybackQueueSnapshot, QueueRepeatMode, StartFailure,
-    TrackId, TrackListSort, TrackSummary,
+    PlaybackQueueContext, PlaybackQueueEntry, PlaybackQueueSnapshot, QueueOrderNotifier,
+    QueueRepeatMode, StartFailure, TrackId, TrackListSort, TrackSummary,
 };
 use player_db::{Database, PlaybackSessionCheckpoint};
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,8 @@ struct SharedService {
     snapshot: RwLock<PlaybackSnapshot>,
     queue: RwLock<Option<PlaybackQueueSnapshot>>,
     queue_revision: AtomicU64,
+    /// `PlaybackQueue::order_generation` of the published queue (0 without one).
+    queue_order_generation: AtomicU64,
 }
 
 /// Cloneable Tauri-facing handle. The actor itself is detached and retained by
@@ -178,6 +180,12 @@ struct NativeCommand {
     /// `cancel_load`: the command id of the load that is no longer wanted.
     #[serde(skip_serializing_if = "Option::is_none")]
     target_command_id: Option<String>,
+    /// `queue_order_changed`: the queue's `order_generation` (ADR 0060).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    order_generation: Option<u64>,
+    /// `queue_order_changed`: the number of queue entries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue_total: Option<u64>,
 }
 
 /// Covers larger than this are not sent to the service (the notification shows a small picture anyway).
@@ -319,6 +327,7 @@ impl AndroidPlaybackService {
             snapshot: RwLock::new(empty_snapshot(shuffle, repeat_mode, volume)),
             queue: RwLock::new(None),
             queue_revision: AtomicU64::new(0),
+            queue_order_generation: AtomicU64::new(0),
         });
 
         PROCESS_SERVICE
@@ -356,6 +365,11 @@ impl AndroidPlaybackService {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Order generation of the published queue; read it before `queue_snapshot`.
+    pub(crate) fn queue_order_generation(&self) -> u64 {
+        self.0.queue_order_generation.load(Ordering::Acquire)
     }
 
     pub(crate) fn queue_snapshot(&self) -> Result<Option<(u64, PlaybackQueueSnapshot)>, String> {
@@ -427,6 +441,7 @@ fn empty_snapshot(shuffle: bool, repeat_mode: RepeatMode, volume: f64) -> Playba
         can_previous: false,
         output_format: None,
         start_failure: None,
+        queue_order_generation: 0,
     }
 }
 
@@ -452,6 +467,8 @@ struct AndroidActor {
     /// Requests taken from `requests` while a load was awaited, in arrival order; handled before any newer one.
     held_requests: VecDeque<ActorRequest>,
     commands: SyncSender<NativeCommand>,
+    /// The order generation last handed to the service (`queue_order_changed`, ADR 0060).
+    order_notifier: QueueOrderNotifier,
     events: Receiver<NativeEvent>,
     runtime_id: uuid::Uuid,
     shuffle: bool,
@@ -500,6 +517,7 @@ impl AndroidActor {
             requests,
             held_requests: VecDeque::new(),
             commands,
+            order_notifier: QueueOrderNotifier::new(),
             events,
             runtime_id,
             shuffle,
@@ -1335,6 +1353,8 @@ impl AndroidActor {
             can_next,
             can_previous,
             target_command_id: None,
+            order_generation: None,
+            queue_total: None,
         }
     }
 
@@ -1846,6 +1866,7 @@ impl AndroidActor {
                     kind: failure.name(),
                     sequence: self.start_failures.0,
                 }),
+            queue_order_generation: queue.map_or(0, PlaybackQueue::order_generation),
         };
         *self
             .shared
@@ -1862,14 +1883,57 @@ impl AndroidActor {
         Ok(self.publish_snapshot())
     }
 
-    fn publish_queue(&self) {
+    fn publish_queue(&mut self) {
         *self
             .shared
             .queue
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             self.queue.as_ref().map(PlaybackQueue::snapshot);
+        // After the snapshot is written, so a reader that sees the new generation sees the new queue.
+        self.shared.queue_order_generation.store(
+            self.queue
+                .as_ref()
+                .map_or(0, PlaybackQueue::order_generation),
+            Ordering::Release,
+        );
         self.shared.queue_revision.fetch_add(1, Ordering::Relaxed);
+        self.announce_queue_order();
+    }
+
+    /// Tell the service (which tells the WebView) that the queue order changed, when the generation differs from the
+    /// last one handed over: the Android counterpart of Windows' `playback-queue-changed` event (ADR 0060). This module
+    /// keeps no Tauri `AppHandle`, so the announcement travels as a command, sent without waiting for an
+    /// acknowledgement. `publish_queue` is where every queue change ends, so no path can miss it.
+    fn announce_queue_order(&mut self) {
+        let Some((generation, total)) = self
+            .queue
+            .as_ref()
+            .map(|queue| (queue.order_generation(), queue.len() as u64))
+        else {
+            return;
+        };
+        if !self.order_notifier.should_announce(generation) {
+            return;
+        }
+        let mut command = self.new_command(
+            "",
+            "queue_order_changed",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        command.order_generation = Some(generation);
+        command.queue_total = Some(total);
+        if self.commands.try_send(command).is_err() {
+            // The channel is full or gone; the snapshot's generation still reaches the front end.
+            self.order_notifier.announcement_failed();
+        }
     }
 
     fn native_metadata(&self, track: &TrackSummary) -> NativeTrackMetadata {
@@ -2341,6 +2405,8 @@ mod tests {
             can_next: None,
             can_previous: None,
             target_command_id: None,
+            order_generation: None,
+            queue_total: None,
         };
         let json = serde_json::to_value(command).expect("serialize command");
         assert_eq!(
@@ -2482,6 +2548,8 @@ mod tests {
             can_next: None,
             can_previous: None,
             target_command_id: None,
+            order_generation: None,
+            queue_total: None,
         };
         let delayed_old_slot = NativePlaybackSnapshot {
             media_key: Some("load-7".into()),

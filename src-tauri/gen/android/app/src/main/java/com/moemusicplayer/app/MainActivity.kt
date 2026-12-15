@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.moemusicplayer.mediaindex.QueueOrderBridge
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
@@ -24,6 +25,12 @@ class MainActivity : TauriActivity() {
   private var localNetworkPermissionRequestId: String? = null
   private val mainHandler = Handler(Looper.getMainLooper())
   private val focusRepeat = Runnable { kickWebViewCompositor() }
+
+  /** Rust's queue order announcement (ADR 0060), delivered to the page as the same event Windows sends through Tauri. */
+  private val queueOrderListener = QueueOrderBridge.Listener { orderGeneration, total ->
+    val script = QueueOrderBridge.script(orderGeneration, total)
+    appWebView?.let { webView -> webView.post { webView.evaluateJavascript(script, null) } }
+  }
 
   override fun onStart() {
     super.onStart()
@@ -73,6 +80,7 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     LifecycleLog.write(this, "onCreate savedState=${savedInstanceState != null}")
+    QueueOrderBridge.setListener(queueOrderListener)
     // Transparent navigation bar for 3-button and gesture navigation alike: content draws
     // behind it and pads by the native bottom inset (--android-safe-bottom).
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -138,6 +146,7 @@ class MainActivity : TauriActivity() {
   override fun onDestroy() {
     LifecycleLog.write(this, "onDestroy changingConfigurations=$isChangingConfigurations finishing=$isFinishing")
     mainHandler.removeCallbacks(focusRepeat)
+    QueueOrderBridge.clearListener(queueOrderListener)
     super.onDestroy()
   }
 
