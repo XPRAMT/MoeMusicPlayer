@@ -1077,10 +1077,8 @@ export interface VisualizerWaveformSettings extends VisualizerRibbonsSettings {
   heightPercent: number;
   /** 1 = one lane (the mix, at `positionPercent`); 2 = the left channel above, the right channel below (`gapPercent` apart). */
   laneCount: 1 | 2;
-  /** true = filled areas, false = thin lines (all lanes). */
+  /** true = filled areas, dense at the far boundary of the fill and fading toward the line (the only fill look; a stored `fillStyle` from an older file is dropped); false = thin lines (all lanes). The fill always lies on the side opposite the peaks. */
   fill: boolean;
-  /** Filled: dense at the far boundary of the fill fading toward the line (`edge`), or dense at the line (`center`). The fill always lies on the side opposite the peaks. */
-  fillStyle: 'center' | 'edge';
   /** One lane: where its peaks point (`up`; vertical: right) or `down` (vertical: left); the fill lies on the other side. */
   singleDirection: 'up' | 'down';
   /** Two lanes: peaks away from the centre (`outward`, fill between the lines) or toward it (`inward`, fill from each window edge to its line). */

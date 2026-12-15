@@ -5,9 +5,10 @@
   // `waveform`. The data path is the one of the other styles: the `visualizer-bands` event (96 values, at the fixed
   // `VISUALIZER_SENSITIVITY_PERCENT`), the shared smoothing (`stepVisualizerBands`) and the shared energy / bass /
   // flow steps for the colour.
-  // Each frame: one smoothing step, a 48 x 3 texture upload and one draw. Settings-derived uniforms are uploaded only
-  // when the settings change, the size only when the window changes. The orientation and the flip are shader uniforms
-  // (the canvas always has the window's size; nothing is rotated with CSS).
+  // Each frame: one smoothing step, a 48 x 3 texture upload, the colour flow and beat of the passes it draws and one draw
+  // (fills) or up to three (thin lines: field, composite, strips; see "WebGL 2" below). Settings-derived uniforms are
+  // uploaded only when the settings change, the size (and the glow field's texture) only when the window changes. The
+  // orientation and the flip are shader uniforms (the canvas always has the window's size; nothing is rotated with CSS).
   // The optional frequency scale (`frequencyScale`) is a row of Hz labels along the bottom of the window (vertical: a
   // column along the left edge and the same column along the right edge), in the same layer; the label places follow the band scale of the drawing
   // (`frequencyScaleLabels`, with the orientation and the flip) at the event's `highHz`.
@@ -34,6 +35,10 @@
   } from './now-playing-visualizer.js';
   import {
     WAVEFORM_FRAGMENT_SHADER,
+    WAVEFORM_GLOW_FIELD_EXP,
+    WAVEFORM_GLOW_FIELD_SIGNED,
+    WAVEFORM_GLOW_SHADERS,
+    WAVEFORM_GLOW_UNIFORMS,
     WAVEFORM_ROW_COUNT,
     WAVEFORM_TEXTURE_BYTES,
     WAVEFORM_UNIFORMS,
@@ -43,6 +48,8 @@
     frequencyScaleLabels,
     frequencyScaleLabelsInside,
     waveformCanvasSize,
+    waveformGlowFieldSize,
+    waveformStripColumns,
     waveformTextureBytes,
     waveformUniforms,
   } from './waveform-visualizer.js';
@@ -92,53 +99,164 @@
   }));
 
   // ---- WebGL 2 ----
-  type Program = { program: WebGLProgram; uniforms: Record<string, WebGLUniformLocation | null>; texture: WebGLTexture };
+  // Programs (ADR 0059, "Thin lines: a low-resolution glow"): `full` is the single full-window shader; it draws the fills
+  // (and thin lines when the glow field cannot be built). Thin lines are `glow`: the field pass into `glowTexture`
+  // (through `framebuffer`), the composite pass and the strip pass, all without vertex buffers (an empty vertex array;
+  // positions come from gl_VertexID / gl_InstanceID). The field format is `signed` (RGBA16F, 1/4 of the canvas per axis)
+  // when the context can render half floats (EXT_color_buffer_float or EXT_color_buffer_half_float and a complete
+  // framebuffer), else `exp` (RG8, 1/2 per axis; `WAVEFORM_GLOW_FACTORS`). Blending is off: every pixel is written by
+  // one full-window pass (or the clear) and the strips overwrite theirs.
+  type Pass = { program: WebGLProgram; uniforms: Record<string, WebGLUniformLocation | null> };
+  type Glow = { format: WaveformGlowField; field: Pass; composite: Pass; strip: Pass };
+  type Built = {
+    full: Pass;
+    glow: Glow | null;
+    /** Every program, for the uploads that go to all of them (refilled only when `glow` changes). */
+    passes: Pass[];
+    bands: WebGLTexture;
+    glowTexture: WebGLTexture;
+    framebuffer: WebGLFramebuffer;
+    vertexArray: WebGLVertexArrayObject;
+  };
+  type WaveformGlowField = typeof WAVEFORM_GLOW_FIELD_SIGNED | typeof WAVEFORM_GLOW_FIELD_EXP;
   let gl: WebGL2RenderingContext | null = null;
-  let built: Program | null = null;
+  let built: Built | null = null;
 
   function compile(context: WebGL2RenderingContext, type: number, source: string): WebGLShader {
     const shader = context.createShader(type);
     if (!shader) throw new Error('shader');
     context.shaderSource(shader, source);
     context.compileShader(shader);
-    if (!context.getShaderParameter(shader, context.COMPILE_STATUS)) throw new Error(context.getShaderInfoLog(shader) ?? 'shader');
+    if (!context.getShaderParameter(shader, context.COMPILE_STATUS)) {
+      const log = context.getShaderInfoLog(shader);
+      context.deleteShader(shader);
+      throw new Error(log ?? 'shader');
+    }
     return shader;
+  }
+
+  function link(context: WebGL2RenderingContext, vertexSource: string, fragmentSource: string, names: readonly string[]): Pass {
+    const program = context.createProgram();
+    if (!program) throw new Error('program');
+    try {
+      for (const [type, source] of [[context.VERTEX_SHADER, vertexSource], [context.FRAGMENT_SHADER, fragmentSource]] as const) {
+        const shader = compile(context, type, source);
+        context.attachShader(program, shader);
+        // The program keeps the attached shader; it is freed with the program.
+        context.deleteShader(shader);
+      }
+      context.linkProgram(program);
+      if (!context.getProgramParameter(program, context.LINK_STATUS)) throw new Error(context.getProgramInfoLog(program) ?? 'link');
+    } catch (error) {
+      context.deleteProgram(program);
+      throw error;
+    }
+    const uniforms: Pass['uniforms'] = {};
+    for (const name of names) uniforms[name] = context.getUniformLocation(program, name);
+    // Fixed texture units: the bands on 0, the glow field on 1.
+    context.useProgram(program);
+    context.uniform1i(uniforms.uBands, 0);
+    if (uniforms.uGlowTex) context.uniform1i(uniforms.uGlowTex, 1);
+    return { program, uniforms };
+  }
+
+  function linkGlow(context: WebGL2RenderingContext, format: WaveformGlowField): Glow {
+    const shaders = WAVEFORM_GLOW_SHADERS[format];
+    const made: Pass[] = [];
+    try {
+      for (const [vertex, fragment] of [
+        [WAVEFORM_VERTEX_SHADER, shaders.field],
+        [WAVEFORM_VERTEX_SHADER, shaders.composite],
+        [shaders.stripVertex, shaders.stripFragment],
+      ]) made.push(link(context, vertex, fragment, WAVEFORM_GLOW_UNIFORMS));
+    } catch (error) {
+      for (const pass of made) context.deleteProgram(pass.program);
+      throw error;
+    }
+    return { format, field: made[0], composite: made[1], strip: made[2] };
+  }
+
+  function deleteGlow(context: WebGL2RenderingContext, glow: Glow | null): void {
+    if (!glow) return;
+    context.deleteProgram(glow.field.program);
+    context.deleteProgram(glow.composite.program);
+    context.deleteProgram(glow.strip.program);
+  }
+
+  function setGlow(resources: Built, glow: Glow | null): void {
+    resources.glow = glow;
+    resources.passes = glow ? [resources.full, glow.field, glow.composite, glow.strip] : [resources.full];
+    // New programs start without any uniform values.
+    uniformsDirty = true;
+    colorsDirty = true;
+  }
+
+  function deleteBuilt(context: WebGL2RenderingContext, resources: Built): void {
+    deleteGlow(context, resources.glow);
+    context.deleteProgram(resources.full.program);
+    context.deleteTexture(resources.bands);
+    context.deleteTexture(resources.glowTexture);
+    context.deleteFramebuffer(resources.framebuffer);
+    context.deleteVertexArray(resources.vertexArray);
   }
 
   function initGl(): boolean {
     if (gl && built && !gl.isContextLost()) return true;
     if (!canvas) return false;
+    let context: WebGL2RenderingContext | null = null;
+    let full: Pass | null = null;
+    let glow: Glow | null = null;
+    let bands: WebGLTexture | null = null;
+    let glowTexture: WebGLTexture | null = null;
+    let framebuffer: WebGLFramebuffer | null = null;
+    let vertexArray: WebGLVertexArrayObject | null = null;
     try {
-      const context = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false });
+      context = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false });
       if (!context) { drawable = false; return false; }
-      const program = context.createProgram();
-      const texture = context.createTexture();
-      if (!program || !texture) throw new Error('resource');
-      context.attachShader(program, compile(context, context.VERTEX_SHADER, WAVEFORM_VERTEX_SHADER));
-      context.attachShader(program, compile(context, context.FRAGMENT_SHADER, WAVEFORM_FRAGMENT_SHADER));
-      context.linkProgram(program);
-      if (!context.getProgramParameter(program, context.LINK_STATUS)) throw new Error(context.getProgramInfoLog(program) ?? 'link');
-      context.useProgram(program);
-      const uniforms: Program['uniforms'] = {};
-      for (const name of WAVEFORM_UNIFORMS) uniforms[name] = context.getUniformLocation(program, name);
-      context.bindTexture(context.TEXTURE_2D, texture);
+      bands = context.createTexture();
+      glowTexture = context.createTexture();
+      framebuffer = context.createFramebuffer();
+      vertexArray = context.createVertexArray();
+      if (!bands || !glowTexture || !framebuffer || !vertexArray) throw new Error('resource');
+      full = link(context, WAVEFORM_VERTEX_SHADER, WAVEFORM_FRAGMENT_SHADER, WAVEFORM_UNIFORMS);
+      // Rendering into a half-float texture needs one of these extensions (getExtension also enables it); without them,
+      // or when a program fails to build, thin lines step down to the 8-bit field and then to the full-window program.
+      const halfFloat = !!(context.getExtension('EXT_color_buffer_float') || context.getExtension('EXT_color_buffer_half_float'));
+      for (const format of halfFloat ? [WAVEFORM_GLOW_FIELD_SIGNED, WAVEFORM_GLOW_FIELD_EXP] : [WAVEFORM_GLOW_FIELD_EXP]) {
+        try { glow = linkGlow(context, format); break; } catch (error) { console.warn(`[waveform] ${format} glow programs failed`, error); }
+      }
+      context.activeTexture(context.TEXTURE1);
+      context.bindTexture(context.TEXTURE_2D, glowTexture);
+      context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MIN_FILTER, context.LINEAR);
+      context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MAG_FILTER, context.LINEAR);
+      context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_S, context.CLAMP_TO_EDGE);
+      context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_T, context.CLAMP_TO_EDGE);
+      context.activeTexture(context.TEXTURE0);
+      context.bindTexture(context.TEXTURE_2D, bands);
       context.pixelStorei(context.UNPACK_ALIGNMENT, 1);
       context.texImage2D(context.TEXTURE_2D, 0, context.R8, bandWidth, WAVEFORM_ROW_COUNT, 0, context.RED, context.UNSIGNED_BYTE, bytes);
       context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MIN_FILTER, context.NEAREST);
       context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MAG_FILTER, context.NEAREST);
       context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_S, context.CLAMP_TO_EDGE);
       context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_T, context.CLAMP_TO_EDGE);
-      context.uniform1i(uniforms.uBands, 0);
-      context.enable(context.BLEND);
-      context.blendFunc(context.ONE, context.ONE_MINUS_SRC_ALPHA);
+      context.bindVertexArray(vertexArray);
+      context.disable(context.BLEND);
+      const resources: Built = { full, glow: null, passes: [], bands, glowTexture, framebuffer, vertexArray };
+      setGlow(resources, glow);
       gl = context;
-      built = { program, uniforms, texture };
+      built = resources;
       sizeDirty = true;
-      uniformsDirty = true;
-      colorsDirty = true;
       return true;
     } catch (error) {
       console.warn('[waveform] WebGL 2 setup failed', error);
+      if (context && !context.isContextLost()) {
+        deleteGlow(context, glow);
+        if (full) context.deleteProgram(full.program);
+        context.deleteTexture(bands);
+        context.deleteTexture(glowTexture);
+        context.deleteFramebuffer(framebuffer);
+        context.deleteVertexArray(vertexArray);
+      }
       gl = null;
       built = null;
       drawable = false;
@@ -149,6 +267,7 @@
   function handleContextLost(event: Event): void {
     event.preventDefault();
     stopLoop();
+    // Every resource of a lost context is gone with it (delete calls would be no-ops); the restore builds them all again.
     gl = null;
     built = null;
     drawable = false;
@@ -184,8 +303,49 @@
   let sizeDirty = true;
   let canvasDpr = 0;
   const markSize = () => { sizeDirty = true; };
+  /** The canvas in device pixels, its capped pixel ratio and the glow field's size; set by applySize. */
+  let canvasWidth = 1;
+  let canvasHeight = 1;
+  let canvasRatio = 1;
+  let fieldWidth = 2;
+  let fieldHeight = 2;
+  /** The strip pass's grid columns per line and its instance count; recomputed when the size or the settings change. */
+  let layoutDirty = true;
+  let stripInstances = 0;
+  /** The resources whose glow field was last allocated (a rebuilt context needs a new one even at the same size). */
+  let fieldAllocatedFor: Built | null = null;
 
-  function applySize(context: WebGL2RenderingContext, program: Program): void {
+  /**
+   * (Re)allocates the glow field at the field size of the canvas, only on a size change. A framebuffer that is not
+   * complete steps the thin lines down: `signed` to `exp`, `exp` to none (the full-window program draws them).
+   */
+  function allocateGlowField(context: WebGL2RenderingContext, resources: Built): void {
+    while (resources.glow) {
+      const signed = resources.glow.format === WAVEFORM_GLOW_FIELD_SIGNED;
+      const size = waveformGlowFieldSize(canvasWidth, canvasHeight, resources.glow.format);
+      fieldWidth = size.width;
+      fieldHeight = size.height;
+      context.activeTexture(context.TEXTURE1);
+      context.bindTexture(context.TEXTURE_2D, resources.glowTexture);
+      if (signed) context.texImage2D(context.TEXTURE_2D, 0, context.RGBA16F, fieldWidth, fieldHeight, 0, context.RGBA, context.HALF_FLOAT, null);
+      else context.texImage2D(context.TEXTURE_2D, 0, context.RG8, fieldWidth, fieldHeight, 0, context.RG, context.UNSIGNED_BYTE, null);
+      context.activeTexture(context.TEXTURE0);
+      context.bindFramebuffer(context.FRAMEBUFFER, resources.framebuffer);
+      context.framebufferTexture2D(context.FRAMEBUFFER, context.COLOR_ATTACHMENT0, context.TEXTURE_2D, resources.glowTexture, 0);
+      const complete = context.checkFramebufferStatus(context.FRAMEBUFFER) === context.FRAMEBUFFER_COMPLETE;
+      context.bindFramebuffer(context.FRAMEBUFFER, null);
+      if (complete) return;
+      console.warn(`[waveform] the ${resources.glow.format} glow field cannot be rendered to`);
+      let next: Glow | null = null;
+      if (signed) {
+        try { next = linkGlow(context, WAVEFORM_GLOW_FIELD_EXP); } catch (error) { console.warn('[waveform] exp glow programs failed', error); }
+      }
+      deleteGlow(context, resources.glow);
+      setGlow(resources, next);
+    }
+  }
+
+  function applySize(context: WebGL2RenderingContext, resources: Built): void {
     if (!canvas) return;
     const size = waveformCanvasSize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
     sizeDirty = false;
@@ -194,9 +354,23 @@
       canvas.width = size.width;
       canvas.height = size.height;
     }
+    const resized = size.width !== canvasWidth || size.height !== canvasHeight;
+    canvasWidth = size.width;
+    canvasHeight = size.height;
+    canvasRatio = size.dpr;
+    // A new size, or the first size of a (re)built context: the field is allocated again; otherwise it is kept.
+    if (resized || fieldAllocatedFor !== resources) {
+      allocateGlowField(context, resources);
+      fieldAllocatedFor = resources;
+    }
     context.viewport(0, 0, size.width, size.height);
-    context.uniform2f(program.uniforms.uRes, size.width, size.height);
-    context.uniform1f(program.uniforms.uDpr, size.dpr);
+    const { passes } = resources;
+    for (let i = 0; i < passes.length; i += 1) {
+      context.useProgram(passes[i].program);
+      context.uniform2f(passes[i].uniforms.uRes, size.width, size.height);
+      context.uniform1f(passes[i].uniforms.uDpr, size.dpr);
+    }
+    layoutDirty = true;
   }
 
   // ---- Bands and the frame loop ----
@@ -213,7 +387,6 @@
   let flow = 0;
   let frameId = 0;
   let lastFrameAt = 0;
-  let lastBeat = -1;
 
   function onBands(payload: VisualizerBandsEvent): void {
     if (!active) return;
@@ -224,11 +397,34 @@
     if (Number.isFinite(next) && next > 0 && next !== highHz) highHz = next;
   }
 
+  function uploadSettings(context: WebGL2RenderingContext, { program, uniforms }: Pass): void {
+    context.useProgram(program);
+    context.uniform1fv(uniforms.uRow, settingUniforms.row);
+    context.uniform1fv(uniforms.uPos, settingUniforms.pos);
+    context.uniform1fv(uniforms.uSign, settingUniforms.sign);
+    context.uniform1f(uniforms.uTwo, settingUniforms.two);
+    context.uniform1f(uniforms.uFill, settingUniforms.fill);
+    context.uniform1fv(uniforms.uBound, settingUniforms.bound);
+    context.uniform1f(uniforms.uVertical, settingUniforms.vertical);
+    context.uniform1f(uniforms.uFlip, settingUniforms.flip);
+    context.uniform1fv(uniforms.uAmp, settingUniforms.amp);
+    context.uniform1f(uniforms.uOpacity, settingUniforms.opacity);
+    context.uniform1f(uniforms.uShape, settingUniforms.shape);
+    context.uniform1f(uniforms.uGlow, settingUniforms.glow);
+  }
+
+  /** Makes a pass current with this frame's colour flow and beat. */
+  function usePass(context: WebGL2RenderingContext, { program, uniforms }: Pass, beat: number): void {
+    context.useProgram(program);
+    context.uniform1f(uniforms.uFlow, flow);
+    context.uniform1f(uniforms.uBeat, beat);
+  }
+
   function frame(now: number): void {
     frameId = requestAnimationFrame(frame);
     const context = gl;
-    const program = built;
-    if (!context || !program || context.isContextLost()) return;
+    const resources = built;
+    if (!context || !resources || context.isContextLost()) return;
     const dt = lastFrameAt > 0 ? Math.min(0.1, (now - lastFrameAt) / 1000) : 0;
     lastFrameAt = now;
     if (now - lastBandsAt > VISUALIZER_STALE_MS) rawTarget.fill(0);
@@ -238,37 +434,56 @@
     energy = stepVisualizerEnergy(energy, mean, dt);
     bass = stepVisualizerBass(bass, visualizerLowMean(shown, true), dt);
     flow += visualizerFlowStep(dt, visualizerSpeedFactor(values), energy, bass);
-    if (sizeDirty || window.devicePixelRatio !== canvasDpr) applySize(context, program);
-    const { uniforms } = program;
+    if (sizeDirty || window.devicePixelRatio !== canvasDpr) applySize(context, resources);
+    const { passes } = resources;
     if (uniformsDirty) {
-      context.uniform1fv(uniforms.uRow, settingUniforms.row);
-      context.uniform1fv(uniforms.uPos, settingUniforms.pos);
-      context.uniform1fv(uniforms.uSign, settingUniforms.sign);
-      context.uniform1f(uniforms.uTwo, settingUniforms.two);
-      context.uniform1f(uniforms.uFill, settingUniforms.fill);
-      context.uniform1f(uniforms.uGrad, settingUniforms.grad);
-      context.uniform1fv(uniforms.uBound, settingUniforms.bound);
-      context.uniform1f(uniforms.uVertical, settingUniforms.vertical);
-      context.uniform1f(uniforms.uFlip, settingUniforms.flip);
-      context.uniform1fv(uniforms.uAmp, settingUniforms.amp);
-      context.uniform1f(uniforms.uOpacity, settingUniforms.opacity);
-      context.uniform1f(uniforms.uShape, settingUniforms.shape);
-      context.uniform1f(uniforms.uGlow, settingUniforms.glow);
+      for (let i = 0; i < passes.length; i += 1) uploadSettings(context, passes[i]);
       uniformsDirty = false;
+      layoutDirty = true;
     }
     if (colorsDirty) {
-      context.uniform3fv(uniforms.uA, colorText);
-      context.uniform3fv(uniforms.uB, colorAccent);
+      for (let i = 0; i < passes.length; i += 1) {
+        context.useProgram(passes[i].program);
+        context.uniform3fv(passes[i].uniforms.uA, colorText);
+        context.uniform3fv(passes[i].uniforms.uB, colorAccent);
+      }
       colorsDirty = false;
     }
+    const glow = resources.glow;
+    if (layoutDirty) {
+      const columns = waveformStripColumns(canvasWidth, canvasHeight, canvasRatio, settingUniforms.vertical);
+      stripInstances = columns * (settingUniforms.two ? 2 : 1);
+      if (glow) {
+        context.useProgram(glow.strip.program);
+        context.uniform1f(glow.strip.uniforms.uCols, columns);
+      }
+      layoutDirty = false;
+    }
     const beat = Math.min(1, bass);
-    if (beat !== lastBeat) { context.uniform1f(uniforms.uBeat, beat); lastBeat = beat; }
-    context.uniform1f(uniforms.uFlow, flow);
     context.clearColor(0, 0, 0, 0);
     context.clear(context.COLOR_BUFFER_BIT);
-    context.bindTexture(context.TEXTURE_2D, program.texture);
+    context.bindTexture(context.TEXTURE_2D, resources.bands);
     context.texSubImage2D(context.TEXTURE_2D, 0, 0, 0, bandWidth, WAVEFORM_ROW_COUNT, context.RED, context.UNSIGNED_BYTE, bytes);
-    context.drawArrays(context.TRIANGLES, 0, 3);
+    if (settingUniforms.fill || !glow) {
+      // Fills (and thin lines without a glow field): the one full-window program.
+      usePass(context, resources.full, beat);
+      context.drawArrays(context.TRIANGLES, 0, 3);
+      return;
+    }
+    if (settingUniforms.glow > 0) {
+      // The glow field at its lower resolution, then every pixel's glow rebuilt from it.
+      context.bindFramebuffer(context.FRAMEBUFFER, resources.framebuffer);
+      context.viewport(0, 0, fieldWidth, fieldHeight);
+      usePass(context, glow.field, beat);
+      context.drawArrays(context.TRIANGLES, 0, 3);
+      context.bindFramebuffer(context.FRAMEBUFFER, null);
+      context.viewport(0, 0, canvasWidth, canvasHeight);
+      usePass(context, glow.composite, beat);
+      context.drawArrays(context.TRIANGLES, 0, 3);
+    }
+    // The exact core (and the glow next to it) on one box per line and grid column, over the composite.
+    usePass(context, glow.strip, beat);
+    context.drawArraysInstanced(context.TRIANGLES, 0, 6, stripInstances);
   }
 
   function startLoop(): void {
@@ -291,7 +506,6 @@
     bytes.fill(0);
     energy = 0;
     bass = 0;
-    lastBeat = -1;
     lastBandsAt = -Infinity;
   }
 
@@ -347,10 +561,7 @@
     if (typeof window !== 'undefined') window.removeEventListener('resize', markSize);
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
     if (reportedActive) void setVisualizerActive(false).catch(() => {});
-    if (gl && built && !gl.isContextLost()) {
-      gl.deleteTexture(built.texture);
-      gl.deleteProgram(built.program);
-    }
+    if (gl && built && !gl.isContextLost()) deleteBuilt(gl, built);
     gl?.getExtension('WEBGL_lose_context')?.loseContext();
     gl = null;
     built = null;

@@ -1134,16 +1134,6 @@ impl VisualizerStyle {
     }
 }
 
-/// How a filled waveform is shaded: `center` is dense at the waveform line (two lanes: between the lines), `edge` is
-/// dense at the window edge and fades toward the line.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum VisualizerFillStyle {
-    #[default]
-    Center,
-    Edge,
-}
-
 /// Where the peaks of one waveform line point (in the horizontal picture; vertical: up = right). The fill always lies
 /// on the other side of the line.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -1257,13 +1247,15 @@ pub struct VisualizerMilkdrop {
 /// decision): `position_percent` for one line (up: 0 = bottom edge; down: 0 = top edge), `pair_position_percent` for
 /// two outward lines (0 = bottom edge); two inward lines use neither. `lane_count` 1 draws the left/right mix on the
 /// centre; 2 draws the left channel above the centre and the right channel below it, `gap_percent` (share of the
-/// window height) apart. `fill` false draws thin lines.
+/// window height) apart. `fill` false draws thin lines; a fill is always dense at its far boundary and fades toward
+/// the line (owner's decision: the former `fillStyle` choice is gone, a stored `fillStyle` is ignored and not written
+/// again).
 /// `single_direction` (one line) and `pair_direction` (two lines) choose where the peaks point; both are kept when the
 /// line count changes, and the fill always lies on the side opposite the peaks. `frequency_scale` shows the frequency labels (Hz, on the band
 /// scale of the drawing) along the bottom of the window (vertical: the left edge). `orientation` turns the picture
 /// (vertical: bottom / top become left / right, a peak up / down points right / left); `flip` puts
 /// the low bands at the right (vertical: the bottom) instead of the left (the top). `shape` is the shape drawn
-/// through the bands; `glow_percent` scales the thin line's glow (100 = the original look, used only without a fill).
+/// through the bands; `glow_percent` scales the thin line's glow (0..=100, default 50 by the owner's decision; 100 = the original look, used only without a fill).
 /// The thin line's thickness is fixed (a stored `lineWidthPercent` from an older file is ignored and not written
 /// again). The colour is always the flowing gradient from the text colour to the accent.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1275,7 +1267,6 @@ pub struct VisualizerWaveform {
     pub smoothing_percent: u8,
     pub lane_count: u8,
     pub fill: bool,
-    pub fill_style: VisualizerFillStyle,
     pub single_direction: VisualizerWaveSingleDirection,
     pub pair_direction: VisualizerWavePairDirection,
     pub position_percent: u8,
@@ -1317,7 +1308,7 @@ impl VisualizerSettings {
     /// How many waveform lanes are drawn.
     pub const LANE_COUNT_RANGE: (u8, u8) = (1, 2);
     /// Strength of the glow around the waveform's thin line (100 = the original glow, 0 = none).
-    pub const GLOW_PERCENT_RANGE: (u8, u8) = (0, 200);
+    pub const GLOW_PERCENT_RANGE: (u8, u8) = (0, 100);
     /// Speed of the motion (100 = the approved preview).
     pub const SPEED_PERCENT_RANGE: (u8, u8) = (10, 200);
     pub const OPACITY_PERCENT_RANGE: (u8, u8) = (1, 100);
@@ -1452,7 +1443,6 @@ impl Default for VisualizerWaveform {
             smoothing_percent: 60,
             lane_count: 1,
             fill: true,
-            fill_style: VisualizerFillStyle::Center,
             single_direction: VisualizerWaveSingleDirection::Up,
             pair_direction: VisualizerWavePairDirection::Outward,
             position_percent: 0,
@@ -1462,7 +1452,7 @@ impl Default for VisualizerWaveform {
             orientation: VisualizerWaveOrientation::Horizontal,
             flip: false,
             shape: VisualizerWaveShape::Curve,
-            glow_percent: 100,
+            glow_percent: 50,
         }
     }
 }
@@ -1712,8 +1702,6 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
                 .and_then(|object| object.get("fill"))
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(d_waveform.fill),
-            fill_style: choice(waveform.and_then(|object| object.get("fillStyle")))
-                .unwrap_or(d_waveform.fill_style),
             single_direction: choice(waveform.and_then(|object| object.get("singleDirection")))
                 .unwrap_or(d_waveform.single_direction),
             pair_direction: choice(waveform.and_then(|object| object.get("pairDirection")))
@@ -5497,10 +5485,10 @@ mod tests {
             fixture.get("colorModes").is_none(),
             "the waveform colour is always the gradient"
         );
-        for value in fixture["fillStyles"].as_array().unwrap() {
-            let parsed: VisualizerFillStyle = serde_json::from_value(value.clone()).unwrap();
-            assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
-        }
+        assert!(
+            fixture.get("fillStyles").is_none(),
+            "a fill is always dense at its far boundary"
+        );
         assert!(
             fixture.get("fillDirections").is_none(),
             "the fill side follows the peak direction"
@@ -5720,7 +5708,6 @@ mod tests {
         assert_eq!(defaults.height_percent, 18);
         assert_eq!(defaults.lane_count, 1);
         assert!(defaults.fill);
-        assert_eq!(defaults.fill_style, VisualizerFillStyle::Center);
         assert_eq!(defaults.single_direction, VisualizerWaveSingleDirection::Up);
         assert_eq!(
             defaults.pair_direction,
@@ -5740,7 +5727,7 @@ mod tests {
         assert_eq!(defaults.orientation, VisualizerWaveOrientation::Horizontal);
         assert!(!defaults.flip);
         assert_eq!(defaults.shape, VisualizerWaveShape::Curve);
-        assert_eq!(defaults.glow_percent, 100);
+        assert_eq!(defaults.glow_percent, 50);
         // A file from before the style existed has no waveform object; legacy top-level keys never seed it.
         let old = lenient_visualizer(Some(&serde_json::json!({
             "style": "ring",
@@ -5770,7 +5757,7 @@ mod tests {
                 "orientation": "vertical",
                 "flip": true,
                 "shape": "steps",
-                "glowPercent": 150,
+                "glowPercent": 70,
                 "colorMode": "accent"
             }
         })));
@@ -5784,7 +5771,6 @@ mod tests {
                 smoothing_percent: 10,
                 lane_count: 2,
                 fill: false,
-                fill_style: VisualizerFillStyle::Edge,
                 single_direction: VisualizerWaveSingleDirection::Down,
                 pair_direction: VisualizerWavePairDirection::Inward,
                 position_percent: 40,
@@ -5794,7 +5780,7 @@ mod tests {
                 orientation: VisualizerWaveOrientation::Vertical,
                 flip: true,
                 shape: VisualizerWaveShape::Steps,
-                glow_percent: 150,
+                glow_percent: 70,
             }
         );
         // A malformed value is the default.
@@ -5808,7 +5794,7 @@ mod tests {
             }
         })));
         assert_eq!(malformed.waveform.shape, VisualizerWaveShape::Curve);
-        assert_eq!(malformed.waveform.glow_percent, 100);
+        assert_eq!(malformed.waveform.glow_percent, 50);
         // Every listed value is read; the removed bars shape and any other value read as the curve.
         for (shape, expected) in [
             ("curve", VisualizerWaveShape::Curve),
@@ -5829,7 +5815,7 @@ mod tests {
                 "fill": false,
                 "shape": "bars",
                 "lineWidthPercent": 250,
-                "glowPercent": 150
+                "glowPercent": 70
             }
         })));
         assert_eq!(
@@ -5837,7 +5823,7 @@ mod tests {
             VisualizerWaveform {
                 lane_count: 2,
                 fill: false,
-                glow_percent: 150,
+                glow_percent: 70,
                 ..defaults
             }
         );
@@ -5847,8 +5833,19 @@ mod tests {
             old_saved["waveform"].get("lineWidthPercent").is_none(),
             "a stored lineWidthPercent is ignored and not written back"
         );
-        // The glow is clamped to its range.
-        for (glow, expected) in [(-5.0, 0), (0.0, 0), (200.4, 200), (900.0, 200), (12.6, 13)] {
+        // The glow is clamped to its range (0..=100, owner's decision): a stored value above it (the former 0..=200)
+        // reads as 100, one within it is kept as it is (no rescaling).
+        for (glow, expected) in [
+            (-5.0, 0),
+            (0.0, 0),
+            (100.4, 100),
+            (150.0, 100),
+            (200.0, 100),
+            (900.0, 100),
+            (70.0, 70),
+            (100.0, 100),
+            (12.6, 13),
+        ] {
             let read = lenient_visualizer(Some(&serde_json::json!({
                 "waveform": { "glowPercent": glow }
             })));
@@ -5870,7 +5867,6 @@ mod tests {
             }
         })));
         assert_eq!(legacy.waveform.fill, defaults.fill);
-        assert_eq!(legacy.waveform.fill_style, defaults.fill_style);
         assert_eq!(legacy.waveform.single_direction, defaults.single_direction);
         assert_eq!(
             (
@@ -6076,7 +6072,20 @@ mod tests {
         assert_eq!(saved["style"], "waveform");
         assert_eq!(saved["waveform"]["laneCount"], 2);
         assert_eq!(saved["waveform"]["fill"], false);
-        assert_eq!(saved["waveform"]["fillStyle"], "edge");
+        assert!(
+            saved["waveform"].get("fillStyle").is_none(),
+            "a stored fillStyle (the removed shading choice) is ignored and not written back"
+        );
+        // Either removed shading reads as the one fill look: a stored fill stays filled.
+        for fill_style in ["center", "edge"] {
+            let old = lenient_visualizer(Some(&serde_json::json!({
+                "waveform": { "fill": true, "fillStyle": fill_style }
+            })));
+            assert_eq!(old.waveform, defaults, "{fill_style}");
+            assert!(serde_json::to_value(&old).unwrap()["waveform"]
+                .get("fillStyle")
+                .is_none());
+        }
         assert!(
             saved["waveform"].get("fillDirection").is_none(),
             "a stored fillDirection (the removed fill side) is ignored and not written back"
@@ -6090,7 +6099,7 @@ mod tests {
         assert_eq!(saved["waveform"]["flip"], true);
         assert_eq!(saved["waveform"]["shape"], "steps");
         assert!(saved["waveform"].get("lineWidthPercent").is_none());
-        assert_eq!(saved["waveform"]["glowPercent"], 150);
+        assert_eq!(saved["waveform"]["glowPercent"], 70);
         assert!(
             saved["waveform"].get("colorMode").is_none(),
             "a stored colorMode (the removed colour choice) is ignored and not written back"
@@ -6112,7 +6121,7 @@ mod tests {
         direct.waveform.gap_percent = 255;
         direct.waveform.glow_percent = 255;
         let direct = direct.normalized();
-        assert_eq!(direct.waveform.glow_percent, 200);
+        assert_eq!(direct.waveform.glow_percent, 100);
         assert_eq!(direct.waveform.height_percent, 1);
         assert_eq!(direct.waveform.lane_count, 2);
         assert_eq!(direct.waveform.position_percent, 100);
