@@ -9,10 +9,13 @@ import {
   VISUALIZER_GLOW_PERCENT_MAX,
   VISUALIZER_GLOW_PERCENT_MIN,
   VISUALIZER_STYLE_KEYS,
+  VISUALIZER_WAVE_INWARD_GAP_PERCENT,
   VISUALIZER_WAVE_SHAPES,
   normalizeVisualizerSettings,
   visualizerShownSliderKeys,
   visualizerStyleSettings,
+  visualizerWaveGapIsFixed,
+  visualizerWaveGapPercent,
   withVisualizerStyleValues,
 } from '../src/lib/now-playing-visualizer.js';
 import {
@@ -47,12 +50,12 @@ const uniformsOf = (patch = {}) => waveformUniforms(wave(patch), createWaveformU
 test('waveform defaults: the shared fixture, one filled lane at the centre 50 %, two lanes 50 % apart (rest lines 25 and 75)', () => {
   assert.deepEqual(defaults, fixture.defaults.waveform);
   assert.deepEqual(defaults, {
-    heightPercent: 18, speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60,
-    laneCount: 1, fill: true, fillStyle: 'center', fillDirection: 'down', positionPercent: 50, gapPercent: 50,
+    heightPercent: 18, speedPercent: 100, opacityPercent: 85, smoothingPercent: 60,
+    laneCount: 1, fill: true, fillStyle: 'center', singleDirection: 'up', pairDirection: 'outward', positionPercent: 50, gapPercent: 50,
     frequencyScale: false, orientation: 'horizontal', flip: false,
     shape: 'curve', glowPercent: 100,
   });
-  assert.deepEqual(fixture.styleKeys.waveform, ['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'fillDirection', 'positionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'glowPercent']);
+  assert.deepEqual(fixture.styleKeys.waveform, ['heightPercent', 'speedPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'singleDirection', 'pairDirection', 'positionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'glowPercent']);
   assert.deepEqual(fixture.orientations, ['horizontal', 'vertical']);
   assert.deepEqual(fixture.shapes, ['curve', 'steps']);
   assert.deepEqual([...VISUALIZER_WAVE_SHAPES], fixture.shapes);
@@ -67,7 +70,10 @@ test('waveform defaults: the shared fixture, one filled lane at the centre 50 %,
   assert.deepEqual(JSON.parse(JSON.stringify(VISUALIZER_STYLE_KEYS.waveform)), fixture.styleKeys.waveform);
   assert.equal(fixture.laneKeys, undefined, 'no per-lane settings any more');
   assert.deepEqual(fixture.fillStyles, ['center', 'edge']);
-  assert.deepEqual(fixture.fillDirections, ['up', 'down']);
+  assert.equal(fixture.fillDirections, undefined, 'the fill side follows the peak direction');
+  assert.ok(!('fillDirection' in defaults) && !VISUALIZER_STYLE_KEYS.waveform.includes('fillDirection'));
+  assert.deepEqual(fixture.singleDirections, ['up', 'down']);
+  assert.deepEqual(fixture.pairDirections, ['outward', 'inward']);
   assert.deepEqual(fixture.ranges.heightPercent, [1, 100]);
   assert.deepEqual(fixture.ranges.positionPercent, [0, 100]);
   assert.deepEqual(fixture.ranges.gapPercent, [0, 100]);
@@ -84,17 +90,24 @@ test('waveform settings normalize like the Rust lenient_visualizer: clamped, who
   assert.deepEqual(normalizeVisualizerSettings(/** @type {any} */ ({ style: 'ring', opacityPercent: 40, speedPercent: 150 })).waveform, defaults);
   const stored = wave({
     heightPercent: 12, speedPercent: 50, sensitivityPercent: 70, opacityPercent: 40, smoothingPercent: 10,
-    laneCount: 2, fill: false, fillStyle: 'edge', fillDirection: 'up', positionPercent: 40, gapPercent: 30,
-    frequencyScale: true, orientation: 'vertical', flip: true,
+    laneCount: 2, fill: false, fillStyle: 'edge', fillDirection: 'up', singleDirection: 'down', pairDirection: 'inward',
+    positionPercent: 40, gapPercent: 30, frequencyScale: true, orientation: 'vertical', flip: true,
     shape: 'steps', glowPercent: 150, colorMode: 'accent',
   });
+  assert.ok(!('fillDirection' in stored), 'a stored fillDirection (the removed fill side) is ignored and not written back');
   assert.ok(!('colorMode' in stored), 'a stored colorMode (the removed colour choice) is ignored');
+  assert.ok(!('sensitivityPercent' in stored), 'a stored sensitivityPercent (the removed sound sensitivity) is ignored');
   assert.deepEqual(stored, {
-    heightPercent: 12, speedPercent: 50, sensitivityPercent: 70, opacityPercent: 40, smoothingPercent: 10,
-    laneCount: 2, fill: false, fillStyle: 'edge', fillDirection: 'up', positionPercent: 40, gapPercent: 30,
+    heightPercent: 12, speedPercent: 50, opacityPercent: 40, smoothingPercent: 10,
+    laneCount: 2, fill: false, fillStyle: 'edge', singleDirection: 'down', pairDirection: 'inward', positionPercent: 40, gapPercent: 30,
     frequencyScale: true, orientation: 'vertical', flip: true,
     shape: 'steps', glowPercent: 150,
   });
+  // The two directions are their names; anything else is the default (like Rust).
+  for (const singleDirection of ['left', 'Up', 'outward', 1, null, {}]) assert.equal(wave({ singleDirection }).singleDirection, 'up', JSON.stringify(singleDirection));
+  for (const pairDirection of ['in', 'Inward', 'down', true, null, {}]) assert.equal(wave({ pairDirection }).pairDirection, 'outward', JSON.stringify(pairDirection));
+  // Both are kept whatever the line count.
+  assert.deepEqual([wave({ laneCount: 1, singleDirection: 'down', pairDirection: 'inward' })].map((w) => [w.singleDirection, w.pairDirection])[0], ['down', 'inward']);
   // The shape is one of its names; anything else, the removed bars included, is the default (like Rust).
   for (const shape of VISUALIZER_WAVE_SHAPES) assert.equal(wave({ shape }).shape, shape);
   for (const shape of ['bars', 'dots', 'Bars', 'Steps', 1, null, {}, ['steps']]) assert.equal(wave({ shape }).shape, 'curve', JSON.stringify(shape));
@@ -114,7 +127,7 @@ test('waveform settings normalize like the Rust lenient_visualizer: clamped, who
     heightPercent: 500, speedPercent: 1, sensitivityPercent: 0, opacityPercent: 900, smoothingPercent: -4, laneCount: 9,
     positionPercent: 400, gapPercent: 101,
   });
-  assert.deepEqual([clamped.heightPercent, clamped.speedPercent, clamped.sensitivityPercent, clamped.opacityPercent, clamped.smoothingPercent], [100, 10, 1, 100, 0]);
+  assert.deepEqual([clamped.heightPercent, clamped.speedPercent, clamped.opacityPercent, clamped.smoothingPercent], [100, 10, 100, 0]);
   assert.deepEqual([clamped.positionPercent, clamped.gapPercent], [100, 100]);
   assert.equal(clamped.laneCount, 2);
   assert.deepEqual([wave({ positionPercent: -5, gapPercent: -5 }).positionPercent, wave({ gapPercent: -5 }).gapPercent], [0, 0]);
@@ -135,7 +148,7 @@ test('waveform settings normalize like the Rust lenient_visualizer: clamped, who
   assert.ok(!('lanes' in legacy), 'the old lanes are not kept');
   // Old lanes that hold no usable line give the old defaults 75 and 25 (two lanes: centre 50, gap 50).
   for (const lanes of ['x', {}, [], [1, null], [{ positionPercent: 'top' }, 'x']]) {
-    const bad = wave({ heightPercent: 'tall', laneCount: 2, fill: 1, fillStyle: 'x', fillDirection: 3, lanes });
+    const bad = wave({ heightPercent: 'tall', laneCount: 2, fill: 1, fillStyle: 'x', fillDirection: 3, singleDirection: 'left', pairDirection: true, lanes });
     assert.deepEqual(bad, { ...defaults, laneCount: 2 }, JSON.stringify(lanes));
   }
 });
@@ -162,10 +175,10 @@ test('the waveform style keeps its own values and the tab shows its sliders (hei
   assert.equal(changed.waveform.fill, false);
   assert.deepEqual(changed.ring, start.ring);
   assert.deepEqual(changed.ribbons, start.ribbons);
-  const sliderKeys = ['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'cycleSeconds', 'blendSeconds'];
-  assert.deepEqual(visualizerShownSliderKeys(start, sliderKeys), ['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent']);
-  assert.equal(visualizerStyleSettings(start).sensitivityPercent, 100);
-  assert.equal(visualizerStyleSettings(normalizeVisualizerSettings({ style: 'waveform', waveform: { sensitivityPercent: 40 } })).sensitivityPercent, 40);
+  const sliderKeys = ['heightPercent', 'speedPercent', 'opacityPercent', 'smoothingPercent', 'cycleSeconds', 'blendSeconds'];
+  assert.deepEqual(visualizerShownSliderKeys(start, sliderKeys), ['heightPercent', 'speedPercent', 'opacityPercent', 'smoothingPercent']);
+  // No sound sensitivity: a stored one is dropped and the drawing values carry none (the component passes 100 %).
+  assert.ok(!('sensitivityPercent' in visualizerStyleSettings(normalizeVisualizerSettings({ style: 'waveform', waveform: { sensitivityPercent: 40 } }))));
 });
 
 test('uniforms: one lane draws the mix at the centre; two lanes draw the left channel above and the right channel below, gap apart', () => {
@@ -186,41 +199,93 @@ test('uniforms: one lane draws the mix at the centre; two lanes draw the left ch
   assert.deepEqual([...past.pos].map((value) => Math.round(value * 100)), [70, 110]);
 });
 
-test('uniforms: every line peaks away from the centre; one line always peaks up', () => {
-  const signs = (patch) => [...uniformsOf(patch).sign];
-  const away = [WAVEFORM_PEAK_UP, WAVEFORM_PEAK_DOWN];
-  // Two lines, every style: the upper line peaks up, the lower line peaks down.
-  assert.deepEqual(signs({ fill: false, laneCount: 2, fillStyle: 'edge' }), away);
-  assert.deepEqual(signs({ fill: false, laneCount: 2, fillStyle: 'center' }), away);
-  assert.deepEqual(signs({ laneCount: 2, fillStyle: 'center' }), away);
-  assert.deepEqual(signs({ laneCount: 2, fillStyle: 'edge' }), away, 'edge no longer points the peaks towards each other');
-  assert.deepEqual(signs({ laneCount: 2, fillStyle: 'edge', gapPercent: 0 }), away);
-  // One line: thin, filled down and filled up all peak up.
-  assert.deepEqual(signs({ fill: false, laneCount: 1, fillDirection: 'up' }), [WAVEFORM_PEAK_UP, WAVEFORM_PEAK_UP]);
-  assert.equal(signs({ laneCount: 1, fillDirection: 'down' })[0], WAVEFORM_PEAK_UP);
-  assert.equal(signs({ laneCount: 1, fillDirection: 'up' })[0], WAVEFORM_PEAK_UP);
-  assert.equal(signs({ laneCount: 1, fillDirection: 'up', fillStyle: 'edge' })[0], WAVEFORM_PEAK_UP);
-  // The fill direction means nothing with two lines.
-  assert.deepEqual(signs({ laneCount: 2, fillStyle: 'edge', fillDirection: 'up' }), signs({ laneCount: 2, fillStyle: 'edge', fillDirection: 'down' }));
-  assert.equal(uniformsOf({ laneCount: 2, fillDirection: 'up' }).dirUp, 0);
+test('the gap: two inward lines always use 100 (rest lines at the centre ∓ 50 %), outward and one line the stored value', () => {
+  assert.equal(VISUALIZER_WAVE_INWARD_GAP_PERCENT, 100);
+  for (const gapPercent of [0, 30, 50, 100]) {
+    const inward = wave({ laneCount: 2, pairDirection: 'inward', gapPercent });
+    assert.equal(visualizerWaveGapIsFixed(inward), true);
+    assert.equal(visualizerWaveGapPercent(inward), 100, `inward, stored ${gapPercent}`);
+    assert.equal(inward.gapPercent, gapPercent, 'the stored gap is kept');
+    const outward = wave({ laneCount: 2, pairDirection: 'outward', gapPercent });
+    assert.equal(visualizerWaveGapIsFixed(outward), false);
+    assert.equal(visualizerWaveGapPercent(outward), gapPercent, `outward, stored ${gapPercent}`);
+    // One line: the pair direction means nothing, the gap is not fixed (and not used by the uniforms).
+    assert.equal(visualizerWaveGapIsFixed(wave({ laneCount: 1, pairDirection: 'inward', gapPercent })), false);
+  }
+  // The uniforms use the same value: inward rests at the centre ∓ 0.5 whatever is stored; outward at ∓ gap / 2.
+  const pos = (patch) => [...uniformsOf(patch).pos].map((value) => Math.round(value * 100));
+  assert.deepEqual(pos({ laneCount: 2, pairDirection: 'inward', positionPercent: 50, gapPercent: 30 }), [0, 100]);
+  assert.deepEqual(pos({ laneCount: 2, pairDirection: 'inward', positionPercent: 40, gapPercent: 0 }), [-10, 90]);
+  assert.deepEqual(pos({ laneCount: 2, pairDirection: 'outward', positionPercent: 50, gapPercent: 30 }), [35, 65]);
+  // Switching back to outward uses the stored gap again.
+  const inward = withVisualizerStyleValues(normalizeVisualizerSettings({ style: 'waveform', waveform: { laneCount: 2, gapPercent: 30 } }), 'waveform', { pairDirection: 'inward' });
+  const back = withVisualizerStyleValues(inward, 'waveform', { pairDirection: 'outward' });
+  assert.equal(back.waveform.gapPercent, 30);
+  assert.deepEqual([...waveformUniforms(back.waveform, createWaveformUniforms()).pos].map((value) => Math.round(value * 100)), [35, 65]);
+  // The uniforms do not decide the gap themselves.
+  const source = read('../src/lib/waveform-visualizer.js');
+  assert.match(source, /const half = two \? visualizerWaveGapPercent\(values\) \/ 200 : 0;/);
+  assert.ok(!/gapPercent\)/.test(source.replace(/\/\*\*[\s\S]*?\*\//g, '')), 'no other read of gapPercent in the drawing code');
 });
 
-test('uniforms: each line\'s height is the setting times its space to the window edge its peaks point to', () => {
+test('uniforms: the peaks point where 波形方向 says, in every style; the default is up / outward', () => {
+  const signs = (patch) => [...uniformsOf(patch).sign];
+  const outward = [WAVEFORM_PEAK_UP, WAVEFORM_PEAK_DOWN];
+  const inward = [WAVEFORM_PEAK_DOWN, WAVEFORM_PEAK_UP];
+  for (const fillPatch of [{ fill: false }, { fillStyle: 'center' }, { fillStyle: 'edge' }]) {
+    const label = JSON.stringify(fillPatch);
+    // Two lines: outward = the upper line up, the lower line down; inward the other way.
+    assert.deepEqual(signs({ ...fillPatch, laneCount: 2 }), outward, label);
+    assert.deepEqual(signs({ ...fillPatch, laneCount: 2, pairDirection: 'outward', gapPercent: 0 }), outward, label);
+    assert.deepEqual(signs({ ...fillPatch, laneCount: 2, pairDirection: 'inward' }), inward, label);
+    // One line: up or down; the pair direction means nothing with one line and the single direction nothing with two.
+    assert.deepEqual(signs({ ...fillPatch }), [WAVEFORM_PEAK_UP, WAVEFORM_PEAK_UP], label);
+    assert.deepEqual(signs({ ...fillPatch, singleDirection: 'down' }), [WAVEFORM_PEAK_DOWN, WAVEFORM_PEAK_DOWN], label);
+    assert.deepEqual(signs({ ...fillPatch, singleDirection: 'down', pairDirection: 'inward' }), signs({ ...fillPatch, singleDirection: 'down' }), label);
+    assert.deepEqual(signs({ ...fillPatch, laneCount: 2, singleDirection: 'down' }), outward, label);
+  }
+});
+
+test('uniforms: the fill lies opposite the peaks; its far boundary is the window edge or the centre between outward lines', () => {
+  const bounds = (patch) => [...uniformsOf(patch).bound].map((value) => Math.round(value * 100) / 100);
+  // One line up: the fill reaches the bottom edge (1); down: the top edge (0).
+  assert.deepEqual(bounds({ positionPercent: 30 })[0], 1);
+  assert.deepEqual(bounds({ positionPercent: 30, singleDirection: 'down' })[0], 0);
+  // Two lines outward: both fills end at the centre line (the band between the lines); inward: at their window edge.
+  assert.deepEqual(bounds({ laneCount: 2, positionPercent: 40, gapPercent: 30 }), [0.4, 0.4]);
+  assert.deepEqual(bounds({ laneCount: 2, positionPercent: 40, gapPercent: 30, pairDirection: 'inward' }), [0, 1]);
+  // The boundary is on the side opposite the peaks: a peak up (sign -1) fills toward a larger y.
+  // Centre 50: two inward lines (gap fixed at 100) rest on the window edges, not past them.
+  for (const patch of [{}, { singleDirection: 'down' }, { laneCount: 2 }, { laneCount: 2, pairDirection: 'inward' }]) {
+    const u = uniformsOf({ ...patch, positionPercent: 50, gapPercent: 30 });
+    for (let slot = 0; slot < (u.two ? 2 : 1); slot += 1) {
+      assert.ok(-u.sign[slot] * (u.bound[slot] - u.pos[slot]) >= 0, `${JSON.stringify(patch)} slot ${slot}`);
+    }
+  }
+});
+
+test('uniforms: each line\'s height is the setting times its space to the boundary its peaks point to', () => {
   const amps = (patch) => [...uniformsOf(patch).amp].map((value) => Math.round(value * 1000) / 1000);
-  // One line at 30 % from the top always peaks up into 0.30: thin, filled down or filled up.
-  assert.deepEqual(amps({ fill: false, positionPercent: 30, heightPercent: 90 })[0], 0.27);
-  assert.deepEqual(amps({ fillDirection: 'down', positionPercent: 30, heightPercent: 90 })[0], 0.27);
-  assert.deepEqual(amps({ fillDirection: 'up', positionPercent: 30, heightPercent: 90 })[0], 0.27);
-  // Two lines at 30 % and 70 %: each to its own edge, the same in every style (no halving for two lanes).
+  // One line at 30 % from the top: up into 0.30, down into 0.70, thin or filled alike.
+  for (const fillPatch of [{ fill: false }, { fillStyle: 'center' }, { fillStyle: 'edge' }]) {
+    assert.deepEqual(amps({ ...fillPatch, positionPercent: 30, heightPercent: 90 })[0], 0.27);
+    assert.deepEqual(amps({ ...fillPatch, positionPercent: 30, heightPercent: 90, singleDirection: 'down' })[0], 0.63);
+  }
+  // Two lines outward at 30 % and 70 %: each to its own window edge, the same in every style (no halving for two lanes).
   for (const patch of [{ fill: false }, { fillStyle: 'center' }, { fillStyle: 'edge' }]) {
     assert.deepEqual(amps({ ...patch, laneCount: 2, positionPercent: 50, gapPercent: 40, heightPercent: 50 }), [0.15, 0.15], JSON.stringify(patch));
   }
   assert.deepEqual(amps({ fill: false, laneCount: 2, positionPercent: 40, gapPercent: 20, heightPercent: 100 }), [0.3, 0.5]);
   assert.deepEqual(amps({ laneCount: 2, positionPercent: 50, gapPercent: 0, heightPercent: 100 }), [0.5, 0.5]);
+  // Two lines inward: each to the centre line (gap / 2, the gap fixed at 100), so at 100 % the two peaks just meet and
+  // never cross; the stored gap changes nothing.
+  assert.deepEqual(amps({ laneCount: 2, pairDirection: 'inward', positionPercent: 40, gapPercent: 20, heightPercent: 100 }), [0.5, 0.5]);
+  assert.deepEqual(amps({ laneCount: 2, pairDirection: 'inward', positionPercent: 50, gapPercent: 60, heightPercent: 50 }), [0.25, 0.25]);
+  assert.deepEqual(amps({ laneCount: 2, pairDirection: 'inward', gapPercent: 0, heightPercent: 100 }), [0.5, 0.5]);
   // A line at the edge it peaks towards (or past it) has no space and stays flat.
   assert.deepEqual(amps({ fill: false, positionPercent: 0, heightPercent: 100 })[0], 0);
-  assert.deepEqual(amps({ fillDirection: 'up', positionPercent: 0, heightPercent: 100 })[0], 0);
-  assert.deepEqual(amps({ fillDirection: 'up', positionPercent: 100, heightPercent: 100 })[0], 1);
+  assert.deepEqual(amps({ singleDirection: 'down', positionPercent: 100, heightPercent: 100 })[0], 0);
+  assert.deepEqual(amps({ singleDirection: 'down', positionPercent: 0, heightPercent: 100 })[0], 1);
   assert.deepEqual(amps({ laneCount: 2, positionPercent: 90, gapPercent: 40, heightPercent: 100 }), [0.7, 0]);
   // The stored value and the slider keep the setting.
   const settings = normalizeVisualizerSettings({ style: 'waveform', waveform: { laneCount: 2, heightPercent: 40 } });
@@ -228,34 +293,14 @@ test('uniforms: each line\'s height is the setting times its space to the window
   assert.equal(settings.waveform.heightPercent, 40);
 });
 
-test('uniforms: with one line the fill direction never changes the peak direction or the height', () => {
-  for (const fillStyle of ['center', 'edge']) {
-    for (const positionPercent of [0, 10, 30, 50, 85, 100]) {
-      for (const heightPercent of [10, 60, 100]) {
-        const base = { laneCount: 1, fill: true, fillStyle, positionPercent, heightPercent };
-        const up = uniformsOf({ ...base, fillDirection: 'up' });
-        const down = uniformsOf({ ...base, fillDirection: 'down' });
-        const thin = uniformsOf({ ...base, fill: false, fillDirection: 'up' });
-        const label = JSON.stringify(base);
-        assert.deepEqual([...up.sign], [WAVEFORM_PEAK_UP, WAVEFORM_PEAK_UP], label);
-        assert.deepEqual([...up.sign], [...down.sign], label);
-        assert.deepEqual([...up.amp], [...down.amp], label);
-        assert.deepEqual([...up.amp], [...thin.amp], label);
-        // Only the filled side changes.
-        assert.equal(up.dirUp, 1, label);
-        assert.equal(down.dirUp, 0, label);
-      }
-    }
-  }
-});
-
 test('uniforms: the flags the shader branches on', () => {
-  const flags = (patch) => { const u = uniformsOf(patch); return [u.two, u.fill, u.grad, u.dirUp]; };
-  assert.deepEqual(flags({}), [0, 1, 0, 0], 'the defaults: one filled lane, centre shading, fill down');
-  assert.deepEqual(flags({ fillStyle: 'edge', fillDirection: 'up' }), [0, 1, 1, 1]);
-  assert.deepEqual(flags({ fill: false, fillDirection: 'up' }), [0, 0, 0, 0], 'thin lines have no fill direction');
-  assert.deepEqual(flags({ laneCount: 2, fillStyle: 'edge' }), [1, 1, 1, 0]);
-  assert.deepEqual(flags({ laneCount: 2, fill: false }), [1, 0, 0, 0]);
+  const flags = (patch) => { const u = uniformsOf(patch); return [u.two, u.fill, u.grad]; };
+  assert.deepEqual(flags({}), [0, 1, 0], 'the defaults: one filled lane, centre shading');
+  assert.deepEqual(flags({ fillStyle: 'edge', singleDirection: 'down' }), [0, 1, 1]);
+  assert.deepEqual(flags({ fill: false }), [0, 0, 0]);
+  assert.deepEqual(flags({ laneCount: 2, fillStyle: 'edge', pairDirection: 'inward' }), [1, 1, 1]);
+  assert.deepEqual(flags({ laneCount: 2, fill: false }), [1, 0, 0]);
+  assert.ok(!('dirUp' in createWaveformUniforms()), 'the removed fill side has no uniform');
 });
 
 test('uniforms: the shape and the glow; the defaults are the original picture', () => {
@@ -374,7 +419,7 @@ test('shaders: the thin-line polyline is aligned to a fixed grid, not to each pi
 test('shaders: every smoothstep has its first edge below its second (GLSL ES leaves edge0 >= edge1 undefined)', () => {
   const calls = [...WAVEFORM_FRAGMENT_SHADER.matchAll(/smoothstep\(([^,()]+),([^,()]+),/g)];
   assert.equal(calls.length, (WAVEFORM_FRAGMENT_SHADER.match(/smoothstep\(/g) ?? []).length, 'every smoothstep has plain edges this test can read');
-  assert.ok(calls.length >= 5);
+  assert.ok(calls.length >= 2);
   for (const uDpr of [1, 2]) {
     const env = { uDpr, feather: 26 * uDpr };
     const value = (expr) => {
@@ -407,7 +452,7 @@ test('shaders: GLSL ES 3.00, one program for one and two lines, the approved loo
   assert.match(WAVEFORM_FRAGMENT_SHADER, /\(2\.0 \* p0 - 5\.0 \* p1 \+ 4\.0 \* p2 - p3\)/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /return max\(h, 0\.0\);/);
   // The curve: rest line plus a signed level times the line's own amplitude (a share of the window height).
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /uniform float uRow\[2\], uPos\[2\], uSign\[2\], uAmp\[2\];/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /uniform float uRow\[2\], uPos\[2\], uSign\[2\], uAmp\[2\], uBound\[2\];/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /uPos\[k\] \* res\.y \+ uSign\[k\] \* level\(x, int\(uRow\[k\] \+ 0\.5\)\) \* uAmp\[k\] \* res\.y/);
   assert.match(component, /context\.uniform1fv\(uniforms\.uAmp, settingUniforms\.amp\);/);
   // Thin lines: 48 segments of 2·dpr device pixels (±48·dpr), vertices on a fixed grid, a core and a glow.
@@ -418,14 +463,19 @@ test('shaders: GLSL ES 3.00, one program for one and two lines, the approved loo
   assert.match(WAVEFORM_FRAGMENT_SHADER, /return 1\.0 - smoothstep\(0\.4 \* uDpr, 2\.2 \* uDpr, best\) \+ exp\(-best \/ \(14\.0 \* uDpr\)\) \* 0\.35 \* uGlow;/);
   assert.ok(!/uThick|core0|core1/.test(WAVEFORM_FRAGMENT_SHADER) && !WAVEFORM_UNIFORMS.includes('uThick') && !/uThick|\.thick\b/.test(component), 'no line-width uniform');
   assert.match(WAVEFORM_FRAGMENT_SHADER, /strength = lineStrength\(0, x, y\);\s*if \(uTwo > 0\.5\) strength \+= lineStrength\(1, x, y\);/);
-  // The edge shading, the 26-pixel feather and the centre shadings.
+  // The fills: one formula for every case. Each line fills the side opposite its peaks; with two lines a pixel belongs
+  // to the line on its side of the midpoint between the curves. `center` decays from the curve, `edge` from the fill's
+  // far boundary `uBound` (a window edge, or the centre line between two outward lines); the 26-pixel feather is the
+  // distance to the curve.
   assert.match(WAVEFORM_FRAGMENT_SHADER, /float feather = 26\.0 \* uDpr;/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /0\.04 \+ 0\.62 \* exp\(-d \/ \(res\.y \* 0\.2\)\)/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /smoothstep\(0\.0, feather, y0 - y\) \* edgeWeight\(y\) \+ smoothstep\(0\.0, feather, y - y1\) \* edgeWeight\(res\.y - y\)/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /smoothstep\(0\.0, feather, min\(y - y0, y1 - y\)\)/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /inside \* \(0\.18 \+ 0\.5 \* \(1\.0 - clamp\(abs\(y - 0\.5 \* \(y0 \+ y1\)\) \/ halfBand, 0\.0, 1\.0\)\)\)/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /f \* \(0\.22 \+ 0\.5 \* exp\(-depth \/ \(res\.y \* 0\.22\)\)\)/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /uDirUp > 0\.5 \? yc - y : y - yc/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /int k = uTwo > 0\.5 && y > 0\.5 \* \(y0 \+ y1\) \? 1 : 0;/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /float depth = uSign\[k\] < 0\.0 \? y - yc : yc - y;/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /float f = smoothstep\(0\.0, feather, depth\);/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /strength = uGrad > 0\.5 \? f \* edgeWeight\(abs\(uBound\[k\] \* res\.y - y\)\) : f \* \(0\.22 \+ 0\.5 \* exp\(-depth \/ \(res\.y \* 0\.22\)\)\);/);
+  assert.match(component, /context\.uniform1fv\(uniforms\.uBound, settingUniforms\.bound\);/);
+  // The removed fill side and the separate two-line shadings are gone.
+  assert.ok(!/uDirUp|halfBand|0\.18 \+/.test(WAVEFORM_FRAGMENT_SHADER) && !WAVEFORM_UNIFORMS.includes('uDirUp') && !/uDirUp|dirUp/.test(component));
   // One flowing colour, premultiplied alpha, no colour-contrast handling.
   assert.match(WAVEFORM_FRAGMENT_SHADER, /sin\(x \/ res\.x \* 9\.4248 \+ uFlow\)/);
   // Always the gradient between the text colour and the accent: there is no colour choice.
@@ -449,7 +499,7 @@ test('the component: bands from the shared event and functions, never visualizer
   // The data path of every band style; the MilkDrop-only waveform command is not used.
   assert.ok(!/visualizer_waveform|getVisualizerWaveform/.test(component), 'no visualizer_waveform');
   assert.match(component, /listen<VisualizerBandsEvent>\(VISUALIZER_BANDS_EVENT,/);
-  assert.match(component, /visualizerTargetsFromBands\(payload\?\.bands, values\.sensitivityPercent, rawTarget\)/);
+  assert.match(component, /visualizerTargetsFromBands\(payload\?\.bands, VISUALIZER_SENSITIVITY_PERCENT, rawTarget\)/);
   assert.match(component, /if \(now - lastBandsAt > VISUALIZER_STALE_MS\) rawTarget\.fill\(0\);/);
   for (const shared of ['visualizerMixTargets(rawTarget, target, true)', 'stepVisualizerBands(shown, target, dt, values.smoothingPercent)', 'stepVisualizerEnergy(energy, mean, dt)', 'stepVisualizerBass(bass, visualizerLowMean(shown, true), dt)', 'visualizerFlowStep(dt, visualizerSpeedFactor(values), energy, bass)']) {
     assert.ok(component.includes(shared), shared);
@@ -561,10 +611,10 @@ test('the 特效 tab: a choice is one card with the name on the left and the sha
   assert.ok(!/\.wave(form)?-/.test(css), 'app.css has no waveform-only rule');
 });
 
-test('the 特效 tab, 版面: 方向, 條數, the position, 間距 (two lines), 翻轉 and 頻率刻度', () => {
+test('the 特效 tab, 版面: 方向, 條數, 波形方向, the position, 間距 (two lines), 翻轉 and 頻率刻度', () => {
   const { group } = effectsTab();
   const layout = group('版面');
-  const order = ["visualizerChoiceRow('方向'", "visualizerChoiceRow('條數'", "{vertical ? '水平位置' : '垂直位置'}</strong>", '{#if wave.laneCount === 2}', 'checked={wave.flip}', 'checked={wave.frequencyScale}'];
+  const order = ["visualizerChoiceRow('方向'", "visualizerChoiceRow('條數'", "visualizerChoiceRow('波形方向'", "{vertical ? '水平位置' : '垂直位置'}</strong>", '{wave.gapPercent}%', 'checked={wave.flip}', 'checked={wave.frequencyScale}'];
   const places = order.map((part) => layout.indexOf(part));
   assert.ok(places.every((place) => place >= 0), JSON.stringify(places));
   assert.deepEqual([...places].sort((a, b) => a - b), places, 'in this order');
@@ -572,33 +622,39 @@ test('the 特效 tab, 版面: 方向, 條數, the position, 間距 (two lines), 
   assert.ok(layout.includes("{@render visualizerChoiceRow('條數', WAVE_LANE_COUNT_CHOICES, wave.laneCount, (laneCount) => ({ laneCount }))}"));
   assert.match(app, /const WAVE_ORIENTATION_CHOICES = \[\['horizontal', '水平'\], \['vertical', '垂直'\]\] as const;/);
   assert.match(app, /const WAVE_LANE_COUNT_CHOICES = \[\[1, '1 條'\], \[2, '2 條（左右聲道）'\]\] as const;/);
+  // 波形方向 right under 條數, with or without a fill: two lines store pairDirection (向外 / 向內), one line
+  // singleDirection (向上 / 向下; vertical 向右 / 向左).
+  assert.match(layout, /\{@render visualizerChoiceRow\('條數'[^\n]*\n\s*\{#if wave\.laneCount === 2\}\s*\{@render visualizerChoiceRow\('波形方向', WAVE_PAIR_DIRECTION_CHOICES, wave\.pairDirection, \(pairDirection\) => \(\{ pairDirection \}\)\)\}\s*\{:else\}\s*\{@render visualizerChoiceRow\('波形方向', WAVE_SINGLE_DIRECTION_CHOICES\[wave\.orientation\], wave\.singleDirection, \(singleDirection\) => \(\{ singleDirection \}\)\)\}\s*\{\/if\}/);
+  assert.match(app, /const WAVE_SINGLE_DIRECTION_CHOICES = \{\s*horizontal: \[\['up', '向上'\], \['down', '向下'\]\],\s*vertical: \[\['up', '向右'\], \['down', '向左'\]\],\s*\} as const;/);
+  assert.match(app, /const WAVE_PAIR_DIRECTION_CHOICES = \[\['outward', '向外'\], \['inward', '向內'\]\] as const;/);
   // The position: one slider whatever the lane count, renamed when vertical, with its hint.
   assert.equal((layout.match(/<strong>\{vertical \? '水平位置' : '垂直位置'\}<\/strong>/g) ?? []).length, 1);
   assert.match(layout, /<strong>\{vertical \? '水平位置' : '垂直位置'\}<\/strong><output>\{wave\.positionPercent\}%<\/output>[\s\S]*?min=\{VISUALIZER_POSITION_PERCENT_MIN\}\s+max=\{VISUALIZER_POSITION_PERCENT_MAX\}[\s\S]*?aria-label=\{vertical \? '水平位置' : '垂直位置'\}[\s\S]*?updateVisualizerStyleValues\(\{ positionPercent: Number\(event\.currentTarget\.value\) \}\)/);
   assert.ok(layout.includes("{vertical ? '0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心' : '0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心'}"));
-  // 間距 only with two lines; its hint does not change with the orientation.
-  assert.match(layout, /\{#if wave\.laneCount === 2\}\s*<div class="lyrics-preference-range">\s*<span><strong>間距<\/strong><output>\{wave\.gapPercent\}%<\/output><\/span>[\s\S]*?min=\{VISUALIZER_GAP_PERCENT_MIN\}\s+max=\{VISUALIZER_GAP_PERCENT_MAX\}[\s\S]*?updateVisualizerStyleValues\(\{ gapPercent: Number\(event\.currentTarget\.value\) \}\)[\s\S]*?<p class="source-muted-note">兩條線之間的距離，占視窗高度的百分比<\/p>\s*<\/div>\s*\{\/if\}/);
+  // 間距 only with two outward lines (inward the gap is fixed at 100, the shared visualizerWaveGapIsFixed); its hint
+  // does not change with the orientation.
+  assert.match(layout, /\{#if wave\.laneCount === 2 && !visualizerWaveGapIsFixed\(wave\)\}\s*<div class="lyrics-preference-range">\s*<span><strong>間距<\/strong><output>\{wave\.gapPercent\}%<\/output><\/span>[\s\S]*?min=\{VISUALIZER_GAP_PERCENT_MIN\}\s+max=\{VISUALIZER_GAP_PERCENT_MAX\}[\s\S]*?updateVisualizerStyleValues\(\{ gapPercent: Number\(event\.currentTarget\.value\) \}\)[\s\S]*?<p class="source-muted-note">兩條線之間的距離，占視窗高度的百分比<\/p>\s*<\/div>\s*\{\/if\}/);
   // 翻轉 and 頻率刻度: the shared checkbox card, the name only (no small hint); 翻轉 says where the low bands go.
   assert.match(layout, /<label class="settings-check">\s*<input\s+type="checkbox"\s+checked=\{wave\.flip\}\s+onchange=\{\(event\) => updateVisualizerStyleValues\(\{ flip: event\.currentTarget\.checked \}, true\)\}\s*\/>\s*<span class="settings-check-copy">\s*<strong>\{vertical \? '翻轉（低頻改在下方）' : '翻轉（低頻改在右側）'\}<\/strong>\s*<\/span>\s*<\/label>/);
   assert.match(layout, /<label class="settings-check">\s*<input\s+type="checkbox"\s+checked=\{wave\.frequencyScale\}\s+onchange=\{\(event\) => updateVisualizerStyleValues\(\{ frequencyScale: event\.currentTarget\.checked \}, true\)\}\s*\/>\s*<span class="settings-check-copy">\s*<strong>頻率刻度<\/strong>\s*<\/span>\s*<\/label>/);
   assert.ok(!layout.includes('<small>'), 'no small hints under the checkboxes');
 });
 
-test('the 特效 tab, 外形: 形狀 (曲線｜階梯), 填色 (one row over fill and fillStyle), 填色位置, 波形高度, and 光暈 only without a fill', () => {
+test('the 特效 tab, 外形: 形狀 (曲線｜階梯), 填色 (one row over fill and fillStyle), 波形高度, and 光暈 only without a fill', () => {
   const { tab, block, group } = effectsTab();
   const look = group('外形');
-  assert.match(look, /^[^\n]*\n\s*\{@render visualizerChoiceRow\('形狀', WAVE_SHAPE_CHOICES, wave\.shape, \(shape\) => \(\{ shape \}\)\)\}\s*\{@render visualizerChoiceRow\('填色', WAVE_FILL_CHOICES, wave\.fill \? wave\.fillStyle : 'none', \(fill\) => WAVE_FILL_PATCHES\[fill as keyof typeof WAVE_FILL_PATCHES\]\)\}\s*\{#if wave\.laneCount === 1 && wave\.fill\}\s*\{@render visualizerChoiceRow\('填色位置', WAVE_FILL_DIRECTION_CHOICES\[wave\.orientation\], wave\.fillDirection, \(fillDirection\) => \(\{ fillDirection \}\)\)\}\s*\{\/if\}\s*\{@render visualizerSlider\(WAVE_HEIGHT_SLIDER\)\}\s*\{#if !wave\.fill\}\s*\{@render visualizerSlider\(WAVE_GLOW_SLIDER\)\}\s*\{\/if\}\s*<\/div>\s*$/);
+  assert.match(look, /^[^\n]*\n\s*\{@render visualizerChoiceRow\('形狀', WAVE_SHAPE_CHOICES, wave\.shape, \(shape\) => \(\{ shape \}\)\)\}\s*\{@render visualizerChoiceRow\('填色', WAVE_FILL_CHOICES, wave\.fill \? wave\.fillStyle : 'none', \(fill\) => WAVE_FILL_PATCHES\[fill as keyof typeof WAVE_FILL_PATCHES\]\)\}\s*\{@render visualizerSlider\(WAVE_HEIGHT_SLIDER\)\}\s*\{#if !wave\.fill\}\s*\{@render visualizerSlider\(WAVE_GLOW_SLIDER\)\}\s*\{\/if\}\s*<\/div>\s*$/);
   assert.match(app, /const WAVE_SHAPE_CHOICES = \[\['curve', '曲線'\], \['steps', '階梯'\]\] as const;/);
   assert.ok(!/'bars'|柱狀|WAVE_LINE_WIDTH_SLIDER|lineWidthPercent|VISUALIZER_LINE_WIDTH/.test(app), 'no bars shape and no line-width slider');
   // 填色 writes the two existing fields; there is no new stored field for it.
   assert.match(app, /const WAVE_FILL_CHOICES = \[\['none', '不填'\], \['center', '靠線濃'\], \['edge', '靠邊濃'\]\] as const;/);
   assert.match(app, /const WAVE_FILL_PATCHES = \{\s*none: \{ fill: false \},\s*center: \{ fill: true, fillStyle: 'center' \},\s*edge: \{ fill: true, fillStyle: 'edge' \},\s*\} as const;/);
-  // 填色位置: the same stored up / down, shown as 右側 / 左側 when vertical.
-  assert.match(app, /const WAVE_FILL_DIRECTION_CHOICES = \{\s*horizontal: \[\['up', '上方'\], \['down', '下方'\]\],\s*vertical: \[\['up', '右側'\], \['down', '左側'\]\],\s*\} as const;/);
+  // The fill side follows 波形方向: there is no 填色位置 row any more.
+  assert.ok(!/填色位置|WAVE_FILL_DIRECTION_CHOICES|fillDirection/.test(app), 'the fill side is gone');
   // The sliders: 波形高度 keeps its hint; 光暈 has none; neither is in the generic table.
   const table = app.slice(app.indexOf('const VISUALIZER_SLIDERS'), app.indexOf('] as const;', app.indexOf('const VISUALIZER_SLIDERS')));
   assert.ok(!/key: '(heightPercent|lineWidthPercent|glowPercent)'/.test(table));
-  assert.match(app, /const WAVE_HEIGHT_SLIDER = \{ key: 'heightPercent', label: '波形高度', hint: '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比', min: VISUALIZER_HEIGHT_PERCENT_MIN, max: VISUALIZER_HEIGHT_PERCENT_MAX \} as const;/);
+  assert.match(app, /const WAVE_HEIGHT_SLIDER = \{ key: 'heightPercent', label: '波形高度', hint: '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣（2 條向內時是兩條線的中心）之間空間的百分比', min: VISUALIZER_HEIGHT_PERCENT_MIN, max: VISUALIZER_HEIGHT_PERCENT_MAX \} as const;/);
   assert.match(app, /const WAVE_GLOW_SLIDER = \{ key: 'glowPercent', label: '光暈', min: VISUALIZER_GLOW_PERCENT_MIN, max: VISUALIZER_GLOW_PERCENT_MAX \} as const;/);
   for (const name of ['WAVE_HEIGHT_SLIDER', 'WAVE_GLOW_SLIDER']) {
     assert.equal(tab.split(`visualizerSlider(${name})`).length - 1, 1, name);
@@ -606,13 +662,13 @@ test('the 特效 tab, 外形: 形狀 (曲線｜階梯), 填色 (one row over fil
   assert.ok(block.length > 0);
 });
 
-test('the 特效 tab, 顏色 and 聲音反應: 不透明度 and 流動速度 (always shown, no colour choice); 聲音靈敏度 and 回落柔和度', () => {
+test('the 特效 tab, 顏色 and 聲音反應: 不透明度 and 流動速度 (always shown, no colour choice); 回落柔和度 only (no sensitivity)', () => {
   const { tab, group } = effectsTab();
   // 顏色: two sliders. The speed slider is the shared table entry with only its name replaced (the stored key stays speedPercent).
   assert.match(group('顏色'), /^[^\n]*\n\s*\{@render visualizerSlider\(VISUALIZER_SLIDER_BY_KEY\.opacityPercent\)\}\s*<!--[^\n]*-->\s*\{@render visualizerSlider\(VISUALIZER_SLIDER_BY_KEY\.speedPercent, '流動速度'\)\}\s*<\/div>\s*$/);
   assert.ok(!/#if|visualizerChoiceRow/.test(group('顏色')), 'no condition and no choice row in 顏色');
   assert.ok(!/WAVE_COLOR_CHOICES|colorMode|文字色/.test(tab) && !app.includes('WAVE_COLOR_CHOICES'), 'the colour choice is gone');
-  assert.match(group('聲音反應'), /^[^\n]*\n\s*\{@render visualizerSlider\(VISUALIZER_SLIDER_BY_KEY\.sensitivityPercent\)\}\s*\{@render visualizerSlider\(VISUALIZER_SLIDER_BY_KEY\.smoothingPercent\)\}\s*<\/div>\s*\{\/if\}\s*$/);
+  assert.match(group('聲音反應'), /^[^\n]*\n\s*\{@render visualizerSlider\(VISUALIZER_SLIDER_BY_KEY\.smoothingPercent\)\}\s*<\/div>\s*\{\/if\}\s*$/);
   // The group sliders are the entries of the shared table (same range and markup); the table still says 動畫速度, which
   // the other styles show, and the one snippet takes an optional name that defaults to the table's.
   assert.match(app, /const VISUALIZER_SLIDER_BY_KEY = Object\.fromEntries\(VISUALIZER_SLIDERS\.map\(\(slider\) => \[slider\.key, slider\]\)\)/);
@@ -638,12 +694,13 @@ test('every new string is in the English, Japanese and Simplified catalogs and n
     '波形', '一到兩條波形，跟著音樂擺動', '版面', '外形', '顏色', '聲音反應', '方向', '水平', '垂直', '條數', '1 條', '2 條（左右聲道）',
     '垂直位置', '水平位置', '0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心', '0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心',
     '間距', '兩條線之間的距離，占視窗高度的百分比', '翻轉（低頻改在右側）', '翻轉（低頻改在下方）', '頻率刻度',
-    '形狀', '曲線', '階梯', '填色', '不填', '靠線濃', '靠邊濃', '填色位置', '上方', '下方', '右側', '左側',
-    '波形高度', '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比', '光暈',
+    '波形方向', '向上', '向下', '向右', '向左', '向外', '向內',
+    '形狀', '曲線', '階梯', '填色', '不填', '靠線濃', '靠邊濃',
+    '波形高度', '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣（2 條向內時是兩條線的中心）之間空間的百分比', '光暈',
     '不透明度', '流動速度', '動畫速度', '聲音靈敏度', '回落柔和度',
   ];
   const removed = ['兩條都開時，第 1 條畫左聲道、第 2 條畫右聲道；只開一條時畫混合聲道。', '關閉時只畫一條細線', '填滿方向', '中心填色', '邊緣到中間', '波形 1', '波形 2', '波形上下擺動的幅度，占視窗高度的百分比',
-    '填色方向', '向上', '向下', '水平波形', '橫向的一到兩條波形，跟著音樂擺動', '從視窗上下邊緣填到兩條線，中間留空', '波形線以上，填到視窗最上緣', '波形線以下，填到視窗最下緣', '波形 1（左聲道）', '波形 2（右聲道）', '0% 在視窗最上方，100% 在最下方', '頻帶滿刻度時，波形離基準線的高度，占視窗高度的百分比',
+    '填色方向', '水平波形', '橫向的一到兩條波形，跟著音樂擺動', '從視窗上下邊緣填到兩條線，中間留空', '波形線以上，填到視窗最上緣', '波形線以下，填到視窗最下緣', '波形 1（左聲道）', '波形 2（右聲道）', '0% 在視窗最上方，100% 在最下方', '頻帶滿刻度時，波形離基準線的高度，占視窗高度的百分比',
     '兩條線之間的距離，占視窗寬度的百分比',
     // The big cards' hints, the 填滿 switch and the hints of the two checkboxes and of the sliders only this tab used
     // (聲音靈敏度 and 回落柔和度 keep their hint strings: the RGB tab still shows them).
@@ -653,7 +710,9 @@ test('every new string is in the English, Japanese and Simplified catalogs and n
     '在視窗最左側顯示頻率（Hz）的對數刻度', '在視窗最底部顯示頻率（Hz）的對數刻度',
     '粒子飄動、光環旋轉、波形顏色流動的快慢', '越高越清楚，越低越淡',
     // The removed colour choice, the removed bars shape and the removed line-width slider.
-    '文字色', '柱狀', '線條粗細'];
+    '文字色', '柱狀', '線條粗細',
+    // The removed fill side (填色位置) and the old height hint.
+    '填色位置', '上方', '下方', '右側', '左側', '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比'];
   for (const language of ['en', 'ja', 'zh-CN']) {
     const catalog = JSON.parse(readFileSync(new URL(`../src/lib/i18n/${language}.json`, import.meta.url), 'utf8'));
     for (const text of strings) assert.ok(typeof catalog[text] === 'string' && catalog[text].length > 0, `${language}: ${text}`);
@@ -686,7 +745,14 @@ test('frequency scale: the labels sit at the centre of their band on the drawing
 test('frequency scale: rendered by the waveform component next to its canvas, only while it draws, with the shared tokens', () => {
   assert.match(component, /const scaleLabels = \$derived\(frequencyScaleLabels\(highHz, values\.orientation, values\.flip\)\);/);
   assert.match(component, /const shownScaleLabels = \$derived\(frequencyScaleLabelsInside\(scaleLabels, scaleBox\)\);/);
-  assert.match(component, /\{#if active && values\.frequencyScale\}\s*<div bind:this=\{scaleElement\} class="waveform-frequency-scale" class:is-vertical=\{values\.orientation === 'vertical'\} aria-hidden="true">\s*\{#each shownScaleLabels as entry \(entry\.label\)\}\s*<span\s+style:left=\{entry\.leftPercent === null \? null : `\$\{entry\.leftPercent\}%`\}\s+style:top=\{entry\.topPercent === null \? null : `\$\{entry\.topPercent\}%`\}\s*>\{entry\.label\}<\/span>/);
+  assert.match(component, /\{#snippet scaleLabelSpans\(\)\}\s*\{#each shownScaleLabels as entry \(entry\.label\)\}\s*<span\s+style:left=\{entry\.leftPercent === null \? null : `\$\{entry\.leftPercent\}%`\}\s+style:top=\{entry\.topPercent === null \? null : `\$\{entry\.topPercent\}%`\}\s*>\{entry\.label\}<\/span>\s*\{\/each\}\s*\{\/snippet\}/);
+  // Horizontal: one row at the bottom; vertical: the same labels in a left column and a right column (one snippet,
+  // rendered twice; only the first, always-present element is measured).
+  const scaleMarkup = component.slice(component.indexOf('{#if active && values.frequencyScale}'), component.indexOf('<style>'));
+  assert.match(scaleMarkup, /^\{#if active && values\.frequencyScale\}\s*<div bind:this=\{scaleElement\} class="waveform-frequency-scale" class:is-vertical=\{values\.orientation === 'vertical'\} aria-hidden="true">\s*\{@render scaleLabelSpans\(\)\}\s*<\/div>\s*\{#if values\.orientation === 'vertical'\}\s*(<!--[^>]*-->\s*)?<div class="waveform-frequency-scale is-vertical is-right" aria-hidden="true">\s*\{@render scaleLabelSpans\(\)\}\s*<\/div>\s*\{\/if\}\s*\{\/if\}\s*$/);
+  assert.equal(scaleMarkup.match(/\{@render scaleLabelSpans\(\)\}/g)?.length, 2, 'the label list is rendered exactly twice');
+  assert.equal(component.match(/bind:this=\{scaleElement\}/g)?.length, 1, 'only one column is measured');
+  assert.equal(component.match(/new ResizeObserver/g)?.length, 1, 'one ResizeObserver');
   // The visible band is measured from the element's own CSS (padding, line height), on appearance and resize.
   for (const part of ['height: element.clientHeight', 'parseFloat(style.paddingTop)', 'parseFloat(style.paddingBottom)', 'parseFloat(style.lineHeight)', 'new ResizeObserver(measure)', 'observer.disconnect()']) {
     assert.ok(component.includes(part), part);
@@ -705,6 +771,10 @@ test('frequency scale: rendered by the waveform component next to its canvas, on
   const vertical = style.slice(style.indexOf('.waveform-frequency-scale.is-vertical {'));
   assert.match(vertical, /\.waveform-frequency-scale\.is-vertical \{\s*top: 0;\s*right: auto;\s*bottom: 0;\s*left: calc\(var\(--android-safe-left\) \+ var\(--space-4\)\);\s*height: auto;\s*padding-top: calc\(var\(--window-titlebar-height\) \+ var\(--android-safe-top\) \+ var\(--space-4\)\);\s*padding-bottom: calc\(var\(--android-safe-bottom\) \+ var\(--space-4\)\);\s*\}/);
   assert.match(vertical, /\.waveform-frequency-scale\.is-vertical span \{\s*bottom: auto;\s*left: 0;\s*transform: translateY\(-50%\);\s*\}/);
+  // The right column only overrides the side and the alignment; every other property comes from the shared rules.
+  assert.match(vertical, /\.waveform-frequency-scale\.is-vertical\.is-right \{\s*right: calc\(var\(--android-safe-right\) \+ var\(--space-4\)\);\s*left: auto;\s*\}/);
+  assert.match(vertical, /\.waveform-frequency-scale\.is-vertical\.is-right span \{\s*right: 0;\s*left: auto;\s*\}/);
+  assert.equal(style.match(/\.waveform-frequency-scale[^{]*\{/g)?.length, 6, 'no duplicated rule block for the right column');
   assert.ok(!/\d\s*px/.test(style), 'no pixel literal in the scale rules');
 });
 

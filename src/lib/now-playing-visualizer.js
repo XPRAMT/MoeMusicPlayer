@@ -1,4 +1,5 @@
 ﻿/** @typedef {import('./ipc').VisualizerSettings} VisualizerSettings */
+/** @typedef {import('./ipc').VisualizerWaveformSettings} VisualizerWaveformSettings */
 
 // The now-playing visual effect (styles "flowing light ribbons" and "particles"): settings, band smoothing, activation
 // and the shaders. Pure functions only; NowPlayingVisualizer.svelte owns the canvas, the WebGL programs and the rAF loop.
@@ -36,6 +37,11 @@ export const VISUALIZER_POSITION_PERCENT_MAX = 100;
 /** The distance between the two waveform lanes' rest lines, as a share of the window height. */
 export const VISUALIZER_GAP_PERCENT_MIN = 0;
 export const VISUALIZER_GAP_PERCENT_MAX = 100;
+/**
+ * The gap two inward waveform lines are drawn with, whatever `gapPercent` stores (owner's decision, ADR 0059): their
+ * rest lines lie at the centre ∓ 50 %, so with the centre at 50 % they rest on the window's two edges.
+ */
+export const VISUALIZER_WAVE_INWARD_GAP_PERCENT = 100;
 /** Strength of the glow around the waveform's thin line (100 = the original glow, 0 = none). */
 export const VISUALIZER_GLOW_PERCENT_MIN = 0;
 export const VISUALIZER_GLOW_PERCENT_MAX = 200;
@@ -52,25 +58,31 @@ export const VISUALIZER_WAVE_LANE_COUNT_MIN = 1;
 export const VISUALIZER_SPREAD_MODES = Object.freeze(/** @type {const} */ (['outward', 'inward', 'linear']));
 
 /**
- * The settings each style stores and the 特效 tab shows (ADR 0056). The ring has no sensitivity: it measures every band
- * against its own running mean, which cancels a gain. The particle angle is shown only for the `linear` spread mode.
+ * The settings each style stores and the 特效 tab shows (ADR 0056). No style has a sound sensitivity (removed, the
+ * owner's decision): every effect reacts at `VISUALIZER_SENSITIVITY_PERCENT`. The particle angle is shown only for the
+ * `linear` spread mode.
  */
 export const VISUALIZER_STYLE_KEYS = Object.freeze({
-  ribbons: Object.freeze(['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent']),
-  particles: Object.freeze(['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'spreadMode', 'angleDeg']),
+  ribbons: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent']),
+  particles: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent', 'spreadMode', 'angleDeg']),
   ring: Object.freeze(['speedPercent', 'opacityPercent', 'smoothingPercent']),
   milkdrop: Object.freeze(['opacityPercent', 'presetMode', 'fixedPreset', 'cycleSeconds', 'blendSeconds']),
-  waveform: Object.freeze(['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'fillDirection', 'positionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'glowPercent']),
+  waveform: Object.freeze(['heightPercent', 'speedPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'singleDirection', 'pairDirection', 'positionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'glowPercent']),
 });
+
+/**
+ * The gain every page effect applies to the bands (100 % = none). The sound sensitivity setting was removed (the owner's
+ * decision); the OpenRGB lighting keeps its own `openrgb.effect.sensitivityPercent`.
+ */
+export const VISUALIZER_SENSITIVITY_PERCENT = 100;
 
 /** The front-end copy of the Rust defaults (`get_visualizer_settings` when settings.json has no value); they must agree. */
 export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
   enabled: true,
   style: /** @type {'ribbons' | 'particles' | 'ring' | 'milkdrop' | 'waveform'} */ ('ring'),
-  ribbons: Object.freeze({ speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60 }),
+  ribbons: Object.freeze({ speedPercent: 100, opacityPercent: 85, smoothingPercent: 60 }),
   particles: Object.freeze({
     speedPercent: 100,
-    sensitivityPercent: 100,
     opacityPercent: 85,
     smoothingPercent: 60,
     spreadMode: /** @type {'outward' | 'inward' | 'linear'} */ ('outward'),
@@ -87,13 +99,15 @@ export const DEFAULT_VISUALIZER_SETTINGS = Object.freeze({
   waveform: Object.freeze({
     heightPercent: 18,
     speedPercent: 100,
-    sensitivityPercent: 100,
     opacityPercent: 85,
     smoothingPercent: 60,
     laneCount: 1,
     fill: true,
     fillStyle: /** @type {'center' | 'edge'} */ ('center'),
-    fillDirection: /** @type {'up' | 'down'} */ ('down'),
+    /** One line: where its peaks point (vertical: up = right); the fill lies on the other side. */
+    singleDirection: /** @type {'up' | 'down'} */ ('up'),
+    /** Two lines: peaks away from the centre or toward it; the fill lies on the other side of each line. */
+    pairDirection: /** @type {'outward' | 'inward'} */ ('outward'),
     positionPercent: 50,
     gapPercent: 50,
     /** The frequency labels (Hz) along the bottom of the window (vertical: the left edge). */
@@ -171,8 +185,8 @@ function clampPercent(value, min, max, fallback) {
 /**
  * Each style keeps its own values. A style's value comes from its own object; when that has none, from the old
  * top-level key of the same setting (a file saved before the per-style split), so an old shape seeds every style once
- * (`intensityPercent` became `sensitivityPercent`, `particleDirection` became `spreadMode`, `particleAngleDeg` became
- * `angleDeg`). Unknown fields (e.g. `widthMode` / `widthPercent` of the removed side zones) are dropped.
+ * (`particleDirection` became `spreadMode`, `particleAngleDeg` became `angleDeg`). Unknown fields (e.g. `widthMode` /
+ * `widthPercent` of the removed side zones, and the removed `sensitivityPercent` / older `intensityPercent`) are dropped.
  * @param {Record<string, any> | null | undefined} [value]
  * @returns {VisualizerSettings}
  */
@@ -183,13 +197,12 @@ export function normalizeVisualizerSettings(value = {}) {
     const object = own && typeof own === 'object' ? /** @type {Record<string, unknown>} */ (own) : null;
     return object && key in object ? object[key] : value?.[legacy];
   };
-  /** @param {unknown} own @param {'speedPercent' | 'sensitivityPercent' | 'opacityPercent' | 'smoothingPercent'} key @param {number} fallback */
+  /** @param {unknown} own @param {'speedPercent' | 'opacityPercent' | 'smoothingPercent'} key @param {number} fallback */
   const percent = (own, key, fallback) => {
-    const legacy = key === 'sensitivityPercent' ? 'intensityPercent' : key;
     const [min, max] = key === 'speedPercent'
       ? [VISUALIZER_SPEED_PERCENT_MIN, VISUALIZER_SPEED_PERCENT_MAX]
       : key === 'smoothingPercent' ? [VISUALIZER_SMOOTHING_PERCENT_MIN, VISUALIZER_PERCENT_MAX] : [VISUALIZER_PERCENT_MIN, VISUALIZER_PERCENT_MAX];
-    return clampPercent(read(own, key, legacy), min, max, fallback);
+    return clampPercent(read(own, key), min, max, fallback);
   };
   const ribbons = value?.ribbons;
   const particles = value?.particles;
@@ -197,7 +210,7 @@ export function normalizeVisualizerSettings(value = {}) {
   const milkdrop = value?.milkdrop && typeof value.milkdrop === 'object' ? value.milkdrop : null;
   // The waveform style is newer than the per-style split: its values only come from its own object.
   const waveform = value?.waveform && typeof value.waveform === 'object' ? value.waveform : null;
-  /** @param {'speedPercent' | 'sensitivityPercent' | 'opacityPercent' | 'smoothingPercent'} key */
+  /** @param {'speedPercent' | 'opacityPercent' | 'smoothingPercent'} key */
   const wavePercent = (key) => {
     const [min, max] = key === 'speedPercent'
       ? [VISUALIZER_SPEED_PERCENT_MIN, VISUALIZER_SPEED_PERCENT_MAX]
@@ -211,13 +224,11 @@ export function normalizeVisualizerSettings(value = {}) {
     style: styleOf(value?.style),
     ribbons: {
       speedPercent: percent(ribbons, 'speedPercent', d.ribbons.speedPercent),
-      sensitivityPercent: percent(ribbons, 'sensitivityPercent', d.ribbons.sensitivityPercent),
       opacityPercent: percent(ribbons, 'opacityPercent', d.ribbons.opacityPercent),
       smoothingPercent: percent(ribbons, 'smoothingPercent', d.ribbons.smoothingPercent),
     },
     particles: {
       speedPercent: percent(particles, 'speedPercent', d.particles.speedPercent),
-      sensitivityPercent: percent(particles, 'sensitivityPercent', d.particles.sensitivityPercent),
       opacityPercent: percent(particles, 'opacityPercent', d.particles.opacityPercent),
       smoothingPercent: percent(particles, 'smoothingPercent', d.particles.smoothingPercent),
       spreadMode: spreadMode === 'inward' || spreadMode === 'linear' ? spreadMode : 'outward',
@@ -238,13 +249,13 @@ export function normalizeVisualizerSettings(value = {}) {
     waveform: {
       heightPercent: clampPercent(waveform?.heightPercent, VISUALIZER_HEIGHT_PERCENT_MIN, VISUALIZER_HEIGHT_PERCENT_MAX, d.waveform.heightPercent),
       speedPercent: wavePercent('speedPercent'),
-      sensitivityPercent: wavePercent('sensitivityPercent'),
       opacityPercent: wavePercent('opacityPercent'),
       smoothingPercent: wavePercent('smoothingPercent'),
       laneCount,
       fill: typeof waveform?.fill === 'boolean' ? waveform.fill : d.waveform.fill,
       fillStyle: waveform?.fillStyle === 'edge' || waveform?.fillStyle === 'center' ? waveform.fillStyle : d.waveform.fillStyle,
-      fillDirection: waveform?.fillDirection === 'up' || waveform?.fillDirection === 'down' ? waveform.fillDirection : d.waveform.fillDirection,
+      singleDirection: waveform?.singleDirection === 'up' || waveform?.singleDirection === 'down' ? waveform.singleDirection : d.waveform.singleDirection,
+      pairDirection: waveform?.pairDirection === 'outward' || waveform?.pairDirection === 'inward' ? waveform.pairDirection : d.waveform.pairDirection,
       ...normalizeWaveCenterAndGap(waveform ?? undefined, laneCount),
       frequencyScale: typeof waveform?.frequencyScale === 'boolean' ? waveform.frequencyScale : d.waveform.frequencyScale,
       orientation: waveform?.orientation === 'horizontal' || waveform?.orientation === 'vertical' ? waveform.orientation : d.waveform.orientation,
@@ -257,7 +268,8 @@ export function normalizeVisualizerSettings(value = {}) {
 
 /**
  * The values the shown style uses, in one shape for the drawing code. A setting the style does not store is neutral:
- * the ring's sensitivity is 100 % (no gain), and the spread mode / angle of the other styles are never used.
+ * the spread mode / angle of the other styles are never used. There is no sensitivity: the drawing code passes
+ * `VISUALIZER_SENSITIVITY_PERCENT`.
  * @param {VisualizerSettings} settings
  */
 export function visualizerStyleSettings(settings) {
@@ -266,7 +278,6 @@ export function visualizerStyleSettings(settings) {
   const own = /** @type {Record<string, any>} */ (settings?.[style] ?? d[style]);
   return {
     speedPercent: own.speedPercent ?? 100,
-    sensitivityPercent: style === 'ring' || style === 'milkdrop' ? 100 : own.sensitivityPercent,
     opacityPercent: own.opacityPercent,
     smoothingPercent: own.smoothingPercent ?? 0,
     spreadMode: style === 'particles' ? own.spreadMode : d.particles.spreadMode,
@@ -284,6 +295,25 @@ export function visualizerShownSliderKeys(settings, sliderKeys) {
   const style = styleIdOf(settings?.style);
   const own = /** @type {readonly string[]} */ (VISUALIZER_STYLE_KEYS[style]);
   return sliderKeys.filter((key) => own.includes(key) && !(style === 'milkdrop' && key === 'cycleSeconds' && settings.milkdrop?.presetMode === 'fixed'));
+}
+
+/**
+ * Whether the waveform's gap is fixed rather than the stored `gapPercent`: two lines pointing inward always use
+ * `VISUALIZER_WAVE_INWARD_GAP_PERCENT` (owner's decision, ADR 0059), so the 間距 slider is not shown. The stored value
+ * is kept and used again when the lines point outward.
+ * @param {Partial<VisualizerWaveformSettings> | undefined} wave
+ */
+export function visualizerWaveGapIsFixed(wave) {
+  return wave?.laneCount === 2 && wave?.pairDirection === 'inward';
+}
+
+/**
+ * The gap (percent of the window height) the waveform is drawn with: the one place that decides it, used by the
+ * shader uniforms. Two inward lines: `VISUALIZER_WAVE_INWARD_GAP_PERCENT`; otherwise the stored `gapPercent`.
+ * @param {Partial<VisualizerWaveformSettings> | undefined} wave
+ */
+export function visualizerWaveGapPercent(wave) {
+  return visualizerWaveGapIsFixed(wave) ? VISUALIZER_WAVE_INWARD_GAP_PERCENT : Number(wave?.gapPercent) || 0;
 }
 
 /**
@@ -416,7 +446,9 @@ export function visualizerCoverCenter(rect, windowWidth, windowHeight) {
 }
 
 /**
- * Event payload bands (0..255) scaled by the sensitivity, written as 0..1 targets into `out`.
+ * Event payload bands (0..255) scaled by the sensitivity, written as 0..1 targets into `out`. The page effects pass
+ * `VISUALIZER_SENSITIVITY_PERCENT`; the sensitivity stays a parameter because the shared test vectors also cover the
+ * OpenRGB lighting's own sensitivity (Rust `mixed_targets`).
  * Missing or malformed values count as 0.
  * @param {unknown} bands
  * @param {number} sensitivityPercent

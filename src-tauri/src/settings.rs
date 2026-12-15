@@ -1144,13 +1144,24 @@ pub enum VisualizerFillStyle {
     Edge,
 }
 
-/// Which side of the waveform line a filled single lane covers (to the window edge).
+/// Where the peaks of one waveform line point (in the horizontal picture; vertical: up = right). The fill always lies
+/// on the other side of the line.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum VisualizerFillDirection {
-    Up,
+pub enum VisualizerWaveSingleDirection {
     #[default]
+    Up,
     Down,
+}
+
+/// Where the peaks of two waveform lines point: away from their centre or toward it. The fill always lies on the
+/// other side of each line (outward: between the lines; inward: from each window edge to its line).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VisualizerWavePairDirection {
+    #[default]
+    Outward,
+    Inward,
 }
 
 /// Which window axis the waveform's frequency axis runs along: `horizontal` puts the bands from left to right with the
@@ -1198,7 +1209,6 @@ pub enum VisualizerSpreadMode {
 #[serde(default, rename_all = "camelCase")]
 pub struct VisualizerRibbons {
     pub speed_percent: u8,
-    pub sensitivity_percent: u8,
     pub opacity_percent: u8,
     pub smoothing_percent: u8,
 }
@@ -1208,7 +1218,6 @@ pub struct VisualizerRibbons {
 #[serde(default, rename_all = "camelCase")]
 pub struct VisualizerParticles {
     pub speed_percent: u8,
-    pub sensitivity_percent: u8,
     pub opacity_percent: u8,
     pub smoothing_percent: u8,
     pub spread_mode: VisualizerSpreadMode,
@@ -1245,10 +1254,11 @@ pub struct VisualizerMilkdrop {
 /// Settings of the waveform style (ADR 0059). `height_percent` is the height of the curve at a full-scale band as a
 /// share of the window height. `position_percent` is the centre (share of the window height, 0 = top edge,
 /// 100 = bottom edge): `lane_count` 1 draws the left/right mix on it; 2 draws the left channel at centre - gap / 2 and
-/// the right channel at centre + gap / 2 (`gap_percent`, share of the window height). `fill` false draws thin lines;
-/// `fill_direction` matters only for one filled lane. `frequency_scale` shows the frequency labels (Hz, on the band
+/// the right channel at centre + gap / 2 (`gap_percent`, share of the window height). `fill` false draws thin lines.
+/// `single_direction` (one line) and `pair_direction` (two lines) choose where the peaks point; both are kept when the
+/// line count changes, and the fill always lies on the side opposite the peaks. `frequency_scale` shows the frequency labels (Hz, on the band
 /// scale of the drawing) along the bottom of the window (vertical: the left edge). `orientation` turns the picture
-/// (vertical: the position is measured from the right edge, the fill sides up / down become right / left); `flip` puts
+/// (vertical: the position is measured from the right edge, a peak up / down points right / left); `flip` puts
 /// the low bands at the right (vertical: the bottom) instead of the left (the top). `shape` is the shape drawn
 /// through the bands; `glow_percent` scales the thin line's glow (100 = the original look, used only without a fill).
 /// The thin line's thickness is fixed (a stored `lineWidthPercent` from an older file is ignored and not written
@@ -1258,13 +1268,13 @@ pub struct VisualizerMilkdrop {
 pub struct VisualizerWaveform {
     pub height_percent: u8,
     pub speed_percent: u8,
-    pub sensitivity_percent: u8,
     pub opacity_percent: u8,
     pub smoothing_percent: u8,
     pub lane_count: u8,
     pub fill: bool,
     pub fill_style: VisualizerFillStyle,
-    pub fill_direction: VisualizerFillDirection,
+    pub single_direction: VisualizerWaveSingleDirection,
+    pub pair_direction: VisualizerWavePairDirection,
     pub position_percent: u8,
     pub gap_percent: u8,
     pub frequency_scale: bool,
@@ -1305,8 +1315,6 @@ impl VisualizerSettings {
     pub const GLOW_PERCENT_RANGE: (u8, u8) = (0, 200);
     /// Speed of the motion (100 = the approved preview).
     pub const SPEED_PERCENT_RANGE: (u8, u8) = (10, 200);
-    /// Height scale of the bands.
-    pub const SENSITIVITY_PERCENT_RANGE: (u8, u8) = (1, 100);
     pub const OPACITY_PERCENT_RANGE: (u8, u8) = (1, 100);
     /// How slowly the drawn levels follow the bands (0 = no smoothing).
     pub const SMOOTHING_PERCENT_RANGE: (u8, u8) = (0, 100);
@@ -1326,19 +1334,16 @@ impl VisualizerSettings {
     pub fn normalized(self) -> Self {
         let within = |value: u8, (low, high): (u8, u8)| value.clamp(low, high);
         let speed = |value| within(value, Self::SPEED_PERCENT_RANGE);
-        let sensitivity = |value| within(value, Self::SENSITIVITY_PERCENT_RANGE);
         let opacity = |value| within(value, Self::OPACITY_PERCENT_RANGE);
         let smoothing = |value| within(value, Self::SMOOTHING_PERCENT_RANGE);
         Self {
             ribbons: VisualizerRibbons {
                 speed_percent: speed(self.ribbons.speed_percent),
-                sensitivity_percent: sensitivity(self.ribbons.sensitivity_percent),
                 opacity_percent: opacity(self.ribbons.opacity_percent),
                 smoothing_percent: smoothing(self.ribbons.smoothing_percent),
             },
             particles: VisualizerParticles {
                 speed_percent: speed(self.particles.speed_percent),
-                sensitivity_percent: sensitivity(self.particles.sensitivity_percent),
                 opacity_percent: opacity(self.particles.opacity_percent),
                 smoothing_percent: smoothing(self.particles.smoothing_percent),
                 angle_deg: self
@@ -1365,7 +1370,6 @@ impl VisualizerSettings {
             waveform: VisualizerWaveform {
                 height_percent: within(self.waveform.height_percent, Self::HEIGHT_PERCENT_RANGE),
                 speed_percent: speed(self.waveform.speed_percent),
-                sensitivity_percent: sensitivity(self.waveform.sensitivity_percent),
                 opacity_percent: opacity(self.waveform.opacity_percent),
                 smoothing_percent: smoothing(self.waveform.smoothing_percent),
                 lane_count: within(self.waveform.lane_count, Self::LANE_COUNT_RANGE),
@@ -1387,7 +1391,6 @@ impl Default for VisualizerRibbons {
     fn default() -> Self {
         Self {
             speed_percent: 100,
-            sensitivity_percent: 100,
             opacity_percent: 85,
             smoothing_percent: 60,
         }
@@ -1398,7 +1401,6 @@ impl Default for VisualizerParticles {
     fn default() -> Self {
         Self {
             speed_percent: 100,
-            sensitivity_percent: 100,
             opacity_percent: 85,
             smoothing_percent: 60,
             spread_mode: VisualizerSpreadMode::Outward,
@@ -1437,13 +1439,13 @@ impl Default for VisualizerWaveform {
         Self {
             height_percent: 18,
             speed_percent: 100,
-            sensitivity_percent: 100,
             opacity_percent: 85,
             smoothing_percent: 60,
             lane_count: 1,
             fill: true,
             fill_style: VisualizerFillStyle::Center,
-            fill_direction: VisualizerFillDirection::Down,
+            single_direction: VisualizerWaveSingleDirection::Up,
+            pair_direction: VisualizerWavePairDirection::Outward,
             position_percent: 50,
             gap_percent: 50,
             frequency_scale: false,
@@ -1473,8 +1475,9 @@ type JsonObject = serde_json::Map<String, serde_json::Value>;
 
 /// Field by field: a missing or malformed value takes its default, a number out of range is clamped. A style's value
 /// comes from its own object; when that has none, from the old top-level key of the same setting (the file written
-/// before the per-style split), so an old file seeds every style once (`intensityPercent` became
-/// `sensitivityPercent`, `particleDirection` became `spreadMode`, `particleAngleDeg` became `angleDeg`).
+/// before the per-style split), so an old file seeds every style once (`particleDirection` became `spreadMode`,
+/// `particleAngleDeg` became `angleDeg`). The removed sound sensitivity (`sensitivityPercent`, older
+/// `intensityPercent`) is ignored when loading and not written again: the effect is always at 100 % (no gain).
 pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettings {
     let defaults = VisualizerSettings::default();
     let root = value.and_then(serde_json::Value::as_object);
@@ -1605,12 +1608,6 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
                 "speedPercent",
                 d_ribbons.speed_percent,
             ),
-            sensitivity_percent: percent(
-                ribbons,
-                "sensitivityPercent",
-                "intensityPercent",
-                d_ribbons.sensitivity_percent,
-            ),
             opacity_percent: percent(
                 ribbons,
                 "opacityPercent",
@@ -1630,12 +1627,6 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
                 "speedPercent",
                 "speedPercent",
                 d_particles.speed_percent,
-            ),
-            sensitivity_percent: percent(
-                particles,
-                "sensitivityPercent",
-                "intensityPercent",
-                d_particles.sensitivity_percent,
             ),
             opacity_percent: percent(
                 particles,
@@ -1689,10 +1680,6 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
         waveform: VisualizerWaveform {
             height_percent: waveform_number("heightPercent", d_waveform.height_percent),
             speed_percent: waveform_number("speedPercent", d_waveform.speed_percent),
-            sensitivity_percent: waveform_number(
-                "sensitivityPercent",
-                d_waveform.sensitivity_percent,
-            ),
             opacity_percent: waveform_number("opacityPercent", d_waveform.opacity_percent),
             smoothing_percent: waveform_number("smoothingPercent", d_waveform.smoothing_percent),
             lane_count,
@@ -1702,8 +1689,10 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
                 .unwrap_or(d_waveform.fill),
             fill_style: choice(waveform.and_then(|object| object.get("fillStyle")))
                 .unwrap_or(d_waveform.fill_style),
-            fill_direction: choice(waveform.and_then(|object| object.get("fillDirection")))
-                .unwrap_or(d_waveform.fill_direction),
+            single_direction: choice(waveform.and_then(|object| object.get("singleDirection")))
+                .unwrap_or(d_waveform.single_direction),
+            pair_direction: choice(waveform.and_then(|object| object.get("pairDirection")))
+                .unwrap_or(d_waveform.pair_direction),
             position_percent,
             gap_percent,
             frequency_scale: waveform
@@ -1757,7 +1746,7 @@ pub struct OpenRgbEffect {
 
 impl OpenRgbEffect {
     pub const BRIGHTNESS_PERCENT_RANGE: (u8, u8) = (1, 100);
-    pub const SENSITIVITY_PERCENT_RANGE: (u8, u8) = VisualizerSettings::SENSITIVITY_PERCENT_RANGE;
+    pub const SENSITIVITY_PERCENT_RANGE: (u8, u8) = (1, 100);
     pub const SMOOTHING_PERCENT_RANGE: (u8, u8) = VisualizerSettings::SMOOTHING_PERCENT_RANGE;
     pub const FLOOR_PERCENT_RANGE: (u8, u8) = (0, 100);
 
@@ -1774,13 +1763,13 @@ impl OpenRgbEffect {
 }
 
 impl Default for OpenRgbEffect {
-    /// Sensitivity and smoothing start at the visual effect's defaults.
+    /// Smoothing starts at the visual effect's default; sensitivity at 100 % (no gain, what the effect always uses).
     fn default() -> Self {
         let visualizer = VisualizerParticles::default();
         Self {
             color_mode: OpenRgbColorMode::Accent,
             brightness_percent: 100,
-            sensitivity_percent: visualizer.sensitivity_percent,
+            sensitivity_percent: 100,
             smoothing_percent: visualizer.smoothing_percent,
             floor_percent: 10,
         }
@@ -5355,7 +5344,8 @@ mod tests {
         let visualizer = VisualizerSettings::default();
         assert_eq!(
             OpenRgbEffect::default().sensitivity_percent,
-            visualizer.particles.sensitivity_percent
+            100,
+            "the lighting starts at 100 % like the page effect, which has no sensitivity setting"
         );
         assert_eq!(
             OpenRgbEffect::default().smoothing_percent,
@@ -5443,10 +5433,6 @@ mod tests {
             )
         };
         assert_eq!(
-            VisualizerSettings::SENSITIVITY_PERCENT_RANGE,
-            range("sensitivityPercent")
-        );
-        assert_eq!(
             VisualizerSettings::OPACITY_PERCENT_RANGE,
             range("opacityPercent")
         );
@@ -5485,8 +5471,18 @@ mod tests {
             let parsed: VisualizerFillStyle = serde_json::from_value(value.clone()).unwrap();
             assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
         }
-        for value in fixture["fillDirections"].as_array().unwrap() {
-            let parsed: VisualizerFillDirection = serde_json::from_value(value.clone()).unwrap();
+        assert!(
+            fixture.get("fillDirections").is_none(),
+            "the fill side follows the peak direction"
+        );
+        for value in fixture["singleDirections"].as_array().unwrap() {
+            let parsed: VisualizerWaveSingleDirection =
+                serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
+        }
+        for value in fixture["pairDirections"].as_array().unwrap() {
+            let parsed: VisualizerWavePairDirection =
+                serde_json::from_value(value.clone()).unwrap();
             assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
         }
         for value in fixture["orientations"].as_array().unwrap() {
@@ -5583,13 +5579,11 @@ mod tests {
                 style: VisualizerStyle::Particles,
                 ribbons: VisualizerRibbons {
                     speed_percent: 10,
-                    sensitivity_percent: 1,
                     opacity_percent: 100,
                     smoothing_percent: 0,
                 },
                 particles: VisualizerParticles {
                     speed_percent: 150,
-                    sensitivity_percent: 40,
                     opacity_percent: 30,
                     smoothing_percent: 10,
                     spread_mode: VisualizerSpreadMode::Linear,
@@ -5634,7 +5628,6 @@ mod tests {
         assert_eq!(partial.particles.angle_deg, 0);
         assert_eq!(partial.particles.speed_percent, 200);
         assert_eq!(partial.ribbons.opacity_percent, 85);
-        assert_eq!(partial.ribbons.sensitivity_percent, 20);
         // Each style keeps its own values: changing one leaves the others as they were.
         let mut changed = read.clone();
         changed.ribbons.opacity_percent = 10;
@@ -5698,7 +5691,11 @@ mod tests {
         assert_eq!(defaults.lane_count, 1);
         assert!(defaults.fill);
         assert_eq!(defaults.fill_style, VisualizerFillStyle::Center);
-        assert_eq!(defaults.fill_direction, VisualizerFillDirection::Down);
+        assert_eq!(defaults.single_direction, VisualizerWaveSingleDirection::Up);
+        assert_eq!(
+            defaults.pair_direction,
+            VisualizerWavePairDirection::Outward
+        );
         // Centre 50 and gap 50: two lanes rest at 25 and 75 like the old default lanes.
         assert_eq!((defaults.position_percent, defaults.gap_percent), (50, 50));
         assert!(!defaults.frequency_scale);
@@ -5726,6 +5723,8 @@ mod tests {
                 "fill": false,
                 "fillStyle": "edge",
                 "fillDirection": "up",
+                "singleDirection": "down",
+                "pairDirection": "inward",
                 "positionPercent": 40,
                 "gapPercent": 30,
                 "frequencyScale": true,
@@ -5742,13 +5741,13 @@ mod tests {
             VisualizerWaveform {
                 height_percent: 12,
                 speed_percent: 50,
-                sensitivity_percent: 70,
                 opacity_percent: 40,
                 smoothing_percent: 10,
                 lane_count: 2,
                 fill: false,
                 fill_style: VisualizerFillStyle::Edge,
-                fill_direction: VisualizerFillDirection::Up,
+                single_direction: VisualizerWaveSingleDirection::Down,
+                pair_direction: VisualizerWavePairDirection::Inward,
                 position_percent: 40,
                 gap_percent: 30,
                 frequency_scale: true,
@@ -5832,7 +5831,7 @@ mod tests {
         })));
         assert_eq!(legacy.waveform.fill, defaults.fill);
         assert_eq!(legacy.waveform.fill_style, defaults.fill_style);
-        assert_eq!(legacy.waveform.fill_direction, defaults.fill_direction);
+        assert_eq!(legacy.waveform.single_direction, defaults.single_direction);
         assert_eq!(
             legacy.waveform.position_percent, 10,
             "one lane: lane 1's line"
@@ -5923,7 +5922,6 @@ mod tests {
         })));
         assert_eq!(high.waveform.height_percent, 100);
         assert_eq!(high.waveform.speed_percent, 10);
-        assert_eq!(high.waveform.sensitivity_percent, 1);
         assert_eq!(high.waveform.opacity_percent, 100);
         assert_eq!(high.waveform.smoothing_percent, 0);
         assert_eq!(high.waveform.lane_count, 2);
@@ -5963,6 +5961,8 @@ mod tests {
                     "fill": 1,
                     "fillStyle": "x",
                     "fillDirection": 3,
+                    "singleDirection": "left",
+                    "pairDirection": true,
                     "lanes": lanes
                 }
             })));
@@ -5981,7 +5981,12 @@ mod tests {
         assert_eq!(saved["waveform"]["laneCount"], 2);
         assert_eq!(saved["waveform"]["fill"], false);
         assert_eq!(saved["waveform"]["fillStyle"], "edge");
-        assert_eq!(saved["waveform"]["fillDirection"], "up");
+        assert!(
+            saved["waveform"].get("fillDirection").is_none(),
+            "a stored fillDirection (the removed fill side) is ignored and not written back"
+        );
+        assert_eq!(saved["waveform"]["singleDirection"], "down");
+        assert_eq!(saved["waveform"]["pairDirection"], "inward");
         assert_eq!(saved["waveform"]["positionPercent"], 40);
         assert_eq!(saved["waveform"]["gapPercent"], 30);
         assert_eq!(saved["waveform"]["orientation"], "vertical");
@@ -6130,7 +6135,6 @@ mod tests {
             migrated.ribbons,
             VisualizerRibbons {
                 speed_percent: 130,
-                sensitivity_percent: 70,
                 opacity_percent: 55,
                 smoothing_percent: 20,
             }
@@ -6139,7 +6143,6 @@ mod tests {
             migrated.particles,
             VisualizerParticles {
                 speed_percent: 130,
-                sensitivity_percent: 70,
                 opacity_percent: 55,
                 smoothing_percent: 20,
                 spread_mode: VisualizerSpreadMode::Linear,
@@ -6182,6 +6185,11 @@ mod tests {
             "smoothingPercent",
         ] {
             assert!(!visualizer.contains_key(old), "{old} is gone after a save");
+        }
+        // The removed sound sensitivity is not written into any style either (the effect is always at 100 %).
+        for style in visualizer.values().filter_map(serde_json::Value::as_object) {
+            assert!(!style.contains_key("sensitivityPercent"));
+            assert!(!style.contains_key("intensityPercent"));
         }
         let again = SettingsStore::open(&path, AppSettings::default()).expect("reopen again");
         let visualizer = again.snapshot().unwrap().visualizer;

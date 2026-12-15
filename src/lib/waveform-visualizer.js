@@ -6,7 +6,7 @@
 // a 48 x 3 `R8` texture: row 0 the left/right mix, row 1 the left channel, row 2 the right channel. The shader reads a
 // Catmull-Rom curve through the 48 values of a row, spanning the whole window along the frequency axis: the width
 // (horizontal, low bands left) or the height (vertical, low bands at the top); `flip` puts the low bands at the other end.
-import { VISUALIZER_BAND_COUNT } from './now-playing-visualizer.js';
+import { VISUALIZER_BAND_COUNT, visualizerWaveGapPercent } from './now-playing-visualizer.js';
 
 export const WAVEFORM_ROW_MIXED = 0;
 export const WAVEFORM_ROW_LEFT = 1;
@@ -40,8 +40,9 @@ export function createWaveformUniforms() {
     fill: 0,
     /** 1 = the edge-to-centre shading, 0 = the centre shading. */
     grad: 0,
-    /** One filled line only: 1 = fill up to the top edge, 0 = down to the bottom edge. */
-    dirUp: 0,
+    /** Per line slot: the far boundary of its fill from the top (0..1): the window edge opposite its peaks, or with two
+     * lines whose peaks point away from the centre the centre line. Used by the `edge` shading only. */
+    bound: new Float32Array(2),
     /** 1 = the frequency axis runs from top to bottom and an up peak points right (the horizontal picture turned 90° clockwise). */
     vertical: 0,
     /** 1 = the low bands at the far end of the frequency axis (right; vertical: bottom). */
@@ -60,19 +61,27 @@ export function createWaveformUniforms() {
  * Fills the uniforms from the settings.
  *
  * Channels: one lane draws the mix (row 0); two lanes draw the left channel (row 1) in slot 0 and the right channel
- * (row 2) in slot 1. One lane rests on `positionPercent`; two lanes rest at `positionPercent - gapPercent / 2` (slot 0,
- * the upper line, left channel) and `positionPercent + gapPercent / 2` (slot 1, the lower line, right channel), so the
- * picture is symmetric about the centre. With `gapPercent` 0 both rest on the centre and the slot rule still holds
- * (slot 0 peaks up, slot 1 peaks down). A line past a window edge is drawn there (partly or wholly off screen).
+ * (row 2) in slot 1. One lane rests on `positionPercent`; two lanes rest at `positionPercent - gap / 2` (slot 0, the
+ * upper line, left channel) and `positionPercent + gap / 2` (slot 1, the lower line, right channel), so the picture is
+ * symmetric about the centre. The gap is `visualizerWaveGapPercent`: the stored `gapPercent`, but always 100 for two
+ * lines pointing inward (they rest at the centre ∓ 50 %; the stored value is kept for outward). With a gap of 0 both
+ * rest on the centre and the slot rule still holds (slot 0 peaks up, slot 1 peaks down). A line past a window edge is
+ * drawn there (partly or wholly off screen).
  *
- * Peak directions: two lines always point away from the centre, in every style (the upper line peaks up, the lower
- * line peaks down; `edge` still fills from each window edge to its line, `center` the band between the lines). One
- * line always peaks up, thin or filled; `fillDirection` only chooses which side of the line is filled (`dirUp`: up =
- * from the line to the top edge, down = to the bottom edge).
+ * Peak directions: `singleDirection` (one line: up or down) and `pairDirection` (two lines: `outward` = the upper line
+ * peaks up and the lower one down, away from the centre; `inward` = the upper line peaks down and the lower one up,
+ * toward the centre) set `sign`. Thin lines only move that way.
+ *
+ * Fill: always on the side of each line opposite its peaks, so the peaks grow out of the filled area. One line up:
+ * from the curve to the bottom edge; down: to the top edge. Two lines outward: between the two lines; inward: from the
+ * top edge to the upper line and from the lower line to the bottom edge. `bound` is the far boundary of each line's
+ * fill for the `edge` shading: the window edge, or the centre line between two outward lines (their fill has no
+ * window edge). `fillStyle` only chooses the shading, the same formulas for every case (the shader).
  *
  * Height: each line's amplitude is the height setting times its available space, the distance from its rest line to
- * the window edge its peaks point to (peak up: its position from the top; peak down: 1 - position; a line at or past
- * that edge has none and stays flat), so one line always uses its distance to the top edge. The stored setting and the slider are not changed.
+ * the boundary its peaks point to: the window edge (peak up: its position from the top; peak down: 1 - position), or
+ * for two lines pointing inward the centre line (gap / 2), so they never cross. A line at or past that boundary has
+ * none and stays flat. The stored setting and the slider are not changed.
  *
  * Orientation: every rule above is written for the horizontal picture ("top" = where an up peak points). Vertical is
  * that picture turned 90° clockwise, done in the shader's drawing frame (`vertical`): the top edge becomes the right
@@ -89,29 +98,32 @@ export function waveformUniforms(values, out) {
   const fill = values?.fill !== false;
   const edge = values?.fillStyle === 'edge';
   const center = (Number(values?.positionPercent) || 0) / 100;
-  const half = two ? (Number(values?.gapPercent) || 0) / 200 : 0;
+  const half = two ? visualizerWaveGapPercent(values) / 200 : 0;
   out.pos[0] = center - half;
   out.pos[1] = center + half;
+  const inward = two && values?.pairDirection === 'inward';
   if (two) {
     out.row[0] = WAVEFORM_ROW_LEFT;
     out.row[1] = WAVEFORM_ROW_RIGHT;
-    out.sign[0] = WAVEFORM_PEAK_UP;
-    out.sign[1] = WAVEFORM_PEAK_DOWN;
+    out.sign[0] = inward ? WAVEFORM_PEAK_DOWN : WAVEFORM_PEAK_UP;
+    out.sign[1] = inward ? WAVEFORM_PEAK_UP : WAVEFORM_PEAK_DOWN;
   } else {
+    const peak = values?.singleDirection === 'down' ? WAVEFORM_PEAK_DOWN : WAVEFORM_PEAK_UP;
     out.row[0] = WAVEFORM_ROW_MIXED;
     out.row[1] = WAVEFORM_ROW_MIXED;
-    out.sign[0] = WAVEFORM_PEAK_UP;
-    out.sign[1] = WAVEFORM_PEAK_UP;
+    out.sign[0] = peak;
+    out.sign[1] = peak;
   }
   const height = (Number(values?.heightPercent) || 0) / 100;
   for (let slot = 0; slot < 2; slot += 1) {
-    const available = out.sign[slot] === WAVEFORM_PEAK_UP ? out.pos[slot] : 1 - out.pos[slot];
+    const up = out.sign[slot] === WAVEFORM_PEAK_UP;
+    const available = inward ? half : up ? out.pos[slot] : 1 - out.pos[slot];
     out.amp[slot] = height * Math.max(0, Math.min(1, available));
+    out.bound[slot] = two && !inward ? center : up ? 1 : 0;
   }
   out.two = two ? 1 : 0;
   out.fill = fill ? 1 : 0;
   out.grad = edge ? 1 : 0;
-  out.dirUp = !two && fill && values?.fillDirection === 'up' ? 1 : 0;
   out.vertical = values?.orientation === 'vertical' ? 1 : 0;
   out.flip = values?.flip === true ? 1 : 0;
   out.opacity = (Number(values?.opacityPercent) || 0) / 100;
@@ -152,9 +164,11 @@ export const WAVEFORM_VERTEX_SHADER = [
 // the Catmull-Rom level of its texture row times its own amplitude `uAmp[k]`. Thin lines: a core and a glow from the distance to the curve: a
 // polyline of 48 segments of 2·dpr device pixels (±48·dpr around x, wide enough for the glow) whose vertices sit on a
 // fixed grid, so every pixel column measures against the same vertices and a sharp peak is not cut differently per
-// column. One filled line: the side of the curve chosen by `uDirUp`, out to the window edge. Two filled lines:
-// `edge` fills from each window edge to its line, `center` fills the band between the lines. Every filled edge of a curve
-// is feathered over 26 device pixels. One colour flows along x between the text and the accent colour.
+// column. Fills: each line fills the side opposite its peaks (`uSign`); with two lines a pixel belongs to the line on
+// its side of the midpoint between the two curves, so two outward lines fill the band between them and two inward
+// lines fill from each window edge to their line. `center` is dense at the curve (`depth`, the distance into the fill);
+// `edge` is dense at the fill's far boundary `uBound` (a window edge, or the centre line between two outward lines).
+// Every filled edge of a curve is feathered over 26 device pixels. One colour flows along x between the text and the accent colour.
 // `uShape` 1 replaces the cubic by 48 steps; `uGlow` scales the thin line's glow.
 // With `uShape` 0 and `uGlow` 1 the picture is the one from before these uniforms.
 export const WAVEFORM_FRAGMENT_SHADER = [
@@ -162,8 +176,8 @@ export const WAVEFORM_FRAGMENT_SHADER = [
   'precision highp float;',
   'uniform sampler2D uBands;',
   'uniform vec2 uRes;',
-  'uniform float uRow[2], uPos[2], uSign[2], uAmp[2];',
-  'uniform float uTwo, uFill, uGrad, uDirUp, uVertical, uFlip, uFlow, uOpacity, uBeat, uDpr;',
+  'uniform float uRow[2], uPos[2], uSign[2], uAmp[2], uBound[2];',
+  'uniform float uTwo, uFill, uGrad, uVertical, uFlip, uFlow, uOpacity, uBeat, uDpr;',
   'uniform vec3 uA, uB;',
   'uniform float uShape, uGlow;',
   'out vec4 outColor;',
@@ -207,20 +221,16 @@ export const WAVEFORM_FRAGMENT_SHADER = [
   '  if (uFill < 0.5) {',
   '    strength = lineStrength(0, x, y);',
   '    if (uTwo > 0.5) strength += lineStrength(1, x, y);',
-  '  } else if (uTwo > 0.5) {',
-  '    float y0 = curveY(0, x), y1 = curveY(1, x);',
-  '    if (uGrad > 0.5) {',
-  '      strength = smoothstep(0.0, feather, y0 - y) * edgeWeight(y) + smoothstep(0.0, feather, y - y1) * edgeWeight(res.y - y);',
-  '    } else {',
-  '      float inside = smoothstep(0.0, feather, min(y - y0, y1 - y));',
-  '      float halfBand = max(0.5 * (y1 - y0), 1.0);',
-  '      strength = inside * (0.18 + 0.5 * (1.0 - clamp(abs(y - 0.5 * (y0 + y1)) / halfBand, 0.0, 1.0)));',
-  '    }',
   '  } else {',
-  '    float yc = curveY(0, x);',
-  '    float depth = uDirUp > 0.5 ? yc - y : y - yc;',
+  '    float y0 = curveY(0, x);',
+  '    float y1 = uTwo > 0.5 ? curveY(1, x) : y0;',
+  '    // The line whose fill this pixel can be in: with two lines, the one on its side of the midpoint of the curves.',
+  '    int k = uTwo > 0.5 && y > 0.5 * (y0 + y1) ? 1 : 0;',
+  '    float yc = k == 1 ? y1 : y0;',
+  '    // depth: the distance from the curve into its fill, which lies opposite the peaks.',
+  '    float depth = uSign[k] < 0.0 ? y - yc : yc - y;',
   '    float f = smoothstep(0.0, feather, depth);',
-  '    strength = uGrad > 0.5 ? f * edgeWeight(uDirUp > 0.5 ? y : res.y - y) : f * (0.22 + 0.5 * exp(-depth / (res.y * 0.22)));',
+  '    strength = uGrad > 0.5 ? f * edgeWeight(abs(uBound[k] * res.y - y)) : f * (0.22 + 0.5 * exp(-depth / (res.y * 0.22)));',
   '  }',
   '  float t = 0.5 + 0.5 * sin(x / res.x * 9.4248 + uFlow);',
   '  vec3 col = mix(uA, uB, t) * (1.0 + uBeat * 0.6);',
@@ -231,7 +241,7 @@ export const WAVEFORM_FRAGMENT_SHADER = [
 
 /** The uniform names the component looks up. */
 export const WAVEFORM_UNIFORMS = Object.freeze([
-  'uBands', 'uRes', 'uRow', 'uPos', 'uSign', 'uTwo', 'uFill', 'uGrad', 'uDirUp', 'uVertical', 'uFlip',
+  'uBands', 'uRes', 'uRow', 'uPos', 'uSign', 'uBound', 'uTwo', 'uFill', 'uGrad', 'uVertical', 'uFlip',
   'uAmp', 'uFlow', 'uOpacity', 'uBeat', 'uDpr', 'uA', 'uB', 'uShape', 'uGlow',
 ]);
 

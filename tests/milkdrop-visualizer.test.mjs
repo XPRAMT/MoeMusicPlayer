@@ -203,15 +203,15 @@ test('settings: defaults equal the fixture, ranges are clamped and rounded, per-
 });
 
 test('the tab shows exactly the MilkDrop controls: opacity, mode, fixed picker (fixed only), interval (cycle only), blend', () => {
-  const sliderKeys = ['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'cycleSeconds', 'blendSeconds'];
+  const sliderKeys = ['speedPercent', 'opacityPercent', 'smoothingPercent', 'cycleSeconds', 'blendSeconds'];
   const cycle = normalizeVisualizerSettings({ style: 'milkdrop' });
   assert.deepEqual(visualizerShownSliderKeys(cycle, sliderKeys), ['opacityPercent', 'cycleSeconds', 'blendSeconds']);
   const fixed = normalizeVisualizerSettings({ style: 'milkdrop', milkdrop: { presetMode: 'fixed' } });
   assert.deepEqual(visualizerShownSliderKeys(fixed, sliderKeys), ['opacityPercent', 'blendSeconds']);
   // The other styles keep theirs and never show the MilkDrop ones.
-  assert.deepEqual(visualizerShownSliderKeys({ ...normalizeVisualizerSettings(), style: 'ribbons' }, sliderKeys), ['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent']);
+  assert.deepEqual(visualizerShownSliderKeys({ ...normalizeVisualizerSettings(), style: 'ribbons' }, sliderKeys), ['speedPercent', 'opacityPercent', 'smoothingPercent']);
   assert.deepEqual(visualizerShownSliderKeys(normalizeVisualizerSettings({ style: 'ring' }), sliderKeys), ['speedPercent', 'opacityPercent', 'smoothingPercent']);
-  assert.deepEqual(visualizerShownSliderKeys(normalizeVisualizerSettings({ style: 'particles' }), sliderKeys), ['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent']);
+  assert.deepEqual(visualizerShownSliderKeys(normalizeVisualizerSettings({ style: 'particles' }), sliderKeys), ['speedPercent', 'opacityPercent', 'smoothingPercent']);
   const start = app.indexOf("{#if visibleNowPlayingSettingsTab === 'effects'}");
   const end = app.indexOf("{:else if settingsSection === 'lyrics'}", start);
   const tab = app.slice(start, end);

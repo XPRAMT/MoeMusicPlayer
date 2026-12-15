@@ -11,6 +11,7 @@
   import { VISUALIZER_BANDS_EVENT, setVisualizerActive, type VisualizerBandsEvent, type VisualizerSettings } from './ipc';
   import {
     VISUALIZER_BAND_COUNT,
+    VISUALIZER_SENSITIVITY_PERCENT,
     VISUALIZER_STEREO_BAND_COUNT,
     VISUALIZER_STALE_MS,
     VISUALIZER_UNIFORMS,
@@ -55,7 +56,7 @@
   let drawable = $state(true);
 
   const styleId = $derived(settings.style === 'ribbons' || settings.style === 'particles' ? settings.style : 'ring');
-  /** The shown style's own values (speed, sensitivity, opacity, smoothing, spread mode); switching the style switches them. */
+  /** The shown style's own values (speed, opacity, smoothing, spread mode); switching the style switches them. */
   const values = $derived(visualizerStyleSettings(settings));
   /** Measuring needs the overlay to be open; it is skipped while nothing could be shown. */
   const measuring = $derived(settings.enabled && open && documentVisible);
@@ -277,7 +278,7 @@
 
   function onBands(payload: VisualizerBandsEvent): void {
     if (!active) return;
-    visualizerTargetsFromBands(payload?.bands, values.sensitivityPercent, rawTarget);
+    visualizerTargetsFromBands(payload?.bands, VISUALIZER_SENSITIVITY_PERCENT, rawTarget);
     lastBandsAt = performance.now();
   }
 

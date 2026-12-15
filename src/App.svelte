@@ -328,6 +328,7 @@
     VISUALIZER_SPEED_PERCENT_MIN,
     normalizeVisualizerSettings,
     visualizerShownSliderKeys,
+    visualizerWaveGapIsFixed,
     withVisualizerStyleValues,
   } from './lib/now-playing-visualizer.js';
   import NowPlayingVisualizer from './lib/NowPlayingVisualizer.svelte';
@@ -777,19 +778,21 @@
   const WAVE_ORIENTATION_CHOICES = [['horizontal', tr('水平')], ['vertical', tr('垂直')]] as const;
   const WAVE_LANE_COUNT_CHOICES = [[1, tr('1 條')], [2, tr('2 條（左右聲道）')]] as const;
   const WAVE_SHAPE_CHOICES = [['curve', tr('曲線')], ['steps', tr('階梯')]] as const;
-  // 填色 is one row over the two stored fields `fill` and `fillStyle`: 不填 = thin lines, 靠線濃 = dense at the line
-  // (two lines: between them), 靠邊濃 = dense at the window edge.
+  // 填色 is one row over the two stored fields `fill` and `fillStyle`: 不填 = thin lines, 靠線濃 = dense at the line,
+  // 靠邊濃 = dense at the far boundary of the fill. The fill always lies opposite the peaks (波形方向).
   const WAVE_FILL_CHOICES = [['none', tr('不填')], ['center', tr('靠線濃')], ['edge', tr('靠邊濃')]] as const;
   const WAVE_FILL_PATCHES = {
     none: { fill: false },
     center: { fill: true, fillStyle: 'center' },
     edge: { fill: true, fillStyle: 'edge' },
   } as const;
-  // 填色位置 per orientation: vertical turns the picture 90° clockwise, so the stored up / down sides show as right / left.
-  const WAVE_FILL_DIRECTION_CHOICES = {
-    horizontal: [['up', tr('上方')], ['down', tr('下方')]],
-    vertical: [['up', tr('右側')], ['down', tr('左側')]],
+  // 波形方向: one line stores `singleDirection` (vertical turns the picture 90° clockwise, so up / down show as
+  // right / left), two lines store `pairDirection`; both are kept when the line count changes.
+  const WAVE_SINGLE_DIRECTION_CHOICES = {
+    horizontal: [['up', tr('向上')], ['down', tr('向下')]],
+    vertical: [['up', tr('向右')], ['down', tr('向左')]],
   } as const;
+  const WAVE_PAIR_DIRECTION_CHOICES = [['outward', tr('向外')], ['inward', tr('向內')]] as const;
   const MILKDROP_MODE_CHOICES = [
     ['cycle', tr('輪播'), tr('依序輪流顯示已安裝的預設')],
     ['fixed', tr('固定'), tr('只顯示你選的那一個預設')],
@@ -800,10 +803,9 @@
     ['linear', tr('單一方向'), tr('整個視窗往同一個角度流動')],
   ] as const;
   // The sliders of the 特效 tab: a style shows the ones listed in its `VISUALIZER_STYLE_KEYS` entry, in this order (the
-  // waveform places the same entries in its own groups). The four shared sliders have no hint line.
+  // waveform places the same entries in its own groups). The three shared sliders have no hint line.
   const VISUALIZER_SLIDERS = [
     { key: 'speedPercent', label: tr('動畫速度'), min: VISUALIZER_SPEED_PERCENT_MIN, max: VISUALIZER_SPEED_PERCENT_MAX },
-    { key: 'sensitivityPercent', label: tr('聲音靈敏度'), min: VISUALIZER_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
     { key: 'opacityPercent', label: tr('不透明度'), min: VISUALIZER_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
     { key: 'smoothingPercent', label: tr('回落柔和度'), min: VISUALIZER_SMOOTHING_PERCENT_MIN, max: VISUALIZER_PERCENT_MAX },
     { key: 'cycleSeconds', label: tr('切換間隔'), hint: tr('每個預設顯示幾秒後換下一個'), min: MILKDROP_CYCLE_SECONDS_MIN, max: MILKDROP_CYCLE_SECONDS_MAX, step: 5, unit: tr('秒') },
@@ -812,7 +814,7 @@
   type VisualizerSlider = (typeof VISUALIZER_SLIDERS)[number];
   const VISUALIZER_SLIDER_BY_KEY = Object.fromEntries(VISUALIZER_SLIDERS.map((slider) => [slider.key, slider])) as { [K in VisualizerSlider['key']]: Extract<VisualizerSlider, { key: K }> };
   // The waveform's own sliders are not in the table: its groups show them with the same slider markup.
-  const WAVE_HEIGHT_SLIDER = { key: 'heightPercent', label: tr('波形高度'), hint: tr('頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比'), min: VISUALIZER_HEIGHT_PERCENT_MIN, max: VISUALIZER_HEIGHT_PERCENT_MAX } as const;
+  const WAVE_HEIGHT_SLIDER = { key: 'heightPercent', label: tr('波形高度'), hint: tr('頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣（2 條向內時是兩條線的中心）之間空間的百分比'), min: VISUALIZER_HEIGHT_PERCENT_MIN, max: VISUALIZER_HEIGHT_PERCENT_MAX } as const;
   const WAVE_GLOW_SLIDER = { key: 'glowPercent', label: tr('光暈'), min: VISUALIZER_GLOW_PERCENT_MIN, max: VISUALIZER_GLOW_PERCENT_MAX } as const;
   const NOW_PLAYING_SETTINGS_TAB_LABELS = [['appearance', tr('外觀')], ['shuffle', tr('隨機模式')], ['effects', tr('特效')], ['rgb', tr('RGB')]] as const;
   const OUTPUT_SETTINGS_TAB_LABELS = [['sound', tr('聲音')], ['rgb', tr('RGB')]] as const;
@@ -5525,6 +5527,11 @@
                       <div class="settings-panel-header"><div><h3>{tr("版面")}</h3></div></div>
                       {@render visualizerChoiceRow(tr('方向'), WAVE_ORIENTATION_CHOICES, wave.orientation, (orientation) => ({ orientation }))}
                       {@render visualizerChoiceRow(tr('條數'), WAVE_LANE_COUNT_CHOICES, wave.laneCount, (laneCount) => ({ laneCount }))}
+                      {#if wave.laneCount === 2}
+                        {@render visualizerChoiceRow(tr('波形方向'), WAVE_PAIR_DIRECTION_CHOICES, wave.pairDirection, (pairDirection) => ({ pairDirection }))}
+                      {:else}
+                        {@render visualizerChoiceRow(tr('波形方向'), WAVE_SINGLE_DIRECTION_CHOICES[wave.orientation], wave.singleDirection, (singleDirection) => ({ singleDirection }))}
+                      {/if}
                       <div class="lyrics-preference-range">
                         <span><strong>{vertical ? tr('水平位置') : tr('垂直位置')}</strong><output>{wave.positionPercent}%</output></span>
                         <input
@@ -5539,7 +5546,7 @@
                         />
                         <p class="source-muted-note">{vertical ? tr('0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心') : tr('0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心')}</p>
                       </div>
-                      {#if wave.laneCount === 2}
+                      {#if wave.laneCount === 2 && !visualizerWaveGapIsFixed(wave)}
                         <div class="lyrics-preference-range">
                           <span><strong>{tr("間距")}</strong><output>{wave.gapPercent}%</output></span>
                           <input
@@ -5580,9 +5587,6 @@
                       <div class="settings-panel-header"><div><h3>{tr("外形")}</h3></div></div>
                       {@render visualizerChoiceRow(tr('形狀'), WAVE_SHAPE_CHOICES, wave.shape, (shape) => ({ shape }))}
                       {@render visualizerChoiceRow(tr('填色'), WAVE_FILL_CHOICES, wave.fill ? wave.fillStyle : 'none', (fill) => WAVE_FILL_PATCHES[fill as keyof typeof WAVE_FILL_PATCHES])}
-                      {#if wave.laneCount === 1 && wave.fill}
-                        {@render visualizerChoiceRow(tr('填色位置'), WAVE_FILL_DIRECTION_CHOICES[wave.orientation], wave.fillDirection, (fillDirection) => ({ fillDirection }))}
-                      {/if}
                       {@render visualizerSlider(WAVE_HEIGHT_SLIDER)}
                       {#if !wave.fill}
                         {@render visualizerSlider(WAVE_GLOW_SLIDER)}
@@ -5596,7 +5600,6 @@
                     </div>
                     <div class="settings-subsection">
                       <div class="settings-panel-header"><div><h3>{tr("聲音反應")}</h3></div></div>
-                      {@render visualizerSlider(VISUALIZER_SLIDER_BY_KEY.sensitivityPercent)}
                       {@render visualizerSlider(VISUALIZER_SLIDER_BY_KEY.smoothingPercent)}
                     </div>
                   {/if}

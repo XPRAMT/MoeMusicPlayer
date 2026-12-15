@@ -5,6 +5,7 @@ import './helpers/untr-fs.mjs';
 import {
   DEFAULT_VISUALIZER_SETTINGS,
   VISUALIZER_BAND_COUNT,
+  VISUALIZER_SENSITIVITY_PERCENT,
   VISUALIZER_DEFAULT_EFFECT,
   VISUALIZER_EFFECTS,
   VISUALIZER_PARTICLE_COUNT,
@@ -52,8 +53,8 @@ const settingsRs = read('../src-tauri/src/settings.rs');
 const fixtureUrl = new URL('./fixtures/visualizer-settings-defaults.json', import.meta.url);
 /** The waveform style's defaults (ADR 0059): one filled lane near the bottom; the second rest line is near the top. */
 const WAVEFORM_DEFAULTS = {
-  heightPercent: 18, speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60,
-  laneCount: 1, fill: true, fillStyle: 'center', fillDirection: 'down',
+  heightPercent: 18, speedPercent: 100, opacityPercent: 85, smoothingPercent: 60,
+  laneCount: 1, fill: true, fillStyle: 'center', singleDirection: 'up', pairDirection: 'outward',
   positionPercent: 50, gapPercent: 50, frequencyScale: false, orientation: 'horizontal', flip: false,
   shape: 'curve', glowPercent: 100,
 };
@@ -63,8 +64,8 @@ test('front-end defaults equal the shared fixture and the Rust Default', () => {
   assert.deepEqual(snapshot, {
     enabled: true,
     style: 'ring',
-    ribbons: { speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60 },
-    particles: { speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60, spreadMode: 'outward', angleDeg: 90 },
+    ribbons: { speedPercent: 100, opacityPercent: 85, smoothingPercent: 60 },
+    particles: { speedPercent: 100, opacityPercent: 85, smoothingPercent: 60, spreadMode: 'outward', angleDeg: 90 },
     ring: { speedPercent: 100, opacityPercent: 85, smoothingPercent: 60 },
     milkdrop: { opacityPercent: 100, presetMode: 'cycle', fixedPreset: null, cycleSeconds: 30, blendSeconds: 3 },
     waveform: WAVEFORM_DEFAULTS,
@@ -72,7 +73,7 @@ test('front-end defaults equal the shared fixture and the Rust Default', () => {
   const fixture = JSON.parse(readFileSync(fixtureUrl, 'utf8'));
   assert.deepEqual(snapshot, fixture.defaults);
   for (const [key, range] of Object.entries({
-    angleDeg: [0, 360], speedPercent: [10, 200], sensitivityPercent: [1, 100], opacityPercent: [1, 100], smoothingPercent: [0, 100],
+    angleDeg: [0, 360], speedPercent: [10, 200], opacityPercent: [1, 100], smoothingPercent: [0, 100],
     heightPercent: [1, 100], positionPercent: [0, 100], gapPercent: [0, 100], laneCount: [1, 2],
   })) assert.deepEqual(fixture.ranges[key], range, key);
   assert.deepEqual(fixture.styles, ['ribbons', 'particles', 'ring', 'milkdrop', 'waveform']);
@@ -82,10 +83,18 @@ test('front-end defaults equal the shared fixture and the Rust Default', () => {
   // A style stores (and the tab shows) only the settings it uses.
   assert.deepEqual(JSON.parse(JSON.stringify(VISUALIZER_STYLE_KEYS)), fixture.styleKeys);
   for (const style of fixture.styles) assert.deepEqual(Object.keys(snapshot[style]), fixture.styleKeys[style], style);
-  assert.ok(!('sensitivityPercent' in snapshot.ring), 'the ring has no sensitivity');
+  // The sound sensitivity was removed (the owner's decision): no style stores it, every effect reacts at 100 %.
+  assert.ok(!('sensitivityPercent' in fixture.ranges), 'the fixture has no sensitivity range');
+  for (const style of fixture.styles) assert.ok(!('sensitivityPercent' in snapshot[style]), `${style} has no sensitivity`);
+  assert.equal(VISUALIZER_SENSITIVITY_PERCENT, 100);
+  assert.ok(!/\bVisualizerSettings::SENSITIVITY_PERCENT_RANGE\b/.test(settingsRs), 'Rust has no visualizer sensitivity range');
+  for (const name of ['VisualizerRibbons', 'VisualizerParticles', 'VisualizerWaveform']) {
+    const struct = settingsRs.match(new RegExp(`pub struct ${name} \\{[\\s\\S]*?\\n\\}`))?.[0];
+    assert.ok(struct && !/sensitivity_percent/.test(struct), `Rust ${name} has no sensitivity`);
+  }
   for (const [name, struct, expected] of [
-    ['VisualizerRibbons', 'ribbons', { speed_percent: 100, sensitivity_percent: 100, opacity_percent: 85, smoothing_percent: 60 }],
-    ['VisualizerParticles', 'particles', { speed_percent: 100, sensitivity_percent: 100, opacity_percent: 85, smoothing_percent: 60, angle_deg: 90 }],
+    ['VisualizerRibbons', 'ribbons', { speed_percent: 100, opacity_percent: 85, smoothing_percent: 60 }],
+    ['VisualizerParticles', 'particles', { speed_percent: 100, opacity_percent: 85, smoothing_percent: 60, angle_deg: 90 }],
     ['VisualizerRing', 'ring', { speed_percent: 100, opacity_percent: 85, smoothing_percent: 60 }],
   ]) {
     const rust = settingsRs.match(new RegExp(`impl Default for ${name} \\{[\\s\\S]*?\\n\\}`))?.[0];
@@ -115,8 +124,8 @@ test('settings normalize: per style, defaults for missing or malformed values, c
   }), {
     enabled: false,
     style: 'particles',
-    ribbons: { speedPercent: 10, sensitivityPercent: 1, opacityPercent: 100, smoothingPercent: 0 },
-    particles: { speedPercent: 150, sensitivityPercent: 40, opacityPercent: 30, smoothingPercent: 10, spreadMode: 'linear', angleDeg: 360 },
+    ribbons: { speedPercent: 10, opacityPercent: 100, smoothingPercent: 0 },
+    particles: { speedPercent: 150, opacityPercent: 30, smoothingPercent: 10, spreadMode: 'linear', angleDeg: 360 },
     ring: { speedPercent: 200, opacityPercent: 1, smoothingPercent: 100 },
     milkdrop: { opacityPercent: 100, presetMode: 'cycle', fixedPreset: null, cycleSeconds: 30, blendSeconds: 3 },
     waveform: WAVEFORM_DEFAULTS,
@@ -134,7 +143,7 @@ test('settings normalize: per style, defaults for missing or malformed values, c
   assert.equal(hidden.style, 'ring');
   assert.equal(hidden.ribbons.opacityPercent, 30);
   assert.equal(normalizeVisualizerSettings(/** @type {any} */ ({})).style, 'ring', 'a missing style is the ring');
-  assert.deepEqual(partial.ribbons, { speedPercent: 100, sensitivityPercent: 100, opacityPercent: 43, smoothingPercent: 60 });
+  assert.deepEqual(partial.ribbons, { speedPercent: 100, opacityPercent: 43, smoothingPercent: 60 });
   assert.equal(partial.particles.spreadMode, 'outward');
   assert.equal(partial.particles.angleDeg, 0);
   assert.equal(partial.particles.speedPercent, 200);
@@ -145,7 +154,7 @@ test('settings normalize: per style, defaults for missing or malformed values, c
     { ...JSON.parse(JSON.stringify(DEFAULT_VISUALIZER_SETTINGS)), enabled: false });
 });
 
-test('an old flat settings shape seeds every style once, with the renamed keys', () => {
+test('an old flat settings shape seeds every style once, with the renamed keys; the removed sensitivity is dropped', () => {
   const migrated = normalizeVisualizerSettings(/** @type {any} */ ({
     enabled: true, style: 'ring', particleDirection: 'linear', particleAngleDeg: 45, speedPercent: 130,
     intensityPercent: 70, opacityPercent: 55, smoothingPercent: 20,
@@ -153,8 +162,8 @@ test('an old flat settings shape seeds every style once, with the renamed keys',
   assert.deepEqual(migrated, {
     enabled: true,
     style: 'ring',
-    ribbons: { speedPercent: 130, sensitivityPercent: 70, opacityPercent: 55, smoothingPercent: 20 },
-    particles: { speedPercent: 130, sensitivityPercent: 70, opacityPercent: 55, smoothingPercent: 20, spreadMode: 'linear', angleDeg: 45 },
+    ribbons: { speedPercent: 130, opacityPercent: 55, smoothingPercent: 20 },
+    particles: { speedPercent: 130, opacityPercent: 55, smoothingPercent: 20, spreadMode: 'linear', angleDeg: 45 },
     ring: { speedPercent: 130, opacityPercent: 55, smoothingPercent: 20 },
     milkdrop: { opacityPercent: 100, presetMode: 'cycle', fixedPreset: null, cycleSeconds: 30, blendSeconds: 3 }, // an old flat key never seeds it
     waveform: WAVEFORM_DEFAULTS, // nor this one
@@ -181,7 +190,7 @@ test('every style keeps its own values: a change touches only the shown style, s
   assert.deepEqual(changed.ring, start.ring);
   const onRing = { ...changed, style: /** @type {const} */ ('ring') };
   assert.deepEqual(visualizerStyleSettings(onRing), {
-    speedPercent: 100, sensitivityPercent: 100, opacityPercent: 25, smoothingPercent: 5, spreadMode: 'outward', angleDeg: 90,
+    speedPercent: 100, opacityPercent: 25, smoothingPercent: 5, spreadMode: 'outward', angleDeg: 90,
   });
   const onParticles = visualizerStyleSettings({ ...changed, style: 'particles' });
   assert.equal(onParticles.opacityPercent, 40);
@@ -192,8 +201,9 @@ test('every style keeps its own values: a change touches only the shown style, s
   const onRibbons = { ...changed, style: /** @type {const} */ ('ribbons') };
   assert.equal(visualizerStyleSettings(onRibbons).opacityPercent, 10);
   assert.equal(visualizerStyleSettings(onRibbons).speedPercent, 120);
-  // The ring has no sensitivity: the neutral 100 % is used whatever the other styles hold.
-  assert.equal(visualizerStyleSettings({ ...withVisualizerStyleValues(start, 'ribbons', { sensitivityPercent: 5 }), style: 'ring' }).sensitivityPercent, 100);
+  // No style has a sensitivity: a stored one is dropped and the drawing values carry none.
+  assert.ok(!('sensitivityPercent' in withVisualizerStyleValues(start, 'ribbons', { sensitivityPercent: 5 }).ribbons));
+  assert.ok(!('sensitivityPercent' in visualizerStyleSettings(onRibbons)));
   // A patch is clamped like a loaded value, and a key the style does not use is not stored for it.
   assert.equal(withVisualizerStyleValues(start, 'ring', { opacityPercent: 500 }).ring.opacityPercent, 100);
   assert.ok(!('sensitivityPercent' in withVisualizerStyleValues(start, 'ring', { sensitivityPercent: 5 }).ring));
@@ -494,12 +504,14 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab sh
   for (const label of ['啟用特效', '樣式', '擴散方式', '飄動角度']) assert.match(tab, new RegExp(`<strong>${label}</strong>`), label);
   // The sliders come from one table filtered by the shown style's keys; each writes into that style's object only.
   const sliders = app.slice(app.indexOf('const VISUALIZER_SLIDERS'), app.indexOf('const NOW_PLAYING_SETTINGS_TAB_LABELS'));
-  // The four shared sliders have no hint line (for every style); the MilkDrop sliders and 波形高度 keep theirs.
-  for (const [key, label] of [['speedPercent', '動畫速度'], ['sensitivityPercent', '聲音靈敏度'], ['opacityPercent', '不透明度'], ['smoothingPercent', '回落柔和度']]) {
+  // The three shared sliders have no hint line (for every style); the MilkDrop sliders and 波形高度 keep theirs.
+  // The sound sensitivity slider was removed (the owner's decision); only the OpenRGB lighting keeps its own.
+  assert.ok(!sliders.includes('sensitivityPercent') && !app.includes('聲音靈敏度'), 'no sensitivity slider');
+  for (const [key, label] of [['speedPercent', '動畫速度'], ['opacityPercent', '不透明度'], ['smoothingPercent', '回落柔和度']]) {
     assert.match(sliders, new RegExp(`\\{ key: '${key}', label: '${label}', min: `), key);
   }
   for (const [key, label, hint] of [
-    ['heightPercent', '波形高度', '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比'],
+    ['heightPercent', '波形高度', '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣（2 條向內時是兩條線的中心）之間空間的百分比'],
     ['cycleSeconds', '切換間隔', '每個預設顯示幾秒後換下一個'],
     ['blendSeconds', '轉場時間', '兩個預設之間漸變的秒數，0 秒為直接切換'],
   ]) {
@@ -546,13 +558,14 @@ test('App places the effect in the now-playing overlay and the 特效 sub-tab sh
   assert.ok(!/localStorage[^\n]*visualizer/i.test(app));
 });
 
-test('the tab\'s controls per style: ribbons 4 sliders, particles 4 + spread mode (+ angle only for linear), ring 3 (no sensitivity)', () => {
-  const sliderKeys = ['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent'];
+test('the tab\'s controls per style: ribbons 3 sliders, particles 3 + spread mode (+ angle only for linear), ring 3 (no sensitivity anywhere)', () => {
+  const sliderKeys = ['speedPercent', 'opacityPercent', 'smoothingPercent'];
   const shown = (style) => sliderKeys.filter((key) => VISUALIZER_STYLE_KEYS[style].includes(key));
-  assert.deepEqual(shown('ribbons'), ['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent']);
-  assert.deepEqual(shown('particles'), ['speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent']);
+  assert.deepEqual(shown('ribbons'), ['speedPercent', 'opacityPercent', 'smoothingPercent']);
+  assert.deepEqual(shown('particles'), ['speedPercent', 'opacityPercent', 'smoothingPercent']);
   assert.deepEqual(shown('ring'), ['speedPercent', 'opacityPercent', 'smoothingPercent']);
-  assert.deepEqual(VISUALIZER_STYLE_KEYS.particles.slice(4), ['spreadMode', 'angleDeg']);
+  for (const style of Object.keys(VISUALIZER_STYLE_KEYS)) assert.ok(!VISUALIZER_STYLE_KEYS[style].includes('sensitivityPercent'), style);
+  assert.deepEqual(VISUALIZER_STYLE_KEYS.particles.slice(3), ['spreadMode', 'angleDeg']);
   assert.ok(!VISUALIZER_STYLE_KEYS.ribbons.includes('spreadMode') && !VISUALIZER_STYLE_KEYS.ring.includes('angleDeg'));
 });
 
