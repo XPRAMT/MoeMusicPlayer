@@ -57,9 +57,11 @@ const round = (x) => Math.round(x * 1e4) / 1e4;
  * @param {number} positionMs the playback position now
  * @param {number} offsetMs the display offset (a line shows at `start - offset`)
  * @param {boolean} [reduced] prefers-reduced-motion: steps at the word starts instead of the sweep
+ * @param {[number, number][]} [spaces] per word, the drawn width of the spaces at its start and at its end (same unit
+ *   as `widths`): the line's spaces take no time and show no sweep, so a word's span leaves them out (`karaokeGlide`)
  * @returns {{ delayMs: number, durationMs: number, easing: string } | null} null when there is nothing to light
  */
-export function karaokeLineAnimation(words, widths, positionMs, offsetMs, reduced = false) {
+export function karaokeLineAnimation(words, widths, positionMs, offsetMs, reduced = false, spaces = []) {
   const n = Math.min(words.length, widths.length);
   const total = widths.slice(0, n).reduce((sum, w) => sum + Math.max(0, w || 0), 0);
   if (n === 0 || !(total > 0)) return null;
@@ -68,7 +70,9 @@ export function karaokeLineAnimation(words, widths, positionMs, offsetMs, reduce
   let x = 0;
   for (let i = 0; i < n; i += 1) {
     const w = Math.max(0, widths[i] || 0) / total;
-    spans.push([x, x + w]);
+    const lead = Math.min(w, Math.max(0, spaces[i]?.[0] || 0) / total);
+    const trail = Math.min(w - lead, Math.max(0, spaces[i]?.[1] || 0) / total);
+    spans.push([x + lead, x + w - trail]);
     x += w;
   }
   /** @type {[number, number][]} */

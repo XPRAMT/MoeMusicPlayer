@@ -9,8 +9,10 @@ package com.moemusicplayer.mediaindex
  * static centre mask.
  */
 internal object WordLyricsRules {
-    const val GLIDE_MIN_SPEED = 0.5
-    const val GLIDE_MAX_SPEED = 1.5
+    const val GLIDE_MIN_SPEED = 0.2
+    const val GLIDE_MAX_SPEED = 2.0
+    /** A word is long when its speed is below this fraction of the line's average speed (`GLIDE_LONG_WORD_SPEED`). */
+    const val GLIDE_LONG_WORD_SPEED = 0.5
     const val GLIDE_KNOT_WINDOW = 0.125
     const val MASK_BAND_EM = 1.0
     const val MASK_EDGE_EM = 1.0
@@ -192,15 +194,95 @@ internal object WordLyricsRules {
     fun karaokeGlide(spans: List<Pair<Double, Double>>, words: List<Pair<Double, Double>>): List<GlidePiece> {
         val n = minOf(spans.size, words.size)
         if (n == 0) return emptyList()
+        // A gap between one word's right and the next word's left (the line's spaces, left out of the spans) takes no
+        // time: the curve runs as if the gaps were not there and the edge jumps across a gap at the word's end.
+        val closed = ArrayList<Pair<Double, Double>>(n)
+        val bounds = ArrayList<Pair<Double, Double>>()
+        var removed = 0.0
+        for (i in 0 until n) {
+            if (i > 0) {
+                val gap = spans[i].first - spans[i - 1].second
+                if (gap > 0.0) {
+                    bounds.add((spans[i - 1].second - removed) to gap)
+                    removed += gap
+                }
+            }
+            closed.add((spans[i].first - removed) to (spans[i].second - removed))
+        }
         val start = words[0].first
         var end = words[n - 1].second
         if (!(end > start)) end = start + 1
-        val guides = ArrayList<Pair<Double, Double>>()
-        for (i in 0 until n) {
-            if (i > 0) guides.add(words[i].first to spans[i].first)
-            if (i < n - 1 && words[i].second < words[i + 1].first) guides.add(words[i].second to spans[i].second)
+        // Hard knots: the line's start and end and, for every long word (slower than GLIDE_LONG_WORD_SPEED x the line's
+        // average speed), its start and end; the other words are soft guides inside the stretch they fall in.
+        val average = (closed[n - 1].second - closed[0].first) / (end - start)
+        fun isLong(i: Int): Boolean {
+            val width = closed[i].second - closed[i].first
+            val time = words[i].second - words[i].first
+            return width > 0.0 && time > 0.0 && width / time < GLIDE_LONG_WORD_SPEED * average
         }
-        return smoothGlide(listOf(start to spans[0].first, end to spans[n - 1].second), listOf(guides), false)
+        val hard = ArrayList<Pair<Double, Double>>()
+        hard.add(start to closed[0].first)
+        val guides = ArrayList<ArrayList<Pair<Double, Double>>>()
+        guides.add(ArrayList())
+        for (i in 0 until n) {
+            if (isLong(i)) {
+                for (knot in listOf(words[i].first to closed[i].first, words[i].second to closed[i].second)) {
+                    if (knot.first > hard[hard.size - 1].first && knot.first < end) {
+                        hard.add(knot)
+                        guides.add(ArrayList())
+                    }
+                }
+            } else {
+                val stretch = guides[guides.size - 1]
+                if (i > 0) stretch.add(words[i].first to closed[i].first)
+                if (i < n - 1 && words[i].second < words[i + 1].first) stretch.add(words[i].second to closed[i].second)
+            }
+        }
+        hard.add(end to closed[n - 1].second)
+        return expandGaps(smoothGlide(hard, guides, false), bounds)
+    }
+
+    /** Opens the gaps `bounds` (`(x, width)` in the closed coordinate) of a glide that ran without them (`expand_gaps`). */
+    private fun expandGaps(pieces: List<GlidePiece>, bounds: List<Pair<Double, Double>>): List<GlidePiece> {
+        if (bounds.isEmpty()) return pieces
+        fun offset(v: Double): Double {
+            var sum = 0.0
+            for ((x, width) in bounds) {
+                if (x > v + 1e-9) break
+                sum += width
+            }
+            return sum
+        }
+        val out = ArrayList<GlidePiece>(pieces.size + bounds.size)
+        for ((i, piece) in pieces.withIndex()) {
+            val until = if (i + 1 < pieces.size) pieces[i + 1].t else Double.POSITIVE_INFINITY
+            val c = piece.c
+            var t = piece.t
+            var v = piece.v
+            var s = piece.s
+            while (true) {
+                out.add(GlidePiece(t, v + offset(v), s, c))
+                val x = bounds.firstOrNull { it.first > v + 1e-9 }?.first ?: break
+                val d = v - x
+                var u = Double.POSITIVE_INFINITY
+                if (Math.abs(c) < 1e-12) {
+                    if (s > 0.0) u = -d / s
+                } else {
+                    val disc = s * s - 4.0 * c * d
+                    if (disc >= 0.0) {
+                        val r = Math.sqrt(disc)
+                        for (root in doubleArrayOf((-s - r) / (2.0 * c), (-s + r) / (2.0 * c))) {
+                            if (root > 1e-9 && root < u) u = root
+                        }
+                    }
+                }
+                if (!u.isFinite() || t + u >= until - 1e-9) break
+                t += u
+                v = x
+                s += 2.0 * c * u
+            }
+        }
+        return out
     }
 
     /**

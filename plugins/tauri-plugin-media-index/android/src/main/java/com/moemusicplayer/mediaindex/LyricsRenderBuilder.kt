@@ -34,8 +34,14 @@ internal class PaintTextMetrics(sizePx: Float, weight: Int, fontFaces: List<Lyri
     }
 
     override fun spans(text: String, ranges: List<Pair<Int, Int>>): List<Pair<Double, Double>> = ranges.map { (a, b) ->
-        val start = a.coerceIn(0, text.length)
-        val end = b.coerceIn(start, text.length)
+        var start = a.coerceIn(0, text.length)
+        var end = b.coerceIn(start, text.length)
+        // The line's spaces take no time and show no sweep (`karaokeGlide`): a word's span leaves out its end spaces.
+        // A word of only spaces is timed by the file itself: it keeps its width.
+        if ((start until end).any { !text[it].isWhitespace() }) {
+            while (text[start].isWhitespace()) start++
+            while (text[end - 1].isWhitespace()) end--
+        }
         paint.measureText(text, 0, start).toDouble() to paint.measureText(text, 0, end).toDouble()
     }
 }

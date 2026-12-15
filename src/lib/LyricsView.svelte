@@ -540,8 +540,26 @@
     const widths = Array.from(node.children, (child) =>
       Array.from(child.getClientRects()).reduce((sum, rect) => sum + rect.width, 0),
     );
+    // The spaces at a word's two ends take no time and show no sweep: measure them so the word's span leaves them out.
+    const spaces = Array.from(node.children, (child): [number, number] => {
+      const text = child.firstChild;
+      const value = text?.textContent ?? '';
+      if (!text || text.nodeType !== Node.TEXT_NODE || value.length === 0) return [0, 0];
+      const lead = value.length - value.trimStart().length;
+      const trail = value.length - value.trimEnd().length;
+      const measure = (from: number, to: number) => {
+        if (to <= from) return 0;
+        const range = document.createRange();
+        range.setStart(text, from);
+        range.setEnd(text, to);
+        return Array.from(range.getClientRects()).reduce((sum, rect) => sum + rect.width, 0);
+      };
+      // A word of only spaces is timed by the file itself: it keeps its width, as on Windows and Android.
+      if (lead >= value.length) return [0, 0];
+      return [measure(0, lead), measure(value.length - trail, value.length)];
+    });
     const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const animation = karaokeLineAnimation(params.words, widths, params.position, params.offset, reduced);
+    const animation = karaokeLineAnimation(params.words, widths, params.position, params.offset, reduced, spaces);
     if (!animation) return;
     node.style.animationName = LYRIC_LINE_ANIMATION;
     node.style.animationDelay = `${animation.delayMs}ms`;
