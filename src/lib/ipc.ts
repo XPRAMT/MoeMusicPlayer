@@ -1067,7 +1067,7 @@ export interface VisualizerSettings {
   milkdrop: VisualizerMilkdropSettings;
   waveform: VisualizerWaveformSettings;
 }
-/** Horizontal waveform (ADR 0059): one lane draws the left/right mix, two lanes draw the left and the right channel. */
+/** Waveform (ADR 0059): one lane draws the left/right mix, two lanes draw the left and the right channel. */
 export interface VisualizerWaveformSettings extends VisualizerRibbonsSettings {
   /** 1..100, the height of the curve at a full-scale band as a share of the window height. */
   heightPercent: number;
@@ -1083,8 +1083,20 @@ export interface VisualizerWaveformSettings extends VisualizerRibbonsSettings {
   positionPercent: number;
   /** 0..100, the distance between the two lanes' rest lines (share of the window height); used only with two lanes. */
   gapPercent: number;
-  /** Show the frequency labels (Hz, on the band scale of the drawing) along the bottom of the window. */
+  /** Show the frequency labels (Hz, on the band scale of the drawing) along the bottom of the window (vertical: the left edge). */
   frequencyScale: boolean;
+  /** `horizontal`: bands from left to right, peaks up; `vertical`: bands from top to bottom, peaks right (the horizontal picture turned 90° clockwise; the position is then measured from the right edge). */
+  orientation: 'horizontal' | 'vertical';
+  /** The low bands at the right (vertical: the bottom) instead of the left (the top). */
+  flip: boolean;
+  /** What is drawn through the 48 bands: the smooth curve, 48 separate bars, or 48 steps without gaps. */
+  shape: 'curve' | 'bars' | 'steps';
+  /** 25..400, the thickness of the thin line (100 = the original line); used only without a fill. */
+  lineWidthPercent: number;
+  /** 0..200, the strength of the glow around the thin line (100 = the original glow); used only without a fill. */
+  glowPercent: number;
+  /** `gradient`: the flowing gradient from the text colour to the accent; `accent` / `text`: only that colour. */
+  colorMode: 'gradient' | 'accent' | 'text';
 }
 /** Community MilkDrop presets drawn by Butterchurn (ADR 0058); it uses only these settings. */
 export interface VisualizerMilkdropSettings {

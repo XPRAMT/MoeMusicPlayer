@@ -1,13 +1,15 @@
 ﻿<script lang="ts">
-  // The "horizontal waveform" effect style (ADR 0059): one or two curves through the 48 band levels, drawn by one
+  // The "waveform" effect style (ADR 0059): one or two curves through the 48 band levels, drawn by one
   // full-window WebGL 2 fragment shader on its own canvas, fixed over the whole window behind every now-playing
   // control (the same stacking as NowPlayingVisualizer). This component is mounted only while `settings.style` is
   // `waveform`. The data path is the one of the other styles: the `visualizer-bands` event (96 values, scaled by the
   // sensitivity), the shared smoothing (`stepVisualizerBands`) and the shared energy / bass / flow steps for the colour.
   // Each frame: one smoothing step, a 48 x 3 texture upload and one draw. Settings-derived uniforms are uploaded only
-  // when the settings change, the size only when the window changes.
-  // The optional frequency scale (`frequencyScale`) is a row of Hz labels along the bottom of the window, in the same
-  // layer; its x positions follow the band scale of the drawing (`frequencyScaleLabels`) at the event's `highHz`.
+  // when the settings change, the size only when the window changes. The orientation and the flip are shader uniforms
+  // (the canvas always has the window's size; nothing is rotated with CSS).
+  // The optional frequency scale (`frequencyScale`) is a row of Hz labels along the bottom of the window (vertical: a
+  // column along the left edge), in the same layer; the label places follow the band scale of the drawing
+  // (`frequencyScaleLabels`, with the orientation and the flip) at the event's `highHz`.
   // Runs (and asks Rust for bands) only while the effect is enabled, the overlay is open and the window is visible;
   // otherwise the rAF loop is stopped. Paused playback keeps it running on silence.
   import { onDestroy, onMount, untrack } from 'svelte';
@@ -37,6 +39,7 @@
     WAVEFORM_SCALE_HIGH_HZ,
     createWaveformUniforms,
     frequencyScaleLabels,
+    frequencyScaleLabelsInside,
     waveformCanvasSize,
     waveformTextureBytes,
     waveformUniforms,
@@ -55,7 +58,30 @@
   const values = $derived(settings.waveform);
   /** Upper edge of the highest band of the last frame (`visualizer-bands` `highHz`; min(20 kHz, Nyquist)). */
   let highHz = $state(WAVEFORM_SCALE_HIGH_HZ);
-  const scaleLabels = $derived(frequencyScaleLabels(highHz));
+  const scaleLabels = $derived(frequencyScaleLabels(highHz, values.orientation, values.flip));
+  // The vertical scale's visible band: its height and its CSS padding (the title bar / system bars, from the shared
+  // variables) and the label height, in CSS pixels; measured when the element appears, resizes or changes orientation.
+  let scaleElement = $state<HTMLDivElement | undefined>();
+  let scaleBox = $state({ height: 0, top: 0, bottom: 0, label: 0 });
+  const shownScaleLabels = $derived(frequencyScaleLabelsInside(scaleLabels, scaleBox));
+  $effect(() => {
+    const element = scaleElement;
+    void values.orientation;
+    if (!element) return;
+    const measure = () => {
+      const style = getComputedStyle(element);
+      scaleBox = {
+        height: element.clientHeight,
+        top: parseFloat(style.paddingTop) || 0,
+        bottom: parseFloat(style.paddingBottom) || 0,
+        label: parseFloat(style.lineHeight) || 0,
+      };
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  });
   const active = $derived(isVisualizerActive({
     enabled: settings.enabled,
     overlayOpen: open,
@@ -220,8 +246,14 @@
       context.uniform1f(uniforms.uFill, settingUniforms.fill);
       context.uniform1f(uniforms.uGrad, settingUniforms.grad);
       context.uniform1f(uniforms.uDirUp, settingUniforms.dirUp);
+      context.uniform1f(uniforms.uVertical, settingUniforms.vertical);
+      context.uniform1f(uniforms.uFlip, settingUniforms.flip);
       context.uniform1fv(uniforms.uAmp, settingUniforms.amp);
       context.uniform1f(uniforms.uOpacity, settingUniforms.opacity);
+      context.uniform1f(uniforms.uShape, settingUniforms.shape);
+      context.uniform1f(uniforms.uThick, settingUniforms.thick);
+      context.uniform1f(uniforms.uGlow, settingUniforms.glow);
+      context.uniform1f(uniforms.uColorMode, settingUniforms.colorMode);
       uniformsDirty = false;
     }
     if (colorsDirty) {
@@ -327,9 +359,12 @@
 
 <canvas bind:this={canvas} class="now-playing-visualizer" aria-hidden="true" hidden={!active}></canvas>
 {#if active && values.frequencyScale}
-  <div class="waveform-frequency-scale" aria-hidden="true">
-    {#each scaleLabels as entry (entry.label)}
-      <span style:left="{entry.leftPercent}%">{entry.label}</span>
+  <div bind:this={scaleElement} class="waveform-frequency-scale" class:is-vertical={values.orientation === 'vertical'} aria-hidden="true">
+    {#each shownScaleLabels as entry (entry.label)}
+      <span
+        style:left={entry.leftPercent === null ? null : `${entry.leftPercent}%`}
+        style:top={entry.topPercent === null ? null : `${entry.topPercent}%`}
+      >{entry.label}</span>
     {/each}
   </div>
 {/if}
@@ -368,5 +403,26 @@
     position: absolute;
     bottom: 0;
     transform: translateX(-50%);
+  }
+
+  /* Vertical: a column along the left edge (inside the system bar), over the whole window height like the canvas, so a
+     label's top percentage (of the padding box = the window height) is its band's y; each label is centred on it. The
+     padding is the visible band the labels must stay in: below the title bar (`--window-titlebar-height`, 0 without the
+     custom title bar) and the status bar, above the bottom system bar with the bottom gap of the horizontal scale. The
+     component reads it and leaves out a label that would reach outside (`frequencyScaleLabelsInside`). */
+  .waveform-frequency-scale.is-vertical {
+    top: 0;
+    right: auto;
+    bottom: 0;
+    left: calc(var(--android-safe-left) + var(--space-4));
+    height: auto;
+    padding-top: calc(var(--window-titlebar-height) + var(--android-safe-top) + var(--space-4));
+    padding-bottom: calc(var(--android-safe-bottom) + var(--space-4));
+  }
+
+  .waveform-frequency-scale.is-vertical span {
+    bottom: auto;
+    left: 0;
+    transform: translateY(-50%);
   }
 </style>

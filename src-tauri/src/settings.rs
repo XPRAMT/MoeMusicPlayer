@@ -1153,6 +1153,38 @@ pub enum VisualizerFillDirection {
     Down,
 }
 
+/// Which window axis the waveform's frequency axis runs along: `horizontal` puts the bands from left to right with the
+/// peaks pointing up; `vertical` puts them from top to bottom with the peaks pointing right (the horizontal picture
+/// turned 90 degrees clockwise).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VisualizerWaveOrientation {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+/// The shape drawn through the 48 band values: a smooth curve, 48 separate bars, or 48 steps without gaps.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VisualizerWaveShape {
+    #[default]
+    Curve,
+    Bars,
+    Steps,
+}
+
+/// The waveform's colour: the flowing gradient from the text colour to the accent, the accent only, or the text
+/// colour only.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VisualizerWaveColorMode {
+    #[default]
+    Gradient,
+    Accent,
+    Text,
+}
+
 /// How the `milkdrop` style picks its preset: it cycles through the installed presets, or stays on one.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -1226,7 +1258,11 @@ pub struct VisualizerMilkdrop {
 /// 100 = bottom edge): `lane_count` 1 draws the left/right mix on it; 2 draws the left channel at centre - gap / 2 and
 /// the right channel at centre + gap / 2 (`gap_percent`, share of the window height). `fill` false draws thin lines;
 /// `fill_direction` matters only for one filled lane. `frequency_scale` shows the frequency labels (Hz, on the band
-/// scale of the drawing) along the bottom of the window.
+/// scale of the drawing) along the bottom of the window (vertical: the left edge). `orientation` turns the picture
+/// (vertical: the position is measured from the right edge, the fill sides up / down become right / left); `flip` puts
+/// the low bands at the right (vertical: the bottom) instead of the left (the top). `shape` is the shape drawn
+/// through the bands; `line_width_percent` and `glow_percent` scale the thin line's core and glow (100 = the original
+/// look, used only without a fill); `color_mode` picks the gradient or one of its two colours.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VisualizerWaveform {
@@ -1242,6 +1278,12 @@ pub struct VisualizerWaveform {
     pub position_percent: u8,
     pub gap_percent: u8,
     pub frequency_scale: bool,
+    pub orientation: VisualizerWaveOrientation,
+    pub flip: bool,
+    pub shape: VisualizerWaveShape,
+    pub line_width_percent: u16,
+    pub glow_percent: u8,
+    pub color_mode: VisualizerWaveColorMode,
 }
 
 /// The real-time visual effect of the Now Playing page (ADR 0056), drawn over the whole window behind every control.
@@ -1271,6 +1313,10 @@ impl VisualizerSettings {
     pub const GAP_PERCENT_RANGE: (u8, u8) = (0, 100);
     /// How many waveform lanes are drawn.
     pub const LANE_COUNT_RANGE: (u8, u8) = (1, 2);
+    /// Thickness of the waveform's thin line (100 = the original line).
+    pub const LINE_WIDTH_PERCENT_RANGE: (u16, u16) = (25, 400);
+    /// Strength of the glow around the waveform's thin line (100 = the original glow, 0 = none).
+    pub const GLOW_PERCENT_RANGE: (u8, u8) = (0, 200);
     /// Speed of the motion (100 = the approved preview).
     pub const SPEED_PERCENT_RANGE: (u8, u8) = (10, 200);
     /// Height scale of the bands.
@@ -1342,6 +1388,11 @@ impl VisualizerSettings {
                     Self::POSITION_PERCENT_RANGE,
                 ),
                 gap_percent: within(self.waveform.gap_percent, Self::GAP_PERCENT_RANGE),
+                line_width_percent: self.waveform.line_width_percent.clamp(
+                    Self::LINE_WIDTH_PERCENT_RANGE.0,
+                    Self::LINE_WIDTH_PERCENT_RANGE.1,
+                ),
+                glow_percent: within(self.waveform.glow_percent, Self::GLOW_PERCENT_RANGE),
                 ..self.waveform
             },
             style: self.style.shown(),
@@ -1414,6 +1465,12 @@ impl Default for VisualizerWaveform {
             position_percent: 50,
             gap_percent: 50,
             frequency_scale: false,
+            orientation: VisualizerWaveOrientation::Horizontal,
+            flip: false,
+            shape: VisualizerWaveShape::Curve,
+            line_width_percent: 100,
+            glow_percent: 100,
+            color_mode: VisualizerWaveColorMode::Gradient,
         }
     }
 }
@@ -1673,6 +1730,24 @@ pub fn lenient_visualizer(value: Option<&serde_json::Value>) -> VisualizerSettin
                 .and_then(|object| object.get("frequencyScale"))
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(d_waveform.frequency_scale),
+            orientation: choice(waveform.and_then(|object| object.get("orientation")))
+                .unwrap_or(d_waveform.orientation),
+            flip: waveform
+                .and_then(|object| object.get("flip"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(d_waveform.flip),
+            shape: choice(waveform.and_then(|object| object.get("shape")))
+                .unwrap_or(d_waveform.shape),
+            line_width_percent: waveform
+                .and_then(|object| object.get("lineWidthPercent"))
+                .and_then(serde_json::Value::as_f64)
+                .filter(|value| value.is_finite())
+                .map_or(d_waveform.line_width_percent, |value| {
+                    value.round().clamp(0.0, f64::from(u16::MAX)) as u16
+                }),
+            glow_percent: waveform_number("glowPercent", d_waveform.glow_percent),
+            color_mode: choice(waveform.and_then(|object| object.get("colorMode")))
+                .unwrap_or(d_waveform.color_mode),
         },
     }
     .normalized()
@@ -5422,12 +5497,33 @@ mod tests {
         );
         assert_eq!(VisualizerSettings::LANE_COUNT_RANGE, range("laneCount"));
         assert_eq!(VisualizerSettings::GAP_PERCENT_RANGE, range("gapPercent"));
+        assert_eq!(VisualizerSettings::GLOW_PERCENT_RANGE, range("glowPercent"));
+        let line_width = fixture["ranges"]["lineWidthPercent"].as_array().unwrap();
+        assert_eq!(
+            VisualizerSettings::LINE_WIDTH_PERCENT_RANGE,
+            (
+                line_width[0].as_u64().unwrap() as u16,
+                line_width[1].as_u64().unwrap() as u16
+            )
+        );
+        for value in fixture["shapes"].as_array().unwrap() {
+            let parsed: VisualizerWaveShape = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
+        }
+        for value in fixture["colorModes"].as_array().unwrap() {
+            let parsed: VisualizerWaveColorMode = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
+        }
         for value in fixture["fillStyles"].as_array().unwrap() {
             let parsed: VisualizerFillStyle = serde_json::from_value(value.clone()).unwrap();
             assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
         }
         for value in fixture["fillDirections"].as_array().unwrap() {
             let parsed: VisualizerFillDirection = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
+        }
+        for value in fixture["orientations"].as_array().unwrap() {
+            let parsed: VisualizerWaveOrientation = serde_json::from_value(value.clone()).unwrap();
             assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
         }
         let angle = fixture["ranges"]["angleDeg"].as_array().unwrap();
@@ -5639,6 +5735,14 @@ mod tests {
         // Centre 50 and gap 50: two lanes rest at 25 and 75 like the old default lanes.
         assert_eq!((defaults.position_percent, defaults.gap_percent), (50, 50));
         assert!(!defaults.frequency_scale);
+        assert_eq!(defaults.orientation, VisualizerWaveOrientation::Horizontal);
+        assert!(!defaults.flip);
+        assert_eq!(defaults.shape, VisualizerWaveShape::Curve);
+        assert_eq!(
+            (defaults.line_width_percent, defaults.glow_percent),
+            (100, 100)
+        );
+        assert_eq!(defaults.color_mode, VisualizerWaveColorMode::Gradient);
         // A file from before the style existed has no waveform object; legacy top-level keys never seed it.
         let old = lenient_visualizer(Some(&serde_json::json!({
             "style": "ring",
@@ -5661,7 +5765,13 @@ mod tests {
                 "fillDirection": "up",
                 "positionPercent": 40,
                 "gapPercent": 30,
-                "frequencyScale": true
+                "frequencyScale": true,
+                "orientation": "vertical",
+                "flip": true,
+                "shape": "bars",
+                "lineWidthPercent": 250,
+                "glowPercent": 150,
+                "colorMode": "accent"
             }
         })));
         assert_eq!(read.style, VisualizerStyle::Waveform);
@@ -5680,13 +5790,75 @@ mod tests {
                 position_percent: 40,
                 gap_percent: 30,
                 frequency_scale: true,
+                orientation: VisualizerWaveOrientation::Vertical,
+                flip: true,
+                shape: VisualizerWaveShape::Bars,
+                line_width_percent: 250,
+                glow_percent: 150,
+                color_mode: VisualizerWaveColorMode::Accent,
             }
         );
         // A malformed value is the default.
         let malformed = lenient_visualizer(Some(&serde_json::json!({
-            "waveform": { "frequencyScale": "yes" }
+            "waveform": {
+                "frequencyScale": "yes",
+                "orientation": "diagonal",
+                "flip": 1,
+                "shape": "dots",
+                "lineWidthPercent": "thick",
+                "glowPercent": null,
+                "colorMode": 2
+            }
         })));
+        assert_eq!(malformed.waveform.shape, VisualizerWaveShape::Curve);
+        assert_eq!(malformed.waveform.line_width_percent, 100);
+        assert_eq!(malformed.waveform.glow_percent, 100);
+        assert_eq!(
+            malformed.waveform.color_mode,
+            VisualizerWaveColorMode::Gradient
+        );
+        // Every listed value is read; the numbers are clamped to their ranges.
+        for (shape, expected) in [
+            ("curve", VisualizerWaveShape::Curve),
+            ("bars", VisualizerWaveShape::Bars),
+            ("steps", VisualizerWaveShape::Steps),
+        ] {
+            let read =
+                lenient_visualizer(Some(&serde_json::json!({ "waveform": { "shape": shape } })));
+            assert_eq!(read.waveform.shape, expected);
+        }
+        for (color_mode, expected) in [
+            ("gradient", VisualizerWaveColorMode::Gradient),
+            ("accent", VisualizerWaveColorMode::Accent),
+            ("text", VisualizerWaveColorMode::Text),
+        ] {
+            let read = lenient_visualizer(Some(
+                &serde_json::json!({ "waveform": { "colorMode": color_mode } }),
+            ));
+            assert_eq!(read.waveform.color_mode, expected);
+        }
+        for (line_width, glow, expected) in [
+            (0.0, -5.0, (25, 0)),
+            (24.4, 0.0, (25, 0)),
+            (400.4, 200.4, (400, 200)),
+            (100_000.0, 900.0, (400, 200)),
+            (33.6, 12.6, (34, 13)),
+        ] {
+            let read = lenient_visualizer(Some(&serde_json::json!({
+                "waveform": { "lineWidthPercent": line_width, "glowPercent": glow }
+            })));
+            assert_eq!(
+                (read.waveform.line_width_percent, read.waveform.glow_percent),
+                expected,
+                "{line_width} {glow}"
+            );
+        }
         assert!(!malformed.waveform.frequency_scale);
+        assert_eq!(
+            malformed.waveform.orientation,
+            VisualizerWaveOrientation::Horizontal
+        );
+        assert!(!malformed.waveform.flip);
         // The per-lane keys of the first version (enabled / fill / fillStyle / fillDirection) are ignored.
         let legacy = lenient_visualizer(Some(&serde_json::json!({
             "waveform": {
@@ -5850,6 +6022,12 @@ mod tests {
         assert_eq!(saved["waveform"]["fillDirection"], "up");
         assert_eq!(saved["waveform"]["positionPercent"], 40);
         assert_eq!(saved["waveform"]["gapPercent"], 30);
+        assert_eq!(saved["waveform"]["orientation"], "vertical");
+        assert_eq!(saved["waveform"]["flip"], true);
+        assert_eq!(saved["waveform"]["shape"], "bars");
+        assert_eq!(saved["waveform"]["lineWidthPercent"], 250);
+        assert_eq!(saved["waveform"]["glowPercent"], 150);
+        assert_eq!(saved["waveform"]["colorMode"], "accent");
         assert!(
             saved["waveform"].get("lanes").is_none(),
             "the old lanes are not written"
@@ -5864,7 +6042,11 @@ mod tests {
         direct.waveform.lane_count = 7;
         direct.waveform.position_percent = 200;
         direct.waveform.gap_percent = 255;
+        direct.waveform.line_width_percent = 9;
+        direct.waveform.glow_percent = 255;
         let direct = direct.normalized();
+        assert_eq!(direct.waveform.line_width_percent, 25);
+        assert_eq!(direct.waveform.glow_percent, 200);
         assert_eq!(direct.waveform.height_percent, 1);
         assert_eq!(direct.waveform.lane_count, 2);
         assert_eq!(direct.waveform.position_percent, 100);

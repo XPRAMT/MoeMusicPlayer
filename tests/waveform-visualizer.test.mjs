@@ -6,13 +6,22 @@ import {
   DEFAULT_VISUALIZER_SETTINGS,
   VISUALIZER_GAP_PERCENT_MAX,
   VISUALIZER_GAP_PERCENT_MIN,
+  VISUALIZER_GLOW_PERCENT_MAX,
+  VISUALIZER_GLOW_PERCENT_MIN,
+  VISUALIZER_LINE_WIDTH_PERCENT_MAX,
+  VISUALIZER_LINE_WIDTH_PERCENT_MIN,
   VISUALIZER_STYLE_KEYS,
+  VISUALIZER_WAVE_COLOR_MODES,
+  VISUALIZER_WAVE_SHAPES,
   normalizeVisualizerSettings,
   visualizerShownSliderKeys,
   visualizerStyleSettings,
   withVisualizerStyleValues,
 } from '../src/lib/now-playing-visualizer.js';
 import {
+  WAVEFORM_COLOR_ACCENT,
+  WAVEFORM_COLOR_GRADIENT,
+  WAVEFORM_COLOR_TEXT,
   WAVEFORM_FRAGMENT_SHADER,
   WAVEFORM_MAX_DPR,
   WAVEFORM_PEAK_DOWN,
@@ -20,6 +29,9 @@ import {
   WAVEFORM_ROW_LEFT,
   WAVEFORM_ROW_MIXED,
   WAVEFORM_ROW_RIGHT,
+  WAVEFORM_SHAPE_BARS,
+  WAVEFORM_SHAPE_CURVE,
+  WAVEFORM_SHAPE_STEPS,
   WAVEFORM_TEXTURE_BYTES,
   WAVEFORM_UNIFORMS,
   WAVEFORM_VERTEX_SHADER,
@@ -44,9 +56,19 @@ test('waveform defaults: the shared fixture, one filled lane at the centre 50 %,
   assert.deepEqual(defaults, {
     heightPercent: 18, speedPercent: 100, sensitivityPercent: 100, opacityPercent: 85, smoothingPercent: 60,
     laneCount: 1, fill: true, fillStyle: 'center', fillDirection: 'down', positionPercent: 50, gapPercent: 50,
-    frequencyScale: false,
+    frequencyScale: false, orientation: 'horizontal', flip: false,
+    shape: 'curve', lineWidthPercent: 100, glowPercent: 100, colorMode: 'gradient',
   });
-  assert.deepEqual(fixture.styleKeys.waveform, ['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'fillDirection', 'positionPercent', 'gapPercent', 'frequencyScale']);
+  assert.deepEqual(fixture.styleKeys.waveform, ['heightPercent', 'speedPercent', 'sensitivityPercent', 'opacityPercent', 'smoothingPercent', 'laneCount', 'fill', 'fillStyle', 'fillDirection', 'positionPercent', 'gapPercent', 'frequencyScale', 'orientation', 'flip', 'shape', 'lineWidthPercent', 'glowPercent', 'colorMode']);
+  assert.deepEqual(fixture.orientations, ['horizontal', 'vertical']);
+  assert.deepEqual(fixture.shapes, ['curve', 'bars', 'steps']);
+  assert.deepEqual([...VISUALIZER_WAVE_SHAPES], fixture.shapes);
+  assert.deepEqual(fixture.colorModes, ['gradient', 'accent', 'text']);
+  assert.deepEqual([...VISUALIZER_WAVE_COLOR_MODES], fixture.colorModes);
+  assert.deepEqual(fixture.ranges.lineWidthPercent, [25, 400]);
+  assert.deepEqual([VISUALIZER_LINE_WIDTH_PERCENT_MIN, VISUALIZER_LINE_WIDTH_PERCENT_MAX], fixture.ranges.lineWidthPercent);
+  assert.deepEqual(fixture.ranges.glowPercent, [0, 200]);
+  assert.deepEqual([VISUALIZER_GLOW_PERCENT_MIN, VISUALIZER_GLOW_PERCENT_MAX], fixture.ranges.glowPercent);
   assert.deepEqual(JSON.parse(JSON.stringify(VISUALIZER_STYLE_KEYS.waveform)), fixture.styleKeys.waveform);
   assert.equal(fixture.laneKeys, undefined, 'no per-lane settings any more');
   assert.deepEqual(fixture.fillStyles, ['center', 'edge']);
@@ -68,15 +90,34 @@ test('waveform settings normalize like the Rust lenient_visualizer: clamped, who
   const stored = wave({
     heightPercent: 12, speedPercent: 50, sensitivityPercent: 70, opacityPercent: 40, smoothingPercent: 10,
     laneCount: 2, fill: false, fillStyle: 'edge', fillDirection: 'up', positionPercent: 40, gapPercent: 30,
-    frequencyScale: true,
+    frequencyScale: true, orientation: 'vertical', flip: true,
+    shape: 'bars', lineWidthPercent: 250, glowPercent: 150, colorMode: 'accent',
   });
   assert.deepEqual(stored, {
     heightPercent: 12, speedPercent: 50, sensitivityPercent: 70, opacityPercent: 40, smoothingPercent: 10,
     laneCount: 2, fill: false, fillStyle: 'edge', fillDirection: 'up', positionPercent: 40, gapPercent: 30,
-    frequencyScale: true,
+    frequencyScale: true, orientation: 'vertical', flip: true,
+    shape: 'bars', lineWidthPercent: 250, glowPercent: 150, colorMode: 'accent',
   });
+  // The shape and the colour mode are one of their names; anything else is the default (like Rust).
+  for (const shape of VISUALIZER_WAVE_SHAPES) assert.equal(wave({ shape }).shape, shape);
+  for (const shape of ['dots', 'Bars', 1, null, {}, ['bars']]) assert.equal(wave({ shape }).shape, 'curve', JSON.stringify(shape));
+  for (const colorMode of VISUALIZER_WAVE_COLOR_MODES) assert.equal(wave({ colorMode }).colorMode, colorMode);
+  for (const colorMode of ['rainbow', 'Accent', 2, null, {}, ['text']]) assert.equal(wave({ colorMode }).colorMode, 'gradient', JSON.stringify(colorMode));
+  // The line thickness (25..400) and the glow (0..200) are rounded and clamped; a value that is no number is the default 100.
+  const look = (lineWidthPercent, glowPercent) => { const w = wave({ lineWidthPercent, glowPercent }); return [w.lineWidthPercent, w.glowPercent]; };
+  assert.deepEqual(look(0, -5), [25, 0]);
+  assert.deepEqual(look(24.4, 0), [25, 0]);
+  assert.deepEqual(look(400.4, 200.4), [400, 200]);
+  assert.deepEqual(look(100000, 900), [400, 200]);
+  assert.deepEqual(look(33.6, 12.6), [34, 13]);
+  assert.deepEqual(look('thick', null), [100, 100]);
+  assert.deepEqual(look(Number.NaN, {}), [100, 100]);
   // The frequency scale is a boolean; anything else is the default (like Rust).
   for (const frequencyScale of ['yes', 1, null, {}]) assert.equal(wave({ frequencyScale }).frequencyScale, false, JSON.stringify(frequencyScale));
+  // The orientation is one of its two names and the flip a boolean; anything else is the default (like Rust).
+  for (const orientation of ['diagonal', 'Vertical', 1, null, {}]) assert.equal(wave({ orientation }).orientation, 'horizontal', JSON.stringify(orientation));
+  for (const flip of ['yes', 1, null, {}]) assert.equal(wave({ flip }).flip, false, JSON.stringify(flip));
   const clamped = wave({
     heightPercent: 500, speedPercent: 1, sensitivityPercent: 0, opacityPercent: 900, smoothingPercent: -4, laneCount: 9,
     positionPercent: 400, gapPercent: 101,
@@ -225,6 +266,82 @@ test('uniforms: the flags the shader branches on', () => {
   assert.deepEqual(flags({ laneCount: 2, fill: false }), [1, 0, 0, 0]);
 });
 
+test('uniforms: the shape, the line thickness, the glow and the colour mode; the defaults are the original picture', () => {
+  const look = (patch) => { const u = uniformsOf(patch); return [u.shape, u.thick, u.glow, u.colorMode]; };
+  assert.deepEqual(look({}), [WAVEFORM_SHAPE_CURVE, 1, 1, WAVEFORM_COLOR_GRADIENT]);
+  assert.deepEqual([WAVEFORM_SHAPE_CURVE, WAVEFORM_SHAPE_BARS, WAVEFORM_SHAPE_STEPS], [0, 1, 2]);
+  assert.deepEqual([WAVEFORM_COLOR_GRADIENT, WAVEFORM_COLOR_ACCENT, WAVEFORM_COLOR_TEXT], [0, 1, 2]);
+  assert.deepEqual(look({ shape: 'bars', colorMode: 'accent' }), [WAVEFORM_SHAPE_BARS, 1, 1, WAVEFORM_COLOR_ACCENT]);
+  assert.deepEqual(look({ shape: 'steps', colorMode: 'text' }), [WAVEFORM_SHAPE_STEPS, 1, 1, WAVEFORM_COLOR_TEXT]);
+  // thick = lineWidthPercent / 100, glow = glowPercent / 100, over the whole ranges (0 glow stays 0).
+  assert.deepEqual(look({ lineWidthPercent: 25, glowPercent: 0 }).slice(1, 3), [0.25, 0]);
+  assert.deepEqual(look({ lineWidthPercent: 400, glowPercent: 200 }).slice(1, 3), [4, 2]);
+  assert.deepEqual(look({ lineWidthPercent: 250, glowPercent: 150 }).slice(1, 3), [2.5, 1.5]);
+  // A value without the new keys (not normalized) still draws the original picture.
+  const bare = waveformUniforms(/** @type {any} */ ({ laneCount: 1, fill: false, positionPercent: 50, heightPercent: 18, opacityPercent: 85 }), createWaveformUniforms());
+  assert.deepEqual([bare.shape, bare.thick, bare.glow, bare.colorMode], [0, 1, 1, 0]);
+  // They never change the geometry.
+  const geometry = (u) => JSON.stringify({ row: [...u.row], pos: [...u.pos], sign: [...u.sign], amp: [...u.amp], two: u.two, fill: u.fill, grad: u.grad, dirUp: u.dirUp, vertical: u.vertical, flip: u.flip, opacity: u.opacity });
+  assert.equal(geometry(uniformsOf({ shape: 'bars', lineWidthPercent: 400, glowPercent: 0, colorMode: 'text' })), geometry(uniformsOf({})));
+});
+
+test('uniforms: the orientation and the flip are two flags; every other uniform is the same in all four pictures', () => {
+  const base = { laneCount: 2, positionPercent: 40, gapPercent: 30, heightPercent: 70, fillStyle: 'edge' };
+  const of = (patch) => uniformsOf({ ...base, ...patch });
+  assert.deepEqual([of({}).vertical, of({}).flip], [0, 0], 'the defaults: horizontal, not flipped');
+  assert.deepEqual([of({ orientation: 'vertical' }).vertical, of({ orientation: 'vertical' }).flip], [1, 0]);
+  assert.deepEqual([of({ flip: true }).vertical, of({ flip: true }).flip], [0, 1]);
+  assert.deepEqual([of({ orientation: 'vertical', flip: true }).vertical, of({ orientation: 'vertical', flip: true }).flip], [1, 1]);
+  const plain = (u) => JSON.stringify({ ...u, row: [...u.row], pos: [...u.pos], sign: [...u.sign], amp: [...u.amp], vertical: 0, flip: 0 });
+  for (const patch of [{ orientation: 'vertical' }, { flip: true }, { orientation: 'vertical', flip: true }]) {
+    assert.equal(plain(of(patch)), plain(of({})), JSON.stringify(patch));
+  }
+});
+
+test('shaders: the drawing frame turns the horizontal picture 90° clockwise for vertical; the flip reverses the frequency axis', () => {
+  const main = WAVEFORM_FRAGMENT_SHADER.slice(WAVEFORM_FRAGMENT_SHADER.indexOf('void main(){'));
+  const lines = [
+    'vec2 top = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);',
+    'res = uVertical > 0.5 ? uRes.yx : uRes;',
+    'float x = uVertical > 0.5 ? top.y : top.x;',
+    'float y = uVertical > 0.5 ? uRes.x - top.x : top.y;',
+    'if (uFlip > 0.5) x = res.x - x;',
+  ];
+  let at = 0;
+  for (const line of lines) {
+    const next = main.indexOf(line, at);
+    assert.ok(next >= 0, line);
+    at = next + line.length;
+  }
+  assert.ok(at < main.indexOf('float feather'), 'the frame is set before anything is drawn');
+  // Below the mapping, everything is in the frame: the canvas size uRes is not used any more.
+  assert.ok(!/uRes/.test(main.slice(at)), 'no uRes after the mapping');
+  assert.ok(!/uRes/.test(WAVEFORM_FRAGMENT_SHADER.slice(0, WAVEFORM_FRAGMENT_SHADER.indexOf('void main(){')).replace('uniform vec2 uRes;', '')), 'no uRes in the helpers');
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /\nvec2 res;\n/);
+  // A JavaScript model of those five lines on a 300 x 200 canvas: where the frame's corners land on the window
+  // (window px from the top-left; frame x = along the frequency axis, frame y = 0 where an up peak points).
+  const frame = (vertical, flip, wx, wy) => {
+    const W = 300; const H = 200;
+    const res = vertical ? [H, W] : [W, H];
+    let x = vertical ? wy : wx;
+    const y = vertical ? W - wx : wy;
+    if (flip) x = res[0] - x;
+    return { res, x, y };
+  };
+  // Horizontal: low bands (x 0) at the left; the frame top (y 0, where an up peak points) is the window top.
+  assert.deepEqual(frame(false, false, 0, 0), { res: [300, 200], x: 0, y: 0 });
+  assert.deepEqual(frame(false, true, 0, 0), { res: [300, 200], x: 300, y: 0 }, 'flipped: low bands at the right');
+  // Vertical: low bands at the top; the frame top (y 0) is the window's right edge, the frame bottom its left edge.
+  assert.deepEqual(frame(true, false, 300, 0), { res: [200, 300], x: 0, y: 0 });
+  assert.deepEqual(frame(true, false, 0, 200), { res: [200, 300], x: 200, y: 300 });
+  assert.deepEqual(frame(true, true, 300, 0), { res: [200, 300], x: 200, y: 0 }, 'flipped: low bands at the bottom');
+  // positionPercent p puts a rest line at y = p * res.y: vertical 0 % is the right edge, 100 % the left edge.
+  assert.equal(frame(true, false, 300, 50).y / 300, 0);
+  assert.equal(frame(true, false, 0, 50).y / 300, 1);
+  // The thin-line grid and the dpr widths are in frame units, so they run along the frequency axis in both orientations.
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /float px = floor\(x \/ s\) \* s - 24\.0 \* s;/);
+});
+
 test('texture bytes: row 0 the mix of both channels, row 1 the left, row 2 the right', () => {
   assert.equal(WAVEFORM_TEXTURE_BYTES, 144);
   const shown = new Float32Array(96);
@@ -260,23 +377,35 @@ test('shaders: the thin-line polyline is aligned to a fixed grid, not to each pi
 });
 
 test('shaders: every smoothstep has its first edge below its second (GLSL ES leaves edge0 >= edge1 undefined)', () => {
-  const env = { uDpr: 2, feather: 52 };
-  const value = (expr) => {
-    const text = expr.trim();
-    const match = text.match(/^([0-9.]+|[A-Za-z]\w*)(?: \* ([0-9.]+|[A-Za-z]\w*))?$/);
-    assert.ok(match, `smoothstep edge "${text}" must be a number, a known name or their product`);
-    const factor = (token) => {
-      if (/^[0-9.]+$/.test(token)) return Number(token);
-      assert.ok(token in env, `smoothstep edge uses unknown name "${token}"`);
-      return env[token];
-    };
-    return factor(match[1]) * (match[2] ? factor(match[2]) : 1);
-  };
+  // The thin line's core edges are the two locals core0 / core1; they are checked over the whole 線條粗細 range.
+  const core = WAVEFORM_FRAGMENT_SHADER.match(/float core0 = max\(([0-9.]+) \+ ([0-9.]+) \* \(uThick - 1\.0\), 0\.0\) \* uDpr;\s*float core1 = \(([0-9.]+) \+ ([0-9.]+) \* \(uThick - 1\.0\)\) \* uDpr;/);
+  assert.ok(core, 'the core edges are core0 and core1');
+  const [base0, slope0, base1, slope1] = core.slice(1).map(Number);
   const calls = [...WAVEFORM_FRAGMENT_SHADER.matchAll(/smoothstep\(([^,()]+),([^,()]+),/g)];
+  assert.equal(calls.length, (WAVEFORM_FRAGMENT_SHADER.match(/smoothstep\(/g) ?? []).length, 'every smoothstep has plain edges this test can read');
   assert.ok(calls.length >= 5);
-  for (const [, edge0, edge1] of calls) {
-    assert.ok(value(edge0) < value(edge1), `smoothstep(${edge0.trim()}, ${edge1.trim()}, …) has edge0 >= edge1`);
+  assert.ok(calls.some(([, edge0, edge1]) => edge0.trim() === 'core0' && edge1.trim() === 'core1'));
+  for (const thickPercent of [VISUALIZER_LINE_WIDTH_PERCENT_MIN, 50, 69, 70, 100, VISUALIZER_LINE_WIDTH_PERCENT_MAX]) {
+    const uDpr = 2;
+    const uThick = thickPercent / 100;
+    const env = { uDpr, feather: 52, core0: Math.max(base0 + slope0 * (uThick - 1), 0) * uDpr, core1: (base1 + slope1 * (uThick - 1)) * uDpr };
+    const value = (expr) => {
+      const text = expr.trim();
+      const match = text.match(/^([0-9.]+|[A-Za-z]\w*)(?: \* ([0-9.]+|[A-Za-z]\w*))?$/);
+      assert.ok(match, `smoothstep edge "${text}" must be a number, a known name or their product`);
+      const factor = (token) => {
+        if (/^[0-9.]+$/.test(token)) return Number(token);
+        assert.ok(token in env, `smoothstep edge uses unknown name "${token}"`);
+        return env[token];
+      };
+      return factor(match[1]) * (match[2] ? factor(match[2]) : 1);
+    };
+    for (const [, edge0, edge1] of calls) {
+      assert.ok(value(edge0) < value(edge1), `smoothstep(${edge0.trim()}, ${edge1.trim()}, …) has edge0 >= edge1 at 線條粗細 ${thickPercent} %`);
+    }
   }
+  // 線條粗細 100 % is exactly the original line (the edges 0.4 dpr and 2.2 dpr); both edges move by 1.3 dpr per 100 %.
+  assert.deepEqual([base0, slope0, base1, slope1], [0.4, 1.3, 2.2, 1.3]);
 });
 
 test('shaders: GLSL ES 3.00, one program for one and two lines, the approved look, every uniform declared', () => {
@@ -286,30 +415,37 @@ test('shaders: GLSL ES 3.00, one program for one and two lines, the approved loo
   for (const name of WAVEFORM_UNIFORMS) assert.match(WAVEFORM_FRAGMENT_SHADER, new RegExp(`\\b${name}\\b`), name);
   // 48 bands in a 48 x 3 texture, fetched exactly and interpolated with a Catmull-Rom cubic across the window.
   assert.match(WAVEFORM_FRAGMENT_SHADER, /texelFetch\(uBands, ivec2\(clamp\(i, 0, 47\), row\), 0\)/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /clamp\(x \/ uRes\.x, 0\.0, 1\.0\) \* 47\.0/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /clamp\(x \/ res\.x, 0\.0, 1\.0\) \* 47\.0/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /\(2\.0 \* p0 - 5\.0 \* p1 \+ 4\.0 \* p2 - p3\)/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /return max\(h, 0\.0\);/);
   // The curve: rest line plus a signed level times the line's own amplitude (a share of the window height).
   assert.match(WAVEFORM_FRAGMENT_SHADER, /uniform float uRow\[2\], uPos\[2\], uSign\[2\], uAmp\[2\];/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /uPos\[k\] \* uRes\.y \+ uSign\[k\] \* level\(x, int\(uRow\[k\] \+ 0\.5\)\) \* uAmp\[k\] \* uRes\.y/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /uPos\[k\] \* res\.y \+ uSign\[k\] \* level\(x, int\(uRow\[k\] \+ 0\.5\)\) \* uAmp\[k\] \* res\.y/);
   assert.match(component, /context\.uniform1fv\(uniforms\.uAmp, settingUniforms\.amp\);/);
   // Thin lines: 48 segments of 2·dpr device pixels (±48·dpr), vertices on a fixed grid, a core and a glow.
   assert.match(WAVEFORM_FRAGMENT_SHADER, /float s = 2\.0 \* uDpr;/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /float px = floor\(x \/ s\) \* s - 24\.0 \* s;/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /for \(int i = 0; i < 48; i\+\+\)/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /1\.0 - smoothstep\(0\.4 \* uDpr, 2\.2 \* uDpr, best\) \+ exp\(-best \/ \(14\.0 \* uDpr\)\) \* 0\.35/);
+  // uThick 1 gives the original edges 0.4 dpr and 2.2 dpr, uGlow 1 the original glow factor 0.35.
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /float core0 = max\(0\.4 \+ 1\.3 \* \(uThick - 1\.0\), 0\.0\) \* uDpr;\s*float core1 = \(2\.2 \+ 1\.3 \* \(uThick - 1\.0\)\) \* uDpr;\s*return 1\.0 - smoothstep\(core0, core1, best\) \+ exp\(-best \/ \(14\.0 \* uDpr\)\) \* 0\.35 \* uGlow;/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /strength = lineStrength\(0, x, y\);\s*if \(uTwo > 0\.5\) strength \+= lineStrength\(1, x, y\);/);
   // The edge shading, the 26-pixel feather and the centre shadings.
   assert.match(WAVEFORM_FRAGMENT_SHADER, /float feather = 26\.0 \* uDpr;/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /0\.04 \+ 0\.62 \* exp\(-d \/ \(uRes\.y \* 0\.2\)\)/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /smoothstep\(0\.0, feather, y0 - y\) \* edgeWeight\(y\) \+ smoothstep\(0\.0, feather, y - y1\) \* edgeWeight\(uRes\.y - y\)/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /0\.04 \+ 0\.62 \* exp\(-d \/ \(res\.y \* 0\.2\)\)/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /smoothstep\(0\.0, feather, y0 - y\) \* edgeWeight\(y\) \+ smoothstep\(0\.0, feather, y - y1\) \* edgeWeight\(res\.y - y\)/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /smoothstep\(0\.0, feather, min\(y - y0, y1 - y\)\)/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /inside \* \(0\.18 \+ 0\.5 \* \(1\.0 - clamp\(abs\(y - 0\.5 \* \(y0 \+ y1\)\) \/ halfBand, 0\.0, 1\.0\)\)\)/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /f \* \(0\.22 \+ 0\.5 \* exp\(-depth \/ \(uRes\.y \* 0\.22\)\)\)/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /f \* \(0\.22 \+ 0\.5 \* exp\(-depth \/ \(res\.y \* 0\.22\)\)\)/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /uDirUp > 0\.5 \? yc - y : y - yc/);
   // One flowing colour, premultiplied alpha, no colour-contrast handling.
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /sin\(x \/ uRes\.x \* 9\.4248 \+ uFlow\)/);
-  assert.match(WAVEFORM_FRAGMENT_SHADER, /mix\(uA, uB, t\) \* \(1\.0 \+ uBeat \* 0\.6\)/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /sin\(x \/ res\.x \* 9\.4248 \+ uFlow\)/);
+  // The colour mode: the gradient (0), only the accent uB (1), only the text colour uA (2).
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /vec3 col = \(uColorMode < 0\.5 \? mix\(uA, uB, t\) : \(uColorMode < 1\.5 \? uB : uA\)\) \* \(1\.0 \+ uBeat \* 0\.6\);/);
+  // The shape: bars and steps read one band per cell of 48 equal cells; bars keep the middle 14 %..86 % of a cell; the curve is untouched.
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /uniform float uShape, uThick, uGlow, uColorMode;/);
+  assert.match(WAVEFORM_FRAGMENT_SHADER, /float level\(float x, int row\)\{\s*if \(uShape > 0\.5\) \{[^}]*float c = clamp\(x \/ res\.x, 0\.0, 0\.99999\) \* 48\.0;\s*float v = band\(int\(floor\(c\)\), row\);\s*if \(uShape > 1\.5\) return v;\s*float f = fract\(c\);\s*return \(f > 0\.14 && f < 0\.86\) \? v : 0\.0;\s*\}\s*float p = clamp\(x \/ res\.x, 0\.0, 1\.0\) \* 47\.0;/);
+  for (const name of ['uShape', 'uThick', 'uGlow', 'uColorMode']) assert.ok(WAVEFORM_UNIFORMS.includes(name), name);
+  assert.match(component, /if \(uniformsDirty\) \{[\s\S]*?context\.uniform1f\(uniforms\.uShape, settingUniforms\.shape\);\s*context\.uniform1f\(uniforms\.uThick, settingUniforms\.thick\);\s*context\.uniform1f\(uniforms\.uGlow, settingUniforms\.glow\);\s*context\.uniform1f\(uniforms\.uColorMode, settingUniforms\.colorMode\);\s*uniformsDirty = false;/);
   assert.match(WAVEFORM_FRAGMENT_SHADER, /outColor = vec4\(col \* a, a\);/);
 });
 
@@ -369,70 +505,154 @@ test('App mounts exactly one effect component, the waveform one as the first chi
   assert.equal((app.match(/<MilkdropVisualizer\b/g) ?? []).length, 1);
 });
 
-test('the 特效 tab: the waveform style shows 條數, 填滿, the fill choices only while it applies, 波形高度, 垂直位置 and (two lanes) 間距', () => {
+/** The 特效 tab's source and the waveform block: its four titled groups, right after the style cards. */
+function effectsTab() {
   const start = app.indexOf("{#if visibleNowPlayingSettingsTab === 'effects'}");
   const end = app.indexOf("{:else if settingsSection === 'lyrics'}", start);
   const tab = app.slice(start, end);
-  const block = tab.slice(tab.indexOf("{#if visualizerSettings.style === 'waveform'}"), tab.indexOf("{#if visualizerSettings.style === 'milkdrop'}\n                    {#if milkdropUnavailable}"));
-  assert.ok(block.length > 500);
-  // The old per-lane controls and the two-lane note are gone.
-  assert.ok(!/lane\.(enabled|fill)|啟用|兩條都開時|填滿方向/.test(block));
-  // 條數: two shared choice buttons, saved at once.
-  assert.match(block, /<strong>條數<\/strong>/);
-  assert.match(block, /\{#each WAVE_LANE_COUNT_CHOICES as \[laneCount, label, hint\] \(laneCount\)\}/);
-  assert.match(block, /updateVisualizerStyleValues\(\{ laneCount \}, true\)/);
-  // 填滿 switch; its hint.
-  assert.match(block, /checked=\{wave\.fill\}/);
-  assert.match(block, /updateVisualizerStyleValues\(\{ fill: event\.currentTarget\.checked \}, true\)/);
-  assert.match(block, /<small>關閉時只畫細線<\/small>/);
-  // 填色方式 only while 填滿 is on; 填色位置 only for one filled lane.
-  const fillBlock = block.slice(block.indexOf('{#if wave.fill}'), block.indexOf('<strong>{tr("垂直位置")}</strong>'.replace(/\{tr\("(.*)"\)\}/, '$1')));
-  assert.ok(fillBlock.includes('WAVE_FILL_STYLE_CHOICES[wave.laneCount]'));
-  assert.ok(fillBlock.includes('{#if wave.laneCount === 1}') && fillBlock.includes('WAVE_FILL_DIRECTION_CHOICES'));
-  assert.ok(fillBlock.indexOf('{#if wave.laneCount === 1}') > fillBlock.indexOf('WAVE_FILL_STYLE_CHOICES'));
-  assert.ok(block.slice(0, block.indexOf('{#if wave.fill}')).indexOf('WAVE_FILL') < 0, 'the fill choices are not shown while 填滿 is off');
-  assert.match(block, /updateVisualizerStyleValues\(\{ fillStyle \}, true\)/);
-  assert.match(block, /updateVisualizerStyleValues\(\{ fillDirection \}, true\)/);
-  // 波形高度 sits right above 垂直位置, after 條數 / 填滿 / the fill choices, rendered with the shared slider snippet
-  // (not in the generic table loop, which comes before this block).
-  assert.ok(!/key: 'heightPercent'/.test(app.slice(app.indexOf('const VISUALIZER_SLIDERS'), app.indexOf('] as const;', app.indexOf('const VISUALIZER_SLIDERS')))), '波形高度 is not in the generic slider table');
-  assert.match(app, /const WAVE_HEIGHT_SLIDER = \{ key: 'heightPercent', label: '波形高度', hint: '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比', min: VISUALIZER_HEIGHT_PERCENT_MIN, max: VISUALIZER_HEIGHT_PERCENT_MAX \} as const;/);
-  assert.match(block, /\{\/if\}\s*\{\/if\}\s*\{@render visualizerSlider\(WAVE_HEIGHT_SLIDER\)\}\s*<div class="lyrics-preference-range">\s*<span><strong>垂直位置<\/strong>/);
-  assert.equal((tab.match(/visualizerSlider\(WAVE_HEIGHT_SLIDER\)/g) ?? []).length, 1);
-  // 垂直位置 (the centre) always; 間距 only with two lanes. Both write one value of the style.
-  assert.equal((block.match(/<strong>垂直位置<\/strong>/g) ?? []).length, 1, 'one position slider whatever the lane count');
-  assert.match(block, /<strong>垂直位置<\/strong><output>\{wave\.positionPercent\}%<\/output>[\s\S]*?min=\{VISUALIZER_POSITION_PERCENT_MIN\}\s+max=\{VISUALIZER_POSITION_PERCENT_MAX\}[\s\S]*?updateVisualizerStyleValues\(\{ positionPercent: Number\(event\.currentTarget\.value\) \}\)/);
-  assert.match(block, /<p class="source-muted-note">0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心<\/p>/);
-  assert.match(block, /\{#if wave\.laneCount === 2\}\s*<div class="lyrics-preference-range">\s*<span><strong>間距<\/strong><output>\{wave\.gapPercent\}%<\/output><\/span>[\s\S]*?min=\{VISUALIZER_GAP_PERCENT_MIN\}\s+max=\{VISUALIZER_GAP_PERCENT_MAX\}[\s\S]*?updateVisualizerStyleValues\(\{ gapPercent: Number\(event\.currentTarget\.value\) \}\)[\s\S]*?<p class="source-muted-note">兩條線之間的距離，占視窗高度的百分比<\/p>\s*<\/div>\s*\{\/if\}/);
-  assert.ok(!/updateWaveLane|WAVE_LANE_LABELS|VisualizerWaveLaneSettings|wave\.lanes/.test(app), 'no per-lane position any more');
-  // Only shared classes and no literal pixel sizes.
+  const open = "{#if visualizerSettings.style === 'waveform'}";
+  const first = tab.indexOf(open);
+  const block = tab.slice(first, tab.indexOf("{#if visualizerSettings.style === 'particles'}", first));
+  /** The source of one titled group (from its heading to the next group or the end of the block). */
+  const group = (title) => {
+    const from = block.indexOf(`<div class="settings-panel-header"><div><h3>${title}</h3></div></div>`);
+    assert.ok(from >= 0, title);
+    const next = block.indexOf('<div class="settings-subsection">', from);
+    return block.slice(from, next < 0 ? block.length : next);
+  };
+  return { tab, block, first, open, group };
+}
+
+test('the 特效 tab: the waveform settings are four titled groups right after the style cards; the other styles keep the shared slider loop', () => {
+  const { tab, block, first, open } = effectsTab();
+  assert.ok(block.length > 2000);
+  assert.equal(tab.split(open).length - 1, 1, 'one waveform block');
+  const styleCards = tab.indexOf('aria-label="特效樣式"');
+  assert.ok(styleCards >= 0 && styleCards < first, 'after the style cards');
+  assert.ok(first < tab.indexOf('{#each VISUALIZER_SLIDERS.filter('), 'before the other styles\' sliders');
+  // Four groups, in this order, each the shared titled block (no spacing of its own).
+  const titles = [...block.matchAll(/<div class="settings-subsection">\s*<div class="settings-panel-header"><div><h3>([^<]+)<\/h3><\/div><\/div>/g)].map((match) => match[1]);
+  assert.deepEqual(titles, ['版面', '外形', '顏色', '聲音反應']);
+  assert.equal((block.match(/class="settings-subsection"/g) ?? []).length, 4);
+  // The shared sliders are not repeated below for the waveform.
+  assert.match(tab, /\{#if visualizerSettings\.style !== 'waveform'\}\s*\{#each VISUALIZER_SLIDERS\.filter\(\(slider\) => visualizerShownSliderKeys\(visualizerSettings, VISUALIZER_SLIDERS\.map\(\(entry\) => entry\.key\)\)\.includes\(slider\.key\)\) as slider \(slider\.key\)\}\s*\{@render visualizerSlider\(slider\)\}\s*\{\/each\}\s*\{\/if\}/);
+  // The big choice cards and the 填滿 switch of the waveform are gone; the other styles' cards stay.
+  assert.ok(!block.includes('layout-choice-row') && !block.includes('cover-corner-setting'), 'no big cards in the waveform block');
+  assert.ok(!/checked=\{wave\.fill\}|填滿|填色方式|WAVE_FILL_STYLE_CHOICES/.test(app), 'no 填滿 switch and no 填色方式 cards');
+  assert.match(tab, /\{#each VISUALIZER_STYLE_CHOICES as \[style, label, hint\] \(style\)\}/);
+  assert.match(tab, /\{#each VISUALIZER_SPREAD_CHOICES as \[spreadMode, label, hint\] \(spreadMode\)\}/);
+  assert.match(tab, /\{#each MILKDROP_MODE_CHOICES as \[presetMode, label, hint\] \(presetMode\)\}/);
+  // Only shared classes, no literal pixel sizes, no inline style.
   for (const match of block.matchAll(/class="([^"]+)"/g)) {
     for (const name of match[1].split(/\s+/)) {
-      assert.ok(['cover-corner-setting', 'cover-corner-setting-label', 'settings-check', 'settings-check-copy', 'lyrics-preference-range', 'layout-choice-row', 'source-muted-note'].includes(name), name);
+      assert.ok(['settings-subsection', 'settings-panel-header', 'settings-check', 'settings-check-copy', 'lyrics-preference-range', 'source-muted-note'].includes(name), name);
     }
   }
   assert.ok(!/\d\s*px|style=/.test(block), 'no literal px and no inline style');
-  const choices = app.slice(app.indexOf('const VISUALIZER_STYLE_CHOICES'), app.indexOf('const VISUALIZER_SLIDERS'));
-  assert.match(choices, /\['waveform', '水平波形',/);
-  assert.match(choices, /\[1, '1 條', '畫左右混合的一條波形'\]/);
-  assert.match(choices, /\[2, '2 條', '第 1 條畫左聲道、第 2 條畫右聲道'\]/);
-  // The fill hints depend on the lane count.
-  assert.match(choices, /1: \[\s*\['edge', '邊緣到中心', '靠視窗邊緣最濃，往波形線漸淡'\],\s*\['center', '中心', '靠波形線最濃，往視窗邊緣漸淡'\],\s*\],/);
-  assert.match(choices, /2: \[\s*\['edge', '邊緣到中心', '從視窗上下邊緣填到兩條線，中間留空'\],\s*\['center', '中心', '兩條線之間填色'\],\s*\],/);
-  assert.match(choices, /\['up', '上方', '波形線上方填色，填到視窗最上緣'\]/);
-  assert.match(choices, /\['down', '下方', '波形線下方填色，填到視窗最下緣'\]/);
-  assert.match(block, /role="group" aria-label="填色位置">\s*<span class="cover-corner-setting-label"><strong>填色位置<\/strong>/);
+  assert.ok(!/updateWaveLane|WAVE_LANE_LABELS|VisualizerWaveLaneSettings|wave\.lanes/.test(app), 'no per-lane position any more');
+});
+
+test('the 特效 tab: a choice is one card with the name on the left and the shared single-line buttons on the right', () => {
+  const { tab } = effectsTab();
+  const from = tab.indexOf('{#snippet visualizerChoiceRow(');
+  const snippet = tab.slice(from, tab.indexOf('{/snippet}', from));
+  assert.match(snippet, /^\{#snippet visualizerChoiceRow\(label: string, choices: readonly \(readonly \[string \| number, string\]\)\[\], current: string \| number, patchOf: \(value: string \| number\) => Record<string, unknown>\)\}/);
+  // The shared slider card, whose title row holds the name and (right) the shared choice-button row.
+  assert.match(snippet, /<div class="lyrics-preference-range" role="group" aria-label=\{label\}>\s*<span>\s*<strong>\{label\}<\/strong>\s*<span class="choice-button-row">\s*\{#each choices as \[value, text\] \(value\)\}\s*<button class="soft-button"\s+type="button"\s+aria-pressed=\{current === value\}\s+class:is-active=\{current === value\}\s+onclick=\{\(\) => updateVisualizerStyleValues\(patchOf\(value\), true\)\}\s*>\{text\}<\/button>\s*\{\/each\}\s*<\/span>\s*<\/span>\s*<\/div>/);
+  for (const match of snippet.matchAll(/class="([^"]+)"/g)) {
+    for (const name of match[1].split(/\s+/)) assert.ok(['lyrics-preference-range', 'choice-button-row', 'soft-button'].includes(name), name);
+  }
+  assert.ok(!/\d\s*px|style=/.test(snippet), 'no literal px and no inline style');
+  // No rule of its own: the classes are the shared ones of app.css, and nothing there is named after the waveform.
+  const css = read('../src/app.css');
+  assert.match(css, /\.choice-button-row \{\s*display: flex;\s*min-width: 0;\s*flex-wrap: wrap;\s*gap: var\(--space-8\);\s*\}/);
+  assert.match(css, /\.lyrics-preference-range > span > span:last-child \{\s*align-items: center;\s*justify-content: flex-end;\s*\}/);
+  assert.ok(!/\.wave(form)?-/.test(css), 'app.css has no waveform-only rule');
+});
+
+test('the 特效 tab, 版面: 方向, 條數, the position, 間距 (two lines), 翻轉 and 頻率刻度', () => {
+  const { group } = effectsTab();
+  const layout = group('版面');
+  const order = ["visualizerChoiceRow('方向'", "visualizerChoiceRow('條數'", "{vertical ? '水平位置' : '垂直位置'}</strong>", '{#if wave.laneCount === 2}', 'checked={wave.flip}', 'checked={wave.frequencyScale}'];
+  const places = order.map((part) => layout.indexOf(part));
+  assert.ok(places.every((place) => place >= 0), JSON.stringify(places));
+  assert.deepEqual([...places].sort((a, b) => a - b), places, 'in this order');
+  assert.ok(layout.includes("{@render visualizerChoiceRow('方向', WAVE_ORIENTATION_CHOICES, wave.orientation, (orientation) => ({ orientation }))}"));
+  assert.ok(layout.includes("{@render visualizerChoiceRow('條數', WAVE_LANE_COUNT_CHOICES, wave.laneCount, (laneCount) => ({ laneCount }))}"));
+  assert.match(app, /const WAVE_ORIENTATION_CHOICES = \[\['horizontal', '水平'\], \['vertical', '垂直'\]\] as const;/);
+  assert.match(app, /const WAVE_LANE_COUNT_CHOICES = \[\[1, '1 條'\], \[2, '2 條（左右聲道）'\]\] as const;/);
+  // The position: one slider whatever the lane count, renamed when vertical, with its hint.
+  assert.equal((layout.match(/<strong>\{vertical \? '水平位置' : '垂直位置'\}<\/strong>/g) ?? []).length, 1);
+  assert.match(layout, /<strong>\{vertical \? '水平位置' : '垂直位置'\}<\/strong><output>\{wave\.positionPercent\}%<\/output>[\s\S]*?min=\{VISUALIZER_POSITION_PERCENT_MIN\}\s+max=\{VISUALIZER_POSITION_PERCENT_MAX\}[\s\S]*?aria-label=\{vertical \? '水平位置' : '垂直位置'\}[\s\S]*?updateVisualizerStyleValues\(\{ positionPercent: Number\(event\.currentTarget\.value\) \}\)/);
+  assert.ok(layout.includes("{vertical ? '0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心' : '0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心'}"));
+  // 間距 only with two lines; its hint does not change with the orientation.
+  assert.match(layout, /\{#if wave\.laneCount === 2\}\s*<div class="lyrics-preference-range">\s*<span><strong>間距<\/strong><output>\{wave\.gapPercent\}%<\/output><\/span>[\s\S]*?min=\{VISUALIZER_GAP_PERCENT_MIN\}\s+max=\{VISUALIZER_GAP_PERCENT_MAX\}[\s\S]*?updateVisualizerStyleValues\(\{ gapPercent: Number\(event\.currentTarget\.value\) \}\)[\s\S]*?<p class="source-muted-note">兩條線之間的距離，占視窗高度的百分比<\/p>\s*<\/div>\s*\{\/if\}/);
+  // 翻轉 and 頻率刻度: the shared checkbox card, the name only (no small hint); 翻轉 says where the low bands go.
+  assert.match(layout, /<label class="settings-check">\s*<input\s+type="checkbox"\s+checked=\{wave\.flip\}\s+onchange=\{\(event\) => updateVisualizerStyleValues\(\{ flip: event\.currentTarget\.checked \}, true\)\}\s*\/>\s*<span class="settings-check-copy">\s*<strong>\{vertical \? '翻轉（低頻改在下方）' : '翻轉（低頻改在右側）'\}<\/strong>\s*<\/span>\s*<\/label>/);
+  assert.match(layout, /<label class="settings-check">\s*<input\s+type="checkbox"\s+checked=\{wave\.frequencyScale\}\s+onchange=\{\(event\) => updateVisualizerStyleValues\(\{ frequencyScale: event\.currentTarget\.checked \}, true\)\}\s*\/>\s*<span class="settings-check-copy">\s*<strong>頻率刻度<\/strong>\s*<\/span>\s*<\/label>/);
+  assert.ok(!layout.includes('<small>'), 'no small hints under the checkboxes');
+});
+
+test('the 特效 tab, 外形: 形狀, 填色 (one row over fill and fillStyle), 填色位置, 波形高度, and 線條粗細 / 光暈 only without a fill', () => {
+  const { tab, block, group } = effectsTab();
+  const look = group('外形');
+  assert.match(look, /^[^\n]*\n\s*\{@render visualizerChoiceRow\('形狀', WAVE_SHAPE_CHOICES, wave\.shape, \(shape\) => \(\{ shape \}\)\)\}\s*\{@render visualizerChoiceRow\('填色', WAVE_FILL_CHOICES, wave\.fill \? wave\.fillStyle : 'none', \(fill\) => WAVE_FILL_PATCHES\[fill as keyof typeof WAVE_FILL_PATCHES\]\)\}\s*\{#if wave\.laneCount === 1 && wave\.fill\}\s*\{@render visualizerChoiceRow\('填色位置', WAVE_FILL_DIRECTION_CHOICES\[wave\.orientation\], wave\.fillDirection, \(fillDirection\) => \(\{ fillDirection \}\)\)\}\s*\{\/if\}\s*\{@render visualizerSlider\(WAVE_HEIGHT_SLIDER\)\}\s*\{#if !wave\.fill\}\s*\{@render visualizerSlider\(WAVE_LINE_WIDTH_SLIDER\)\}\s*\{@render visualizerSlider\(WAVE_GLOW_SLIDER\)\}\s*\{\/if\}\s*<\/div>\s*$/);
+  assert.match(app, /const WAVE_SHAPE_CHOICES = \[\['curve', '曲線'\], \['bars', '柱狀'\], \['steps', '階梯'\]\] as const;/);
+  // 填色 writes the two existing fields; there is no new stored field for it.
+  assert.match(app, /const WAVE_FILL_CHOICES = \[\['none', '不填'\], \['center', '靠線濃'\], \['edge', '靠邊濃'\]\] as const;/);
+  assert.match(app, /const WAVE_FILL_PATCHES = \{\s*none: \{ fill: false \},\s*center: \{ fill: true, fillStyle: 'center' \},\s*edge: \{ fill: true, fillStyle: 'edge' \},\s*\} as const;/);
+  // 填色位置: the same stored up / down, shown as 右側 / 左側 when vertical.
+  assert.match(app, /const WAVE_FILL_DIRECTION_CHOICES = \{\s*horizontal: \[\['up', '上方'\], \['down', '下方'\]\],\s*vertical: \[\['up', '右側'\], \['down', '左側'\]\],\s*\} as const;/);
+  // The sliders: 波形高度 keeps its hint; the two new ones have none; none of them is in the generic table.
+  const table = app.slice(app.indexOf('const VISUALIZER_SLIDERS'), app.indexOf('] as const;', app.indexOf('const VISUALIZER_SLIDERS')));
+  assert.ok(!/key: '(heightPercent|lineWidthPercent|glowPercent)'/.test(table));
+  assert.match(app, /const WAVE_HEIGHT_SLIDER = \{ key: 'heightPercent', label: '波形高度', hint: '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比', min: VISUALIZER_HEIGHT_PERCENT_MIN, max: VISUALIZER_HEIGHT_PERCENT_MAX \} as const;/);
+  assert.match(app, /const WAVE_LINE_WIDTH_SLIDER = \{ key: 'lineWidthPercent', label: '線條粗細', min: VISUALIZER_LINE_WIDTH_PERCENT_MIN, max: VISUALIZER_LINE_WIDTH_PERCENT_MAX \} as const;/);
+  assert.match(app, /const WAVE_GLOW_SLIDER = \{ key: 'glowPercent', label: '光暈', min: VISUALIZER_GLOW_PERCENT_MIN, max: VISUALIZER_GLOW_PERCENT_MAX \} as const;/);
+  for (const name of ['WAVE_HEIGHT_SLIDER', 'WAVE_LINE_WIDTH_SLIDER', 'WAVE_GLOW_SLIDER']) {
+    assert.equal(tab.split(`visualizerSlider(${name})`).length - 1, 1, name);
+  }
+  assert.ok(block.length > 0);
+});
+
+test('the 特效 tab, 顏色 and 聲音反應: the colour choice, 不透明度, 動畫速度 only for the gradient; 聲音靈敏度 and 回落柔和度', () => {
+  const { group } = effectsTab();
+  assert.match(group('顏色'), /^[^\n]*\n\s*\{@render visualizerChoiceRow\('顏色', WAVE_COLOR_CHOICES, wave\.colorMode, \(colorMode\) => \(\{ colorMode \}\)\)\}\s*\{@render visualizerSlider\(VISUALIZER_SLIDER_BY_KEY\.opacityPercent\)\}\s*\{#if wave\.colorMode === 'gradient'\}\s*\{@render visualizerSlider\(VISUALIZER_SLIDER_BY_KEY\.speedPercent\)\}\s*\{\/if\}\s*<\/div>\s*$/);
+  assert.match(app, /const WAVE_COLOR_CHOICES = \[\['gradient', '漸層'\], \['accent', '主色'\], \['text', '文字色'\]\] as const;/);
+  assert.match(group('聲音反應'), /^[^\n]*\n\s*\{@render visualizerSlider\(VISUALIZER_SLIDER_BY_KEY\.sensitivityPercent\)\}\s*\{@render visualizerSlider\(VISUALIZER_SLIDER_BY_KEY\.smoothingPercent\)\}\s*<\/div>\s*\{\/if\}\s*$/);
+  // The group sliders are the entries of the shared table (same label, range and markup), named 動畫速度 as before.
+  assert.match(app, /const VISUALIZER_SLIDER_BY_KEY = Object\.fromEntries\(VISUALIZER_SLIDERS\.map\(\(slider\) => \[slider\.key, slider\]\)\)/);
+  assert.match(app, /\{ key: 'speedPercent', label: '動畫速度', min: VISUALIZER_SPEED_PERCENT_MIN, max: VISUALIZER_SPEED_PERCENT_MAX \}/);
+  // Every key the style stores has a control in the block.
+  const { block } = effectsTab();
+  const sliderKeys = { WAVE_HEIGHT_SLIDER: 'heightPercent', WAVE_LINE_WIDTH_SLIDER: 'lineWidthPercent', WAVE_GLOW_SLIDER: 'glowPercent' };
+  const shown = new Set(['fill', 'fillStyle']);
+  for (const [, key] of block.matchAll(/VISUALIZER_SLIDER_BY_KEY\.(\w+)/g)) shown.add(key);
+  for (const [, name] of block.matchAll(/visualizerSlider\((WAVE_\w+)\)/g)) shown.add(sliderKeys[name]);
+  for (const [, key] of block.matchAll(/=> \(\{ (\w+) \}\)/g)) shown.add(key);
+  for (const [, key] of block.matchAll(/updateVisualizerStyleValues\(\{ (\w+): /g)) shown.add(key);
+  assert.deepEqual([...shown].sort(), [...VISUALIZER_STYLE_KEYS.waveform].sort());
 });
 
 test('every new string is in the English, Japanese and Simplified catalogs and no removed string is left in them', () => {
   const strings = [
-    '水平波形', '波形高度', '條數', '1 條', '2 條', '畫左右混合的一條波形', '第 1 條畫左聲道、第 2 條畫右聲道', '填滿', '關閉時只畫細線',
-    '填色方式', '邊緣到中心', '中心', '靠視窗邊緣最濃，往波形線漸淡', '靠波形線最濃，往視窗邊緣漸淡', '從視窗上下邊緣填到兩條線，中間留空',
-    '兩條線之間填色', '填色位置', '上方', '下方', '波形線上方填色，填到視窗最上緣', '波形線下方填色，填到視窗最下緣', '垂直位置', '0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心',
-    '間距', '兩條線之間的距離，占視窗高度的百分比', '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比',
+    '波形', '一到兩條波形，跟著音樂擺動', '版面', '外形', '顏色', '聲音反應', '方向', '水平', '垂直', '條數', '1 條', '2 條（左右聲道）',
+    '垂直位置', '水平位置', '0% 在視窗最上方，100% 在最下方；2 條時是兩條線的中心', '0% 在視窗最右側，100% 在最左側；2 條時是兩條線的中心',
+    '間距', '兩條線之間的距離，占視窗高度的百分比', '翻轉（低頻改在右側）', '翻轉（低頻改在下方）', '頻率刻度',
+    '形狀', '曲線', '柱狀', '階梯', '填色', '不填', '靠線濃', '靠邊濃', '填色位置', '上方', '下方', '右側', '左側',
+    '波形高度', '頻帶滿刻度時波形的高度，占波形線到它擺動那一側視窗邊緣之間空間的百分比', '線條粗細', '光暈',
+    '漸層', '主色', '文字色', '不透明度', '動畫速度', '聲音靈敏度', '回落柔和度',
   ];
   const removed = ['兩條都開時，第 1 條畫左聲道、第 2 條畫右聲道；只開一條時畫混合聲道。', '關閉時只畫一條細線', '填滿方向', '中心填色', '邊緣到中間', '波形 1', '波形 2', '波形上下擺動的幅度，占視窗高度的百分比',
-    '填色方向', '向上', '向下', '波形線以上，填到視窗最上緣', '波形線以下，填到視窗最下緣', '波形 1（左聲道）', '波形 2（右聲道）', '0% 在視窗最上方，100% 在最下方', '頻帶滿刻度時，波形離基準線的高度，占視窗高度的百分比'];
+    '填色方向', '向上', '向下', '水平波形', '橫向的一到兩條波形，跟著音樂擺動', '從視窗上下邊緣填到兩條線，中間留空', '波形線以上，填到視窗最上緣', '波形線以下，填到視窗最下緣', '波形 1（左聲道）', '波形 2（右聲道）', '0% 在視窗最上方，100% 在最下方', '頻帶滿刻度時，波形離基準線的高度，占視窗高度的百分比',
+    '兩條線之間的距離，占視窗寬度的百分比',
+    // The big cards' hints, the 填滿 switch and the hints of the two checkboxes and of the sliders only this tab used
+    // (聲音靈敏度 and 回落柔和度 keep their hint strings: the RGB tab still shows them).
+    '頻率由左到右排列，波峰朝上', '頻率由上到下排列，波峰朝右', '翻轉', '關閉時低頻在左（水平）或上（垂直）；打開後低頻改在右或下', '2 條', '畫左右混合的一條波形', '第 1 條畫左聲道、第 2 條畫右聲道',
+    '填滿', '關閉時只畫細線', '填色方式', '邊緣到中心', '中心', '靠視窗邊緣最濃，往波形線漸淡', '靠波形線最濃，往視窗邊緣漸淡', '從視窗兩側邊緣填到兩條線，中間留空', '兩條線之間填色',
+    '波形線上方填色，填到視窗最上緣', '波形線下方填色，填到視窗最下緣', '波形線右側填色，填到視窗最右緣', '波形線左側填色，填到視窗最左緣',
+    '在視窗最左側顯示頻率（Hz）的對數刻度', '在視窗最底部顯示頻率（Hz）的對數刻度',
+    '粒子飄動、光環旋轉、波形顏色流動的快慢', '越高越清楚，越低越淡'];
   for (const language of ['en', 'ja', 'zh-CN']) {
     const catalog = JSON.parse(readFileSync(new URL(`../src/lib/i18n/${language}.json`, import.meta.url), 'utf8'));
     for (const text of strings) assert.ok(typeof catalog[text] === 'string' && catalog[text].length > 0, `${language}: ${text}`);
@@ -463,8 +683,13 @@ test('frequency scale: the labels sit at the centre of their band on the drawing
 });
 
 test('frequency scale: rendered by the waveform component next to its canvas, only while it draws, with the shared tokens', () => {
-  assert.match(component, /const scaleLabels = \$derived\(frequencyScaleLabels\(highHz\)\);/);
-  assert.match(component, /\{#if active && values\.frequencyScale\}\s*<div class="waveform-frequency-scale" aria-hidden="true">\s*\{#each scaleLabels as entry \(entry\.label\)\}\s*<span style:left="\{entry\.leftPercent\}%">\{entry\.label\}<\/span>/);
+  assert.match(component, /const scaleLabels = \$derived\(frequencyScaleLabels\(highHz, values\.orientation, values\.flip\)\);/);
+  assert.match(component, /const shownScaleLabels = \$derived\(frequencyScaleLabelsInside\(scaleLabels, scaleBox\)\);/);
+  assert.match(component, /\{#if active && values\.frequencyScale\}\s*<div bind:this=\{scaleElement\} class="waveform-frequency-scale" class:is-vertical=\{values\.orientation === 'vertical'\} aria-hidden="true">\s*\{#each shownScaleLabels as entry \(entry\.label\)\}\s*<span\s+style:left=\{entry\.leftPercent === null \? null : `\$\{entry\.leftPercent\}%`\}\s+style:top=\{entry\.topPercent === null \? null : `\$\{entry\.topPercent\}%`\}\s*>\{entry\.label\}<\/span>/);
+  // The visible band is measured from the element's own CSS (padding, line height), on appearance and resize.
+  for (const part of ['height: element.clientHeight', 'parseFloat(style.paddingTop)', 'parseFloat(style.paddingBottom)', 'parseFloat(style.lineHeight)', 'new ResizeObserver(measure)', 'observer.disconnect()']) {
+    assert.ok(component.includes(part), part);
+  }
   const style = component.slice(component.indexOf('.waveform-frequency-scale {'));
   assert.match(style, /bottom: calc\(var\(--android-safe-bottom\) \+ var\(--space-4\)\);/);
   assert.match(style, /font-size: var\(--font-caption\);/);
@@ -473,5 +698,44 @@ test('frequency scale: rendered by the waveform component next to its canvas, on
   assert.match(style, /pointer-events: none;/);
   assert.match(style, /transform: translateX\(-50%\);/);
   assert.match(component, /highHz = next;/, 'the high edge comes from the visualizer-bands event');
-  assert.match(app, /checked=\{wave\.frequencyScale\}[\s\S]*?updateVisualizerStyleValues\(\{ frequencyScale: event\.currentTarget\.checked \}, true\)[\s\S]*?<strong>頻率刻度<\/strong>\s*<small>在視窗最底部顯示頻率（Hz）的對數刻度<\/small>/);
+  assert.match(app, /checked=\{wave\.frequencyScale\}[\s\S]*?updateVisualizerStyleValues\(\{ frequencyScale: event\.currentTarget\.checked \}, true\)[\s\S]*?<strong>頻率刻度<\/strong>/);
+  // Vertical: a column at the left edge over the whole height; its padding (the shared variables, no pixel literal) is
+  // the visible band below the title bar / status bar and above the bottom system bar.
+  const vertical = style.slice(style.indexOf('.waveform-frequency-scale.is-vertical {'));
+  assert.match(vertical, /\.waveform-frequency-scale\.is-vertical \{\s*top: 0;\s*right: auto;\s*bottom: 0;\s*left: calc\(var\(--android-safe-left\) \+ var\(--space-4\)\);\s*height: auto;\s*padding-top: calc\(var\(--window-titlebar-height\) \+ var\(--android-safe-top\) \+ var\(--space-4\)\);\s*padding-bottom: calc\(var\(--android-safe-bottom\) \+ var\(--space-4\)\);\s*\}/);
+  assert.match(vertical, /\.waveform-frequency-scale\.is-vertical span \{\s*bottom: auto;\s*left: 0;\s*transform: translateY\(-50%\);\s*\}/);
+  assert.ok(!/\d\s*px/.test(style), 'no pixel literal in the scale rules');
+});
+
+test('frequency scale: one function for both orientations; the flip mirrors the place like the shader', async () => {
+  const { frequencyScaleLabels } = await import('../src/lib/waveform-visualizer.js');
+  const base = frequencyScaleLabels(20000);
+  assert.deepEqual(base, frequencyScaleLabels(20000, 'horizontal', false), 'the defaults are horizontal, not flipped');
+  for (const entry of base) assert.equal(entry.topPercent, null, entry.label);
+  const flipped = frequencyScaleLabels(20000, 'horizontal', true);
+  const vertical = frequencyScaleLabels(20000, 'vertical', false);
+  const verticalFlipped = frequencyScaleLabels(20000, 'vertical', true);
+  base.forEach((entry, index) => {
+    assert.ok(Math.abs(flipped[index].leftPercent - (100 - entry.leftPercent)) < 1e-9, entry.label);
+    assert.equal(flipped[index].topPercent, null);
+    assert.equal(vertical[index].leftPercent, null);
+    assert.ok(Math.abs(vertical[index].topPercent - entry.leftPercent) < 1e-9, 'vertical: low bands at the top');
+    assert.ok(Math.abs(verticalFlipped[index].topPercent - (100 - entry.leftPercent)) < 1e-9, 'vertical flipped: low bands at the bottom');
+  });
+  // 1 kHz: 48.3973 % from the left / the top, 51.6027 % when flipped.
+  assert.ok(Math.abs(verticalFlipped[3].topPercent - (100 - 48.3973)) < 1e-4);
+  // Inside the visible band: a vertical label is shown only when it lies wholly inside; it is never moved.
+  const { frequencyScaleLabelsInside } = await import('../src/lib/waveform-visualizer.js');
+  const box = { height: 300, top: 48, bottom: 16, label: 18 };
+  // 300 px high: 100 Hz centred at 23.8 px reaches above 48 + 9; 16k at 291.4 px reaches below 284 - 9.
+  assert.deepEqual(frequencyScaleLabelsInside(vertical, box).map((entry) => entry.label), ['250', '500', '1k', '2k', '4k', '8k']);
+  assert.deepEqual(frequencyScaleLabelsInside(verticalFlipped, box).map((entry) => entry.label), ['250', '500', '1k', '2k', '4k'], 'flipped: 8k and 16k under the title bar, 100 Hz at 276.2 px reaches below');
+  for (const entry of frequencyScaleLabelsInside(vertical, box)) assert.equal(entry, vertical.find((other) => other.label === entry.label), 'the same object, not moved');
+  assert.deepEqual(frequencyScaleLabelsInside(vertical, { height: 1000, top: 48, bottom: 16, label: 18 }), vertical, 'a tall window shows them all');
+  assert.deepEqual(frequencyScaleLabelsInside(base, box), base, 'horizontal labels pass through');
+  assert.deepEqual(frequencyScaleLabelsInside(vertical, { height: 0, top: 0, bottom: 0, label: 0 }), vertical, 'not measured yet');
+  // At 32 kHz the 16k label is left out in every orientation.
+  for (const [orientation, flip] of [['horizontal', false], ['horizontal', true], ['vertical', false], ['vertical', true]]) {
+    assert.ok(!frequencyScaleLabels(16000, /** @type {any} */ (orientation), flip).some((entry) => entry.label === '16k'), `${orientation} ${flip}`);
+  }
 });

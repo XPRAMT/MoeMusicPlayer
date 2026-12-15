@@ -1,10 +1,10 @@
-﻿# Horizontal waveform effect style
+﻿# Waveform effect style
 
-Status: Accepted; implemented (settings, canvas component, controls, unit and source tests). Not yet checked on a device after the 2026-11-04 revision: the shader has only been seen through temporary previews on the Windows player.
+Status: Accepted; implemented (settings, canvas component, controls, unit and source tests). Not yet checked on a device after the 2026-11-04 revision: the shader has only been seen through temporary previews on the Windows player. The orientation and the flip were approved from a temporary preview (CSS-rotated canvas) and are implemented in the shader; the shipped version has only been compiled and rendered in headless Chromium, not seen on the player. The shape, the line thickness, the glow, the colour mode and the grouped settings layout were approved from temporary previews on the player (a patched shader and an injected layout); the shipped version of those has likewise only been compiled and rendered in headless Chromium.
 
 ## Context
 
-The owner wants a fifth Now Playing effect style (`waveform`, "水平波形") that is plainer than MilkDrop: one or two horizontal curves along the window that move with the music. The look was approved from temporary preview scripts run on the real player (a single WebGL 2 fragment shader over a small `R8` texture). The first version drew a 1024-sample waveform (`visualizer_waveform`, ADR 0058); the owner then asked for the look of the band-based previews, which is the decision below.
+The owner wants a fifth Now Playing effect style (`waveform`, "波形") that is plainer than MilkDrop: one or two curves along the window that move with the music, lying horizontally (frequency left to right) or vertically (frequency top to bottom). The look was approved from temporary preview scripts run on the real player (a single WebGL 2 fragment shader over a small `R8` texture). The first version drew a 1024-sample waveform (`visualizer_waveform`, ADR 0058); the owner then asked for the look of the band-based previews, which is the decision below.
 
 ## Decision
 
@@ -29,15 +29,31 @@ The 96 smoothed levels become a 48 x 3 `R8` texture (`waveformTextureBytes`, a f
 | `fillDirection` | `up` / `down` | `down` | which side of one filled line is filled (UI 填色位置: 上方 / 下方); it never changes the peak direction (always up for one line); **only** meaningful with one line and `fill` |
 | `positionPercent` | 0-100 | 50 | the centre, as a share of the window height (0 = top edge, 100 = bottom edge): one line rests on it, two lines rest at centre - gap / 2 and centre + gap / 2 |
 | `gapPercent` | 0-100 | 50 | the distance between the two lines' rest lines, as a share of the window height; only meaningful with two lines |
-| `frequencyScale` | bool | false | a row of frequency labels along the bottom of the window (below) |
+| `frequencyScale` | bool | false | a row of frequency labels along the bottom of the window (vertical: a column along the left edge; below) |
+| `orientation` | `horizontal` / `vertical` | `horizontal` | the frequency axis: left to right with the peaks up, or top to bottom with the peaks right (below) |
+| `flip` | bool | false | the low bands at the far end of the frequency axis: right (horizontal) or bottom (vertical) |
+| `shape` | `curve` / `bars` / `steps` | `curve` | what is drawn through the 48 band values (below) |
+| `lineWidthPercent` | 25-400 | 100 | thickness of the thin line; 100 = the original line; only meaningful without `fill` |
+| `glowPercent` | 0-200 | 100 | strength of the glow around the thin line; 100 = the original glow, 0 = none; only meaningful without `fill` |
+| `colorMode` | `gradient` / `accent` / `text` | `gradient` | the flowing gradient from the text colour to the accent, only the accent, or only the text colour |
 
-Rust (`lenient_visualizer`, `VisualizerWaveform`) and the page (`normalizeVisualizerSettings`) follow the same rules and are locked by `tests/fixtures/visualizer-settings-defaults.json` and tests on both sides. Loading is lenient: every number is clamped; `laneCount` accepts only a whole number, clamped to 1..2, and anything else (a fraction, a string, a boolean, null) is the default 1.
+Rust (`lenient_visualizer`, `VisualizerWaveform`) and the page (`normalizeVisualizerSettings`) follow the same rules and are locked by `tests/fixtures/visualizer-settings-defaults.json` and tests on both sides. Loading is lenient: every number is clamped; `laneCount` accepts only a whole number, clamped to 1..2, and anything else (a fraction, a string, a boolean, null) is the default 1; an unknown `orientation`, `shape` or `colorMode` and a non-boolean `flip` are the defaults; `lineWidthPercent` and `glowPercent` are rounded and clamped like every other number (a value that is no number is the default 100). `lineWidthPercent` goes past 255, so Rust stores it as `u16`.
 
 Why a centre and a gap (not a rest line per lane): the owner wants two lines symmetric about one centre with a chosen spacing, and the two sliders 垂直位置 and 間距 then store exactly what they show; one lane uses the same 垂直位置 value, so there is one position setting for both lane counts and no derived or rounded values. The defaults (centre 50, gap 50) give the earlier default two-line picture (rest lines 25 and 75); one line now rests at 50 by default (it was 75).
 
 **Reading a file with a rest line per lane** (`lanes[i].positionPercent`, the shape before the centre and the gap): the gap is the distance between the two lines; the centre is lane 1's line with one lane (the shown line does not move) and the midpoint of the two lines with two lanes (rounded, so an odd distance can move the lines by half a percent); a missing or malformed old lane takes its old default (75, 25). A present `positionPercent` / `gapPercent` wins over `lanes`; the next save writes only the new keys. With two lanes the left channel is now always the upper line; an old two-lane file whose lane 1 was the lower line therefore shows the channels on the other sides.
 
 **No migration of the first version's file.** That version stored `lanes[i].enabled/fill/fillStyle/fillDirection`. The style had just been added and existed only on the owner's two machines, whose stored values happen to equal the new defaults, so the old keys are simply ignored on load (missing values take the defaults) and the next save writes the new shape.
+
+### Orientation and flip: one drawing frame in the shader
+
+All the rules below are written for the horizontal picture ("top" = where an up peak points). The two other settings only change which window direction those words mean, and that is done in the fragment shader, not with CSS: `main` first maps the pixel (device pixels from the window's top-left) into a drawing frame `(x, y)` with size `res`, and every later line (the cubic, the thin-line polyline, the fills, the feathers, the colour flow) only sees that frame.
+
+- Horizontal: `x` from the left edge, `y` from the top edge, `res` = the canvas size. This is the original picture.
+- Vertical: the horizontal picture turned 90 degrees clockwise: `x` from the top edge, `y` from the **right** edge, `res` = the canvas size swapped. So the low bands are at the top, an up peak points right, `positionPercent` 0 is the right edge and 100 the left edge (the horizontal 100 % = bottom becomes the left edge, as in the approved preview), the gap, the heights, the two-line mirror and the fill sides follow unchanged; `fillDirection` up / down is the right / left side.
+- `flip`: `x = res.x - x`, the frequency axis only (horizontal: low bands right; vertical: low bands bottom); `y` is not touched.
+
+Why in the shader and not by rotating the canvas with CSS (what the preview did): a rotated canvas needs swapped pixel sizes and a CSS transform that must follow every resize, and its layout box no longer equals the window; the frame mapping is five lines, the canvas keeps the window's pixel size, and since the frame is a rotation / mirror of device pixels the thin-line grid (`floor(x / s)`), the `uDpr` widths and the feathers run along the new frequency axis with the same thickness. Two uniforms (`uVertical`, `uFlip`) carry it, uploaded with the other settings uniforms.
 
 ### Drawing rules (one shader for one and two lines)
 
@@ -53,9 +69,23 @@ A line k is a curve `y_k(x) = rest_k * H + sign_k * level_k(x) * amp_k * H` (pix
 - One line, `fill` on: peaks up whatever the fill side; `fillDirection` only chooses the filled side (`uDirUp`): `down` fills from the curve to the bottom edge, `up` from the curve to the top edge (the peaks then point into the fill). `edge`: the same `0.04 + 0.62 * exp(-distance to the filled-toward window edge / (0.2 H))`; `center`: `0.22 + 0.5 * exp(-depth / (0.22 H))`, `depth` the distance below (above) the curve; both times the feather `smoothstep(0, 26 dpr, depth)`.
 - Colour: along x between the text colour (`--text-rgb`) and the accent (`--accent-rgb`) with `t = 0.5 + 0.5 * sin(x / W * 9.4248 + flow)`, brightness times `1 + beat * 0.6` where `beat` is the shared bass value; premultiplied alpha, blended with `ONE, ONE_MINUS_SRC_ALPHA`. Colour contrast on bright themes is not handled (not asked for).
 
-Why one program: the two-line `edge` shape is the one-line `edge` shape applied once to each line from its own window edge, the thin lines are the same function for one or two slots, and the `center` shadings differ only in whether the second curve exists. Only uniforms differ (`uTwo`, `uFill`, `uGrad`, `uDirUp`, the per-slot `uRow/uPos/uSign/uAmp`), uploaded when the settings change.
+### Shape, line thickness, glow and colour mode
+
+Four settings change the look without touching the geometry above (rest lines, amplitudes, peak directions, fills); each is one uniform, uploaded with the other settings uniforms.
+
+- `shape` (`uShape` 0 / 1 / 2) only changes what `level(x, row)` returns, so every style (thin lines, both fills, one or two lines, both orientations) follows it. `curve`: the Catmull-Rom cubic above. `bars` and `steps` divide the frequency axis into 48 equal cells, cell `floor(clamp(x / W, 0, 0.99999) * 48)` at its own band value: `steps` returns that value over the whole cell; `bars` returns it only over the middle of the cell (`fract` between 0.14 and 0.86) and 0 elsewhere, so the bars are separate. The cells are the 48 equal parts of the axis, while the curve puts band i at `i / 47`; the frequency labels keep the curve's scale, so under bars and steps a label can sit up to half a cell from its band (accepted with the preview).
+- `lineWidthPercent` (`uThick` = percent / 100) moves the core of the thin line: `1 - smoothstep(core0, core1, d)` with `core0 = max(0.4 + 1.3 * (uThick - 1), 0) * dpr` and `core1 = (2.2 + 1.3 * (uThick - 1)) * dpr`, i.e. the edges `1.3 * uThick -/+ 0.9` of the approved preview (a 1.8 dpr soft edge around a half width of 1.3 dpr times the factor), written from the original edges so that 100 % is exactly `smoothstep(0.4 dpr, 2.2 dpr, d)`. `core0 < core1` over the whole range (25 %: 0 and 1.225 dpr), which the shader test checks.
+- `glowPercent` (`uGlow` = percent / 100) scales the glow term: `exp(-d / (14 dpr)) * 0.35 * uGlow`; 0 leaves only the core.
+- `colorMode` (`uColorMode` 0 / 1 / 2): the gradient `mix(uA, uB, t)`, only the accent `uB`, or only the text colour `uA`; the beat brightness applies to all three. The colour flow (`speedPercent`) is only visible with the gradient.
+
+With the defaults (curve, 100, 100, gradient) the fragment shader computes the same values as before these settings: rendered in headless Chromium against the previous shader (thin and filled, one and two lines, both orientations, pixel ratio 1 and 2), every pixel was equal.
+
+Why one program: the two-line `edge` shape is the one-line `edge` shape applied once to each line from its own window edge, the thin lines are the same function for one or two slots, and the `center` shadings differ only in whether the second curve exists. Only uniforms differ (`uTwo`, `uFill`, `uGrad`, `uDirUp`, the per-slot `uRow/uPos/uSign/uAmp`, and `uShape`, `uThick`, `uGlow`, `uColorMode` of the next section), uploaded when the settings change.
 
 ### Frequency scale (`frequencyScale`)
+
+Vertical and flip: the same labels and the same place along the frequency axis; `frequencyScaleLabels(highHz, orientation, flip)` returns `leftPercent` (horizontal) or `topPercent` (vertical), mirrored to `100 - value` with `flip` exactly like the shader. Vertical labels form a column at `left: calc(var(--android-safe-left) + var(--space-4))` spanning the whole window height (so a percentage is the band's y), each centred with `translateY(-50%)`. They must not sit under the title bar: the column's CSS padding is the visible band (top: the shared `--window-titlebar-height`, 32 px with the Windows custom title bar and 0 otherwise, plus `--android-safe-top` plus `--space-4`; bottom: the bottom gap of the horizontal scale). The component reads the resolved padding, the height and the line height (ResizeObserver) and `frequencyScaleLabelsInside` keeps only the labels that lie wholly inside; a label that would reach into the title bar or a system bar is left out. Moving such a label to the edge (a CSS `clamp`) was tried first and rejected: on a short window it misplaces the label and piles two labels on each other (300 px high, flipped: 8k and 16k at the same spot).
+
 
 Approved from a temporary preview on the player: only numbers, no tick lines: 100, 250, 500, 1k, 2k, 4k, 8k, 16k (no 20k), `--font-caption`, the shared muted text colour `--muted`, tabular numerals, no wrapping, `pointer-events: none`. `WaveformVisualizer.svelte` renders it right after its canvas, in the same layer (`position: fixed; z-index: -1`, left 0 / right 0 over the whole window like the canvas, so later in the DOM paints it above the canvas), at `bottom: calc(var(--android-safe-bottom) + var(--space-4))`, and only while the canvas draws (the same `active`) and the option is on.
 
@@ -66,6 +96,19 @@ Each label is centred (`translateX(-50%)`) on the x of its frequency as a percen
 ### A separate WebGL 2 canvas component
 
 `WaveformVisualizer.svelte` owns its canvas, like `MilkdropVisualizer.svelte`. A canvas cannot be both a WebGL 1 and a WebGL 2 context, and `NowPlayingVisualizer.svelte` is WebGL 1 (new effects are WebGL 2 by owner rule, ADR 0056), so the style cannot live in the existing component. `App.svelte` mounts exactly one effect component per style; switching destroys the other one, so there is no idle rAF. The canvas is fixed behind every overlay child (the first child of `.now-playing-overlay`, `position: fixed; inset: 0; z-index: -1; pointer-events: none`). Per frame the CPU does one smoothing step and uploads 144 bytes with `texSubImage2D`; settings uniforms, colours and the canvas size are uploaded only when they change; nothing is allocated. The canvas size is the window times `min(2, devicePixelRatio)`, applied on resize only: the thin-line mode evaluates up to 26 cubic curves per pixel, and the cap keeps the cost bounded on very dense screens (kept from the first version).
+
+### Settings layout (the 特效 tab)
+
+Only for the waveform style, the tab shows four titled groups right under the style cards (the shared `.settings-subsection` with a `.settings-panel-header` `h3`); the other styles keep the shared slider loop below their own cards. The owner approved the layout from an injected preview on the player.
+
+1. 版面: 方向 (水平 / 垂直), 條數 (1 條 / 2 條（左右聲道）), the position slider (垂直位置, vertical: 水平位置, with its hint), 間距 (only with two lines, with its hint), the 翻轉 checkbox (水平: 翻轉（低頻改在右側）, vertical: 翻轉（低頻改在下方）) and the 頻率刻度 checkbox, both without a hint line.
+2. 外形: 形狀 (曲線 / 柱狀 / 階梯), 填色 (不填 / 靠線濃 / 靠邊濃), 填色位置 (上方 / 下方, vertical 右側 / 左側; only with one line and a fill), 波形高度 (with its hint), 線條粗細 and 光暈 (both only with 不填).
+3. 顏色: 顏色 (漸層 / 主色 / 文字色), 不透明度, 動畫速度 (only with 漸層, since it is the speed of the colour flow).
+4. 聲音反應: 聲音靈敏度, 回落柔和度.
+
+- 填色 is one row over the two existing fields, no new field: 不填 = `fill: false`; 靠線濃 = `fill: true, fillStyle: 'center'`; 靠邊濃 = `fill: true, fillStyle: 'edge'`. Choosing 不填 keeps the stored `fillStyle`.
+- A choice is one card with the name on the left and small buttons on the right (the `visualizerChoiceRow` snippet in `App.svelte`): the shared slider card `.lyrics-preference-range`, whose title row holds the name and, as its right group, the shared `.choice-button-row` of `.soft-button`s. No rule was added for it; the big two-line choice cards (`.layout-choice-row`) that the waveform used before, and its 填滿 switch, are gone, because fourteen settings as big cards made the tab several screens long. Particles and MilkDrop keep their big cards.
+- The four shared sliders (動畫速度, 聲音靈敏度, 不透明度, 回落柔和度) have no hint line any more, for every style (owner decision); the waveform's groups render the same table entries (`VISUALIZER_SLIDER_BY_KEY`) with the same `visualizerSlider` snippet. 波形高度, the position, 間距, the MilkDrop sliders and the particle angle keep their hints.
 
 ### Not done on purpose
 
@@ -79,5 +122,5 @@ The first version (commit 2d8bb13c) drew a 1024-point sampled waveform from `vis
 
 ## Consequences
 
-- `VISUALIZER_STYLE_KEYS.waveform` is the list of settings the 特效 tab reads; the tab shows the shared sliders, 條數, 填滿, 填色方式 (only with 填滿), 填色位置 (上方 / 下方, only with one line and 填滿) the vertical position(s) and 頻率刻度 (`docs/status/ui.md`).
-- Unverified: the shader on real devices (Windows WebView2 only through previews; Android WebView not at all), the GPU cost at 4K in the thin-line mode, and how the curves look on bright themes.
+- `VISUALIZER_STYLE_KEYS.waveform` is the list of settings the style stores; the 特效 tab shows every one of them in the four groups above (`docs/status/ui.md`), which a source test checks.
+- Unverified: the vertical scale's title-bar clearance on the real player; the shader on real devices (Windows WebView2 only through previews; Android WebView not at all), the GPU cost at 4K in the thin-line mode, and how the curves look on bright themes. The shipped shape / thickness / glow / colour mode and the grouped layout have not been seen on the player or on Android (only the temporary previews were); in a choice card the title row is pulled up by the shared rule for a title row with a button (`.lyrics-preference-range > span:has(.soft-button)`), exactly as in the approved preview, so the buttons sit slightly above the card's centre.
