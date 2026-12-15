@@ -16,7 +16,7 @@ use std::io::{Read, Seek, SeekFrom};
 const MAX_TOP_LEVEL_BOXES: usize = 256;
 /// How many children of `moov` / `mvex` are looked at (one per track plus a few).
 const MAX_CHILD_BOXES: usize = 256;
-/// The largest `sidx` read (65,535 references of 12 bytes is under 800 KiB).
+/// The largest `sidx` read.
 const MAX_SIDX_BYTES: u64 = 1 << 20;
 
 /// What the box headers say about the whole file.

@@ -42,7 +42,7 @@ use crate::AppState;
 
 /// Event with the band levels of one frame.
 pub const BANDS_EVENT: &str = "visualizer-bands";
-/// Time between two frames (about 60 per second).
+/// Time between two frames.
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 /// The analysis runs (the page's or the lighting's wish).

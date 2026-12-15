@@ -412,7 +412,6 @@ pub mod std_files {
         path::Path,
     };
 
-    /// Open a regular file that is not a link.
     pub fn open_regular_file(path: &Path) -> io::Result<File> {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_file() {

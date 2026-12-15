@@ -201,7 +201,7 @@ mod tests {
             Arc::clone(&target),
         )
         .unwrap();
-        // Level of the 1 kHz tone per 10 ms window (exactly ten cycles, so the fit is clean).
+        // Level of the tone per window (whole cycles, so the fit is clean).
         const WINDOW: usize = 1_764;
         let mut levels = Vec::new();
         let mut frame_index = 0;
@@ -217,20 +217,19 @@ mod tests {
             levels.push(take_window(&mut source, &mut frame_index));
         }
         let before = levels[4];
-        // +6 dB (x1.995) from now on.
         target.store(6.0_f32.to_bits(), Ordering::Relaxed);
         for _ in 0..130 {
             levels.push(take_window(&mut source, &mut frame_index));
         }
         let after = *levels.last().unwrap();
         assert!((after / before - 1.995).abs() < 0.03, "{before} -> {after}");
-        // A smooth ease: no 10 ms window is more than 6% louder than the one before it (a jump would be ~100%).
+        // A smooth ease: no window jumps loudly over the one before it.
         let worst = levels
             .windows(2)
             .map(|pair| pair[1] / pair[0])
             .fold(0.0_f64, f64::max);
         assert!(worst < 1.06, "largest window-to-window rise {worst}");
-        // ...and it really is a ramp: ~30% of the way after one time constant (0.3 s = 30 windows) is well below 100%.
+        // ...and it really is a ramp: after one time constant it is well below the target.
         assert!(
             levels[5 + 5] / before < 1.2,
             "still near the start after 50 ms"

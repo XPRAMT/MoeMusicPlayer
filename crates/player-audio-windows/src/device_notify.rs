@@ -119,8 +119,6 @@ impl IMMNotificationClient_Impl for Client_Impl {
         Ok(())
     }
 }
-
-/// Start listening (once per process). The registration lives on its own thread for the rest of the process.
 pub fn start_device_watch() {
     START.call_once(|| {
         let _ = std::thread::Builder::new()

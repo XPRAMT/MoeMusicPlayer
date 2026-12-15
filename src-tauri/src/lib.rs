@@ -4395,7 +4395,7 @@ async fn album_artwork_cache_put_for_track(
     .await
 }
 
-/// The slowest recent uses of the library connection (waited or held longer than 250 ms): diagnoses a stall of the pages.
+/// The slowest recent uses of the library connection: diagnoses a stall of the pages.
 #[tauri::command]
 fn db_slow_locks() -> Vec<player_db::SlowLockEvent> {
     player_db::slow_lock_events()
@@ -7208,7 +7208,7 @@ fn settings_get_cover_zoom(
         .map_err(|error| error.to_string())
 }
 
-/// Persist the Now Playing cover size. Only a shrunk cover (0.4 to 1) is remembered; an enlarged one is saved as 1.
+/// Persist the Now Playing cover size. Only a shrunk cover is remembered; an enlarged one is saved as full size.
 #[tauri::command]
 fn settings_set_cover_zoom(
     state: State<'_, AppState>,
@@ -12503,8 +12503,8 @@ async fn await_playback_ack(ticket: CommandTicket) -> Result<(), String> {
     await_playback_ack_within(ticket, Duration::from_secs(2)).await
 }
 
-/// How long a command that starts another track is waited for: the audio worker gives a file on a server up after 15
-/// seconds, and answers then.
+/// How long a command that starts another track is waited for: the audio worker gives a file on a server up and
+/// answers then.
 #[cfg(target_os = "windows")]
 const TRACK_LOAD_WAIT: Duration = Duration::from_secs(20);
 

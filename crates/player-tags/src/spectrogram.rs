@@ -112,10 +112,10 @@ type Stops = &'static [(f32, [f32; 3])];
 
 /// The "Spek" palette, the spectrum colours of the Spek analyser (which describes them as a modified version of Dan Bruton's
 /// wavelength-to-colour algorithm): from the floor violet, blue, cyan, green, yellow, orange, red, with the quietest tenth
-/// fading to black. Written here as colour stops (positions are fractions of the ramp, which spans the lower 66.25 % of
-/// the scale) plus that fade, not copied from Spek's code (Spek is GPL; this project cannot use GPL code).
+/// fading to black. Written here as colour stops (positions are fractions of the ramp) plus that fade, not copied
+/// from Spek's code (Spek is GPL; this project cannot use GPL code).
 const SPEK_RAMP_END: f32 = 0.6625;
-/// Where the fade to black ends on the 0 to 1 scale: the quietest tenth of the ramp.
+/// Where the fade to black ends.
 const SPEK_FADE_END: f32 = 0.1 / SPEK_RAMP_END;
 const SPEK: Stops = &[
     (0.0, [170.0, 0.0, 255.0]),
@@ -828,8 +828,7 @@ pub fn render_spectrogram(
 
 const CUTOFF_FLOOR_DB: f32 = -112.0;
 
-/// Highest bin whose median level across columns is above -112 dB (the old -100 dB, a full-scale sine reading 0 dB then,
-/// -12 dB now), reported only when
+/// Highest bin whose median level across columns is above the cutoff floor, reported only when
 /// clearly below Nyquist (a hint of lossy origin, not a verdict).
 fn estimate_cutoff(spectra: &[Vec<f32>], sample_rate: u32, n: usize) -> Option<u32> {
     let bins = spectra.first()?.len();
@@ -863,7 +862,6 @@ mod tests {
         let lut = colormap_lut(Colormap::Spek);
         assert_eq!(lut[0], [0, 0, 0], "the floor is black");
         assert_eq!(lut[255], [255, 0, 0], "the ceiling is red");
-        // The dB scale of the Spek colour bar is -120 dB (floor) to 0 dB (ceiling): level = (dB + 120) / 120.
         let at = |db: f32| lut[(((db + 120.0) / 120.0) * 255.0).round() as usize];
         let [r, g, b] = at(-110.0);
         assert!(

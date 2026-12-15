@@ -74,7 +74,7 @@ fn per_frame_factor(k: f64, dt: f64) -> f64 {
     }
 }
 
-/// The bass kick: the part of the low mean above 0.45, doubled; rises with 0.5 and falls with 0.08 per 1/60 s.
+/// The bass kick: the part of the low mean above its threshold, doubled; it rises and falls over time.
 pub fn step_bass(bass: f32, low_mean: f32, dt: f64) -> f32 {
     let bass = f64::from(bass);
     let low = f64::from(low_mean);

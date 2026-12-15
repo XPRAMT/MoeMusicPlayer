@@ -172,7 +172,7 @@ mod win {
         centre - lefts[i] - ((t - tl.starts[i]) / d) as f32 * widths[i]
     }
 
-    /// Opacity factor of line i at time t (1 while current, INACTIVE otherwise, 200 ms linear ramps that end
+    /// Opacity factor of line i at time t (1 while current, INACTIVE otherwise, linear ramps that end
     /// exactly when the next line starts).
     fn line_opacity(tl: &Timeline, i: usize, t: f64) -> f32 {
         let t = t.rem_euclid(tl.total);
@@ -384,7 +384,7 @@ mod win {
             self.font_px * 1.375
         }
         fn margin(&self) -> f32 {
-            // 3 sigma of the 0.3 em shadow sigma, or the half stroke
+            // Covers the shadow's blur radius, or the half stroke
             (self.font_px * 0.9).ceil()
         }
     }
@@ -436,7 +436,6 @@ mod win {
         D2D1_COLOR_F { r, g, b, a }
     }
 
-    /// Draw one cell (main + translation row) with its effect at (x, y) = top-left of the text box.
     fn draw_cell(gfx: &Gfx, dc: &ID2D1DeviceContext, cell: &CellLayout, style: &TextStyle, x: f32, y: f32) -> Result<()> {
         unsafe {
             let text = dc.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 1.0), None)?;
@@ -451,7 +450,7 @@ mod win {
             match style.effect {
                 Effect::None => {}
                 Effect::Shadow => {
-                    // text-shadow: 0 0 0.6em rgba(effect, 0.75); CSS blur radius = 2 sigma → sigma 0.3 em
+                    // Matches the CSS text-shadow blur radius.
                     let list = dc.CreateCommandList()?;
                     let target = dc.GetTarget()?;
                     let transform = {
@@ -479,7 +478,7 @@ mod win {
                     dc.SetTransform(&transform);
                 }
                 Effect::Outline => {
-                    // -webkit-text-stroke: 0.08em rgba(effect, 0.5); paint-order: stroke fill
+                    // Matches the CSS -webkit-text-stroke width and paint order.
                     let geometries = Rc::new(RefCell::new(Vec::new()));
                     let collector: IDWriteTextRenderer = OutlineCollector { factory: gfx.d2d_factory.clone(), geometries: geometries.clone() }.into();
                     cell.main.Draw(None, &collector, pm.X, pm.Y)?;
@@ -742,7 +741,6 @@ mod win {
         }
     }
 
-    /// Copy what DWM shows under each window (screen DC, physical px) to <prefix>-<n>.bmp.
     fn screenshot(windows: &[LyricWindow], prefix: &str) {
         unsafe {
             let screen = GetDC(None);

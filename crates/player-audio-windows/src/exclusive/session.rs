@@ -25,7 +25,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 const CLOSE_WAIT: Duration = Duration::from_millis(1500);
 /// How often the render thread looks at the stop flag while the device is quiet.
 const WAIT_SLICE: Duration = Duration::from_millis(100);
-/// Gain changes ease in over about 500 samples, like the shared path's.
+/// Gain changes ease in, like the shared path's.
 const GAIN_EASE: f32 = 0.002;
 
 enum Push {
@@ -278,8 +278,6 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    /// Open the endpoint (built on the render thread, which owns it from then on), negotiate a format for a track at
-    /// `source_rate` with `source_channels`, start the stream and the two threads.
     pub(crate) fn start(
         make_endpoint: impl FnOnce() -> Result<Box<dyn Endpoint>, String> + Send + 'static,
         source_rate: u32,
@@ -382,8 +380,6 @@ impl Session {
         })
     }
 
-    /// Start playing `source` from now on; whatever was queued is dropped. Returns the frames played before this
-    /// moment (the position of the new source is counted from it).
     pub(crate) fn play_source(&self, source: SampleSource) -> u64 {
         let (generation, played) = self.ring.new_generation();
         if let Some(jobs) = self.jobs.as_ref() {

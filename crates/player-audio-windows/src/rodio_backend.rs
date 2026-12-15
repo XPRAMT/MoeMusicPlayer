@@ -70,7 +70,7 @@ const OUTPUT_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// The heartbeat source publishes its sample count in batches.
 const HEARTBEAT_BATCH: u32 = 1024;
-/// Deadline for `Player::try_seek`, which normally completes within ~5 ms.
+/// Deadline for `Player::try_seek`.
 const SEEK_TIMEOUT: Duration = Duration::from_secs(1);
 /// The track's source notes the time it is pulled once per this many samples: the output callback takes a whole
 /// buffer in one go (microseconds), so the latest note is within microseconds of the callback, at a tiny cost.
@@ -1364,7 +1364,7 @@ fn open_output_with_timeout(
     }
 }
 
-/// About 50 ms of audio rounded to a power of two, like Rodio's own default
+/// Audio rounded to a power of two, like Rodio's own default
 /// for the device's mix rate.
 fn stream_buffer_frames(rate: SampleRate) -> u32 {
     let frames = (rate.get() / 20).max(1);

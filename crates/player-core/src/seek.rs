@@ -8,8 +8,7 @@
 use std::time::Duration;
 
 /// How close to the end of a track a failed seek still counts as reaching the end. Wider than the longest FLAC
-/// frame (65,535 samples at 44.1 kHz is about 1.5 s), so a decoder that cannot land inside the final frame is
-/// covered.
+/// frame, so a decoder that cannot land inside the final frame is covered.
 pub const SEEK_TAIL_WINDOW: Duration = Duration::from_millis(2_000);
 
 /// What a seek request does.

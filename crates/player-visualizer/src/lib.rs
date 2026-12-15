@@ -63,7 +63,7 @@ pub const WINDOW: usize = 2048;
 /// Length of the long FFT, which the bands narrower than two short-FFT bins read (bins a quarter as wide). It ends at
 /// the same sample as the short window; samples from before the last reset count as 0.0.
 pub const LONG_WINDOW: usize = 8192;
-/// Mono samples kept (a power of two): over 0.5 s at up to 384 kHz, so the playhead's long window is always still in
+/// Mono samples kept (a power of two): long enough that the playhead's long window is always still in
 /// it.
 pub const RING: usize = 1 << 18;
 /// The playhead never lags the newest received sample by more than this (nor by more than [`RING`] -
@@ -89,7 +89,7 @@ pub const WAVEFORM_REFERENCE_RATE: u32 = 44_100;
 pub const VOICE_LOW_HZ: f32 = 80.0;
 /// Grid points per octave of the [`VoiceSpectrum`] (three per semitone).
 pub const VOICE_BINS_PER_OCTAVE: usize = 36;
-/// Octaves the [`VoiceSpectrum`] grid spans: [`VOICE_LOW_HZ`] to 64 times that (5120 Hz).
+/// Octaves the [`VoiceSpectrum`] grid spans: [`VOICE_LOW_HZ`] upward.
 pub const VOICE_OCTAVES: usize = 6;
 /// Number of grid points of a [`VoiceSpectrum`].
 pub const VOICE_BINS: usize = VOICE_BINS_PER_OCTAVE * VOICE_OCTAVES;

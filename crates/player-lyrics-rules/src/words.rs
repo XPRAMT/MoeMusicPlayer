@@ -13,7 +13,7 @@ pub const MASK_EDGE_EM: f64 = 1.0;
 /// opacity)`, linear between them, fixed to the lyric area: 0 → `secondary` over the first `MASK_EDGE_EM` em, then
 /// `secondary` → `main` up to the `MASK_BAND_EM` em plateau at `main` centred on the area, mirrored on the right.
 /// `main` and `secondary` are absolute opacities (0..1, each clamped on its own; `secondary` may exceed `main`, a
-/// NaN counts as 1). When the area is narrower than four em, the em used shrinks to a quarter of the area so every
+/// NaN counts as 1). When the area is narrower than the em, the em used shrinks so every
 /// segment keeps a positive length. Empty when the area or the em is empty.
 pub fn centre_mask_stops(
     area_width: f64,

@@ -324,7 +324,6 @@ impl ExclusiveBackend {
         Ok(Some(Some(info.duration())))
     }
 
-    /// Open `path` in exclusive mode at `position`, paused.
     fn open_exclusive(
         &mut self,
         path: &Path,

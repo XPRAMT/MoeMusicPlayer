@@ -7,7 +7,7 @@
 //! within ±[`FEEDBACK_TOLERANCE`] of the nominal rate; until the first accepted value the caller uses the nominal rate.
 
 /// How far an accepted value may be from the nominal rate. Real DAC clocks are within a few hundred ppm of nominal;
-/// ±2 % keeps every real value and rejects garbage (a wrong scaling is a factor of 2 or more).
+/// a tolerance this wide keeps every real value and rejects garbage (a wrong scaling is a factor of 2 or more).
 pub const FEEDBACK_TOLERANCE: f64 = 0.02;
 
 /// After this many rejected values in a row, the scaling is worked out again from the next value.

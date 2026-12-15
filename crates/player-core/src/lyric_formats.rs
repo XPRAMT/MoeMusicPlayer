@@ -424,7 +424,6 @@ fn parse_ass_text(raw: &str, event_start: u64, event_end: u64) -> (String, Vec<L
     }
 }
 
-/// Drop leading spaces of the first word and trailing spaces of the last.
 fn trim_word_edges(words: &mut Vec<LyricWord>) {
     while words
         .first()

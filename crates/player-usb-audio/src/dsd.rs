@@ -16,7 +16,7 @@ pub const FRAME_RATES: [u32; 3] = [88_200, 176_400, 352_800];
 pub const LEAD_IN_MS: u32 = 150;
 /// Idle fill sent before the alt goes back to 0 or the device is handed back.
 pub const LEAD_OUT_MS: u32 = 150;
-/// Media3 ramps the volume up over the first 20 ms of every new output's data (it scales the samples themselves, which
+/// Media3 ramps the volume up over the start of every new output's data (it scales the samples themselves, which
 /// are DSD words here); the output drops this much of the start of every new ring and sends idle fill instead.
 pub const RAMP_DISCARD_MS: u32 = 25;
 
@@ -149,7 +149,7 @@ mod tests {
                 let ms = frames as f64 * 1000.0 / f64::from(rate);
                 assert!((100.0..=200.0).contains(&ms), "{rate}: {ms}");
             }
-            // The ramp is 20 ms of frames; the discard is longer and a whole number of slots.
+            // The discard is longer than the ramp and a whole number of slots.
             let ramp = frames_for_ms(rate, 20);
             let discard = discard_frames(rate);
             assert!(discard > ramp, "{rate}");
@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(ring.push(&vec![0x33; discard + 80_000]), discard + 80_000);
         let mut cursor = Cursor::at(&ring);
         let mut gate = Gate::new(rate);
-        // 11 frames per packet, as 88.2 kHz at 8000 packets/s averages out (11.025).
+        // A whole number of frames per packet, as the rate at the packet rate averages out.
         let packets = run(&mut gate, &ring, &mut cursor, 1_500, 11);
         let first_music = packets.iter().position(|(silent, _)| !silent).unwrap();
         let idle_frames = first_music * 11;
@@ -203,7 +203,7 @@ mod tests {
                 assert!(*silent && bytes.iter().all(|&b| b == IDLE_BYTE));
             }
         }
-        // After the lead-in come the discarded 25 ms (idle again), then the music itself.
+        // After the lead-in come the discarded idle, then the music itself.
         let flat: Vec<u8> = packets[first_music..]
             .iter()
             .flat_map(|(_, bytes)| bytes.iter().copied())
