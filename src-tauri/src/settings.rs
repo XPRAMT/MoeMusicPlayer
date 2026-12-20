@@ -3096,13 +3096,13 @@ pub fn normalize_output_devices(devices: Vec<OutputDeviceEntry>) -> Vec<OutputDe
 }
 
 pub const REMOTE_CACHE_MIN_MB: u32 = 100;
-pub const REMOTE_CACHE_MAX_MB: u32 = 5_000;
+// The remote limit slider's stops run to 100 GB, so the clamp must not cut them off.
+pub const REMOTE_CACHE_MAX_MB: u32 = 100_000;
 
 pub fn default_remote_cache_limit_mb() -> u32 {
     1_000
 }
 
-/// 100 to 5,000 MB, in steps of 100.
 pub fn clamp_remote_cache_limit_mb(value: u32) -> u32 {
     (value.clamp(REMOTE_CACHE_MIN_MB, REMOTE_CACHE_MAX_MB) + 50) / 100 * 100
 }
@@ -3111,7 +3111,6 @@ pub fn default_cover_cache_limit_mb() -> u32 {
     500
 }
 
-/// 100 to 5,000 MB, in steps of 100 (the same range as the remote cache).
 pub fn clamp_cover_cache_limit_mb(value: u32) -> u32 {
     clamp_remote_cache_limit_mb(value)
 }
@@ -9764,15 +9763,15 @@ mod tests {
     fn cover_cache_limit_has_the_same_range_and_a_half_gigabyte_default() {
         assert_eq!(AppSettings::default().cover_cache_limit_mb, 500);
         assert_eq!(clamp_cover_cache_limit_mb(0), 100);
-        assert_eq!(clamp_cover_cache_limit_mb(60_000), 5_000);
+        assert_eq!(clamp_cover_cache_limit_mb(60_000), 60_000);
         assert_eq!(clamp_cover_cache_limit_mb(1_049), 1_000);
     }
 
     #[test]
-    fn remote_cache_limit_is_a_tenth_of_a_gigabyte_step_between_0_1_and_5_gb() {
+    fn remote_cache_limit_is_a_tenth_of_a_gigabyte_step_up_to_100_gb() {
         assert_eq!(AppSettings::default().remote_cache_limit_mb, 1_000);
         assert_eq!(clamp_remote_cache_limit_mb(0), 100);
-        assert_eq!(clamp_remote_cache_limit_mb(60_000), 5_000);
+        assert_eq!(clamp_remote_cache_limit_mb(60_000), 60_000);
         assert_eq!(clamp_remote_cache_limit_mb(1_000), 1_000);
         assert_eq!(clamp_remote_cache_limit_mb(1_049), 1_000);
         assert_eq!(clamp_remote_cache_limit_mb(1_050), 1_100);
@@ -9780,6 +9779,6 @@ mod tests {
         let loaded: serde_json::Value = serde_json::json!({ "remoteCacheLimitMb": 99_999 });
         let restored =
             clamp_remote_cache_limit_mb(loaded["remoteCacheLimitMb"].as_u64().unwrap() as u32);
-        assert_eq!(restored, 5_000);
+        assert_eq!(restored, 100_000);
     }
 }
