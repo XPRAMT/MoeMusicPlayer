@@ -1,4 +1,4 @@
-﻿<script lang="ts">
+<script lang="ts">
   import { loopMarquee } from './loop-marquee.js';
   import { setRemoteSourceNames } from './source-column-width.js';
   // Remote music sources (ADR 0026): the servers (accounts) and the folders of them that join the library.
@@ -112,6 +112,29 @@
   /** `0.5 GB`, `1.0 GB`: the limit in decimal gigabytes. */
   function gigabytes(megabytes: number): string {
     return `${(megabytes / 1000).toFixed(1)} GB`;
+  }
+
+  // The remote limit slider walks equal-width stops so the small stops stay reachable; a linear megabyte
+  // scale would crush them into the first percent of the track.
+  const REMOTE_CACHE_STOPS_MB = [
+    100, 200, 300, 400, 500, 600, 700, 800, 900,
+    1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 6500, 7000, 7500, 8000, 8500, 9000, 9500, 10000,
+    11000, 12000, 13000, 14000, 15000, 16000, 17000, 18000, 19000, 20000,
+    21000, 22000, 23000, 24000, 25000, 26000, 27000, 28000, 29000, 30000,
+    31000, 32000, 33000, 34000, 35000, 36000, 37000, 38000, 39000, 40000,
+    41000, 42000, 43000, 44000, 45000, 46000, 47000, 48000, 49000, 50000,
+    51000, 52000, 53000, 54000, 55000, 56000, 57000, 58000, 59000, 60000,
+    61000, 62000, 63000, 64000, 65000, 66000, 67000, 68000, 69000, 70000,
+    71000, 72000, 73000, 74000, 75000, 76000, 77000, 78000, 79000, 80000,
+    81000, 82000, 83000, 84000, 85000, 86000, 87000, 88000, 89000, 90000,
+    91000, 92000, 93000, 94000, 95000, 96000, 97000, 98000, 99000, 100000,
+  ];
+  function remoteStopIndex(megabytes: number): number {
+    let best = 0;
+    for (let i = 1; i < REMOTE_CACHE_STOPS_MB.length; i++) {
+      if (Math.abs(REMOTE_CACHE_STOPS_MB[i] - megabytes) < Math.abs(REMOTE_CACHE_STOPS_MB[best] - megabytes)) best = i;
+    }
+    return best;
   }
 
   /** The compact summary of a cache: used / limit (percent), e.g. `799MB / 1.0GB (80%)`: no words, no space inside a size. */
@@ -639,6 +662,7 @@
   ] as item (item.kind)}
     {@const kind = item.kind as CacheKind}
     {@const view = caches[kind]}
+    {@const stops = kind === 'remote' ? REMOTE_CACHE_STOPS_MB : null}
     <div class="lyrics-preference-range">
       <span>
         <span><strong>{item.title}</strong>{#if view}<small>{cacheSummary(view.usedBytes, cacheLimitsMb[kind])}</small>{/if}</span>
@@ -648,13 +672,13 @@
       </span>
       <input
         type="range"
-        min="100"
-        max="5000"
-        step="100"
-        value={cacheLimitsMb[kind]}
+        min={stops ? '0' : '100'}
+        max={stops ? String(stops.length - 1) : '5000'}
+        step={stops ? '1' : '100'}
+        value={stops ? remoteStopIndex(cacheLimitsMb[kind]) : cacheLimitsMb[kind]}
         aria-label={item.title + ' ' + tr("快取容量上限")}
         aria-valuetext={tr('上限 {0}', [gigabytes(cacheLimitsMb[kind])])}
-        oninput={(event) => (cacheLimitsMb[kind] = Number(event.currentTarget.value))}
+        oninput={(event) => (cacheLimitsMb[kind] = stops ? REMOTE_CACHE_STOPS_MB[Number(event.currentTarget.value)] : Number(event.currentTarget.value))}
         onchange={() => void saveCacheLimit(kind)}
       />
       <p class="source-muted-note">{item.note}</p>
