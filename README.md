@@ -2,8 +2,6 @@
 
 # MoeMusicPlayer
 
-![MoeMusicPlayer preview](docs/preview.jpg)
-
 **A simple, fast and professional local music player for Windows and Android.** Your music stays on your device: add folders or M3U/M3U8 playlists, and MoeMusicPlayer builds a searchable library without any online account.
 
 > **Source-available, not open source.** The source code is public and you may use and modify it for noncommercial purposes, but commercial use is not permitted. See [License](#license).
@@ -14,6 +12,12 @@
 - **Fast:** large libraries are browsed through paginated, virtualized lists, so thousands of songs scroll smoothly. Scanning reads tags on several threads: in a measured run, building a 5,400-song library from scratch took about 1 minute 30 seconds, and later incremental scans take about 5 seconds. Closing the window during a scan saves what was read, and the next scan continues from there.
 - **Professional:** edit tags and cover art in place, view a spectrogram, play DSD, and on Windows send the sound bit-perfect through WASAPI exclusive mode or to several devices at once.
 - **Automatic lyrics:** the player finds lyrics for you. It reads embedded lyrics first, then a lyric file next to the song (`.lrc`, `.qrc`, `.ass` or `.srt`, see [Supported lyric formats](#supported-lyric-formats)); if there is none, it searches NetEase and QQ and applies a result by itself only when the title matches closely, the length differs by at most 2 seconds and the lyrics are synchronized. You can always search, pick another result or reload by hand, and a lyric you picked is never overwritten by an automatic one.
+
+## Preview
+
+![MoeMusicPlayer library](docs/preview.jpg)
+![MoeMusicPlayer cache settings](docs/preview-cache.jpg)
+![MoeMusicPlayer albums](docs/preview-albums.jpg)
 
 ## Features on both Windows and Android
 
