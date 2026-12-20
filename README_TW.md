@@ -15,9 +15,7 @@
 
 ## 預覽
 
-![MoeMusicPlayer 曲庫](docs/preview.jpg)
-![MoeMusicPlayer 快取設定](docs/preview-cache.jpg)
-![MoeMusicPlayer 專輯](docs/preview-albums.jpg)
+![MoeMusicPlayer 預覽](docs/preview.jpg)
 
 ## Windows 與 Android 共通功能
 

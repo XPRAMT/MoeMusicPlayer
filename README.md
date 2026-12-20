@@ -15,9 +15,7 @@
 
 ## Preview
 
-![MoeMusicPlayer library](docs/preview.jpg)
-![MoeMusicPlayer cache settings](docs/preview-cache.jpg)
-![MoeMusicPlayer albums](docs/preview-albums.jpg)
+![MoeMusicPlayer preview](docs/preview.jpg)
 
 ## Features on both Windows and Android
 
